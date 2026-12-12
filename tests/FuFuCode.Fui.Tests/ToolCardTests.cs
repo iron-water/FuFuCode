@@ -394,19 +394,19 @@ internal static class ToolCardTests
               hereCard.Target.Contains("python", StringComparison.Ordinal),
             $"here-string summarizes meaningful pipeline instead of '$ @'' (got [{hereCard.Target}])");
 
-        var varArgs = """{"command":"Set-StrictMode -Version Latest\n$f=\"C:\\Projects\\Fucode\\FuFuCode\\src\\edit.ts\"\nGet-Content $f | Select-Object -First 30"}""";
+        var varArgs = """{"command":"Set-StrictMode -Version Latest\n$f=\"C:\\Projects\\FuFuCode\\src\\edit.ts\"\nGet-Content $f | Select-Object -First 30"}""";
         var varCard = Project("run_command", varArgs, ToolCallStatus.Completed, "ExitCode: 0\nSTDOUT:\nline1\nSTDERR:", false, 240);
         Check(varCard.Target is { Length: > 0 } && !varCard.Target.StartsWith("$f=", StringComparison.Ordinal) &&
               varCard.Target.Contains("edit.ts", StringComparison.Ordinal),
             $"variable preamble expands short filename in summary (got [{varCard.Target}])");
 
-        Eq("git status", Project("run_command", """{"command":"cd C:\\Projects\\Fucode; git status"}""",
+        Eq("git status", Project("run_command", """{"command":"cd C:\\Projects\\FuFuCode; git status"}""",
             ToolCallStatus.Completed, "ExitCode: 0\nSTDOUT:\nclean\nSTDERR:", false, 120).Target,
             "semicolon-separated leading cd skips redundant path");
-        Eq("dotnet test", Project("run_command", """{"command":"cd \"C:\\Projects\\Fucode\" && dotnet test"}""",
+        Eq("dotnet test", Project("run_command", """{"command":"cd \"C:\\Projects\\FuFuCode\" && dotnet test"}""",
             ToolCallStatus.Completed, "ExitCode: 0\nSTDOUT:\npassed\nSTDERR:", false, 120).Target,
             "and-chained leading cd skips redundant path");
-        Eq("Set-Location C:\\Projects\\Fucode", Project("run_command", """{"command":"Set-Location C:\\Projects\\Fucode"}""",
+        Eq("Set-Location C:\\Projects\\FuFuCode", Project("run_command", """{"command":"Set-Location C:\\Projects\\FuFuCode"}""",
             ToolCallStatus.Completed, "ExitCode: 0\nSTDOUT:\nSTDERR:", false, 15).Target,
             "standalone cd statement preserves itself as summary");
         Eq("git add a && git commit -m ok", Project("run_command", """{"command":"git add a && git commit -m ok"}""",
@@ -522,7 +522,7 @@ internal static class ToolCardTests
         var layout = new TerminalLayout();
         var subLine = new TuiLine("tool", liveCardMsg.Text, liveCardMsg.Tool);
         var collapsedFrame = layout.Arrange(
-            new TuiView(@"C:\Projects\Fucode", "S", "M", "就绪", [subLine], "", 0, 0, null, ExpandTools: false),
+            new TuiView(@"C:\Projects\FuFuCode", "S", "M", "就绪", [subLine], "", 0, 0, null, ExpandTools: false),
             120, 20);
         var collapsedText = string.Join('\n', collapsedFrame.Rows.Select(r => r.Text));
         Check(collapsedText.Contains("▸ ✓ 子代理结果", StringComparison.Ordinal) &&
@@ -533,7 +533,7 @@ internal static class ToolCardTests
             "default collapsed subagent result renders 1 concise tool row without leaking body or user rail");
 
         var compactFrame = layout.Arrange(
-            new TuiView(@"C:\Projects\Fucode", "S", "M", "就绪", [subLine], "", 0, 0, null, ExpandTools: true, DetailedTools: false),
+            new TuiView(@"C:\Projects\FuFuCode", "S", "M", "就绪", [subLine], "", 0, 0, null, ExpandTools: true, DetailedTools: false),
             120, 24);
         var compactText = string.Join('\n', compactFrame.Rows.Select(r => r.Text));
         Check(compactText.Contains("元信息", StringComparison.Ordinal) &&
@@ -542,7 +542,7 @@ internal static class ToolCardTests
             "compact expanded subagent card previews metadata and report with drill-down footer");
 
         var detailedFrame = layout.Arrange(
-            new TuiView(@"C:\Projects\Fucode", "S", "M", "就绪", [subLine], "", 0, 0, null, ExpandTools: true, DetailedTools: true),
+            new TuiView(@"C:\Projects\FuFuCode", "S", "M", "就绪", [subLine], "", 0, 0, null, ExpandTools: true, DetailedTools: true),
             120, 28);
         var detailedText = string.Join('\n', detailedFrame.Rows.Select(r => r.Text));
         Check(detailedText.Contains("├── 元信息", StringComparison.Ordinal) &&

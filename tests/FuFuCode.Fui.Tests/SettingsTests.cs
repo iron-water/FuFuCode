@@ -725,7 +725,7 @@ internal static class SettingsTests
             AttachmentCount: 1,
             ActiveAgentJobs: 0,
             BackgroundCommandCount: 0);
-        var fullReport = FuiDoctor.Format(FuiSettings.Default, wt, runtime, wtEnv, @"C:\Projects\Fucode", liveSnap, localCtx);
+        var fullReport = FuiDoctor.Format(FuiSettings.Default, wt, runtime, wtEnv, @"C:\Projects\FuFuCode", liveSnap, localCtx);
         Require(fullReport.Contains("实时快照", StringComparison.Ordinal) &&
                 fullReport.Contains("── 模型与连接 ──", StringComparison.Ordinal) &&
                 fullReport.Contains("── 会话与存储 ──", StringComparison.Ordinal) &&

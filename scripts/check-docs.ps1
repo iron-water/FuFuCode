@@ -248,7 +248,7 @@ foreach ($f in $allMd) {
 
 # ---------------------------------------------------------------- 6. coderef
 
-$codeRoots = @('src', 'ext', 'tests', 'scripts', 'build', 'fucode', 'tools') |
+$codeRoots = @('src', 'ext', 'tests', 'scripts', 'build', 'fufucode', 'tools') |
     ForEach-Object { Join-Path $Root $_ } | Where-Object { Test-Path -LiteralPath $_ }
 
 foreach ($dir in $codeRoots) {

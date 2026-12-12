@@ -1,7 +1,7 @@
 name: Privacy guard
 
 # 零 AI / 零额度的确定性公开仓库防漏守卫（通常 ~15 秒完成）：
-#   1. 检查跟踪文件与本次推送历史不含私有目录（docs/、fucode/、*.local*、AGENTS/CLAUDE/GEMINI.md、.env/密钥文件）
+#   1. 检查跟踪文件与本次推送历史不含私有目录（docs/、fufucode/、*.local*、AGENTS/CLAUDE/GEMINI.md、.env/密钥文件）
 #      以及硬编码本机用户路径、许可密钥字面量；
 #   2. 运行开源 Gitleaks CLI（读取 .gitleaks.toml）扫描明文 API Key / Token / 私钥。
 on:

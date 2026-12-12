@@ -1,7 +1,7 @@
 <#
 Deterministic public-repository privacy & hygiene guard (zero AI / zero external API calls).
 Checks:
-  1. No local-only private directories/files (*.local*, docs/, fucode/, AGENTS/CLAUDE/GEMINI.md, .env, private keys)
+  1. No local-only private directories/files (*.local*, docs/, fufucode/, AGENTS/CLAUDE/GEMINI.md, .env, private keys)
      in the tracked tree or pushed commit range.
   2. No hardcoded personal Windows/macOS/Linux user home paths (e.g. C:\Users\<real-user>\...) in tracked text files.
   3. No hardcoded AvaloniaUILicenseKey value in tracked build or runtimeconfig files.
@@ -23,7 +23,7 @@ if ([string]::IsNullOrWhiteSpace($RepoRoot)) {
 $findings = [System.Collections.Generic.List[string]]::new()
 
 # 1. Protected local-only paths and sensitive credential/cert file extensions
-$protectedPathRegex = '(?i:^(?:docs|fucode|labs|android|runtime|reference|out|tmp|logs|AGENTS\.md|CLAUDE\.md|GEMINI\.md)(?:/|$)|\.local(?:\.|/|$)|^local\.dev\.props$|^\.(?:claude|fufucode|workbuddy|devin|playwright-mcp|zcodeignore)(?:/|$))'
+$protectedPathRegex = '(?i:^(?:docs|fufucode|labs|android|runtime|reference|out|tmp|logs|AGENTS\.md|CLAUDE\.md|GEMINI\.md)(?:/|$)|\.local(?:\.|/|$)|^local\.dev\.props$|^\.(?:claude|fufucode|workbuddy|devin|playwright-mcp|zcodeignore)(?:/|$))'
 $sensitiveFileRegex = '(?i:(?:^|/)\.env(?:\.(?!example$|sample$|template$)[^/]+)?$|\.(?:pem|p12|pfx|key|snk)$)'
 
 function Test-ForbiddenPath {

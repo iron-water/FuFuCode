@@ -246,9 +246,9 @@ internal static class ThemeTests
             new(2, "步骤 2: 进行中项", FuiPlanItemState.InProgress),
             new(3, "步骤 3: 待办项", FuiPlanItemState.Pending)
         ], null);
-        var baseView = new TuiView("C:/Projects/Fucode", "abcdef123456", "group/deepseek-flash", "就绪",
+        var baseView = new TuiView("C:/Projects/FuFuCode", "abcdef123456", "group/deepseek-flash", "就绪",
             [], "", 0, 0, null,
-            StatusSegments: ["⬢ group/deepseek-flash · ◒ 思考:最高 · ▣ 完全访问 · ▸ Fucode · FUMO · ⇥ 0 · ◇ 0 · ∑ ?"],
+            StatusSegments: ["⬢ group/deepseek-flash · ◒ 思考:最高 · ▣ 完全访问 · ▸ FuFuCode · FUMO · ⇥ 0 · ◇ 0 · ∑ ?"],
             ThinkingLevel: "max", ExecutionMode: "full",
             PlanDock: planOneLeft, PlanDockMode: "compact");
         var frame1 = layout.Arrange(baseView, 110, 20);
@@ -257,7 +257,7 @@ internal static class ThemeTests
         Require(statusRow.Text.EndsWith("● 就绪 ─╮", StringComparison.Ordinal) &&
                 !statusRow.Text.Contains("group/deepseek-flash", StringComparison.Ordinal) &&
                 !statusRow.Text.Contains("完全访问", StringComparison.Ordinal) &&
-                !statusRow.Text.Contains("▸ Fucode", StringComparison.Ordinal),
+                !statusRow.Text.Contains("▸ FuFuCode", StringComparison.Ordinal),
             "composer top border holds only the right-aligned status pill without control clutter");
         Require(!toolbarRow.Text.Contains("⇥ 0", StringComparison.Ordinal) &&
                 !toolbarRow.Text.Contains("◇ 0", StringComparison.Ordinal) &&
@@ -300,7 +300,7 @@ internal static class ThemeTests
     {
         private readonly System.Threading.Channels.Channel<TuiEvent> _channel =
             System.Threading.Channels.Channel.CreateUnbounded<TuiEvent>();
-        public string Project => "C:/Projects/Fucode";
+        public string Project => "C:/Projects/FuFuCode";
         public string Id => "theme-test";
         public string? Model => "group/deepseek-flash";
         public IReadOnlyList<TuiLine> History => [];
