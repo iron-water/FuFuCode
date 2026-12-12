@@ -62,7 +62,7 @@ $entryFiles = @(
     'AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'README.md',
     'docs/README.md', 'docs/design/README.md', 'docs/operations/README.md',
     'docs/FOR-HUMANS/README.md', 'docs/HUMAN-FEEDBACK/README.md',
-    'docs/archive/README.md', 'docs/archive/records/INDEX.md', 'docs/archive/records/README.md'
+    'docs/archive/README.md', 'docs/archive/records/README.md'
 )
 
 # 描述历史时允许出现的已撤销结构名
@@ -140,8 +140,7 @@ $warns = New-Object System.Collections.ArrayList
 # 归档导航入口：虽然位于 docs/archive/ 下，仍严格校验链接
 $archiveEntryLinks = @(
     'docs/archive/README.md',
-    'docs/archive/records/README.md',
-    'docs/archive/records/INDEX.md'
+    'docs/archive/records/README.md'
 )
 
 foreach ($f in $allMd) {

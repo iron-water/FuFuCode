@@ -1718,7 +1718,7 @@ internal sealed partial class RichRows
             var ptr = bitmap.GetPixels();
             if (ptr == nint.Zero) return null;
             System.Runtime.InteropServices.Marshal.Copy(src.Rgba, 0, ptr, src.Rgba.Length);
-            using var resized = bitmap.Resize(new SKImageInfo(dstW, dstH, SKColorType.Rgba8888, SKAlphaType.Unpremul), SKFilterQuality.High);
+            using var resized = bitmap.Resize(new SKImageInfo(dstW, dstH, SKColorType.Rgba8888, SKAlphaType.Unpremul), new SKSamplingOptions(SKCubicResampler.Mitchell));
             if (resized is null) return null;
             var outBytes = new byte[dstW * dstH * 4];
             System.Runtime.InteropServices.Marshal.Copy(resized.GetPixels(), outBytes, 0, outBytes.Length);

@@ -379,7 +379,7 @@ internal sealed class FormulaRaster
                 {
                     downsampled = ssaaBitmap.Resize(
                         new SKImageInfo(targetWidth, targetHeight, SKColorType.Rgba8888, SKAlphaType.Premul),
-                        SKFilterQuality.High);
+                        new SKSamplingOptions(SKCubicResampler.Mitchell));
                     if (downsampled is null) return null;
                     rgba = SixelImage.ExtractUnpremulRgba(downsampled);
                 }

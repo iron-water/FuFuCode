@@ -79,8 +79,9 @@ internal static class ModelImage
             {
                 ownedResized = new SKBitmap(new SKImageInfo(targetW, targetH, SKColorType.Bgra8888, SKAlphaType.Premul));
                 using var canvas = new SKCanvas(ownedResized);
-                using var paint = new SKPaint { IsAntialias = true, FilterQuality = SKFilterQuality.High };
-                canvas.DrawBitmap(bitmap, new SKRect(0, 0, targetW, targetH), paint);
+                using var paint = new SKPaint { IsAntialias = true };
+                using var srcImage = SKImage.FromBitmap(bitmap);
+                canvas.DrawImage(srcImage, new SKRect(0, 0, targetW, targetH), new SKSamplingOptions(SKCubicResampler.Mitchell), paint);
                 canvas.Flush();
             }
             using var guard = ownedResized;

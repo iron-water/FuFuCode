@@ -68,8 +68,9 @@ internal static class ProjectImage
             var h = Math.Min(PreviewHeight, Math.Max(1, (int)MathF.Round(decoded.Height * fit)));
             var destination = new SKRect((PreviewWidth - w) / 2f, (PreviewHeight - h) / 2f,
                 (PreviewWidth + w) / 2f, (PreviewHeight + h) / 2f);
-            using var paint = new SKPaint { IsAntialias = true, FilterQuality = SKFilterQuality.High };
-            canvas.DrawBitmap(decoded, destination, paint);
+            using var paint = new SKPaint { IsAntialias = true };
+            using var decodedImage = SKImage.FromBitmap(decoded);
+            canvas.DrawImage(decodedImage, destination, new SKSamplingOptions(SKCubicResampler.Mitchell), paint);
             canvas.Flush();
         }
         return new(PreviewWidth, PreviewHeight, thumbnail.Pixels, sourceWidth, sourceHeight);

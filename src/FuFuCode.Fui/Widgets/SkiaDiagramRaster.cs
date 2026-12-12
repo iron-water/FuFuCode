@@ -252,31 +252,29 @@ internal static class SkiaDiagramRaster
         return bold ? f.UiBold : f.UiRegular;
     }
 
-    internal static SKPaint MakeTextPaint(float size, SKColor color, bool bold = false, bool mono = false,
-        SKTextAlign align = SKTextAlign.Left, string? sampleText = null) => new()
+    internal static SKFont MakeTextFont(float size, bool bold = false, bool mono = false, string? sampleText = null) =>
+        new(GetTypeface(sampleText, bold, mono), size) { Subpixel = true };
+
+    internal static SKPaint MakeTextPaint(SKColor color) => new()
     {
         Color = color,
-        TextSize = size,
-        Typeface = GetTypeface(sampleText, bold, mono),
-        TextAlign = align,
-        IsAntialias = true,
-        SubpixelText = true
+        IsAntialias = true
     };
 
     internal static float MeasureText(string text, float size, bool bold = false, bool mono = false)
     {
         if (string.IsNullOrEmpty(text)) return 0f;
-        using var paint = MakeTextPaint(size, SKColors.White, bold, mono, SKTextAlign.Left, text);
-        return paint.MeasureText(text);
+        using var font = MakeTextFont(size, bold, mono, text);
+        return font.MeasureText(text);
     }
 
     internal static string TruncateText(string text, float maxWidth, float size, bool bold = false, bool mono = false)
     {
         if (string.IsNullOrEmpty(text) || maxWidth <= 8f) return "";
-        using var paint = MakeTextPaint(size, SKColors.White, bold, mono, SKTextAlign.Left, text);
-        if (paint.MeasureText(text) <= maxWidth) return text;
+        using var font = MakeTextFont(size, bold, mono, text);
+        if (font.MeasureText(text) <= maxWidth) return text;
         const string ellipsis = "…";
-        var ellW = paint.MeasureText(ellipsis);
+        var ellW = font.MeasureText(ellipsis);
         var budget = maxWidth - ellW;
         if (budget <= 0f) return ellipsis;
         var lo = 0;
@@ -284,7 +282,7 @@ internal static class SkiaDiagramRaster
         while (lo < hi)
         {
             var mid = (lo + hi + 1) / 2;
-            if (paint.MeasureText(text[..mid]) <= budget) lo = mid;
+            if (font.MeasureText(text[..mid]) <= budget) lo = mid;
             else hi = mid - 1;
         }
         return lo <= 0 ? ellipsis : text[..lo].TrimEnd() + ellipsis;
@@ -294,20 +292,22 @@ internal static class SkiaDiagramRaster
         SKColor color, bool bold = false, bool mono = false)
     {
         if (string.IsNullOrEmpty(text)) return;
-        using var paint = MakeTextPaint(size, color, bold, mono, SKTextAlign.Center, text);
-        var fm = paint.FontMetrics;
+        using var font = MakeTextFont(size, bold, mono, text);
+        using var paint = MakeTextPaint(color);
+        var fm = font.Metrics;
         var baseline = cy - (fm.Ascent + fm.Descent) * 0.5f;
-        canvas.DrawText(text, cx, baseline, paint);
+        canvas.DrawText(text, cx, baseline, SKTextAlign.Center, font, paint);
     }
 
     internal static void DrawTextAligned(SKCanvas canvas, string text, float x, float cy, float size,
         SKColor color, SKTextAlign align, bool bold = false, bool mono = false)
     {
         if (string.IsNullOrEmpty(text)) return;
-        using var paint = MakeTextPaint(size, color, bold, mono, align, text);
-        var fm = paint.FontMetrics;
+        using var font = MakeTextFont(size, bold, mono, text);
+        using var paint = MakeTextPaint(color);
+        var fm = font.Metrics;
         var baseline = cy - (fm.Ascent + fm.Descent) * 0.5f;
-        canvas.DrawText(text, x, baseline, paint);
+        canvas.DrawText(text, x, baseline, align, font, paint);
     }
 
     internal static void DrawCard(SKCanvas canvas, DiagramPalette p, float w, float h, string? title, out float contentTop)
@@ -456,7 +456,7 @@ internal static class SkiaDiagramRaster
         }
 
         var dstInfo = new SKImageInfo(outW, outH, SKColorType.Rgba8888, SKAlphaType.Premul);
-        using var downsampled = hiRes.Resize(dstInfo, SKFilterQuality.High);
+        using var downsampled = hiRes.Resize(dstInfo, new SKSamplingOptions(SKCubicResampler.Mitchell));
         if (downsampled is null) return null;
 
         var rgba = new byte[checked(outW * outH * 4)];

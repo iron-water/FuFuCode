@@ -7,7 +7,7 @@
   <ItemGroup>
     <ProjectReference Include="../FuFuCode.Core/FuFuCode.Core.csproj" />
     <ProjectReference Include="../FuFuCode.App.Abstractions/FuFuCode.App.Abstractions.csproj" />
-    <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.0" />
+    <PackageReference Include="Microsoft.Data.Sqlite" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="FuFuCode.AutoDev.Tests" />

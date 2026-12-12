@@ -1172,23 +1172,21 @@ internal static partial class TikzRaster
             var typeface = bold
                 ? SKTypeface.FromFamilyName(null, SKFontStyle.Bold) ?? SKTypeface.Default
                 : SKTypeface.Default;
-            using var measurePaint = new SKPaint { IsAntialias = true, TextSize = fontSize, Typeface = typeface };
-            var w = measurePaint.MeasureText(cleaned);
-            var fm = measurePaint.FontMetrics;
+            using var measureFont = new SKFont(typeface, fontSize) { Subpixel = true };
+            var w = measureFont.MeasureText(cleaned);
+            var fm = measureFont.Metrics;
             var asc = MathF.Max(fontSize * 0.65f, -fm.Ascent);
             var desc = MathF.Max(fontSize * 0.2f, fm.Descent);
 
             pieces.Add(new MeasuredLabelPiece(w, asc, desc, (canvas, x, baselineY) =>
             {
+                using var drawFont = new SKFont(typeface, fontSize) { Subpixel = true };
                 using var drawPaint = new SKPaint
                 {
                     IsAntialias = true,
-                    SubpixelText = true,
-                    TextSize = fontSize,
-                    Typeface = typeface,
                     Color = color
                 };
-                canvas.DrawText(cleaned, x, baselineY, drawPaint);
+                canvas.DrawText(cleaned, x, baselineY, SKTextAlign.Left, drawFont, drawPaint);
             }));
         }
     }

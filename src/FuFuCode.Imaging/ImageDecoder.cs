@@ -65,7 +65,7 @@ internal static class ImageDecoder
                 var scale = Math.Min((double)maxEdge / w, (double)maxEdge / h);
                 var nw = Math.Max(1, (int)Math.Round(w * scale));
                 var nh = Math.Max(1, (int)Math.Round(h * scale));
-                scaled = src.Resize(new SKImageInfo(nw, nh, SKColorType.Rgba8888, SKAlphaType.Unpremul), SKFilterQuality.High);
+                scaled = src.Resize(new SKImageInfo(nw, nh, SKColorType.Rgba8888, SKAlphaType.Unpremul), new SKSamplingOptions(SKCubicResampler.Mitchell));
                 if (scaled is not null) target = scaled;
             }
             using var skImage = SKImage.FromBitmap(target);

@@ -99,14 +99,13 @@ internal static class RemovalCheck
         }
         stale += baseline.Keys.Count(key => !actual.ContainsKey(key));
 
-        if (shrink && !increased)
+        if (!increased && (shrink || stale > 0))
             ArchitectureTests.WriteBaseline(baselinePath, Header,
                 actual.Select(pair => $"{pair.Key.Id}\t{pair.Key.File}\t{pair.Value}"));
-        else if (stale > 0)
-            ArchitectureTests.Fail($"拔除：{stale} 条基线已过期（违规减少了），运行 --shrink 收紧基线");
         if (!increased)
             ArchitectureTests.Pass($"拔除：无新增违规（现存 {actual.Values.Sum()} 处 / " +
-                $"{actual.Keys.Select(k => k.File).Distinct().Count()} 文件 / {actual.Keys.Select(k => k.Id).Distinct().Count()} 个扩展）");
+                $"{actual.Keys.Select(k => k.File).Distinct().Count()} 文件 / {actual.Keys.Select(k => k.Id).Distinct().Count()} 个扩展" +
+                (stale > 0 ? $"；已自动收紧 {stale} 条过期基线" : "") + "）");
     }
 
     private static List<Extension> LoadExtensions(string root)
@@ -175,9 +174,12 @@ internal static class AdditionCheck
             }
         }
         var stale = expected.Where(name => !failing.Contains(name)).ToArray();
-        if (shrink && !increased) ArchitectureTests.WriteBaseline(baselinePath, Header, failing);
-        else if (stale.Length > 0)
-            ArchitectureTests.Fail("新增：基线已过期（" + string.Join(", ", stale) + " 已能通过），运行 --shrink 收紧基线");
+        if (!increased && (shrink || stale.Length > 0))
+        {
+            ArchitectureTests.WriteBaseline(baselinePath, Header, failing);
+            if (stale.Length > 0)
+                ArchitectureTests.Pass("新增：已自动收紧基线（" + string.Join(", ", stale) + " 已通过）");
+        }
     }
 
     private static async Task<string?> TryMountAsync(Mount mount)

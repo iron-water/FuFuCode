@@ -403,7 +403,7 @@ internal static class SixelImage
                     }
                 }
             }
-            using var resized = premulSrc.Resize(new SKImageInfo(dstW, dstH, SKColorType.Rgba8888, SKAlphaType.Premul), SKFilterQuality.High);
+            using var resized = premulSrc.Resize(new SKImageInfo(dstW, dstH, SKColorType.Rgba8888, SKAlphaType.Premul), new SKSamplingOptions(SKCubicResampler.Mitchell));
             return resized is null ? null : ExtractUnpremulRgba(resized);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)

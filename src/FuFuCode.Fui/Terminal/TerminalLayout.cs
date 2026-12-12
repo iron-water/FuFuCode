@@ -2090,8 +2090,9 @@ internal sealed class TerminalLayout
             var w = Math.Max(1, (int)MathF.Round(preview.Width * fit));
             var h = Math.Max(1, (int)MathF.Round(preview.Height * fit));
             var rect = new SKRect((targetW - w) / 2f, (targetH - h) / 2f, (targetW + w) / 2f, (targetH + h) / 2f);
-            using var paint = new SKPaint { IsAntialias = true, FilterQuality = SKFilterQuality.High };
-            canvas.DrawBitmap(src, rect, paint);
+            using var paint = new SKPaint { IsAntialias = true };
+            using var srcImg = SKImage.FromBitmap(src);
+            canvas.DrawImage(srcImg, rect, new SKSamplingOptions(SKCubicResampler.Mitchell), paint);
             canvas.Flush();
         }
         var pixels = dst.Pixels;

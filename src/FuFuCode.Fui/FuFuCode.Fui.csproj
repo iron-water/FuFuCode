@@ -14,7 +14,7 @@
     <PublishReadyToRun>true</PublishReadyToRun>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="CSharpMath.SkiaSharp" Version="0.5.1" />
+    <PackageReference Include="CSharpMath.SkiaSharp" />
     <ProjectReference Include="../FuFuCode.Core/FuFuCode.Core.csproj" />
     <ProjectReference Include="../FuFuCode.Imaging/FuFuCode.Imaging.csproj" />
     <Using Include="FuFuCode.Imaging" />

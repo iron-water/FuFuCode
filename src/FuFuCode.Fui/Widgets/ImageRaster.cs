@@ -153,7 +153,7 @@ internal sealed class ImageRaster(string[] strips, int columns, int sourceWidth,
             }
 
             var resizedInfo = new SKImageInfo(dstW, dstH, SKColorType.Rgba8888, SKAlphaType.Premul);
-            using var resized = premulSrc.Resize(resizedInfo, SKFilterQuality.High);
+            using var resized = premulSrc.Resize(resizedInfo, new SKSamplingOptions(SKCubicResampler.Mitchell));
             if (resized is null) return null;
 
             var outRgba = new byte[checked(dstW * dstH * 4)];

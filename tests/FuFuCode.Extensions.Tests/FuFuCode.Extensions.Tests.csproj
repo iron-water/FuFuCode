@@ -23,9 +23,9 @@
     <ProjectReference Include="../../ext/reverse-lab/FuFuCode.Extensions.ReverseLab.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="Avalonia" Version="12.1.3" />
-    <PackageReference Include="Avalonia.Headless" Version="12.1.3" />
-    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.3" />
+    <PackageReference Include="Avalonia" />
+    <PackageReference Include="Avalonia.Headless" />
+    <PackageReference Include="Avalonia.Themes.Fluent" />
   </ItemGroup>
   <ItemGroup>
     <None Include="Fixtures/seep-tools-list.json" CopyToOutputDirectory="PreserveNewest" />
