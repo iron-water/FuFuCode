@@ -594,10 +594,7 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
             : !string.IsNullOrWhiteSpace(spec.Agent)
                 ? spec.Agent.Trim()
                 : "adhoc";
-        var ws = spec.Workspace
-                 ?? (!string.IsNullOrWhiteSpace(spec.Agent) && runner.Registry.TryGet(spec.Agent.Trim(), out var preset)
-                     ? preset.Workspace
-                     : SubagentWorkspace.SharedRo);
+        var ws = runner.ResolveInitialWorkspace(spec);
         var thread = new SubagentThread(jobId, label, ws, spec.Description, runner.ParentJobId, startsRunning: true);
         runner.Threads.Register(thread);
         return thread;
@@ -678,10 +675,7 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
             : !string.IsNullOrWhiteSpace(spec.Agent)
                 ? spec.Agent.Trim()
                 : "adhoc";
-        var ws = spec.Workspace
-                 ?? (!string.IsNullOrWhiteSpace(spec.Agent) && runner.Registry.TryGet(spec.Agent.Trim(), out var preset)
-                     ? preset.Workspace
-                     : SubagentWorkspace.SharedRo);
+        var ws = runner.ResolveInitialWorkspace(spec);
 
         var thread = new SubagentThread(jobId, label, ws, spec.Description, runner.ParentJobId, startsRunning: true);
         runner.Threads.Register(thread);

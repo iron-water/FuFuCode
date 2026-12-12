@@ -104,6 +104,7 @@ internal static class Case18SubagentEvidenceTests
             await CheckManagedWorkspaceSecurityAndCachesAsync(checks, root, model, builtin);
             await CheckHotReloadPolicyAndUtilityAsync(checks, root, model, builtin);
             await CheckTerminalStatesAsync(checks, root, model, builtin);
+            await CheckExploreUnrestrictedToolsAsync(checks, root, builtin);
         }
         finally
         {
@@ -275,6 +276,67 @@ internal static class Case18SubagentEvidenceTests
         var error = p.StandardError.ReadToEnd();
         p.WaitForExit();
         return p.ExitCode == 0 ? output : throw new InvalidOperationException("git " + args[0] + ": " + error);
+    }
+
+    private static async Task CheckExploreUnrestrictedToolsAsync(Checks checks, string root, ProductionToolDispatcher builtin)
+    {
+        var seenTools = new List<IReadOnlyList<string>>();
+        var captureModel = new ToolCaptureModel(seenTools);
+        var extDir = Path.Combine(root, ".fumo", "agents");
+        Directory.CreateDirectory(extDir);
+        await File.WriteAllTextAsync(Path.Combine(extDir, "open-custom.md"),
+            "---\nname: open-custom\nworkspace: shared_rw\ndescription: 未声明工具白名单\n---\n自由探索。");
+
+        var extraHooks = new SubagentHostHooks
+        {
+            LiveCapabilities = () => builtin.Capabilities.Concat(
+            [
+                new Capability(CapabilityDescriptor.Meta(new("recall", "recall", "{}"), ToolEffect.Read), (_, _) => Task.FromResult(new PureToolResult("", true, "ok"))),
+                new Capability(CapabilityDescriptor.External(new("mcp", "mcp", "{}")), (_, _) => Task.FromResult(new PureToolResult("", true, "ok"))),
+                new Capability(CapabilityDescriptor.Meta(new("kernel", "kernel", "{}"), ToolEffect.Read), (_, _) => Task.FromResult(new PureToolResult("", true, "ok"))),
+            ]).ToArray(),
+        };
+
+        var threadsFile = Path.Combine(root, "explore-threads.json");
+        await using (var runtime = new SubagentRuntime(
+            captureModel, builtin, "test", root, root,
+            hooks: extraHooks, artifactDirectory: Path.Combine(root, "artifacts-explore"),
+            userHome: root, threadsFilePath: threadsFile))
+        {
+            var exploreRes = await Call(runtime, new { agent = "explore", prompt = "探索项目工具集" });
+            var adhocRes = await Call(runtime, new { prompt = "默认探索不指定预设" });
+            var customRes = await Call(runtime, new { agent = "open-custom", prompt = "未写 tools 的自定义探索" });
+
+            checks.Check(exploreRes.Success && adhocRes.Success && customRes.Success && seenTools.Count == 3,
+                "explore, omitted default, and tool-unspecified custom preset all execute successfully");
+            foreach (var list in seenTools)
+            {
+                checks.Check(list.Contains("read_file") && list.Contains("write_file") && list.Contains("edit_file") &&
+                             list.Contains("run_command") && list.Contains("recall") && list.Contains("mcp") &&
+                             list.Contains("update_plan") && !list.Contains("ask_user") && !list.Contains("kernel") &&
+                             !list.Contains("subagent"),
+                    "exploration subagents receive unrestricted parent tools (incl. run_command/write_file/recall/mcp) without leaking kernel/ask_user/unrequested nesting");
+            }
+
+            var jobId = JobId(exploreRes);
+            await using var reloaded = new SubagentRuntime(
+                captureModel, builtin, "test", root, root,
+                hooks: extraHooks, artifactDirectory: Path.Combine(root, "artifacts-explore-reloaded"),
+                userHome: root, threadsFilePath: threadsFile);
+            var followUp = await Call(reloaded, new { action = "send", jobId, prompt = "继续深入探索" });
+            checks.Check(followUp.Success && seenTools.Count == 4 &&
+                         seenTools[3].Contains("run_command") && seenTools[3].Contains("mcp"),
+                "reloaded explore subagent thread preserves unrestricted tools across restart");
+        }
+    }
+
+    private sealed class ToolCaptureModel(List<IReadOnlyList<string>> seenTools) : IPureModelClient
+    {
+        public Task<PureModelResponse> GenerateAsync(PureModelRequest request, CancellationToken cancellationToken = default)
+        {
+            seenTools.Add(request.ToolNames.ToArray());
+            return Task.FromResult(PureModelResponse.FromText("captured"));
+        }
     }
 
     private sealed class Model : IPureModelClient

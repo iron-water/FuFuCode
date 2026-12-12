@@ -647,7 +647,8 @@ internal static class DynamicSourcesTests
         var subagentDesc = bus.Find("subagent");
         checks.Check(subagentDesc is { Source: ToolSource.Meta, Origin: "kernel", Trust: TrustTier.Kernel, Detachable: true, TracksOwnCheckpoints: true } &&
                      subagentDesc.PlanSafeFor(new("sa1", "subagent", """{"action":"list"}""")) &&
-                     subagentDesc.PlanSafeFor(new("sa2", "subagent", """{"agent":"explore","prompt":"read"}""")) &&
+                     subagentDesc.PlanSafeFor(new("sa2", "subagent", """{"workspace":"shared_ro","prompt":"read"}""")) &&
+                     !subagentDesc.PlanSafeFor(new("sa_exp", "subagent", """{"agent":"explore","prompt":"explore"}""")) &&
                      !subagentDesc.PlanSafeFor(new("sa3", "subagent", """{"workspace":"shared_rw","prompt":"edit"}""")) &&
                      !subagentDesc.PlanSafeFor(new("sa4", "subagent", """{"workspace":"worktree","prompt":"patch"}""")),
             "subagent 作为内核元工具注册，PlanSafeFor 精确区分只读与写入工作区");

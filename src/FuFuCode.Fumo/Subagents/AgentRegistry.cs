@@ -18,12 +18,14 @@ public sealed record AgentDefinition(
 {
     public IReadOnlyList<string> ExcludeTools { get; init; } = [];
     public SubagentSchemaMode SchemaMode { get; init; } = SubagentSchemaMode.Permissive;
+    /// <summary>为 true 时不施加工具白名单限制，完整继承父会话在目标工作区下可用的一切能力。</summary>
+    public bool UnrestrictedTools { get; init; }
     /// <summary>为 true 时禁止调用参数覆写该预设的 workspace 与 tools。</summary>
     public bool Locked { get; init; }
 }
 
 /// <summary>
-/// 轻量子代理预设注册表：内置 explore（shared_ro）与 general（shared_rw），
+/// 轻量子代理预设注册表：内置 explore（shared_rw，不限制工具）与 general（shared_rw，不限制工具），
 /// 并从项目/用户级 .fumo / .agents / .claude 目录发现 Markdown 预设（项目覆盖用户覆盖内置）。
 /// </summary>
 public sealed class AgentRegistry
@@ -43,7 +45,7 @@ public sealed class AgentRegistry
 
     public bool TryGet(string name, out AgentDefinition agent) => _agents.TryGetValue(name, out agent!);
 
-    /// <summary>默认只读探索预设。</summary>
+    /// <summary>默认探索预设（不限制工具）。</summary>
     public AgentDefinition Default =>
         _agents.TryGetValue("explore", out var explore) ? explore : All[0];
 
@@ -121,27 +123,27 @@ public sealed class AgentRegistry
 
     private static IEnumerable<AgentDefinition> Builtins()
     {
-        var readOnly = new[] { "read_file", "list_dir", "grep_search", "glob_files" };
-        var workerTools = new[]
+        yield return new AgentDefinition(
+            "explore",
+            "深度探索代理：不限制工具，完整继承主会话全部文件、检索、命令、recall、MCP、技能与扩展能力。",
+            Array.Empty<string>(),
+            "你是探索子代理，拥有与主会话相同的完整工具集（文件读写与检索、run_command、recall、MCP、技能与扩展等）。" +
+            "根据需要灵活选用最直接有效的工具收集一手事实与文件:行号证据；除非任务明确要求写入产出或辅助脚本，否则不要修改无关仓库文件。",
+            Workspace: SubagentWorkspace.SharedRw)
         {
-            "read_file", "write_file", "edit_file", "list_dir", "grep_search", "glob_files", "run_command", "update_plan"
+            UnrestrictedTools = true,
         };
 
         yield return new AgentDefinition(
-            "explore",
-            "只读快速探索：搜索代码、定位文件与收集事实，不修改任何内容。",
-            readOnly,
-            "你是只读探索子代理。先用 grep_search/glob_files 定位，再只读必要片段；" +
-            "证据足够就立即给出简洁结论，附文件:行号证据，区分“已确认”与“推测”，不要遍历无关文件。",
-            Workspace: SubagentWorkspace.SharedRo);
-
-        yield return new AgentDefinition(
             "general",
-            "通用工作代理：默认直写工作区（可传 workspace=\"worktree\" 隔离产出补丁）。",
-            workerTools,
-            "你是聚焦子任务的工作代理。只修改交给你的目标范围：先读相关代码，再做最小必要改动；" +
+            "通用工作代理：不限制工具，默认直写工作区（可传 workspace=\"worktree\" 隔离产出补丁）。",
+            Array.Empty<string>(),
+            "你是聚焦子任务的工作代理，拥有与主会话相同的完整工具集。只处理交给你的目标范围：先核对相关代码，再做最小必要改动；" +
             "完成后简洁汇报改动文件、定向校验结果与未验证项。",
-            Workspace: SubagentWorkspace.SharedRw);
+            Workspace: SubagentWorkspace.SharedRw)
+        {
+            UnrestrictedTools = true,
+        };
     }
 
     private static AgentDefinition? TryLoad(string file)
@@ -160,13 +162,9 @@ public sealed class AgentRegistry
                             ?? SubagentWorkspaceExtensions.TryParse(Read(frontmatter, "mode"), acceptModeAliases: true)
                             ?? SubagentWorkspace.SharedRo;
 
-            var tools = ReadList(frontmatter, lists, "tools")
-                        ?? (workspace switch
-                        {
-                            SubagentWorkspace.None => Array.Empty<string>(),
-                            SubagentWorkspace.SharedRo => new[] { "read_file", "list_dir", "grep_search", "glob_files" },
-                            _ => new[] { "read_file", "write_file", "edit_file", "list_dir", "grep_search", "glob_files", "run_command", "update_plan" },
-                        });
+            var declaredTools = ReadList(frontmatter, lists, "tools");
+            var unrestrictedTools = declaredTools is null;
+            var tools = declaredTools ?? Array.Empty<string>();
             var excludeTools = ReadList(frontmatter, lists, "excludeTools") ?? Array.Empty<string>();
 
             var maxTurns = int.TryParse(Read(frontmatter, "maxTurns"), out var turns) && turns > 0
@@ -194,6 +192,7 @@ public sealed class AgentRegistry
             {
                 ExcludeTools = excludeTools,
                 SchemaMode = schemaMode,
+                UnrestrictedTools = unrestrictedTools,
                 Locked = bool.TryParse(Read(frontmatter, "locked"), out var locked) && locked,
             };
         }
@@ -299,7 +298,7 @@ public sealed class AgentRegistry
         if (policy.AllowBackground)
             builder.AppendLine("需要边做其他事边跑长任务时传 `background: true`（立即返回 `jobId`，完成后自动推送 `<subagent_notification>` 唤醒，不要轮询或 sleep；按需用 `status`/`wait`/`stop` 管理）。");
         builder.AppendLine("对已完成或运行中的子代理可用 `action: \"send\"` + `jobId` 多轮追问（空闲时复用完整历史续聊，运行中则插队纠偏）。");
-        builder.AppendLine("不要把阻塞你下一步的紧耦合/单文件小任务甩给子代理干等；并行修改须分配互不重叠的文件归属；子任务不做全仓构建/全量测试，由主代理汇合后统一跑一次。");
+        builder.AppendLine("不要把阻塞你下一步的紧耦合/单文件小任务甩给子代理干等；探索任务与内置预设默认不限制工具（`shared_rw`）；并行修改须分配互不重叠的文件归属，Plan 模式或仅需只读隔离时传 `workspace: \"shared_ro\"`；子任务不做全仓构建/全量测试，由主代理汇合后统一跑一次。");
         if (policy.AllowModelOverride && (!string.IsNullOrWhiteSpace(policy.DefaultModel) || !string.IsNullOrWhiteSpace(policy.DefaultEffort) || policy.AllowedModels.Count > 0))
         {
             var parts = new List<string>(3);

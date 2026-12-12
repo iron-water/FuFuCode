@@ -473,7 +473,7 @@ internal sealed class SubagentThread
                     _config.DisplayName,
                     _config.Workspace,
                     _config.OriginalSpec,
-                    _config.Preset?.Tools,
+                    _config.Preset is { UnrestrictedTools: true } ? null : _config.Preset?.Tools,
                     _config.Preset?.ExcludeTools,
                     _config.RolePrompt,
                     _config.UseFork,
@@ -544,6 +544,7 @@ internal sealed class SubagentThread
                     Workspace: c.Workspace)
                 {
                     ExcludeTools = c.PresetExcludeTools ?? [],
+                    UnrestrictedTools = c.PresetTools is not { Count: > 0 },
                 }
                 : null;
             thread._config = new SubagentThreadConfig(

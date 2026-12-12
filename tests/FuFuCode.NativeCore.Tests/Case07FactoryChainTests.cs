@@ -33,9 +33,10 @@ internal static class Case07FactoryChainTests
                 "default SubagentPolicy imposes no concurrency, depth, or batch size limits");
             var descriptor = runtime.BuildDescriptor();
             checks.Check(descriptor is { Source: ToolSource.Meta, Origin: "kernel", Trust: TrustTier.Kernel, Detachable: true, TracksOwnCheckpoints: true } &&
-                         descriptor.PlanSafeFor(new PureToolCall("sa_ro", "subagent", "{\"agent\":\"explore\",\"prompt\":\"读\"}")) &&
+                         descriptor.PlanSafeFor(new PureToolCall("sa_ro", "subagent", "{\"workspace\":\"shared_ro\",\"prompt\":\"读\"}")) &&
+                         !descriptor.PlanSafeFor(new PureToolCall("sa_explore_rw", "subagent", "{\"agent\":\"explore\",\"prompt\":\"探索\"}")) &&
                          !descriptor.PlanSafeFor(new PureToolCall("sa_rw_check", "subagent", "{\"workspace\":\"shared_rw\",\"prompt\":\"写\"}")),
-                "subagent registers as Kernel Meta, Detachable, TracksOwnCheckpoints, and PlanSafeFor distinguishes read vs write");
+                "subagent registers as Kernel Meta, Detachable, TracksOwnCheckpoints, and PlanSafeFor distinguishes shared_ro vs shared_rw/explore");
 
             var plan = await capabilities.DispatchAsync(new PureToolCall("plan", "update_plan",
                 "{\"steps\":[{\"title\":\"factory-chain-proof\",\"status\":\"in_progress\"}]}"));
@@ -72,8 +73,8 @@ internal static class Case07FactoryChainTests
         var desc = parallelRuntime.BuildDescriptor();
         var calls = new[]
         {
-            new PureToolCall("c1", "subagent", "{\"agent\":\"explore\",\"prompt\":\"alpha\"}"),
-            new PureToolCall("c2", "subagent", "{\"agent\":\"explore\",\"prompt\":\"beta\"}"),
+            new PureToolCall("c1", "subagent", "{\"workspace\":\"shared_ro\",\"prompt\":\"alpha\"}"),
+            new PureToolCall("c2", "subagent", "{\"workspace\":\"shared_ro\",\"prompt\":\"beta\"}"),
         };
         var results = await scheduler.RunAsync(calls, _ => desc, root, parallelRuntime.DispatchAsync,
             new LoopOptions(), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
@@ -803,7 +804,7 @@ internal static class Case07FactoryChainTests
         public async Task<PureModelResponse> GenerateAsync(PureModelRequest request, CancellationToken cancellationToken = default)
         {
             var sys = request.Messages.FirstOrDefault(m => m.Role == PureAgentRole.System)?.Content ?? "";
-            if (sys.Contains("只读探索子代理"))
+            if (sys.Contains("你是探索子代理"))
             {
                 var lastUser = request.Messages.Last(m => m.Role == PureAgentRole.User).Content;
                 if (lastUser.Contains("继续你之前未完成的任务"))
@@ -890,7 +891,7 @@ internal static class Case07FactoryChainTests
         {
             var last = request.Messages[^1];
             var sys = request.Messages.FirstOrDefault(m => m.Role == PureAgentRole.System)?.Content ?? "";
-            if (sys.Contains("只读探索子代理"))
+            if (sys.Contains("你是探索子代理"))
             {
                 await bgGate.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
                 return PureModelResponse.FromText("bg-finding-42");

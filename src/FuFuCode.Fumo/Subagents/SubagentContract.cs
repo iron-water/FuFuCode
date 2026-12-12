@@ -178,7 +178,7 @@ public static class NativeSubagentContract
         {
             """ "description": { "type": "string", "description": "3–8 词简短任务标题（用于进度与状态栏展示）" }""",
             """ "name": { "type": "string", "description": "可选可读标识（小写字母/数字/-/_，≤32）" }""",
-            """ "agent": { "type": "string", "description": "可选预设名（如 explore/general 或 .fumo/agents/*.md）；省略时按 workspace 选默认或匿名执行" }""",
+            """ "agent": { "type": "string", "description": "可选预设名（如 explore/general 或 .fumo/agents/*.md）；explore/general 与未声明 tools 的预设均不限制工具，省略时默认按 explore（shared_rw）执行" }""",
             """ "prompt": { "type": "string", "description": "自包含任务说明（或 send 追问/纠偏消息）" }""",
         };
         if (includeSharedContext)
@@ -188,7 +188,7 @@ public static class NativeSubagentContract
         if (wsNames.Count > 0)
         {
             var enumJson = string.Join(", ", wsNames.Select(n => $"\"{n}\""));
-            lines.Add($$""" "workspace": { "type": "string", "enum": [{{enumJson}}], "description": "none=纯推理零文件工具；shared_ro=共享只读；shared_rw=共享直写（须分配不重叠文件）；worktree=临时隔离副本产出补丁（用完即弃，send 续聊自动还原累计补丁）" }""");
+            lines.Add($$""" "workspace": { "type": "string", "enum": [{{enumJson}}], "description": "none=纯推理零文件工具；shared_ro=共享只读（Plan 模式或显式只要只读隔离时传）；shared_rw=共享直写（默认，不限制工具；并发修改同范围须分配不重叠文件）；worktree=临时隔离副本产出补丁（用完即弃，send 续聊自动还原累计补丁）" }""");
         }
         if (policy.AllowedWorkspaces.HasFlag(SubagentWorkspaceFlags.Worktree))
         {
@@ -352,7 +352,7 @@ public static class NativeSubagentContract
             effective = preset.Workspace;
             return true;
         }
-        effective = SubagentWorkspace.SharedRo;
+        effective = registry.Default.Workspace;
         return true;
     }
 }

@@ -280,6 +280,19 @@ public sealed class SubagentRunner : IDisposable
     public Task<SubagentResult> RunAsync(SubagentTaskSpec spec, CancellationToken cancellationToken) =>
         RunWithGrantAsync(spec, grant: null, cancellationToken);
 
+    internal SubagentWorkspace ResolveDefaultWorkspace(SubagentPolicy policy) =>
+        policy.AllowedWorkspaces.HasFlag(SubagentWorkspaceFlags.SharedRw) ? SubagentWorkspace.SharedRw
+        : policy.AllowedWorkspaces.HasFlag(SubagentWorkspaceFlags.SharedRo) ? SubagentWorkspace.SharedRo
+        : SubagentWorkspace.None;
+
+    internal SubagentWorkspace ResolveInitialWorkspace(SubagentTaskSpec spec)
+    {
+        if (spec.Workspace is { } ws) return ws;
+        if (!string.IsNullOrWhiteSpace(spec.Agent) && Registry.TryGet(spec.Agent.Trim(), out var preset))
+            return preset.Workspace;
+        return ResolveDefaultWorkspace(CurrentPolicy);
+    }
+
     internal async Task<SubagentResult> RunWithGrantAsync(
         SubagentTaskSpec spec,
         SubagentGrant? grant,
@@ -290,7 +303,7 @@ public sealed class SubagentRunner : IDisposable
             ? Guid.NewGuid().ToString("N")[..16]
             : turnContext!.FixedJobId!;
         var label = NormalizeSlug(spec.Name) ?? (string.IsNullOrWhiteSpace(spec.Agent) ? "adhoc" : spec.Agent.Trim());
-        var fallbackWs = spec.Workspace ?? SubagentWorkspace.SharedRo;
+        var fallbackWs = ResolveInitialWorkspace(spec);
 
         if (Lifetime is { } generation)
         {
@@ -475,7 +488,7 @@ public sealed class SubagentRunner : IDisposable
     {
         var policy = CurrentPolicy;
         var registry = Registry;
-        var fallbackWs = spec.Workspace ?? SubagentWorkspace.SharedRo;
+        var fallbackWs = ResolveInitialWorkspace(spec);
         var label = NormalizeSlug(spec.Name) ?? (string.IsNullOrWhiteSpace(spec.Agent) ? "adhoc" : spec.Agent.Trim());
 
         if (!policy.Enabled)
@@ -516,7 +529,7 @@ public sealed class SubagentRunner : IDisposable
             return Failure(runJobId, preset.Name, preset.Workspace,
                 $"预设 '{preset.Name}' 已锁定（locked: true），不能覆写 workspace 或 tools。", spec.Description);
 
-        var workspace = spec.Workspace ?? preset?.Workspace ?? SubagentWorkspace.SharedRo;
+        var workspace = spec.Workspace ?? preset?.Workspace ?? ResolveDefaultWorkspace(policy);
         if (!policy.AllowedWorkspaces.Allows(workspace))
             return Failure(runJobId, preset?.Name ?? label, workspace,
                 $"当前策略不允许使用 workspace='{workspace.ToWireName()}'。", spec.Description);
@@ -608,12 +621,14 @@ public sealed class SubagentRunner : IDisposable
 
         var outputSchema = FirstNonEmpty(spec.OutputSchema, preset?.OutputSchema);
         var schemaMode = spec.SchemaMode ?? preset?.SchemaMode ?? SubagentSchemaMode.Permissive;
-        var baseAgentName = preset?.Name ?? (workspace switch
-        {
-            SubagentWorkspace.None => "reason",
-            SubagentWorkspace.SharedRo => "explore",
-            _ => "general",
-        });
+        var baseAgentName = preset?.Name ?? (spec.Workspace is null
+            ? registry.Default.Name
+            : workspace switch
+            {
+                SubagentWorkspace.None => "reason",
+                SubagentWorkspace.SharedRo => "readonly",
+                _ => "general",
+            });
         var displayName = NormalizeSlug(spec.Name) ?? baseAgentName;
         var rolePrompt = FirstNonEmpty(spec.SystemPrompt, preset?.SystemPrompt) ?? DefaultRolePrompt(workspace);
 
@@ -1089,7 +1104,7 @@ public sealed class SubagentRunner : IDisposable
         ProductionToolDispatcher? worktreeDispatcher)
     {
         var routes = new Dictionary<string, Capability>(StringComparer.Ordinal);
-        var requestedTools = spec.Tools ?? preset?.Tools;
+        var requestedTools = spec.Tools ?? (preset is null || preset.UnrestrictedTools ? null : preset.Tools);
         var requestedSet = requestedTools is not null ? requestedTools.ToHashSet(StringComparer.Ordinal) : null;
         var excluded = new HashSet<string>(StringComparer.Ordinal);
         // 交互式人工问答原语仅归主会话所有，子代理不得越权弹出终端问答组件。
