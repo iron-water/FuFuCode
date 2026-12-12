@@ -75,15 +75,24 @@ internal sealed partial class HubSession
                     window = entry.ContextLength;
                     source = "端点模型目录";
                 }
-                else unknown = entry is null ? "端点模型目录未包含当前模型" : "端点模型目录未报告上下文窗口";
+                else
+                {
+                    unknown = entry is null ? "端点模型目录未包含当前模型" : "端点模型目录未报告上下文窗口";
+                }
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {
                 unknown = "端点模型目录不可用：" + e.GetBaseException().Message;
             }
+            if (window is null && (native?.ResolvedContextWindow ?? ContextWindowFor(model, startProbe: false)) is { } cachedWin and > 0)
+            {
+                window = cachedWin;
+                source = "会话模型窗口缓存";
+                unknown = null;
+            }
         }
         else unknown = "未选择模型";
-        return new(thinking, attachments, window, source, unknown, native?.InspectContext());
+        return new(thinking, attachments, window, source, unknown, native?.InspectContext(), native?.CompactionThreshold);
     }
 
     /// <summary>用当前端点为会话起一个标题；返回模型原文，规整由客户端按自己的显示规则做。拿不到端点或模型时返回 null。</summary>

@@ -614,6 +614,7 @@ internal sealed partial class TuiController
 
     private void Run(FuiCommand c, string argument)
     {
+        RecordSlashCommandUsage(c.Id);
         if (c.Kind == CommandKind.Session)
         {
             if (c.Id == "rename")

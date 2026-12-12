@@ -199,22 +199,60 @@ internal static partial class FuiTranscriptWorkbench
         return $"{KindLabel(entry.Kind)} #{entry.Sequence} · 对话行 {entry.LineIndex + 1}{source}\n" + Preview(entry.Text);
     }
 
-    internal static string FormatInfo(FuiSessionInfo info, int draftAttachments)
+    internal static string FormatInfo(
+        FuiSessionInfo info,
+        int draftAttachments,
+        string? currentVersion = null,
+        string? latestVersion = null,
+        long? liveContextTokens = null,
+        long? liveContextWindow = null,
+        double? compactionThreshold = null)
     {
         var usage = info.Usage;
-        string Counter(long? value) => value?.ToString() ?? "未知";
-        return $"会话  {info.Id}\n" +
-               $"项目  {info.Project}\n" +
-               $"模型  {info.Model ?? "未知"}\n" +
-               $"思考  {info.ThinkingLevel ?? "未知"}\n" +
-               $"消息  {info.Messages}\n" +
-               $"工具  {info.Tools}\n" +
-               $"错误  {info.Errors}\n" +
-               $"附件  {info.Attachments} · 草稿 {draftAttachments}\n" +
-               $"队列  {info.QueueCount}\n" +
-               $"Token  输入 {Counter(usage?.Input)} · 输出 {Counter(usage?.Output)} · 合计 {Counter(usage?.Total)}\n" +
-               $"缓存  读取 {Counter(usage?.CacheRead)} · 写入 {Counter(usage?.CacheWrite)}" +
-               (info.HistoryPartial ? "\n历史尾部不完整：计数仅含可读部分" : "");
+        string Counter(long? value) => value?.ToString("N0", System.Globalization.CultureInfo.InvariantCulture) ?? "未知";
+        var usedTokens = info.Round?.PromptTokens ?? liveContextTokens;
+        var windowTokens = info.ContextWindow ?? info.Round?.Request?.CapacityTokens ?? liveContextWindow;
+        var threshold = info.CompactionThreshold ?? compactionThreshold ?? 0.85;
+        var compactionPoint = FuiToolStatusCatalog.ComputeCompactionPoint(windowTokens, threshold);
+        string contextText;
+        if (windowTokens is > 0 && usedTokens is >= 0)
+        {
+            var pct = usedTokens.Value * 100.0 / windowTokens.Value;
+            contextText = compactionPoint is > 0
+                ? $"{usedTokens.Value:N0} / 压缩点 {compactionPoint.Value:N0}（窗口 {windowTokens.Value:N0} · {pct:0.1}%）"
+                : $"{usedTokens.Value:N0} / {windowTokens.Value:N0}（{pct:0.1}%）";
+        }
+        else if (windowTokens is > 0)
+        {
+            contextText = compactionPoint is > 0
+                ? $"待本轮采样（压缩点 {compactionPoint.Value:N0} · 窗口 {windowTokens.Value:N0}）"
+                : $"待本轮采样（窗口 {windowTokens.Value:N0}）";
+        }
+        else if (usedTokens is >= 0)
+        {
+            contextText = $"已用 {usedTokens.Value:N0}（窗口未知）";
+        }
+        else
+        {
+            contextText = info.ContextWindowUnknownReason ?? "未知";
+        }
+        var sb = new StringBuilder();
+        if (!string.IsNullOrWhiteSpace(currentVersion))
+            sb.AppendLine($"当前版本  {currentVersion}");
+        if (!string.IsNullOrWhiteSpace(latestVersion))
+            sb.AppendLine($"最新版本  {latestVersion}");
+        sb.AppendLine($"会话      {info.Id}");
+        sb.AppendLine($"项目      {info.Project}");
+        sb.AppendLine($"模型      {info.Model ?? "未知"}");
+        sb.AppendLine($"思考      {info.ThinkingLevel ?? "未知"}");
+        sb.AppendLine($"上下文    {contextText}");
+        sb.AppendLine($"消息      {info.Messages} · 工具 {info.Tools} · 错误 {info.Errors}");
+        sb.AppendLine($"附件      {info.Attachments} · 草稿 {draftAttachments} · 队列 {info.QueueCount}");
+        sb.AppendLine($"累计用量  未命中输入 {Counter(usage?.Input)} · 缓存读 {Counter(usage?.CacheRead)} · 缓存写 {Counter(usage?.CacheWrite)} · 输出 {Counter(usage?.Output)} · 合计 {Counter(usage?.Total)}");
+        if (info.HistoryPartial)
+            sb.AppendLine("提示      历史尾部不完整：计数仅含可读部分");
+        sb.Append("提示      运行 /doctor 查看模型端点连通、Git 与终端完整实时诊断");
+        return sb.ToString();
     }
 
     internal static string MarkdownSummary(string text)

@@ -6,6 +6,49 @@ internal sealed partial class TuiController
     private string? _completionProject;
     private IReadOnlyList<string>? _completionPaths;
     private long _pendingCompletionRefresh;
+    private readonly Dictionary<string, (int Count, long Order)> _slashCommandUsage = new(StringComparer.OrdinalIgnoreCase);
+    private long _slashUsageOrder;
+
+    private void InitSlashCommandUsage()
+    {
+        if (_inputHistory is not { } history) return;
+        var loaded = history.LoadCommandUsage(name => FuiCommands.Get(name)?.Id);
+        foreach (var (id, data) in loaded)
+        {
+            _slashCommandUsage[id] = data;
+            if (data.Order > _slashUsageOrder) _slashUsageOrder = data.Order;
+        }
+    }
+
+    private void RecordSlashCommandUsage(string commandId)
+    {
+        if (string.IsNullOrWhiteSpace(commandId)) return;
+        var canonical = FuiCommands.Get(commandId)?.Id ?? commandId.Trim();
+        var nextCount = _slashCommandUsage.TryGetValue(canonical, out var existing) ? existing.Count + 1 : 1;
+        _slashCommandUsage[canonical] = (nextCount, ++_slashUsageOrder);
+        _inputHistory?.RecordCommandUsage(canonical);
+    }
+
+    private IReadOnlyList<FuiCommand> SortedSlashCommands(
+        IEnumerable<FuiCommand> commands,
+        Func<FuiCommand, int>? primaryRank = null)
+    {
+        var list = commands
+            .Select((cmd, index) => (
+                Cmd: cmd,
+                Primary: primaryRank?.Invoke(cmd) ?? 0,
+                Stats: _slashCommandUsage.TryGetValue(cmd.Id, out var s) ? s : default,
+                Index: index));
+        var ordered = primaryRank is not null
+            ? list.OrderBy(item => item.Primary)
+                .ThenByDescending(item => item.Stats.Count)
+                .ThenByDescending(item => item.Stats.Order)
+                .ThenBy(item => item.Index)
+            : list.OrderByDescending(item => item.Stats.Count)
+                .ThenByDescending(item => item.Stats.Order)
+                .ThenBy(item => item.Index);
+        return ordered.Select(item => item.Cmd).ToArray();
+    }
 
     private bool CompletionKey(ConsoleKeyInfo key)
     {
@@ -143,21 +186,21 @@ internal sealed partial class TuiController
         var previousSelected = _completion is { Kind: FuiCompletionKind.Slash } prev ? prev.Current?.Value : null;
         var previousDetailScroll = _completion is { Kind: FuiCompletionKind.Slash } prev2 ? prev2.DetailScroll : 0;
         var exactAliasTarget = query.Length > 0 ? FuiCommands.Get(query)?.Id : null;
-        var matches = query.Length == 0
-            ? FuiCommands.All.Select(FuiCommandDocs.BuildSlashChoice).ToArray()
-            : FuiCommands.All
-                .Where(command =>
+        var matches = (query.Length == 0
+            ? SortedSlashCommands(FuiCommands.All)
+            : SortedSlashCommands(
+                FuiCommands.All.Where(command =>
                     command.Id.StartsWith(query, StringComparison.OrdinalIgnoreCase) ||
                     (exactAliasTarget is not null && string.Equals(command.Id, exactAliasTarget, StringComparison.OrdinalIgnoreCase)) ||
                     command.Id.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                    command.Label.Contains(query, StringComparison.OrdinalIgnoreCase))
-                .OrderBy(command =>
+                    command.Label.Contains(query, StringComparison.OrdinalIgnoreCase)),
+                command =>
                     string.Equals(command.Id, query, StringComparison.OrdinalIgnoreCase) ? 0 :
                     command.Id.StartsWith(query, StringComparison.OrdinalIgnoreCase) ? 1 :
                     exactAliasTarget is not null && string.Equals(command.Id, exactAliasTarget, StringComparison.OrdinalIgnoreCase) ? 2 :
-                    command.Id.Contains(query, StringComparison.OrdinalIgnoreCase) ? 3 : 4)
-                .Select(FuiCommandDocs.BuildSlashChoice)
-                .ToArray();
+                    command.Id.Contains(query, StringComparison.OrdinalIgnoreCase) ? 3 : 4))
+            .Select(FuiCommandDocs.BuildSlashChoice)
+            .ToArray();
         if (matches.Length == 0)
         {
             if (_completion is { Kind: FuiCompletionKind.Slash }) CloseCompletion();

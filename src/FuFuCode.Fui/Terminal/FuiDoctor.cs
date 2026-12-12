@@ -65,7 +65,8 @@ internal sealed record FuiDoctorLiveSnapshot(
     string DiagramAndMathStatus,
     string GitStatus,
     string? AppProxyUrl,
-    string? HostElevationStatus = null);
+    string? HostElevationStatus = null,
+    string? LatestVersionSummary = null);
 
 internal interface IFuiDoctorSession
 {
@@ -86,8 +87,21 @@ internal static class FuiDoctor
         var workspace = ResolveWorkspace(runtime.DataRoot, projectPath);
         var build = BuildInfo.ResolveCurrent();
         var assembly = Assembly.GetEntryAssembly() ?? typeof(FuiDoctor).Assembly;
-        var version = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ??
-                      assembly.GetName().Version?.ToString() ?? "未知";
+        var version = !string.IsNullOrWhiteSpace(build.Version)
+            ? build.Version
+            : BuildInfo.SplitInformationalVersion(
+                assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+                ?? assembly.GetName().Version?.ToString() ?? "0.0.0").Version;
+        var shortCommit = string.IsNullOrWhiteSpace(build.Commit)
+            ? "无提交标记"
+            : build.Commit.Length <= 8 ? build.Commit : build.Commit[..8];
+        var currentVersionLine = $"v{version.TrimStart('v', 'V')} · {shortCommit} · 渠道 {build.Channel} · 构建 {build.BuiltAtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}";
+        var pendingLocal = SelfUpdateInstaller.DetectPendingFuiRelaunch(runningBuild: build);
+        var latestVersionLine = !string.IsNullOrWhiteSpace(live?.LatestVersionSummary)
+            ? live!.LatestVersionSummary!
+            : pendingLocal is not null
+                ? $"本机待切入 v{pendingLocal.TargetVersion ?? "新版"}（/update relaunch）"
+                : "待探测（运行 /doctor 实时核对 GitHub 最新 Release）";
 
         var rows = new List<DoctorRow>(64);
         void Section(string title) => rows.Add(new(title, "", ""));
@@ -138,7 +152,9 @@ internal static class FuiDoctor
         Row("工作区", workspace.DoctorValue);
         Row("shell", shell);
         Row("data root", runtime.DataRoot);
-        Row("FUI build", $"{version} · {build.Commit ?? "无提交标记"} · {build.BuiltAtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}");
+        Row("当前版本", currentVersionLine);
+        Row("最新版本", latestVersionLine);
+        Row("FUI build", currentVersionLine);
         Row("操作系统", $"{RuntimeInformation.OSDescription} ({RuntimeInformation.OSArchitecture})");
         Row(".NET 运行时", $"{RuntimeInformation.FrameworkDescription} · 进程架构 {RuntimeInformation.ProcessArchitecture}");
         Row("进程状态", CollectProcessSummary());
@@ -153,8 +169,9 @@ internal static class FuiDoctor
         if (local is not null && live is null)
             Row("界面统计", $"消息 {local.TranscriptLineCount} · 附件 {local.AttachmentCount} · 活跃子代理 {local.ActiveAgentJobs} · 后台命令 {local.BackgroundCommandCount}");
 
-        var settingsValue = settings.Theme + " · border " + settings.BorderColor + " · " +
-            string.Join(',', settings.StatusSegments) +
+        var settingsValue = settings.Theme + " · border " + settings.BorderColor +
+            " · tools[" + string.Join(',', settings.StatusTools) + "]" +
+            " · seg[" + string.Join(',', settings.StatusSegments) + "]" +
             " · emoji " + settings.EmojiAutocomplete + " · vim " + (settings.VimMode ? "on" : "off") +
             " · math " + settings.MathSyntax + " (" + Math.Round(settings.MathScale * 100) + "%)";
         if (!string.IsNullOrWhiteSpace(local?.SettingsPath))
@@ -257,11 +274,10 @@ internal static class FuiDoctor
     internal static string ShortBuildLabel()
     {
         var build = BuildInfo.ResolveCurrent();
-        if (!string.IsNullOrWhiteSpace(build.Commit))
-            return build.Commit.Length <= 8 ? build.Commit : build.Commit[..8];
-        var assembly = Assembly.GetEntryAssembly() ?? typeof(FuiDoctor).Assembly;
-        return assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
-            ?? assembly.GetName().Version?.ToString() ?? "dev";
+        var ver = string.IsNullOrWhiteSpace(build.Version) ? "dev" : "v" + build.Version.TrimStart('v', 'V');
+        if (string.IsNullOrWhiteSpace(build.Commit)) return ver;
+        var sha = build.Commit.Length <= 8 ? build.Commit : build.Commit[..8];
+        return $"{ver} ({sha})";
     }
 
     internal static string ProbeClipboardSummary(IFuiClipboard clipboard)

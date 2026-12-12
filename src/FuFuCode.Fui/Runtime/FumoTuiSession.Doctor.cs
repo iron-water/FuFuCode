@@ -5,12 +5,13 @@ using FuFuCode.Core;
 using FuFuCode.Core.Backend;
 using FuFuCode.Core.Extensions;
 using FuFuCode.Core.Hosting;
+using FuFuCode.Core.Updates;
 
 namespace FuFuCode.Fui;
 
 internal sealed partial class FumoTuiSession : IFuiDoctorSession
 {
-    private const int DoctorProbeTimeoutMs = 2500;
+    private const int DoctorProbeTimeoutMs = 4000;
 
     public async Task<FuiDoctorLiveSnapshot> CollectDoctorSnapshotAsync(CancellationToken ct)
     {
@@ -18,6 +19,7 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
         var totalSw = Stopwatch.StartNew();
         var collectedAt = DateTimeOffset.Now;
 
+        _runtime.Settings.ReloadIfChanged();
         var appSettings = _runtime.Settings.Current;
         var endpoint = appSettings.Endpoint;
         var currentModel = Model ?? endpoint?.ModelId ?? appSettings.SelectedModel;
@@ -28,24 +30,50 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
         var factsProbeTask = ProbeRuntimeFactsAsync(ct);
         var historyProbeTask = ProbeHistoryAsync(ct);
         var relayProbeTask = ProbeBrowserRelayAsync(ct);
+        var inspectTask = ProbeInspectionAsync(ct);
+        var versionTask = FuiVersionChecker.CheckLatestAsync(BuildInfo.ResolveCurrent(), force: true, DoctorProbeTimeoutMs, ct);
 
-        await Task.WhenAll(endpointProbeTask, gitProbeTask, factsProbeTask, historyProbeTask, relayProbeTask).ConfigureAwait(false);
+        await Task.WhenAll(endpointProbeTask, gitProbeTask, factsProbeTask, historyProbeTask, relayProbeTask, inspectTask, versionTask)
+            .ConfigureAwait(false);
         var endpointProbe = await endpointProbeTask.ConfigureAwait(false);
         var gitStatus = await gitProbeTask.ConfigureAwait(false);
         var (facts, factsError) = await factsProbeTask.ConfigureAwait(false);
         var hostHistory = await historyProbeTask.ConfigureAwait(false);
         var relaySummary = await relayProbeTask.ConfigureAwait(false);
+        var inspection = await inspectTask.ConfigureAwait(false);
+        var versionSnap = await versionTask.ConfigureAwait(false);
 
         var sessionStats = CollectSessionAndStorageStats(facts, factsError, hostHistory);
         var capabilityStats = CollectCapabilityStats(facts, factsError, relaySummary);
 
-        var thinkingText = string.IsNullOrWhiteSpace(ThinkingLevel)
+        var effectiveThinking = inspection?.ThinkingLevel ?? ThinkingLevel;
+        var thinkingText = string.IsNullOrWhiteSpace(effectiveThinking)
             ? "默认"
-            : $"{FuiThinkingLevels.ChineseLabel(ThinkingLevel)} ({ThinkingLevel})";
+            : $"{FuiThinkingLevels.ChineseLabel(effectiveThinking)} ({effectiveThinking})";
         var modeText = $"{FuiPermissionModes.Label(ExecutionMode)} ({ExecutionMode})";
         var modelSummary = $"{(string.IsNullOrWhiteSpace(currentModel) ? "未配置" : currentModel)} · 思考 {thinkingText} · 权限 {modeText}";
 
-        var contextSummary = FormatContextSummary(((IFuiStatusProvider)this).ContextTokens, ContextWindow, endpointProbe.CatalogContextLength);
+        var authoritativeUsed = inspection?.Round?.PromptTokens ?? ContextTokens;
+        var authoritativeWindow = inspection?.ContextWindow
+            ?? inspection?.Round?.Request?.CapacityTokens
+            ?? ContextWindow
+            ?? endpointProbe.CatalogContextLength;
+        var windowSource = inspection?.ContextWindow is > 0
+            ? inspection.ContextWindowSource
+            : inspection?.Round?.Request?.CapacityTokens is > 0
+                ? "模型请求"
+                : ContextWindow is > 0
+                    ? "宿主状态"
+                    : endpointProbe.CatalogContextLength is > 0
+                        ? "端点目录"
+                        : null;
+        var compactionThreshold = inspection?.CompactionThreshold ?? CompactionThreshold ?? 0.85;
+        var contextSummary = FormatContextSummary(
+            authoritativeUsed,
+            authoritativeWindow,
+            endpointProbe.CatalogContextLength,
+            compactionThreshold,
+            windowSource);
 
         var clientElevated = HostElevation.IsCurrentProcessElevated();
         var hostElevated = _remote.HostIsElevated;
@@ -86,7 +114,22 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
             DiagramAndMathStatus: capabilityStats.DiagramAndMath,
             GitStatus: gitStatus,
             AppProxyUrl: appSettings.ProxyUrl,
-            HostElevationStatus: hostElevationStatus);
+            HostElevationStatus: hostElevationStatus,
+            LatestVersionSummary: versionSnap.Summary);
+    }
+
+    private async Task<HostInspection?> ProbeInspectionAsync(CancellationToken ct)
+    {
+        try
+        {
+            using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetime.Token);
+            probeCts.CancelAfter(DoctorProbeTimeoutMs);
+            return await FuiHostCalls.Run(() => _remote.InspectAsync(probeCts.Token)).ConfigureAwait(false);
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private async Task<(HostRuntimeFacts? Facts, string? Error)> ProbeRuntimeFactsAsync(CancellationToken ct)
@@ -178,7 +221,7 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
             sw.Stop();
             var matched = string.IsNullOrWhiteSpace(currentModel)
                 ? null
-                : entries.FirstOrDefault(e => string.Equals(e.Id, currentModel, StringComparison.OrdinalIgnoreCase));
+                : MatchModelEntry(entries, currentModel);
             catalogContextLength = matched?.ContextLength;
             catalogSupportsImages = matched?.SupportsImages;
             var matchNote = string.IsNullOrWhiteSpace(currentModel)
@@ -214,15 +257,50 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
         return "未知（目录未声明图片模态）";
     }
 
-    private static string FormatContextSummary(long? tokens, long? window, long? catalogWindow)
+    private static ModelEntry? MatchModelEntry(IReadOnlyList<ModelEntry> entries, string modelId)
+    {
+        var exact = entries.FirstOrDefault(e => string.Equals(e.Id, modelId, StringComparison.OrdinalIgnoreCase));
+        if (exact is not null) return exact;
+        var norm = modelId.StartsWith("models/", StringComparison.OrdinalIgnoreCase)
+            ? modelId["models/".Length..]
+            : modelId;
+        var shortMatches = entries.Where(e =>
+                string.Equals(e.Id, norm, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(e.ShortName, norm, StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        return shortMatches.Length == 1 ? shortMatches[0] : null;
+    }
+
+    private static string FormatContextSummary(
+        long? tokens,
+        long? window,
+        long? catalogWindow,
+        double compactionThreshold,
+        string? source)
     {
         var effectiveWindow = window is > 0 ? window : catalogWindow;
-        var parts = new List<string>(3);
+        var parts = new List<string>(4);
         if (effectiveWindow is > 0)
         {
-            var used = tokens ?? 0;
-            var pct = Math.Clamp((double)used / effectiveWindow.Value * 100.0, 0, 999);
-            parts.Add($"{used:N0} / {effectiveWindow.Value:N0} ({pct:0.1}%)");
+            var compactionPoint = FuiToolStatusCatalog.ComputeCompactionPoint(effectiveWindow.Value, compactionThreshold);
+            if (tokens is >= 0)
+            {
+                var pct = Math.Clamp((double)tokens.Value / effectiveWindow.Value * 100.0, 0, 999);
+                if (compactionPoint is > 0)
+                    parts.Add($"{tokens.Value:N0} / 压缩点 {compactionPoint.Value:N0}（窗口 {effectiveWindow.Value:N0} · {pct:0.1}%）");
+                else
+                    parts.Add($"{tokens.Value:N0} / {effectiveWindow.Value:N0} ({pct:0.1}%)");
+            }
+            else if (compactionPoint is > 0)
+            {
+                parts.Add($"待本轮采样 · 压缩点 {compactionPoint.Value:N0}（窗口 {effectiveWindow.Value:N0}）");
+            }
+            else
+            {
+                parts.Add($"待本轮采样 · 窗口 {effectiveWindow.Value:N0}");
+            }
+            if (!string.IsNullOrWhiteSpace(source))
+                parts.Add("来源 " + source);
         }
         else if (tokens is >= 0)
         {
@@ -230,10 +308,10 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
         }
         else
         {
-            parts.Add("未知（尚无回合用量）");
+            parts.Add("未知（未获知模型窗口或尚未采样）");
         }
-        if (catalogWindow is > 0 && window is > 0 && catalogWindow.Value != window.Value)
-            parts.Add($"目录声明 {catalogWindow.Value:N0}");
+        if (catalogWindow is > 0 && effectiveWindow is > 0 && catalogWindow.Value != effectiveWindow.Value)
+            parts.Add($"端点目录声明 {catalogWindow.Value:N0}");
         return string.Join(" · ", parts);
     }
 
@@ -300,11 +378,11 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
                 var s = report.Session;
                 usage = s.AssistantMessageCount == 0
                     ? "尚无模型用量"
-                    : $"回合 {report.Turns.Count} · 助手 {s.AssistantMessageCount} · 输入 {Fmt(s.Input)} · 输出 {Fmt(s.Output)} · 缓存读 {Fmt(s.CacheRead)} · 缓存写 {Fmt(s.CacheWrite)} · 总计 {Fmt(s.TotalTokens)}";
+                    : $"回合 {report.Turns.Count} · 助手 {s.AssistantMessageCount} · 未命中输入 {Fmt(s.Input)} · 缓存读 {Fmt(s.CacheRead)} · 缓存写 {Fmt(s.CacheWrite)} · 输出 {Fmt(s.Output)} · 总计 {Fmt(s.TotalTokens)}";
             }
             else if (state.Usage is { AssistantMessageCount: > 0 } s)
             {
-                usage = $"助手 {s.AssistantMessageCount} · 输入 {Fmt(s.Input)} · 输出 {Fmt(s.Output)} · 缓存读 {Fmt(s.CacheRead)} · 缓存写 {Fmt(s.CacheWrite)} · 总计 {Fmt(s.TotalTokens)}";
+                usage = $"助手 {s.AssistantMessageCount} · 未命中输入 {Fmt(s.Input)} · 缓存读 {Fmt(s.CacheRead)} · 缓存写 {Fmt(s.CacheWrite)} · 输出 {Fmt(s.Output)} · 总计 {Fmt(s.TotalTokens)}";
             }
             else
             {
@@ -358,11 +436,18 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
 
             try
             {
-                var dir = Path.GetDirectoryName(sessionFilePath);
-                if (!string.IsNullOrWhiteSpace(dir) && SessionTurnLock.IsBusy(dir, Id, out var holder))
-                    turnLock = string.IsNullOrWhiteSpace(holder) ? "被占用（未知持有者）" : $"被占用（{TerminalText.SingleLine(holder)}）";
+                if (state.Busy)
+                {
+                    turnLock = $"运行中（{activityLabel}）";
+                }
                 else
-                    turnLock = "空闲";
+                {
+                    var dir = Path.GetDirectoryName(sessionFilePath);
+                    if (!string.IsNullOrWhiteSpace(dir) && SessionTurnLock.IsBusy(dir, Id, out var holder))
+                        turnLock = string.IsNullOrWhiteSpace(holder) ? "被占用（未知持有者）" : $"被占用（{TerminalText.SingleLine(holder)}）";
+                    else
+                        turnLock = "空闲";
+                }
             }
             catch (Exception ex)
             {
@@ -385,7 +470,7 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
             }
             else
             {
-                diagnosticLog = string.IsNullOrWhiteSpace(diagPath) ? "无" : $"尚未写入 · {diagPath}";
+                diagnosticLog = string.IsNullOrWhiteSpace(diagPath) ? "未启用（FUFUCODE_PERF 未开启）" : $"尚未写入 · {diagPath}";
             }
         }
         catch (Exception ex)

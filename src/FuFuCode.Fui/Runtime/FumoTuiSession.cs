@@ -79,6 +79,8 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     public string ExecutionMode => _remote.State.ExecutionMode ?? "unknown";
     public string? ThinkingLevel => _remote.State.ThinkingLevel;
     public long? ContextWindow => _remote.State.ContextWindow;
+    public long? ContextTokens => _remote.State.ContextTokens;
+    public double? CompactionThreshold => _remote.State.CompactionThreshold;
     public string RuntimeLabel => "FUMO";
     public bool? HostIsElevated => _remote.HostIsElevated;
     public int? HostPid => _remote.HostPid;

@@ -474,7 +474,7 @@ internal static class TerminalTests
             "status is embedded in the boxed composer top rail");
         Eq(true, scrolled.Rows[^3].Text.Contains("│ › ", StringComparison.Ordinal), "composer uses the boxed input rail");
         Eq(true, scrolled.Rows[^2].Text.StartsWith("╰", StringComparison.Ordinal), "composer has a closing border");
-        Eq(true, scrolled.Rows[^1].Text.Contains("⊞ 工具", StringComparison.Ordinal), "bottom toolbar anchors beneath closing border");
+        Eq(true, scrolled.Rows[^1].Text.Contains(FuiGlyphs.Tools + " 工具", StringComparison.Ordinal), "bottom toolbar anchors beneath closing border");
 
         var rhythm = layout.Arrange(view with
         {
@@ -652,10 +652,10 @@ internal static class TerminalTests
         Eq(true, longHeader.Rows[^1].Text.Contains("⬢ 模型", StringComparison.Ordinal) &&
                 longHeader.Rows[^1].Text.Contains("model-right", StringComparison.Ordinal) &&
                 longHeader.Rows[^1].Text.Contains("▣ 权限", StringComparison.Ordinal) &&
-                longHeader.Rows[^1].Text.Contains("⊞ 工具", StringComparison.Ordinal) &&
+                longHeader.Rows[^1].Text.Contains(FuiGlyphs.Tools + " 工具", StringComparison.Ordinal) &&
                 !longHeader.Rows[^1].Text.Contains("✚ 诊断", StringComparison.Ordinal) &&
-                longHeader.Rows[^1].Text.Contains("⚙ 设置", StringComparison.Ordinal),
-            "bottom toolbar below composer exposes 4 clean buttons plus active model display on the right without doctor duplication");
+                longHeader.Rows[^1].Text.Contains(FuiGlyphs.Settings + " 设置", StringComparison.Ordinal),
+            "bottom toolbar displays 4 clean monochrome buttons plus active model display without emoji or doctor duplication");
         var topBorder = longHeader.Rows.First(r => r.Ink == Ink.Status && r.Text.StartsWith("╭─", StringComparison.Ordinal));
         Eq(true, topBorder.Text.EndsWith("● 运行中 ─╮", StringComparison.Ordinal),
             "status pill is pinned to the top-right corner of the composer border");

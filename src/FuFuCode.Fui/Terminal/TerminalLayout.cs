@@ -1214,9 +1214,20 @@ internal sealed class TerminalLayout
             ? "权限"
             : FuiPermissionModes.Label(view.ExecutionMode);
 
-        // Extract non-redundant right-side live badges (context window, queue, subagents, usage, plugins).
-        var rightBadges = new List<(string Text, string? Action)>(4);
-        var hasContextBadge = false;
+        // Extract non-redundant right-side live badges (queue, extension status, plus unified tool badges).
+        var rightBadges = new List<(string Text, string? Action, Ink Ink)>(6);
+        if (view.ToolBadges is { Count: > 0 } toolBadges)
+        {
+            foreach (var badge in toolBadges)
+                rightBadges.Add((badge.Text, badge.Action, badge.Ink));
+        }
+        else if (view.ContextWindow is > 0)
+        {
+            var fallbackBadge = FuiToolStatusCatalog.RenderBadge("context", new FuiToolBadgeContext(
+                view.ContextTokens, view.ContextWindow, view.CompactionThreshold ?? 0.85,
+                "", null, null, null, null, 0, 0, 0, 0, 0, 0, null, view.Busy, view.ClientIsElevated, view.HostIsElevated));
+            rightBadges.Add((fallbackBadge.Text, fallbackBadge.Action, fallbackBadge.Ink));
+        }
         if (!string.IsNullOrWhiteSpace(rawSegments))
         {
             var parts = rawSegments.Split(" · ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
@@ -1226,28 +1237,27 @@ internal sealed class TerminalLayout
                     part.StartsWith("▸ ", StringComparison.Ordinal) ||
                     part.StartsWith("◒ ", StringComparison.Ordinal) ||
                     part.StartsWith("▣ ", StringComparison.Ordinal) ||
+                    part.StartsWith("◫ ", StringComparison.Ordinal) ||
+                    part.StartsWith("∑ ", StringComparison.Ordinal) ||
+                    part.StartsWith("◇ ", StringComparison.Ordinal) ||
                     part.Equals("FUMO", StringComparison.Ordinal) ||
-                    part is "⇥ 0" or "◇ 0" or "∑ ?")
+                    part is "⇥ 0")
                     continue;
                 string? badgeAction = null;
-                if (part.StartsWith("◫ ", StringComparison.Ordinal)) { badgeAction = "context"; hasContextBadge = true; }
-                else if (part.StartsWith("⇥ ", StringComparison.Ordinal)) badgeAction = "queue";
+                if (part.StartsWith("⇥ ", StringComparison.Ordinal)) badgeAction = "queue";
                 else if (part.StartsWith("◇ ", StringComparison.Ordinal)) badgeAction = "agents";
-                else if (part.StartsWith("∑ ", StringComparison.Ordinal)) badgeAction = "usage";
-                rightBadges.Add((part, badgeAction));
+                rightBadges.Add((part, badgeAction, Ink.Quiet));
             }
         }
-        if (!hasContextBadge && view.ContextWindow is > 0)
-            rightBadges.Insert(0, ("◫ " + FuiProviderSetup.CompactTokens(view.ContextWindow.Value), "context"));
 
         const string sep = "  ";
         var sepW = TerminalText.Width(sep);
         var leftItems = new (string Text, string Action, Ink Ink)[]
         {
-            ("⬢ 模型", "model", Ink.Assistant),
-            ("▣ " + modeLabel, "mode", Ink.Info),
-            ("⊞ 工具", "tools-hub", Ink.Info),
-            ("⚙ 设置", "settings", Ink.Info)
+            (FuiGlyphs.Model + " 模型", "model", Ink.Assistant),
+            (FuiGlyphs.Permission + " " + modeLabel, "mode", Ink.Info),
+            (FuiGlyphs.Tools + " 工具", "tools-hub", Ink.Info),
+            (FuiGlyphs.Settings + " 设置", "settings", Ink.Info)
         };
 
         var leadPad = " ";
@@ -1276,7 +1286,7 @@ internal sealed class TerminalLayout
             Append(item.Text, item.Ink, item.Action);
         }
 
-        // Pack right-side live badges (⇥ queue, ◇ agents, ∑ usage, ◫ context), then place the active model
+        // Pack right-side live badges (⇥ queue, pinned tools, plugins), then place the active model
         // immediately to their left using remaining width so live metrics are never pushed off on narrow terminals.
         if (col + 4 < columns)
         {
@@ -1287,7 +1297,7 @@ internal sealed class TerminalLayout
             {
                 var w = TerminalText.Width(badge.Text) + (fittedRight.Count > 0 ? sepW : 0);
                 if (rightW + w > budget) break;
-                fittedRight.Add((badge.Text, badge.Action, Ink.Quiet));
+                fittedRight.Add(badge);
                 rightW += w;
             }
 
@@ -1541,6 +1551,7 @@ internal sealed class TerminalLayout
         AddToken("Ctrl+Enter 提交", "submit");
         AddToken("Shift+Tab 权限", "cycle-mode");
         AddToken("@ 文件", "attach");
+        AddToken(FuiGlyphs.Settings + " 设置", "settings");
         AddToken("⚙ 设置", "settings");
         AddToken("返回编辑", "toggle-markdown-preview");
         return zones.ToArray();

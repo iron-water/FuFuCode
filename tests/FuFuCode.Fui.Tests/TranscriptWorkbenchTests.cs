@@ -147,12 +147,14 @@ internal static class TranscriptWorkbenchTests
         Key(ui, ConsoleKey.Enter, ctrl: true);
         await WaitAsync(ui, () => ui.View().Lines.Any(line => line.Text.Contains("session-copy", StringComparison.Ordinal)), "context info reports real facts");
         var info = ui.View().Lines.Last(line => line.Text.Contains("session-copy", StringComparison.Ordinal)).Text;
-        Eq(true, info.Contains("模型  model-copy", StringComparison.Ordinal) &&
-            info.Contains("思考  high", StringComparison.Ordinal) &&
-            info.Contains("工具  2", StringComparison.Ordinal) &&
-            info.Contains("队列  5", StringComparison.Ordinal) &&
-            info.Contains("输入 未知 · 输出 7 · 合计 未知", StringComparison.Ordinal) &&
-            info.Contains("读取 未知 · 写入 2", StringComparison.Ordinal), "known and unknown usage stay distinct");
+        Eq(true, info.Contains("当前版本  ", StringComparison.Ordinal) &&
+            info.Contains("最新版本  ", StringComparison.Ordinal) &&
+            info.Contains("模型      model-copy", StringComparison.Ordinal) &&
+            info.Contains("思考      high", StringComparison.Ordinal) &&
+            info.Contains("工具 2", StringComparison.Ordinal) &&
+            info.Contains("队列 5", StringComparison.Ordinal) &&
+            info.Contains("未命中输入 未知 · 缓存读 未知 · 缓存写 2 · 输出 7 · 合计 未知", StringComparison.Ordinal),
+            "known and unknown usage stay distinct and versions appear");
     }
 
     private static async Task RetryAndLargeListAsync()

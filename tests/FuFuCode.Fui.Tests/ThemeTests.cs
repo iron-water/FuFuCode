@@ -248,7 +248,7 @@ internal static class ThemeTests
         ], null);
         var baseView = new TuiView("C:/Projects/FuFuCode", "abcdef123456", "group/deepseek-flash", "就绪",
             [], "", 0, 0, null,
-            StatusSegments: ["⬢ group/deepseek-flash · ◒ 思考:最高 · ▣ 完全访问 · ▸ FuFuCode · FUMO · ⇥ 0 · ◇ 0 · ∑ ?"],
+            StatusSegments: ["⬢ group/deepseek-flash · ◒ 思考:最高 · ▣ 完全访问 · ▸ FuFuCode · FUMO · ⇥ 0"],
             ThinkingLevel: "max", ExecutionMode: "full",
             PlanDock: planOneLeft, PlanDockMode: "compact");
         var frame1 = layout.Arrange(baseView, 110, 20);
@@ -260,29 +260,31 @@ internal static class ThemeTests
                 !statusRow.Text.Contains("▸ FuFuCode", StringComparison.Ordinal),
             "composer top border holds only the right-aligned status pill without control clutter");
         Require(!toolbarRow.Text.Contains("⇥ 0", StringComparison.Ordinal) &&
-                !toolbarRow.Text.Contains("◇ 0", StringComparison.Ordinal) &&
-                !toolbarRow.Text.Contains("∑ ?", StringComparison.Ordinal),
-            "bottom toolbar suppresses zero-value queue/subagent and unknown usage placeholders");
+                !toolbarRow.Text.Contains("∑ ", StringComparison.Ordinal) &&
+                !toolbarRow.Text.Contains("◫ ", StringComparison.Ordinal),
+            "bottom toolbar suppresses zero-value queue and legacy sigma/grid usage badges");
         Require(toolbarRow.Text.Contains("⬢ 模型", StringComparison.Ordinal) &&
                 toolbarRow.Text.Contains("group/deepseek-flash · 最高", StringComparison.Ordinal) &&
                 toolbarRow.Text.Contains("完全访问", StringComparison.Ordinal) &&
-                toolbarRow.Text.Contains("⊞ 工具", StringComparison.Ordinal) &&
+                toolbarRow.Text.Contains(FuiGlyphs.Tools + " 工具", StringComparison.Ordinal) &&
                 !toolbarRow.Text.Contains("✚ 诊断", StringComparison.Ordinal) &&
-                toolbarRow.Text.Contains("⚙ 设置", StringComparison.Ordinal),
-            "bottom toolbar displays compact model button, active model badge on right side, permission mode, tools hub, and settings without doctor duplication");
+                toolbarRow.Text.Contains(FuiGlyphs.Settings + " 设置", StringComparison.Ordinal),
+            "bottom toolbar displays compact model button, active model badge on right side, permission mode, monochrome tools hub, and non-emoji gear settings");
 
-        // Verify active model badge appears immediately left of usage/context badges and routes click to "model".
+        // Verify active model badge appears immediately left of tool context badge (used/compactionPoint) and routes click to "model".
         var withMetrics = layout.Arrange(baseView with
         {
-            StatusSegments = ["∑ 40.3k/413 · ◫ 500K"],
-            ContextWindow = 500_000
+            StatusSegments = [],
+            ContextWindow = 500_000,
+            ContextTokens = 40_300,
+            CompactionThreshold = 0.85,
+            ToolBadges = [new FuiStatusToolBadge("context", "40.3k/425k", Ink.Quiet, "context")]
         }, 110, 20);
         var metricsBar = withMetrics.Rows[^1].Text;
         var modelPos = metricsBar.IndexOf("group/deepseek-flash", StringComparison.Ordinal);
-        var usagePos = metricsBar.IndexOf("∑ 40.3k/413", StringComparison.Ordinal);
-        var ctxPos = metricsBar.IndexOf("◫ 500K", StringComparison.Ordinal);
-        Require(modelPos > 0 && usagePos > modelPos && ctxPos > usagePos,
-            $"active model badge sits immediately left of usage and context badges: [{metricsBar}]");
+        var ctxPos = metricsBar.IndexOf("40.3k/425k", StringComparison.Ordinal);
+        Require(modelPos > 0 && ctxPos > modelPos && !metricsBar.Contains("∑ ", StringComparison.Ordinal),
+            $"active model badge sits immediately left of context used/compaction badge without sigma noise: [{metricsBar}]");
         var modelClickCol = TerminalText.Width(metricsBar.AsSpan(0, modelPos)) + 2;
         var modelHit = MouseInput.HitTest(withMetrics.Mouse!,
             new MouseEvent(0, modelClickCol, withMetrics.Rows.Length - 1, false, MouseWheel.None, false, true));

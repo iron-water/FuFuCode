@@ -40,13 +40,14 @@ internal sealed partial class FumoTuiSession
             usage,
             partial,
             Thinking: _projection.ThinkingCount,
-            ContextWindow: inspection.ContextWindow,
+            ContextWindow: inspection.ContextWindow ?? state.ContextWindow,
             ContextWindowSource: inspection.ContextWindowSource,
             ContextWindowUnknownReason: inspection.ContextWindowUnknownReason,
             ExecutionMode: ExecutionMode,
             QueueEntries: state.Queue.Select(q => new FuiQueueEntry(q.Text, q.Steering)).ToArray(),
             RecoverableQueue: state.RecoverableQueue,
-            Round: inspection.Round);
+            Round: inspection.Round,
+            CompactionThreshold: inspection.CompactionThreshold ?? state.CompactionThreshold);
     }
 
     /// <summary>重发当前分支最后一条有文字的用户消息；历史不改。</summary>

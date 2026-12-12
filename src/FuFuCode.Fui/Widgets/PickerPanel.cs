@@ -41,6 +41,11 @@ internal static class PickerPanel
             var effortPanelRows = 2 + footer + Math.Clamp(3 + effortCount, 6, 10);
             desired = Math.Max(desired, effortPanelRows);
         }
+        else if (selected.DetailOptions is { Count: > 0 } detailOpts)
+        {
+            var optPanelRows = 2 + footer + Math.Clamp(5 + detailOpts.Count, 8, 12);
+            desired = Math.Max(desired, optPanelRows);
+        }
         if (overlay.Kind == FuiOverlayKind.Slash)
             return Math.Max(desired, 14);
         return overlay.Kind != FuiOverlayKind.Picker ? Math.Max(desired, 9) : desired;
@@ -194,12 +199,18 @@ internal static class PickerPanel
                 FuiThinkingLevels.Format(lvl)));
             rawDetailBody = rawDetailBody.Length == 0 ? effortBlock : effortBlock + "\n\n" + rawDetailBody;
         }
+        var hasCustomDetailOptions = !agentHub && !hasEffortModel && selectedChoice.DetailOptions is { Count: > 0 };
+        var preDetailRows = hasCustomDetailOptions
+            ? BuildCustomDetailRows(selectedChoice.DetailOptionsHeader ?? "状态栏显示", selectedChoice.DetailOptions!, rightWidth)
+            : [];
         var detailText = agentHub
             ? TerminalText.Clean(overlay.Message ?? selectedChoice.Detail ?? "尚无事件")
             : isSlashDocs
                 ? TerminalText.Clean(Label(selectedChoice, rightWidth) +
                     (rawDetailBody.Length > 0 ? "\n\n" + rawDetailBody : ""))
-                : TerminalText.Clean(string.Join('\n', new[]
+                : hasCustomDetailOptions
+                    ? TerminalText.Clean(rawDetailBody)
+                    : TerminalText.Clean(string.Join('\n', new[]
         {
             Label(selectedChoice, leftWidth),
             selectedChoice.Value == Label(selectedChoice, leftWidth) ? "" : selectedChoice.Value,
@@ -208,15 +219,16 @@ internal static class PickerPanel
         }.Where(value => value.Length != 0)));
         TerminalText.Wrap(detailText, rightWidth, 0, detail);
 
+        var totalRightLines = preDetailRows.Count + detail.Count;
         var bodyRows = rows.Length - 2 - footerRows;
-        var maxDetailScroll = Math.Max(0, detail.Count - bodyRows);
+        var maxDetailScroll = Math.Max(0, totalRightLines - bodyRows);
         var detailScroll = Math.Clamp(overlay.DetailScroll, 0, maxDetailScroll);
         var showDetailScrollbar = maxDetailScroll > 0 && bodyRows >= 2;
         var detailThumbIdx = showDetailScrollbar
             ? (int)Math.Round((detailScroll / (double)Math.Max(1, maxDetailScroll)) * (bodyRows - 1))
             : -1;
         var scrollSuffix = showDetailScrollbar
-            ? $" {detailScroll + 1}-{Math.Min(detail.Count, detailScroll + bodyRows)}/{detail.Count}"
+            ? $" {detailScroll + 1}-{Math.Min(totalRightLines, detailScroll + bodyRows)}/{totalRightLines}"
             : "";
         var rightTitle = progress + "  " +
             (jobsView ? "作业 · 详情" : agentHub ? "作业 · 最近事件" : detailHead) + scrollSuffix;
@@ -239,9 +251,20 @@ internal static class PickerPanel
             var active = hasItem && index == selected;
             var choice = hasItem ? overlay.Items[index] : null;
             var detailIdx = detailScroll + i;
-            var right = detailIdx < detail.Count ? detail[detailIdx].Text : "";
+            var bodyIdx = detailIdx - preDetailRows.Count;
+            var right = detailIdx < preDetailRows.Count
+                ? preDetailRows[detailIdx].Text
+                : bodyIdx >= 0 && bodyIdx < detail.Count ? detail[bodyIdx].Text : "";
             List<StyledSpan>? rightSpans = null;
-            if (!agentHub && hasEffortModel && detailIdx < detail.Count)
+            if (detailIdx < preDetailRows.Count)
+            {
+                var pre = preDetailRows[detailIdx];
+                rightSpans = pre.Spans;
+                if (pre.ActionKey is not null)
+                    controlHits.Add(new(PickerControlHitKind.DetailOption, startRow + i + 1,
+                        rightStartCol, rightStartCol + rightWidth, selected, pre.ActionKey));
+            }
+            else if (!agentHub && hasEffortModel && bodyIdx >= 0 && bodyIdx < detail.Count)
             {
                 var trimmedRight = right.Trim();
                 if (string.Equals(trimmedRight, "EFFORT", StringComparison.Ordinal))
@@ -263,9 +286,9 @@ internal static class PickerPanel
                     inEffortSection = false;
                 }
             }
-            else if (isSlashDocs && detailIdx < detail.Count)
+            else if (isSlashDocs && bodyIdx >= 0 && bodyIdx < detail.Count)
             {
-                rightSpans = BuildSlashDocSpans(right, detailIdx, rightWidth);
+                rightSpans = BuildSlashDocSpans(right, bodyIdx, rightWidth);
             }
             var isGroup = choice is not null && FuiChoiceGroups.IsGroup(choice);
             var ink = isGroup ? Ink.GroupHeader
@@ -533,10 +556,37 @@ internal static class PickerPanel
         return true;
     }
 
-    private static List<StyledSpan> BuildEffortHeaderSpans(int width)
+    private sealed record PreDetailRow(string Text, List<StyledSpan>? Spans, string? ActionKey);
+
+    private static List<PreDetailRow> BuildCustomDetailRows(
+        string headerTitle,
+        IReadOnlyList<FuiDetailOption> options,
+        int width)
     {
-        const string head = "EFFORT";
-        const string hint = "  单击选中 · 双击确认";
+        var result = new List<PreDetailRow>(options.Count + 2)
+        {
+            new(headerTitle, BuildDetailSectionHeaderSpans(headerTitle, "  ←→ / 点击切换", width), null)
+        };
+        foreach (var opt in options)
+        {
+            var marker = opt.Selected ? "● " : "○ ";
+            var label = marker + opt.Label;
+            var suffix = !string.IsNullOrWhiteSpace(opt.Suffix) && width >= TerminalText.Width(label + "  " + opt.Suffix)
+                ? "  " + opt.Suffix
+                : "";
+            var ink = opt.Selected ? Ink.Selection : Ink.Info;
+            var full = Pad(TerminalText.Clip(label + suffix, width), width);
+            result.Add(new(label + suffix, [new(full, ink)], opt.ActionKey));
+        }
+        result.Add(new("", [new(new string(' ', width), Ink.Plain)], null));
+        return result;
+    }
+
+    private static List<StyledSpan> BuildEffortHeaderSpans(int width) =>
+        BuildDetailSectionHeaderSpans("EFFORT", "  单击选中 · 双击确认", width);
+
+    private static List<StyledSpan> BuildDetailSectionHeaderSpans(string head, string hint, int width)
+    {
         var spans = new List<StyledSpan>(3);
         var used = 0;
         var h = TerminalText.Clip(head, width);

@@ -138,6 +138,7 @@ internal sealed partial class TuiController
         _expandTools = _settings.ExpandTools;
         _detailedTools = string.Equals(_settings.ToolDetail, "detailed", StringComparison.Ordinal);
         _showThinking = _settings.ShowThinking;
+        InitSlashCommandUsage();
         InitNavigationSettings(_settings);
         _active = session;
         SeedAgentActivityFromSession(session);
@@ -156,7 +157,7 @@ internal sealed partial class TuiController
     internal bool HasPendingBackgroundWork =>
         _job is not null || _send is not null || _stop is not null || _reply is not null ||
         _busyPrompt is not null || _subagentControlTask is not null || _sidebarChangesTask is not null ||
-        _sidebarContextTask is not null || _autoTitleTask is not null || _remoteImageDirty || _shellDockDirty || HasBackgroundTabWork;
+        _sidebarContextTask is not null || _versionCheckTask is not null || _autoTitleTask is not null || _remoteImageDirty || _shellDockDirty || HasBackgroundTabWork;
     internal FuiTranscriptSelection? TranscriptSelection => _transcriptSelection;
     internal string PlanDockMode => _planDockMode;
 
@@ -275,7 +276,9 @@ internal sealed partial class TuiController
         LiveTokensPerSecond: _tokenSpeed.LiveTokensPerSecond,
         LastTurnTokensPerSecond: _tokenSpeed.LastTurnTokensPerSecond,
         ClientIsElevated: HostElevation.IsCurrentProcessElevated(),
-        HostIsElevated: statusProvider?.HostIsElevated);
+        HostIsElevated: statusProvider?.HostIsElevated,
+        CompactionThreshold: CurrentCompactionThreshold(),
+        ToolBadges: CurrentToolBadges());
     }
 
     private double NowSeconds() => _clock() / 1000.0;
@@ -1709,7 +1712,7 @@ internal sealed partial class TuiController
             OpenSettings();
             return;
         }
-        if (action is not ("model" or "thinking" or "mode" or "agents" or "usage" or "context" or "queue" or "doctor"))
+        if (action is not ("model" or "thinking" or "mode" or "info" or "plan" or "agents" or "jobs" or "usage" or "context" or "changes" or "queue" or "doctor"))
             return;
         TriggerUiAction(action);
     }
@@ -1853,6 +1856,7 @@ internal sealed partial class TuiController
         if (action == "stop") { Stop(); return; }
         if (action == "changes-refresh") { RefreshSidebarChanges(force: true); _status = "正在刷新 Git 变更…"; return; }
         if (action == "context-refresh") { RefreshSidebarContext(force: true); _status = "正在刷新上下文采样…"; return; }
+        if (action == "update-check") { RefreshLatestVersion(force: true); _status = "正在检查最新版本…"; return; }
         if (_job is not null) return;
         if (action.StartsWith("diff:", StringComparison.Ordinal))
         {

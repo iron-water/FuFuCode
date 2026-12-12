@@ -58,6 +58,32 @@ internal sealed partial class TuiController
 
     private string CurrentBuildLabel() => _cachedBuildLabel ??= FuiDoctor.ShortBuildLabel();
 
+    private string LatestBuildLabel()
+    {
+        if (_versionSnapshot is null && _active is IFuiDoctorSession)
+            RefreshLatestVersion(force: false);
+        var snap = _versionSnapshot ?? FuiVersionChecker.GetQuickSnapshot(RunningFuiBuild);
+        if (!string.IsNullOrWhiteSpace(snap.PendingLocalVersion))
+            return $"v{snap.PendingLocalVersion} 本机待切入";
+        if (!string.IsNullOrWhiteSpace(snap.LatestRemoteVersion))
+        {
+            var latest = snap.LatestRemoteVersion.TrimStart('v', 'V');
+            return snap.UpdateAvailable == true
+                ? $"v{latest} 可更新"
+                : $"v{latest} (已是最新)";
+        }
+        return _versionCheckTask is { IsCompleted: false } ? "检查中…" : "点击检查 (GitHub)";
+    }
+
+    private long? CurrentContextTokens() =>
+        (_active as IFuiStatusProvider)?.ContextTokens ?? _sidebarContextInfo?.Round?.PromptTokens;
+
+    private long? CurrentContextWindow() =>
+        (_active as IFuiStatusProvider)?.ContextWindow ?? _sidebarContextInfo?.ContextWindow ?? _sidebarContextInfo?.Round?.Request?.CapacityTokens;
+
+    private double CurrentCompactionThreshold() =>
+        (_active as IFuiStatusProvider)?.CompactionThreshold ?? _sidebarContextInfo?.CompactionThreshold ?? 0.85;
+
     private FuiWorkspaceStatus CurrentWorkspaceStatus()
     {
         var dataRoot = _dataRoot ?? _terminalState?.DataRoot;
@@ -87,6 +113,8 @@ internal sealed partial class TuiController
     private FuiSessionInfo? _sidebarContextInfo;
     private string? _sidebarContextSessionId;
     private bool _sidebarContextDirty = true;
+    private Task<FuiVersionSnapshot?>? _versionCheckTask;
+    private FuiVersionSnapshot? _versionSnapshot;
 
     private string? CurrentSessionTitle =>
         (_active as IFuiSessionTitleSession)?.SessionTitle ?? (_active as IFuiStatusProvider)?.SessionTitle;
@@ -336,7 +364,7 @@ internal sealed partial class TuiController
             }
             choices.Add(new("l:timeline", $"[左栏] 会话刻度：{(_sidePanelTimeline ? "已展开" : "已收起")}", "切换左侧栏内会话刻度"));
             choices.Add(new("r:timeline", $"[右栏] 会话刻度：{(_rightPanelTimeline ? "已展开" : "已收起")}", "切换右侧栏内会话刻度"));
-            choices.Add(new("layout", "⚙ 界面与双侧栏交互调优（滑条 / 开关 / 实时预览）", "打开 GUI 调优弹窗 (/panel layout)"));
+            choices.Add(new("layout", $"{FuiGlyphs.Settings} 界面与双侧栏交互调优（滑条 / 开关 / 实时预览）", "打开 GUI 调优弹窗 (/panel layout)"));
             OpenPicker("panel", "左右侧栏面板 (panel l / r)", choices, options: new(PreserveOrder: true));
             return;
         }
@@ -1028,6 +1056,20 @@ internal sealed partial class TuiController
         _sidebarChangesTask = Task.Run(() => ChangeRangeQuery.WorkspaceAsync(project, token), token);
     }
 
+    private void RefreshLatestVersion(bool force)
+    {
+        if (_active is not IFuiDoctorSession) return;
+        if (_versionCheckTask is { IsCompleted: false }) return;
+        if (!force && _versionSnapshot is { } snap &&
+            DateTimeOffset.UtcNow - snap.CheckedAt < TimeSpan.FromMinutes(10))
+            return;
+        _versionCheckTask = Task.Run<FuiVersionSnapshot?>(async () =>
+        {
+            try { return await FuiVersionChecker.CheckLatestAsync(RunningFuiBuild, force: force, timeoutMs: 4000, ct: token).ConfigureAwait(false); }
+            catch { return null; }
+        }, token);
+    }
+
     private void ObserveSidebarTasks()
     {
         if (_sidebarChangesTask is { IsCompleted: true } changesTask)
@@ -1036,6 +1078,7 @@ internal sealed partial class TuiController
             try
             {
                 _sidebarChangesReport = changesTask.GetAwaiter().GetResult();
+                RefreshToolsHubIfOpen();
                 Dirty = true;
             }
             catch
@@ -1052,6 +1095,7 @@ internal sealed partial class TuiController
                 if (info is not null && string.Equals(info.Id, _active.Id, StringComparison.Ordinal))
                 {
                     _sidebarContextInfo = info;
+                    RefreshToolsHubIfOpen();
                     Dirty = true;
                 }
             }
@@ -1060,6 +1104,31 @@ internal sealed partial class TuiController
                 // Keep sidebar resilient if background context inspection fails.
             }
         }
+        if (_versionCheckTask is { IsCompleted: true } versionTask)
+        {
+            _versionCheckTask = null;
+            try
+            {
+                if (versionTask.GetAwaiter().GetResult() is { } ver)
+                {
+                    _versionSnapshot = ver;
+                    if (_status == "正在检查最新版本…")
+                        _status = ver.Summary;
+                    RefreshToolsHubIfOpen();
+                    Dirty = true;
+                }
+            }
+            catch
+            {
+                // Keep UI resilient if background version check fails.
+            }
+        }
+    }
+
+    private void RefreshToolsHubIfOpen()
+    {
+        if (_picker is null || _pickerAction != "tools-hub") return;
+        _picker.ReplaceChoices(BuildToolsHubChoices());
     }
 
     private FuiSidePanelView? BuildSidePanelView()
@@ -1156,13 +1225,32 @@ internal sealed partial class TuiController
         Add(new($"模型：{modelLabel}{effortLabel}", Ink.Assistant), "model");
         Add(new($"权限：{FuiPermissionModes.Label(mode)}", Ink.User), "mode");
         Add(new($"运行：{(_busy ? "运行中" : _status)}", _busy ? Ink.User : Ink.Status), _busy ? "stop" : "stats");
-        if (status?.UsageSummary is { Length: > 0 } usage)
+        var ctxTokens = CurrentContextTokens();
+        var ctxWindow = CurrentContextWindow();
+        var compactionPoint = FuiToolStatusCatalog.ComputeCompactionPoint(ctxWindow, CurrentCompactionThreshold());
+        if (ctxWindow is > 0 || ctxTokens is >= 0)
+        {
+            var usedText = ctxTokens is >= 0 ? FormatCompactTokens(ctxTokens.Value) : "-";
+            var limitText = compactionPoint is > 0 ? FormatCompactTokens(compactionPoint.Value) : ctxWindow is > 0 ? FormatCompactTokens(ctxWindow.Value) : "?";
+            var pctText = ctxTokens is >= 0 && ctxWindow is > 0 ? $" ({ctxTokens.Value * 100.0 / ctxWindow.Value:0.1}%)" : "";
+            Add(new($"上下文：{usedText}/{limitText}{pctText}", Ink.Info), "context");
+        }
+        if (status?.LiveUsage is { Total: > 0 } liveUsage)
+        {
+            var cacheNote = liveUsage.CacheRead is > 0 ? $" · 缓读 {FormatCompactTokens(liveUsage.CacheRead.Value)}" : "";
+            Add(new($"累计：总 {FormatCompactTokens(liveUsage.Total.Value)}{cacheNote}", Ink.Quiet), "usage");
+        }
+        else if (status?.UsageSummary is { Length: > 0 } usage)
+        {
             Add(new($"用量：{usage}", Ink.Quiet), "usage");
+        }
         if (_backgroundCommands.Count > 0)
             Add(new($"后台命令：{_backgroundCommands.Count} 个运行中", Ink.ToolRunning), "bg");
 
         Add(new(""));
         Add(new("环境与健康", Ink.Header), "doctor");
+        Add(new($"当前版本：{CurrentBuildLabel()}", Ink.Plain), "doctor");
+        Add(new($"最新版本：{LatestBuildLabel()}", _versionSnapshot?.UpdateAvailable == true || _versionSnapshot?.PendingLocalVersion is not null ? Ink.ToolWarn : Ink.Quiet), "update-check");
         Add(new($"终端：{FuiDoctor.ShortTerminalLabel(_terminal, TerminalState())}", Ink.Plain), "doctor");
         Add(new($"Shell：{CurrentShellLabel()}", Ink.Plain), "doctor");
         var workspace = CurrentWorkspaceStatus();
@@ -1178,7 +1266,6 @@ internal sealed partial class TuiController
                 : $"扩展：{activeExt}/{extList.Count} 已启用";
             Add(new(extText, failedExt > 0 ? Ink.Error : Ink.ToolSuccess), "doctor");
         }
-        Add(new($"版本：{CurrentBuildLabel()}", Ink.Quiet), "doctor");
         if (_settingsStore.LoadIssue is { Length: > 0 })
             Add(new("配置告警：设置文件异常", Ink.Error), "doctor");
         Add(new("✚ 完整实时诊断 (/doctor)", Ink.Info), "doctor");
@@ -1302,12 +1389,17 @@ internal sealed partial class TuiController
         Add(new("上下文窗口", Ink.Header), "context");
         var window = status?.ContextWindow ?? info?.ContextWindow ?? round?.Request?.CapacityTokens;
         var usedTokens = round?.PromptTokens ?? status?.ContextTokens;
+        var threshold = status?.CompactionThreshold ?? info?.CompactionThreshold ?? 0.85;
+        var compactionPoint = FuiToolStatusCatalog.ComputeCompactionPoint(window, threshold);
         if (window is > 0 && usedTokens is >= 0)
         {
             var ratio = Math.Clamp(usedTokens.Value / (double)window.Value, 0.0, 1.0);
-            var barInk = ratio >= 0.88 ? Ink.Error : ratio >= 0.70 ? Ink.ToolWarn : Ink.ToolSuccess;
+            var barInk = compactionPoint is > 0 && usedTokens.Value >= compactionPoint.Value ? Ink.Error
+                : ratio >= 0.70 ? Ink.ToolWarn : Ink.ToolSuccess;
             Add(new($"{RenderBar(ratio)} {ratio:P1}", barInk), "context");
             Add(new($"已用 {FmtTok(usedTokens.Value)} / {FmtTok(window.Value)}", Ink.Plain), "context");
+            if (compactionPoint is > 0)
+                Add(new($"压缩点 {FmtTok(compactionPoint.Value)} ({Math.Round(threshold * 100):0}%)", Ink.Quiet), "context");
             var remain = Math.Max(0, window.Value - usedTokens.Value);
             var src = string.IsNullOrWhiteSpace(info?.ContextWindowSource) ? "" : " · " + info.ContextWindowSource;
             Add(new($"剩余 {FmtTok(remain)}{src}", Ink.Quiet), "context");
@@ -1318,6 +1410,8 @@ internal sealed partial class TuiController
         {
             var src = string.IsNullOrWhiteSpace(info?.ContextWindowSource) ? "" : " · " + info.ContextWindowSource;
             Add(new($"容量：{FmtTok(window.Value)}{src}", Ink.Plain), "context");
+            if (compactionPoint is > 0)
+                Add(new($"压缩点：{FmtTok(compactionPoint.Value)} ({Math.Round(threshold * 100):0}%)", Ink.Quiet), "context");
             Add(new(_sidebarContextTask is { IsCompleted: false } ? "本轮占用：采集中…" : "本轮占用：待回合采样", Ink.Quiet), "context");
         }
         else if (usedTokens is >= 0)
@@ -1490,30 +1584,14 @@ internal sealed partial class TuiController
 
         // 7. 快捷入口
         Add(new(""));
-        Add(new("⊞ 完整上下文 (/context)", Ink.Info), "context");
+        Add(new("◈ 完整上下文 (/context)", Ink.Info), "context");
         Add(new("⚡ 压缩上下文 (/compact)", Ink.Plain), "compact");
         if (_active is IFuiSessionInspector)
             Add(new("↻ 刷新采样 (按 r)", Ink.Quiet), "context-refresh");
         return (lines, actions);
     }
 
-    private static string FormatCompactTokens(long value)
-    {
-        if (value >= 1_000_000)
-        {
-            var m = value / 1_000_000.0;
-            return m >= 100 || value % 1_000_000 == 0
-                ? m.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + "M"
-                : m.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + "M";
-        }
-        if (value >= 1_000)
-        {
-            return value % 1_000 == 0
-                ? (value / 1_000).ToString(System.Globalization.CultureInfo.InvariantCulture) + "k"
-                : (value / 1_000.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + "k";
-        }
-        return value.ToString(System.Globalization.CultureInfo.InvariantCulture);
-    }
+    private static string FormatCompactTokens(long value) => FuiToolStatusCatalog.FormatTokens(value);
 
     private static string FormatCompactBytes(long bytes) => bytes switch
     {

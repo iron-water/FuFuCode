@@ -57,7 +57,9 @@ internal sealed record TuiView(string Project, string Session, string Model, str
     double? LiveTokensPerSecond = null,
     double? LastTurnTokensPerSecond = null,
     bool ClientIsElevated = false,
-    bool? HostIsElevated = null);
+    bool? HostIsElevated = null,
+    double? CompactionThreshold = null,
+    IReadOnlyList<FuiStatusToolBadge>? ToolBadges = null);
 
 internal abstract record TuiEvent
 {
@@ -160,7 +162,8 @@ internal sealed record FuiSessionInfo(
     string? ExecutionMode = null,
     IReadOnlyList<FuiQueueEntry>? QueueEntries = null,
     IReadOnlyList<string>? RecoverableQueue = null,
-    FuFuCode.Core.Backend.ContextSnapshot? Round = null);
+    FuFuCode.Core.Backend.ContextSnapshot? Round = null,
+    double? CompactionThreshold = null);
 
 // Optional facts are implemented only where the session can prove them. Commands must fail
 // explicitly rather than infer a retry target or synthesize usage in the controller.
@@ -192,6 +195,7 @@ internal interface IFuiStatusProvider
     string? ExecutionMode => null;
     long? ContextWindow => null;
     long? ContextTokens => null;
+    double? CompactionThreshold => null;
     FuiUsageInfo? LiveUsage => null;
     string? SessionTitle => null;
     bool? HostIsElevated => null;

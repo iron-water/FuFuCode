@@ -16,6 +16,8 @@ internal sealed record FuiChoiceControl(
     string ValueLabel = "",
     string? SettingKey = null);
 
+internal sealed record FuiDetailOption(string Key, string Label, string ActionKey, bool Selected, string? Suffix = null);
+
 internal sealed record FuiChoice(string Value, string Label, string? Detail = null, string? ParentSessionId = null,
     string? SearchText = null, IReadOnlyList<string>? Efforts = null, string? CurrentEffort = null,
     long? ContextLength = null)
@@ -24,6 +26,8 @@ internal sealed record FuiChoice(string Value, string Label, string? Detail = nu
     public FuiChoiceControl? Control { get; init; }
     public DynamicCapabilityEntry? DynamicCapability { get; init; }
     public ProjectTrustDecision? ProjectTrustDecision { get; init; }
+    public string? DetailOptionsHeader { get; init; }
+    public IReadOnlyList<FuiDetailOption>? DetailOptions { get; init; }
 }
 internal readonly record struct FuiTreePosition(int Depth, bool? Expanded);
 internal enum FuiOverlayKind { Picker, Slash, Outline, Transcript, Copy, Context, Capabilities, Extensions, Mcp, Jobs, Help }

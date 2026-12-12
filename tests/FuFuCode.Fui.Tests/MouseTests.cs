@@ -363,7 +363,9 @@ internal static class MouseTests
         Type(statusUi, "keep draft");
         var statusView = statusUi.View();
         var statusFrame = new TerminalLayout().Arrange(
-            statusView with { StatusSegments = ["◫ 1M"] }, 100, 20);
+            statusView with { ToolBadges = null, ContextWindow = 1_000_000, ContextTokens = 142_300, CompactionThreshold = 0.85 }, 100, 20);
+        Require(statusFrame.Rows[^1].Text.Contains("142.3k/850k", StringComparison.Ordinal),
+            "bottom-right context badge formats used/compactionPoint");
         var context = statusFrame.Mouse?.ComposerToolbarZones?.FirstOrDefault(zone => zone.Action == "context");
         Require(context is { End: > 0 }, "context badge zone is painted on bottom toolbar");
         var statusEvent = new MouseEvent(0, context!.Value.Start, statusFrame.Mouse!.ComposerToolbarRow,

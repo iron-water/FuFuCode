@@ -21,6 +21,9 @@ internal sealed partial class HubSession
     private string? _probeModel;
     private Task<bool?>? _probe;
     private DateTimeOffset _probeTime;
+    private string? _contextWindowProbeModel;
+    private Task? _contextWindowProbe;
+    private DateTimeOffset _contextWindowProbeTime;
 
     public async Task<IReadOnlyList<HostModel>> ModelsAsync(CancellationToken cancellationToken)
     {
@@ -270,6 +273,8 @@ internal sealed partial class HubSession
                 _probeModel = null;
                 _probe = null;
                 _contextWindows.Clear();
+                _contextWindowProbeModel = null;
+                _contextWindowProbe = null;
             }
         }
         catch
@@ -395,10 +400,75 @@ internal sealed partial class HubSession
             .ConfigureAwait(false);
     }
 
-    private long? ContextWindowFor(string? model)
+    private long? ContextWindowFor(string? model, bool startProbe = true)
     {
-        if (model is null) return null;
-        lock (_imageGate) return _contextWindows.TryGetValue(model, out var value) ? value : null;
+        if (string.IsNullOrWhiteSpace(model)) return null;
+        lock (_imageGate)
+        {
+            if (_contextWindows.TryGetValue(model, out var cached)) return cached;
+        }
+        if (Session.Chat is NativeCSharpChatSession native &&
+            string.Equals(native.CurrentModel, model, StringComparison.Ordinal) &&
+            native.ResolvedContextWindow is { } resolved && resolved > 0)
+        {
+            lock (_imageGate) _contextWindows[model] = resolved;
+            return resolved;
+        }
+        if (startProbe)
+        {
+            lock (_imageGate)
+            {
+                if (_endpoint is not null && !string.IsNullOrWhiteSpace(_endpoint.BaseUrl))
+                    StartContextWindowProbeLocked(model);
+            }
+        }
+        return null;
+    }
+
+    private void StartContextWindowProbeLocked(string model)
+    {
+        if (string.Equals(_contextWindowProbeModel, model, StringComparison.OrdinalIgnoreCase) &&
+            _contextWindowProbe is { IsFaulted: false, IsCanceled: false } &&
+            DateTimeOffset.UtcNow - _contextWindowProbeTime < TimeSpan.FromMinutes(5))
+            return;
+        _contextWindowProbeModel = model;
+        _contextWindowProbeTime = DateTimeOffset.UtcNow;
+        var endpoint = _endpoint!;
+        _contextWindowProbe = ProbeContextWindowsAsync(endpoint, model);
+    }
+
+    private async Task ProbeContextWindowsAsync(CompatibleEndpoint endpoint, string targetModel)
+    {
+        await Task.Yield();
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+            timeout.CancelAfter(TimeSpan.FromMilliseconds(2500));
+            var key = await _services.Credentials.ResolveAsync(endpoint.ApiKeyEnvironmentVariable, timeout.Token)
+                .ConfigureAwait(false);
+            using var catalog = new ModelCatalogClient();
+            var entries = await catalog.ListAsync(endpoint.BaseUrl, key, timeout.Token, endpoint.Api)
+                .ConfigureAwait(false);
+            var updated = false;
+            lock (_imageGate)
+            {
+                foreach (var entry in entries)
+                {
+                    if (entry.ContextLength is not { } length || length <= 0) continue;
+                    if (!_contextWindows.TryGetValue(entry.Id, out var prev) || prev != length)
+                    {
+                        _contextWindows[entry.Id] = length;
+                        if (string.Equals(entry.Id, targetModel, StringComparison.OrdinalIgnoreCase))
+                            updated = true;
+                    }
+                }
+            }
+            if (updated) RefreshState();
+        }
+        catch (Exception)
+        {
+            // 后台上下文窗口探测失败不阻断正常会话；显式 /models 或 /doctor 会给出详细原因。
+        }
     }
 
     private static void Require(RpcResponse response)

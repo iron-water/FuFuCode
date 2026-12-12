@@ -386,13 +386,19 @@ internal static class DaemonTests
             Assert(renamed.Name == "Renamed", "应答带回新名称");
             var presentation = SessionPresentation.Load(fixture.Runtime.Hub.Manager.Metadata, info.Id);
             Assert(presentation.NameUserSet && presentation.NameAutoAttempted, "用户命名后不再自动起名");
-            await ReadUntilAsync(a, info.Id, f => f.Type == HostProtocol.Frames.State &&
+            var stateFrames = await ReadUntilAsync(a, info.Id, f => f.Type == HostProtocol.Frames.State &&
                 HostProtocol.Read<HostSessionState>(f.Payload).Title == "Renamed");
+            var latestState = HostProtocol.Read<HostSessionState>(stateFrames[^1].Payload);
+            Assert(latestState.ContextTokens == 12, $"状态帧带回最新上下文用量（{latestState.ContextTokens}）");
+            Assert(latestState.CompactionThreshold is > 0 and <= 1.0,
+                $"状态帧带回压缩阈值（{latestState.CompactionThreshold}）");
             var history = await a.RequestAsync<HostHistory>(HostProtocol.Ops.History, new HostSessionArgs(info.Id));
             Assert(history.Native.Any(m => m.Role == PureAgentRole.User && m.Content.Contains("first question")), "历史含用户消息");
             Assert(history.FilePath is not null && File.Exists(history.FilePath), "历史带会话文件路径");
             var inspection = await a.RequestAsync<HostInspection>(HostProtocol.Ops.Inspect, new HostSessionArgs(info.Id));
             Assert(inspection.Round is not null, "检查带回本轮上下文快照");
+            Assert(inspection.CompactionThreshold is > 0 and <= 1.0,
+                $"检查结果带回压缩阈值（{inspection.CompactionThreshold}）");
             var unknown = false;
             try { await a.RequestAsync(HostProtocol.Ops.Kernel, new HostKernelArgs(info.Id, "explode")); }
             catch (HostRequestException) { unknown = true; }

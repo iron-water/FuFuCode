@@ -301,6 +301,11 @@ internal sealed class FuiInputHistoryStore
                 committed_utc TEXT NOT NULL,
                 atoms_json TEXT
             );
+            CREATE TABLE IF NOT EXISTS command_usage (
+                command_id TEXT PRIMARY KEY,
+                use_count INTEGER NOT NULL,
+                last_used_utc TEXT NOT NULL
+            );
             CREATE INDEX IF NOT EXISTS idx_input_history_utc ON input_history(committed_utc DESC);
             """;
         command.ExecuteNonQuery();
@@ -315,6 +320,117 @@ internal sealed class FuiInputHistoryStore
             // Column already exists on migrated or freshly created databases.
         }
         _initialized = true;
+    }
+
+    internal void RecordCommandUsage(string commandId)
+    {
+        if (string.IsNullOrWhiteSpace(commandId)) return;
+        var norm = commandId.Trim();
+        lock (_gate)
+        {
+            try
+            {
+                EnsureSchema();
+                using var connection = Open();
+                using var cmd = connection.CreateCommand();
+                cmd.CommandText = """
+                    INSERT INTO command_usage(command_id, use_count, last_used_utc)
+                    VALUES($id, 1, $utc)
+                    ON CONFLICT(command_id) DO UPDATE SET
+                        use_count = command_usage.use_count + 1,
+                        last_used_utc = excluded.last_used_utc;
+                    """;
+                cmd.Parameters.AddWithValue("$id", norm);
+                cmd.Parameters.AddWithValue("$utc", DateTimeOffset.UtcNow.ToString("O"));
+                cmd.ExecuteNonQuery();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SqliteException)
+            {
+            }
+        }
+    }
+
+    internal Dictionary<string, (int Count, long Order)> LoadCommandUsage(Func<string, string?> resolveCommandId)
+    {
+        var result = new Dictionary<string, (int Count, long Order)>(StringComparer.OrdinalIgnoreCase);
+        lock (_gate)
+        {
+            try
+            {
+                EnsureSchema();
+                using var connection = Open();
+                var seeded = SeedCommandUsageIfEmpty(connection, resolveCommandId);
+                using var cmd = connection.CreateCommand();
+                cmd.CommandText = "SELECT command_id, use_count, last_used_utc FROM command_usage ORDER BY last_used_utc ASC;";
+                using var reader = cmd.ExecuteReader();
+                long order = seeded;
+                while (reader.Read())
+                {
+                    var rawId = reader.GetString(0);
+                    var count = Math.Max(0, reader.GetInt32(1));
+                    var canonical = resolveCommandId(rawId) ?? rawId;
+                    if (result.TryGetValue(canonical, out var existing))
+                        result[canonical] = (existing.Count + count, ++order);
+                    else
+                        result[canonical] = (count, ++order);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SqliteException)
+            {
+            }
+        }
+        return result;
+    }
+
+    private static long SeedCommandUsageIfEmpty(SqliteConnection connection, Func<string, string?> resolveCommandId)
+    {
+        using var countCmd = connection.CreateCommand();
+        countCmd.CommandText = "SELECT COUNT(*) FROM command_usage;";
+        var existingCount = Convert.ToInt64(countCmd.ExecuteScalar() ?? 0L);
+        if (existingCount > 0) return 0;
+
+        using var scan = connection.CreateCommand();
+        scan.CommandText = "SELECT text, committed_utc FROM input_history WHERE text LIKE '/%' ORDER BY id ASC;";
+        using var reader = scan.ExecuteReader();
+        var counts = new Dictionary<string, (int Count, string LastUtc)>(StringComparer.OrdinalIgnoreCase);
+        while (reader.Read())
+        {
+            var text = reader.GetString(0);
+            var utc = reader.GetString(1);
+            if (!TryExtractSlashCommandName(text, out var rawName)) continue;
+            var canonical = resolveCommandId(rawName);
+            if (canonical is null) continue;
+            counts[canonical] = counts.TryGetValue(canonical, out var prev)
+                ? (prev.Count + 1, utc)
+                : (1, utc);
+        }
+        reader.Close();
+        foreach (var (cmdId, data) in counts)
+        {
+            using var insert = connection.CreateCommand();
+            insert.CommandText = """
+                INSERT OR IGNORE INTO command_usage(command_id, use_count, last_used_utc)
+                VALUES($id, $count, $utc);
+                """;
+            insert.Parameters.AddWithValue("$id", cmdId);
+            insert.Parameters.AddWithValue("$count", data.Count);
+            insert.Parameters.AddWithValue("$utc", data.LastUtc);
+            insert.ExecuteNonQuery();
+        }
+        return 0;
+    }
+
+    private static bool TryExtractSlashCommandName(string text, out string name)
+    {
+        name = "";
+        if (!text.StartsWith('/') || text.StartsWith("//", StringComparison.Ordinal)) return false;
+        var span = text.AsSpan(1).TrimStart();
+        if (span.Length == 0) return false;
+        var end = 0;
+        while (end < span.Length && !char.IsWhiteSpace(span[end])) end++;
+        if (end == 0) return false;
+        name = span[..end].ToString();
+        return !name.StartsWith("skill:", StringComparison.OrdinalIgnoreCase);
     }
 
     private SqliteConnection Open()

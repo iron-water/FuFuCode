@@ -6,7 +6,7 @@ internal sealed partial class TuiController
     private IReadOnlyList<FuiChoice>? _moveBaseChoices;
     private int _pickerDetailScroll;
     private void Commands() => OpenPicker("commands", "命令",
-        FuiCommands.All.Select(FuiCommandDocs.BuildSlashChoice).ToArray(),
+        SortedSlashCommands(FuiCommands.All).Select(FuiCommandDocs.BuildSlashChoice).ToArray(),
         options: new(Kind: FuiOverlayKind.Slash,
             Footer: "Enter 执行 · ↑↓ 选命令 · Shift/Alt+↑↓ 或滚轮滚右屏 · Esc 关闭"));
 
@@ -195,6 +195,14 @@ internal sealed partial class TuiController
                      (_picker.View.Query.Length == 0 || key.Modifiers.HasFlag(ConsoleModifiers.Shift)))
             {
                 CycleModelEffortPreview(key.Key == ConsoleKey.LeftArrow ? -1 : 1);
+            }
+            else if (_pickerAction == "tools-hub" &&
+                     _picker.Current is { DetailOptions.Count: > 0 } currentTool &&
+                     ((key.Key is ConsoleKey.LeftArrow or ConsoleKey.RightArrow &&
+                       (_picker.View.Query.Length == 0 || key.Modifiers.HasFlag(ConsoleModifiers.Shift))) ||
+                      (key.Key == ConsoleKey.Spacebar && _picker.View.Query.Length == 0)))
+            {
+                ToggleToolsHubBadge(currentTool.Value);
             }
             else if (_pickerAction is "settings" or "status-segments" or "extension-detail" &&
                      _picker.Current is { Control: not null } controlled &&
@@ -511,23 +519,39 @@ internal sealed partial class TuiController
 
     private void OpenToolsHub()
     {
-        var choices = new List<FuiChoice>(FuiSidePanelCatalog.All.Length + 4);
-        foreach (var desc in FuiSidePanelCatalog.All)
+        if (_active is IFuiDoctorSession) RefreshLatestVersion(force: false);
+        if (_sidebarContextInfo is null) RefreshSidebarContext(force: false);
+        if (_sidebarChangesReport is null) RefreshSidebarChanges(force: false);
+        OpenPicker("tools-hub", "工具", BuildToolsHubChoices(),
+            options: new FuiPickerOptions(
+                Detail: c => c.Detail,
+                PreserveOrder: true,
+                Footer: "Enter 打开工具 · ←→/Space/点击右栏 切换右下角显示 · Esc 返回"));
+    }
+
+    private IReadOnlyList<FuiChoice> BuildToolsHubChoices()
+    {
+        var ctx = CurrentToolBadgeContext();
+        var choices = new List<FuiChoice>(FuiToolStatusCatalog.All.Length + 3);
+        foreach (var def in FuiToolStatusCatalog.All)
         {
-            var detail = desc.Id switch
+            var pinned = _settings.StatusTools.Contains(def.Id, StringComparer.Ordinal);
+            var badge = FuiToolStatusCatalog.RenderBadge(def.Id, ctx);
+            var label = pinned ? $"{def.Icon} {def.Title}  [{badge.Text}]" : $"{def.Icon} {def.Title}";
+            var detail = $"当前预览：{badge.Text}\n" +
+                         $"表现格式：{def.FormatSpec}\n" +
+                         $"工具说明：{def.Description}\n\n" +
+                         "操作：Enter 直接打开工具 · ←→ / Space / 点击右栏选项切换是否在右下角显示";
+            choices.Add(new(def.Id, label, detail, SearchText: $"{def.Id} {def.Title} {badge.Text} {def.FormatSpec}")
             {
-                "info" => "查看当前会话摘要、环境健康与快捷入口",
-                "plan" => "查看当前会话的计划与待办步骤列表",
-                "agents" => "查看运行中与历史子代理任务列表与详情",
-                "jobs" => "查看并管理后台作业与异步命令",
-                "context" => "查看上下文窗口用量、附件与压缩/清理选项",
-                "changes" => "查看当前工作区 Git diff 与修改文件",
-                _ => $"打开 {desc.Title} 视图"
-            };
-            choices.Add(new(desc.Id, $"{desc.Icon} {desc.Title}", detail));
+                DetailOptionsHeader = "右下角状态栏",
+                DetailOptions =
+                [
+                    new("show", "显示在右下角", $"tool-badge:{def.Id}:show", pinned, pinned ? badge.Text : null),
+                    new("hide", "不在右下角显示", $"tool-badge:{def.Id}:hide", !pinned)
+                ]
+            });
         }
-        choices.Add(new("doctor", "✚ 实时诊断 (/doctor)",
-            "实时探测模型端点连通与延迟、凭据、会话存储与磁盘、扩展/MCP、Git 工作区、进程资源与终端能力"));
         choices.Add(FuiChoiceGroups.Header("侧边栏"));
         choices.Add(new("panel-left",
             _sidePanelOpen ? "◧ 收起左侧栏" : "◧ 展开左侧栏",
@@ -535,11 +559,7 @@ internal sealed partial class TuiController
         choices.Add(new("panel-right",
             _rightPanelOpen ? "◨ 收起右侧栏" : "◨ 展开右侧栏",
             "快捷键 Alt+R · 固定在右侧同时对照第二个工作区面板"));
-        OpenPicker("tools-hub", "工具", choices,
-            options: new FuiPickerOptions(
-                Detail: c => c.Detail,
-                PreserveOrder: true,
-                Footer: "↑↓ 选择 · Enter 打开视图（无需展开侧边栏）· Esc 返回"));
+        return choices;
     }
 
     private void AcceptToolsHubChoice(string id)

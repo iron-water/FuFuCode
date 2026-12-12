@@ -173,6 +173,44 @@ internal static class EnterProtocolTests
         Require(ui.View().Overlay is { Selected: 0 }, "Up did not return slash completion");
         Press(ui, ConsoleKey.Tab);
         Eq("/commands", ui.View().Draft, "Tab accepted the selected slash command");
+
+        // Running commands promotes them to the top of `/` completion & `/commands` picker by usage frequency, persisted across restarts.
+        var root = Directory.CreateDirectory(Path.Combine(
+            Environment.GetEnvironmentVariable("FUFUCODE_TEST_ROOT") ?? Path.GetTempPath(),
+            "fui-slash-freq-" + Guid.NewGuid().ToString("N")));
+        try
+        {
+            var freqSession = new BusySession();
+            var freqUi = new TuiController(freqSession, CancellationToken.None, root.FullName);
+            for (var i = 0; i < 3; i++)
+            {
+                Press(freqUi, ConsoleKey.Escape);
+                Type(freqUi, "/help");
+                Press(freqUi, ConsoleKey.Enter);
+                Press(freqUi, ConsoleKey.Escape);
+            }
+            Type(freqUi, "/doctor");
+            Press(freqUi, ConsoleKey.Enter);
+            Press(freqUi, ConsoleKey.C, ctrl: true);
+            Type(freqUi, "/");
+            var ranked = freqUi.View().Overlay!.Items;
+            Eq("help", ranked[0].Value, "most frequently executed slash command bubbles to #1 on '/'");
+            Eq("doctor", ranked[1].Value, "second most frequent slash command ranks #2 on '/'");
+
+            // Filtered query keeps exact/prefix tier primary while sorting ties by usage frequency.
+            Type(freqUi, "co");
+            var filtered = freqUi.View().Overlay!.Items;
+            Require(filtered[0].Value.StartsWith("co", StringComparison.OrdinalIgnoreCase),
+                "filtered slash query still prioritizes prefix match over frequency");
+
+            // Persistence round-trip across a fresh controller using same dataRoot.
+            var reloaded = new TuiController(new BusySession(), CancellationToken.None, root.FullName);
+            Type(reloaded, "/");
+            var persistedRanked = reloaded.View().Overlay!.Items;
+            Eq("help", persistedRanked[0].Value, "slash frequency ranking persists across FUI restarts");
+            Eq("doctor", persistedRanked[1].Value, "slash frequency tie-breaking persists across FUI restarts");
+        }
+        finally { root.Delete(true); }
     }
 
     private static void BusyRouting()

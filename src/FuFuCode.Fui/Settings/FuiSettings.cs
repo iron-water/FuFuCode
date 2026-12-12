@@ -97,6 +97,7 @@ internal sealed record FuiSettings
     public string SoundOnError { get; init; } = FuiAudioPlayer.DefaultErrorId;
     public string SoundOnBackground { get; init; } = FuiAudioPlayer.DefaultBackgroundId;
     public IReadOnlyList<string> StatusSegments { get; init; } = FuiStatusSegmentCatalog.DefaultEnabled;
+    public IReadOnlyList<string> StatusTools { get; init; } = FuiToolStatusCatalog.DefaultPinnedIds;
     public bool CompactCards { get; init; } = true;
     public bool CopyOnSelect { get; init; }
     public bool MouseWheel { get; init; } = true;
@@ -354,6 +355,25 @@ internal sealed class FuiSettingsStore
             segments.AddRange(FuiStatusSegmentCatalog.DefaultEnabled);
         }
 
+        var statusTools = new List<string>();
+        if (root.TryGetProperty("statusTools", out var toolsNode))
+        {
+            if (toolsNode.ValueKind != JsonValueKind.Array)
+                throw new InvalidDataException("statusTools 必须是数组。");
+            foreach (var item in toolsNode.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.String)
+                    throw new InvalidDataException("statusTools 只能包含字符串。");
+                var id = item.GetString()!;
+                if (FuiToolStatusCatalog.Find(id) is not { } def) continue;
+                if (!statusTools.Contains(def.Id, StringComparer.Ordinal)) statusTools.Add(def.Id);
+            }
+        }
+        else
+        {
+            statusTools.AddRange(FuiToolStatusCatalog.DefaultPinnedIds);
+        }
+
         var keybindings = new Dictionary<string, string>(StringComparer.Ordinal);
         if (root.TryGetProperty("keybindings", out var keyNode))
         {
@@ -422,6 +442,7 @@ internal sealed class FuiSettingsStore
             SoundOnError = soundError,
             SoundOnBackground = soundBackground,
             StatusSegments = segments,
+            StatusTools = statusTools,
             CompactCards = ReadBool(root, "compactCards", true),
             CopyOnSelect = ReadBool(root, "copyOnSelect", false),
             MouseWheel = ReadBool(root, "mouseWheel", true),
@@ -466,7 +487,7 @@ internal sealed class FuiSettingsStore
         "version", "theme", "borderColor", "showThinking", "toolDetail", "expandTools",
         "planDockMode", "timelinePageSize", "hyperlinks", "desktopNotifications",
         "notificationSound", "soundOnComplete", "soundOnAttention", "soundOnError", "soundOnBackground",
-        "statusSegments", "compactCards", "copyOnSelect", "mouseWheel", "wheelLines",
+        "statusSegments", "statusTools", "compactCards", "copyOnSelect", "mouseWheel", "wheelLines",
         "largePasteLines", "maxDraftRows", "emojiAutocomplete", "vimMode", "composerShape",
         "showWelcome", "enterScheme", "sidePanelOpen", "sidePanelId", "sidePanelRatio",
         "sidePanelTimeline", "rightPanelOpen", "rightPanelId", "rightPanelRatio",
@@ -529,6 +550,12 @@ internal sealed class FuiSettingsStore
             if (FuiStatusSegmentCatalog.Find(id) is null) throw new ArgumentException($"未知状态分段：{id}。");
             if (!segments.Contains(id, StringComparer.Ordinal)) segments.Add(id);
         }
+        var tools = new List<string>();
+        foreach (var id in settings.StatusTools)
+        {
+            if (FuiToolStatusCatalog.Find(id) is not { } def) throw new ArgumentException($"未知状态栏工具：{id}。");
+            if (!tools.Contains(def.Id, StringComparer.Ordinal)) tools.Add(def.Id);
+        }
         if (!FuiKeyBindingCatalog.TryNormalizeBindings(settings.Keybindings, out var keys, out var keyError))
             throw new ArgumentException(keyError);
         return settings with
@@ -540,6 +567,7 @@ internal sealed class FuiSettingsStore
             LargePasteLines = Math.Clamp(settings.LargePasteLines, 20, 2000),
             MaxDraftRows = Math.Clamp(settings.MaxDraftRows, 2, 16),
             StatusSegments = segments,
+            StatusTools = tools,
             SidePanelId = FuiSidePanelCatalog.NormalizeId(settings.SidePanelId),
             SidePanelRatio = Math.Clamp(double.IsFinite(settings.SidePanelRatio) ? settings.SidePanelRatio : FuiSidePanelCatalog.DefaultRatio,
                 FuiSidePanelCatalog.MinRatio, FuiSidePanelCatalog.MaxRatio),
@@ -582,6 +610,9 @@ internal sealed class FuiSettingsStore
             writer.WriteString("soundOnBackground", settings.SoundOnBackground);
             writer.WriteStartArray("statusSegments");
             foreach (var segment in settings.StatusSegments) writer.WriteStringValue(segment);
+            writer.WriteEndArray();
+            writer.WriteStartArray("statusTools");
+            foreach (var tool in settings.StatusTools) writer.WriteStringValue(tool);
             writer.WriteEndArray();
             writer.WriteBoolean("compactCards", settings.CompactCards);
             writer.WriteBoolean("copyOnSelect", settings.CopyOnSelect);

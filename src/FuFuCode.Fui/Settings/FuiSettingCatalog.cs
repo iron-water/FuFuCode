@@ -35,9 +35,7 @@ internal static class FuiStatusSegmentCatalog
         new("model", "模型"),
         new("project", "项目"),
         new("runtime", "运行时"),
-        new("queue", "队列"),
-        new("subagents", "子代理"),
-        new("usage", "用量")
+        new("queue", "队列")
     ];
 
     internal static readonly IReadOnlyList<string> DefaultEnabled = Array.AsReadOnly(All.Select(item => item.Id).ToArray());
@@ -111,8 +109,8 @@ internal static class FuiSettingCatalog
             "桌面通知开关、完成/问答审批/报错崩溃/后台任务的独立提示音与一键试听选色",
             ["desktop-notifications", "notification-sound", "sound-complete", "sound-attention", "sound-error", "sound-background"]),
         new("terminal", "▣", "终端与状态栏",
-            "状态栏分段、鼠标滚轮速度、会话命名模式、重命名回合间隔、命名模型与退出策略",
-            ["status-segments", "mouse-wheel", "wheel-lines", "exit-while-running", "auto-title", "auto-title-interval", "title-model"]),
+            "状态栏分段、右下角工具徽标、鼠标滚轮速度、会话命名模式与退出策略",
+            ["status-segments", "status-tools", "mouse-wheel", "wheel-lines", "exit-while-running", "auto-title", "auto-title-interval", "title-model"]),
         new("keys", "⌨", "快捷键",
             "全部可自定义安全快捷键（支持直接按键录制与冲突校验）",
             FuiKeyBindingCatalog.All.Select(a => "key." + a.Id).ToArray())
@@ -323,7 +321,8 @@ internal static class FuiSettingCatalog
         "sound-attention" => "模型调用问答工具（ask_user）或请求审批/人工确认时播放的独立提示音；按 Enter 或 ←→ 即可试听并切换。",
         "sound-error" => "回合中途报错或 FUI 发生未捕获崩溃时播放的告警提示音；按 Enter 或 ←→ 即可试听并切换。",
         "sound-background" => "后台命令或子代理任务完成时播放的轻提示音；按 Enter 或 ←→ 即可试听并切换。",
-        "status-segments" => "选择底部状态栏显示的分段；搜索时会显示全部候选。",
+        "status-segments" => "选择底部状态栏显示的基础分段；工具类右下角状态请在「工具」或下方入口管理。",
+        "status-tools" => "选择在右下角状态栏显示的「工具」及其格式（默认仅显示上下文：已用/压缩点）。",
         "compact-cards" => "使用卡片角色边框；关闭后改用紧凑行。",
         "copy-on-select" => "默认关闭：选中对话文字仅高亮，按 Ctrl+C / Ctrl+Shift+C / 右键复制；开启后松手自动复制。",
         "mouse-wheel" => "滚轮滚动对话与侧栏；关闭后仍保留鼠标点击。",
@@ -584,7 +583,11 @@ internal static class FuiSettingCatalog
             new("status-segments", "状态栏", "状态分段", FuiSettingKind.MultiSelect,
                 FuiStatusSegmentCatalog.All.Select(item => new FuiSettingOption(item.Id, item.Label)).ToArray(),
                 false, settings => string.Join(',', settings.StatusSegments),
-                (settings, value) => FuiStatusSegmentCatalog.Toggle(settings, value))
+                (settings, value) => FuiStatusSegmentCatalog.Toggle(settings, value)),
+            new("status-tools", "状态栏", "右下角工具徽标", FuiSettingKind.Choice,
+                FuiToolStatusCatalog.All.Select(item => new FuiSettingOption(item.Id, item.Title)).ToArray(),
+                false, settings => string.Join(',', settings.StatusTools),
+                (settings, value) => FuiToolStatusCatalog.TogglePinned(settings, value))
         };
 
         foreach (var action in FuiKeyBindingCatalog.All)
@@ -734,10 +737,6 @@ internal static class FuiStatusLine
                 "project" => "▸ " + Clip(snapshot.Project),
                 "runtime" => snapshot.Runtime,
                 "queue" => "⇥ " + snapshot.Queue,
-                "subagents" => snapshot.TotalSubagents == 0
-                    ? "◇ 0"
-                    : $"◇ {snapshot.RunningSubagents}/{snapshot.TotalSubagents}",
-                "usage" => string.IsNullOrWhiteSpace(snapshot.Usage) ? "∑ ?" : "∑ " + snapshot.Usage,
                 _ => ""
             };
             if (value.Length != 0) values.Add(value);
@@ -746,8 +745,6 @@ internal static class FuiStatusLine
             values.Insert(Math.Min(1, values.Count), "◒ 思考:" + FuiThinkingLevels.ChineseLabel(snapshot.ThinkingLevel));
         if (!string.IsNullOrWhiteSpace(snapshot.ExecutionMode))
             values.Insert(Math.Min(2, values.Count), "▣ " + FuiPermissionModes.Label(snapshot.ExecutionMode));
-        if (snapshot.ContextWindow is > 0)
-            values.Add("◫ " + FuiProviderSetup.CompactTokens(snapshot.ContextWindow.Value));
         return string.Join(" · ", values);
     }
 

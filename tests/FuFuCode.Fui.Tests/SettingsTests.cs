@@ -36,7 +36,8 @@ internal static class SettingsTests
                 ExpandTools = true,
                 Hyperlinks = "on",
                 DesktopNotifications = "off",
-                StatusSegments = ["model", "usage"],
+                StatusSegments = ["model", "queue"],
+                StatusTools = ["context", "plan"],
                 CompactCards = false,
                 MouseWheel = false,
                 WheelLines = 3,
@@ -61,7 +62,8 @@ internal static class SettingsTests
             Eq(true, second.Current.ExpandTools, "expandTools persisted");
             Eq("on", second.Current.Hyperlinks, "hyperlinks persisted");
             Eq("off", second.Current.DesktopNotifications, "notifications persisted");
-            Eq("model,usage", string.Join(',', second.Current.StatusSegments), "status segments persisted");
+            Eq("model,queue", string.Join(',', second.Current.StatusSegments), "status segments persisted");
+            Eq("context,plan", string.Join(',', second.Current.StatusTools), "status tools persisted");
             Eq(false, second.Current.CompactCards, "compact cards persisted");
             Eq(false, second.Current.MouseWheel, "mouse wheel persisted");
             Eq(3, second.Current.WheelLines, "wheel lines persisted");
@@ -153,7 +155,7 @@ internal static class SettingsTests
             Type(ui, "状态分段");
             Key(ui, ConsoleKey.Enter);
             Eq("设置 · 状态分段", ui.View().Overlay?.Title, "multi-select opens its own toggle list");
-            Eq(6, ui.View().Overlay!.Items.Count, "all status segments are offered from the registry");
+            Eq(4, ui.View().Overlay!.Items.Count, "all status segments are offered from the registry");
             Key(ui, ConsoleKey.Enter);
             Require(!store.Current.StatusSegments.Contains("model"), "status segment toggles off through settings center");
             Eq("设置 · 状态分段", ui.View().Overlay?.Title, "status picker stays open for multiple toggles");
@@ -225,38 +227,87 @@ internal static class SettingsTests
 
     private static void StatusSegments()
     {
-        var settings = FuiSettings.Default with { StatusSegments = ["model", "project", "usage"] };
-        var rendered = FuiStatusLine.Segments(settings, new("fui", "model-a", "FUMO", 2, 1, 3, "17/4"));
-        Eq("⬢ model-a · ▸ fui · ∑ 17/4", rendered, "status segment registry render");
-        Require(!rendered.Contains("⇥", StringComparison.Ordinal) &&
-                !rendered.Contains("◇", StringComparison.Ordinal),
+        var settings = FuiSettings.Default with { StatusSegments = ["model", "project", "queue"] };
+        var rendered = FuiStatusLine.Segments(settings, new("fui", "model-a", "FUMO", 2, 1, 3, null));
+        Eq("⬢ model-a · ▸ fui · ⇥ 2", rendered, "status segment registry render");
+        Require(!rendered.Contains("FUMO", StringComparison.Ordinal),
             "disabled status segments are absent");
 
         settings = FuiStatusSegmentCatalog.Toggle(settings, "queue");
-        Require(settings.StatusSegments.Contains("queue"), "status segment toggle enables");
-        settings = FuiStatusSegmentCatalog.Toggle(settings, "project");
-        Require(!settings.StatusSegments.Contains("project"), "status segment toggle disables");
+        Require(!settings.StatusSegments.Contains("queue"), "status segment toggle disables");
+        settings = FuiStatusSegmentCatalog.Toggle(settings, "runtime");
+        Require(settings.StatusSegments.Contains("runtime"), "status segment toggle enables");
 
         var all = FuiSettings.Default;
         var text = FuiStatusLine.Segments(all, new("fui", "m", "FUMO", 1, 2, 3, null));
         Require(text.Contains("FUMO", StringComparison.Ordinal) &&
                 text.Contains("⇥ 1", StringComparison.Ordinal) &&
-                text.Contains("◇ 2/3", StringComparison.Ordinal) &&
-                text.Contains("∑ ?", StringComparison.Ordinal),
-            "all configured status segments are represented honestly");
+                !text.Contains("∑", StringComparison.Ordinal) &&
+                !text.Contains("◇", StringComparison.Ordinal),
+            "legacy sigma usage and subagent counts are retired from status segments");
 
+        // Unified tool badges in bottom-right (default context = used/compactionPoint, flexible format per tool, model-effort style toggle in tools-hub).
         var root = NewRoot();
         try
         {
             var store = FuiSettingsStore.Load(root.FullName);
+            Eq("context", string.Join(',', store.Current.StatusTools), "default pinned status tool is context only");
             store.Update(current => current with { StatusSegments = ["model", "queue"] });
-            var session = new Session { Queue = 2, Usage = "9/3" };
+            var session = new Session { Queue = 2, Window = 1_000_000, UsedTokens = 142_300, Threshold = 0.85 };
             var ui = new TuiController(session, CancellationToken.None, root.FullName, store);
             var line = string.Join(" · ", ui.View().StatusSegments ?? []);
             Require(line.Contains("⬢ loopback", StringComparison.Ordinal) &&
                     line.Contains("⇥ 2", StringComparison.Ordinal) &&
                     !line.Contains("FUMO", StringComparison.Ordinal),
                 "controller status line follows persisted selection");
+
+            var view = ui.View();
+            Eq(1, view.ToolBadges?.Count ?? 0, "default bottom-right displays only pinned context tool badge");
+            Eq("142.3k/850k", view.ToolBadges![0].Text, "context badge formats used/compactionPoint without icon+name chrome");
+            Eq("context", view.ToolBadges[0].Action, "context badge routes click to context tool");
+
+            // Near/past compaction point colors warn/error.
+            var warnBadge = FuiToolStatusCatalog.RenderBadge("context", new(750_000, 1_000_000, 0.85, "2.3.8", null, null, null, null, 0, 0, 0, 0, 0, 0, null, false, false, null));
+            Eq(Ink.ToolWarn, warnBadge.Ink, "context badge warns near compaction threshold");
+            var overBadge = FuiToolStatusCatalog.RenderBadge("context", new(860_000, 1_000_000, 0.85, "2.3.8", null, null, null, null, 0, 0, 0, 0, 0, 0, null, false, false, null));
+            Eq(Ink.Error, overBadge.Ink, "context badge flags reaching compaction threshold");
+            var emptySample = FuiToolStatusCatalog.RenderBadge("context", new(null, 1_000_000, 0.85, "2.3.8", null, null, null, null, 0, 0, 0, 0, 0, 0, null, false, false, null));
+            Eq("-/850k", emptySample.Text, "unmeasured first turn shows -/compactionPoint");
+
+            // Open tools-hub, verify DetailOptions + model-effort style toggle via Right/Left arrow & DetailOption click.
+            var frame0 = new TerminalLayout().Arrange(ui.View(), 120, 26);
+            var toolsZone = frame0.Mouse!.ComposerToolbarZones!.First(z => z.Action == "tools-hub");
+            ui.Mouse(new MouseEvent(0, toolsZone.Start, frame0.Mouse.ComposerToolbarRow, false, MouseWheel.None, false, true),
+                frame0.ViewportRows, frame0.MaxScroll, frame0.PickerRows,
+                MouseInput.HitTest(frame0.Mouse, new MouseEvent(0, toolsZone.Start, frame0.Mouse.ComposerToolbarRow, false, MouseWheel.None, false, true)));
+            Eq("工具", ui.View().Overlay?.Title, "tools-hub opens");
+            Require(ui.View().Overlay!.Items[0].DetailOptions is { Count: 2 }, "tools-hub exposes interactive detail options like model-effort");
+
+            // Move to `plan` and toggle via RightArrow, then verify live bottom-right badge updates and persists.
+            Key(ui, ConsoleKey.DownArrow);
+            Key(ui, ConsoleKey.DownArrow);
+            Eq("plan", ui.View().Overlay!.Items[ui.View().Overlay!.Selected].Value, "selected plan tool");
+            Key(ui, ConsoleKey.RightArrow);
+            Require(store.Current.StatusTools.Contains("plan"), "arrow toggles bottom-right badge for selected tool immediately");
+            Require(ui.View().ToolBadges!.Any(b => b.ToolId == "plan" && b.Text == "计划 -"),
+                "live view immediately reflects newly pinned plan badge format");
+
+            // Click DetailOption `tool-badge:plan:hide` to unpin via mouse click in right detail pane.
+            var hubFrame = new TerminalLayout().Arrange(ui.View(), 120, 26);
+            ui.UpdateLayoutMetrics(120, 0, 0, 0, 0, hubFrame);
+            var hideHit = hubFrame.Mouse!.PickerControlHits!.First(h =>
+                h.Kind == PickerControlHitKind.DetailOption && h.SettingKey == "tool-badge:plan:hide");
+            ui.Mouse(new MouseEvent(0, hubFrame.Mouse.ChatOffsetX + hideHit.StartCol, hideHit.Row, false, MouseWheel.None, false, true),
+                hubFrame.ViewportRows, hubFrame.MaxScroll, hubFrame.PickerRows,
+                MouseInput.HitTest(hubFrame.Mouse, new MouseEvent(0, hubFrame.Mouse.ChatOffsetX + hideHit.StartCol, hideHit.Row, false, MouseWheel.None, false, true)));
+            Require(!store.Current.StatusTools.Contains("plan"), "clicking right-pane DetailOption unpins plan badge");
+            Key(ui, ConsoleKey.Escape);
+
+            // Legacy "usage" & "subagents" in statusSegments on disk still load safely without throwing.
+            File.WriteAllText(Path.Combine(root.FullName, "fui", "settings.json"),
+                """{"version":2,"statusSegments":["model","usage","subagents"]}""");
+            var migrated = FuiSettingsStore.Load(root.FullName);
+            Eq("model", string.Join(',', migrated.Current.StatusSegments), "legacy usage/subagents segments load gracefully");
         }
         finally { root.Delete(true); }
     }
@@ -643,8 +694,10 @@ internal static class SettingsTests
                 report.Contains("未知（尚未收到 DA1 应答）", StringComparison.Ordinal) &&
                 report.Contains(@"C:\tmp\fui-data", StringComparison.Ordinal) &&
                 report.Contains("工作区", StringComparison.Ordinal) &&
+                report.Contains("当前版本", StringComparison.Ordinal) &&
+                report.Contains("最新版本", StringComparison.Ordinal) &&
                 report.Contains("FUI build", StringComparison.Ordinal),
-            "doctor includes runtime capability matrix, workspace status, and unknown values");
+            "doctor includes runtime capability matrix, workspace status, versions, and unknown values");
 
         var refsStatus = FuiDoctor.FormatWorkspaceStatus(true, "ReFS Dev Drive", "Dev Drive 已启用", @"R:\Fumo\abc", null, "ReFS (R:)");
         Eq("ReFS Dev Drive · R:\\Fumo\\abc", refsStatus.DoctorValue, "ReFS doctor value");
@@ -716,7 +769,8 @@ internal static class SettingsTests
             BrowserRelayStatus: "运行中 · 127.0.0.1:54321 · 扩展未连 · 外部浏览器 关",
             DiagramAndMathStatus: "图表 1 个扩展渲染器（mermaid）· 外部 TeX：available",
             GitStatus: "main @ 3986898e · 工作区干净",
-            AppProxyUrl: "http://alice:topsecret@127.0.0.1:2081");
+            AppProxyUrl: "http://alice:topsecret@127.0.0.1:2081",
+            LatestVersionSummary: "GitHub 最新 v2.4.0（可更新 /update）");
         var localCtx = new FuiDoctorLocalContext(
             SettingsPath: @"C:\tmp\fui-data\fui\settings.json",
             SettingsLoadIssue: null,
@@ -737,6 +791,7 @@ internal static class SettingsTests
                 fullReport.Contains("bad.ext：manifest missing", StringComparison.Ordinal) &&
                 fullReport.Contains("magpie[stdio:已连]", StringComparison.Ordinal) &&
                 fullReport.Contains("main @ 3986898e", StringComparison.Ordinal) &&
+                fullReport.Contains("GitHub 最新 v2.4.0", StringComparison.Ordinal) &&
                 !fullReport.Contains("secretpass", StringComparison.Ordinal) &&
                 !fullReport.Contains("topsecret", StringComparison.Ordinal),
             "full real-time doctor report includes all live sections and strips credentials from URLs");
@@ -976,8 +1031,14 @@ internal static class SettingsTests
         public System.Threading.Channels.ChannelReader<TuiEvent> Events => _events.Reader;
         public int Queue { get; init; }
         public string? Usage { get; init; }
+        public long? Window { get; init; }
+        public long? UsedTokens { get; init; }
+        public double? Threshold { get; init; }
         public int QueuedCount => Queue;
         public string? UsageSummary => Usage;
+        public long? ContextWindow => Window;
+        public long? ContextTokens => UsedTokens;
+        public double? CompactionThreshold => Threshold;
         public Task SendAsync(string text, CancellationToken ct) => Task.CompletedTask;
         public Task StopAsync(CancellationToken ct) => Task.CompletedTask;
         public Task RespondAsync(string id, bool allow, CancellationToken ct) => Task.CompletedTask;

@@ -4,6 +4,150 @@ using FuFuCode.Core.Updates;
 
 namespace FuFuCode.Fui;
 
+internal sealed record FuiVersionSnapshot(
+    string CurrentVersion,
+    string? ShortCommit,
+    string? LatestRemoteVersion,
+    string? PendingLocalVersion,
+    bool? UpdateAvailable,
+    string Summary,
+    DateTimeOffset CheckedAt);
+
+internal static class FuiVersionChecker
+{
+    private const int CacheMinutes = 10;
+    private static readonly Lock Gate = new();
+    private static FuiVersionSnapshot? Cached;
+    private static Task<FuiVersionSnapshot>? Inflight;
+
+    internal static FuiVersionSnapshot GetQuickSnapshot(BuildInfo? build = null)
+    {
+        build ??= BuildInfo.ResolveCurrent();
+        var pending = SafeDetectPending(build);
+        lock (Gate)
+        {
+            if (Cached is { } cached)
+                return cached with { PendingLocalVersion = pending?.TargetVersion };
+        }
+        return BuildSnapshot(build, pending, latestRemote: null, updateAvailable: null,
+            pending is not null
+                ? $"本机待切入 v{pending.TargetVersion ?? "新版"}（/update relaunch）"
+                : "检查中…（/doctor 实时核对）");
+    }
+
+    internal static async Task<FuiVersionSnapshot> CheckLatestAsync(
+        BuildInfo? build = null,
+        bool force = false,
+        int timeoutMs = 4000,
+        CancellationToken ct = default)
+    {
+        build ??= BuildInfo.ResolveCurrent();
+        var pending = SafeDetectPending(build);
+        Task<FuiVersionSnapshot>? taskToAwait = null;
+        lock (Gate)
+        {
+            if (!force && Cached is { } cached &&
+                DateTimeOffset.UtcNow - cached.CheckedAt < TimeSpan.FromMinutes(CacheMinutes))
+            {
+                return cached with { PendingLocalVersion = pending?.TargetVersion };
+            }
+            if (!force && Inflight is { IsCompleted: false } running)
+                taskToAwait = running;
+            else
+                taskToAwait = Inflight = RunCheckAsync(build, timeoutMs, ct);
+        }
+        var result = await taskToAwait.ConfigureAwait(false);
+        return result with { PendingLocalVersion = SafeDetectPending(build)?.TargetVersion };
+    }
+
+    private static async Task<FuiVersionSnapshot> RunCheckAsync(BuildInfo build, int timeoutMs, CancellationToken ct)
+    {
+        var pending = SafeDetectPending(build);
+        var repository = build.ResolveGitHubRepository();
+        var includePre = build.IsTestChannel;
+        try
+        {
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(Math.Max(1000, timeoutMs));
+            using var updater = new UpdateService();
+            var check = await updater.CheckPackageAsync(
+                build.Version, repository, includePre, force: false, cancellationToken: timeoutCts.Token)
+                .ConfigureAwait(false);
+            var latest = check.LatestReleaseVersion ?? check.TargetVersion;
+            var updateAvail = check.Status == UpdateCheckStatus.UpdateAvailable;
+            var summary = FormatSummary(build, pending, latest, check.Status, check.Message);
+            var snapshot = BuildSnapshot(build, pending, latest, updateAvail, summary);
+            if (check.Status != UpdateCheckStatus.Failed)
+            {
+                lock (Gate) Cached = snapshot;
+            }
+            return snapshot;
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            var summary = pending is not null
+                ? $"本机待切入 v{pending.TargetVersion ?? "新版"} · GitHub 超时（>{timeoutMs}ms）"
+                : $"GitHub 查询超时（>{timeoutMs}ms）";
+            return BuildSnapshot(build, pending, null, null, summary);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            var msg = TerminalText.SingleLine(ex.GetBaseException().Message);
+            var summary = pending is not null
+                ? $"本机待切入 v{pending.TargetVersion ?? "新版"} · GitHub 离线（{msg}）"
+                : $"未连接 GitHub（{msg}）";
+            return BuildSnapshot(build, pending, null, null, summary);
+        }
+    }
+
+    private static FuiVersionSnapshot BuildSnapshot(
+        BuildInfo build,
+        PendingFuiUpdateInfo? pending,
+        string? latestRemote,
+        bool? updateAvailable,
+        string summary)
+    {
+        var cur = string.IsNullOrWhiteSpace(build.Version) ? "0.0.0" : build.Version.TrimStart('v', 'V');
+        var sha = string.IsNullOrWhiteSpace(build.Commit)
+            ? null
+            : build.Commit.Length <= 8 ? build.Commit : build.Commit[..8];
+        return new FuiVersionSnapshot(cur, sha, latestRemote, pending?.TargetVersion, updateAvailable, summary, DateTimeOffset.UtcNow);
+    }
+
+    private static string FormatSummary(
+        BuildInfo build,
+        PendingFuiUpdateInfo? pending,
+        string? latest,
+        UpdateCheckStatus status,
+        string fallbackMessage)
+    {
+        var parts = new List<string>(2);
+        if (pending is not null)
+            parts.Add($"本机待切入 v{pending.TargetVersion ?? "新版"}（/update relaunch）");
+        if (status == UpdateCheckStatus.Failed)
+            parts.Add(TerminalText.SingleLine(fallbackMessage));
+        else if (!string.IsNullOrWhiteSpace(latest))
+        {
+            var normCur = build.Version.TrimStart('v', 'V');
+            var normLatest = latest.TrimStart('v', 'V');
+            var cmp = UpdateVersion.Compare(normLatest, normCur);
+            if (cmp > 0)
+                parts.Add($"GitHub 最新 v{normLatest}（可更新 /update）");
+            else if (cmp == 0)
+                parts.Add($"GitHub 最新 v{normLatest}（已是最新）");
+            else
+                parts.Add($"GitHub 最新 v{normLatest}（本机 v{normCur} 已超前）");
+        }
+        return parts.Count > 0 ? string.Join(" · ", parts) : TerminalText.SingleLine(fallbackMessage);
+    }
+
+    private static PendingFuiUpdateInfo? SafeDetectPending(BuildInfo build)
+    {
+        try { return SelfUpdateInstaller.DetectPendingFuiRelaunch(runningBuild: build); }
+        catch { return null; }
+    }
+}
+
 internal sealed record FuiRelaunchRequest(
     string ExecutablePath,
     IReadOnlyList<string> Arguments,

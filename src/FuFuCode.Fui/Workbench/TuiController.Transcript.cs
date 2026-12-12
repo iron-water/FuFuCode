@@ -51,8 +51,30 @@ internal sealed partial class TuiController
             return;
         }
         var drafts = _attachments.Count;
-        Begin("info", async ct => new Result(Action: new(
-            FuiTranscriptWorkbench.FormatInfo(await inspector.InspectAsync(ct), drafts))), cancellable: true);
+        var currentVersion = FuiDoctor.ShortBuildLabel();
+        var liveCtxTokens = CurrentContextTokens();
+        var liveCtxWindow = CurrentContextWindow();
+        var threshold = CurrentCompactionThreshold();
+        var checkRemote = _active is IFuiDoctorSession;
+        Begin("info", async ct =>
+        {
+            var inspectTask = inspector.InspectAsync(ct);
+            var versionTask = checkRemote
+                ? FuiVersionChecker.CheckLatestAsync(RunningFuiBuild, force: false, timeoutMs: 3000, ct: ct)
+                : Task.FromResult(FuiVersionChecker.GetQuickSnapshot(RunningFuiBuild));
+            await Task.WhenAll(inspectTask, versionTask).ConfigureAwait(false);
+            var info = await inspectTask.ConfigureAwait(false);
+            var ver = await versionTask.ConfigureAwait(false);
+            _versionSnapshot = ver;
+            return new Result(Action: new(FuiTranscriptWorkbench.FormatInfo(
+                info,
+                drafts,
+                currentVersion,
+                ver.Summary,
+                liveCtxTokens,
+                liveCtxWindow,
+                threshold)));
+        }, cancellable: true);
     }
 
     private void Retry()

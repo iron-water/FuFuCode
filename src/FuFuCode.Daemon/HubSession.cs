@@ -325,7 +325,8 @@ internal sealed partial class HubSession : IAsyncDisposable
 
     private sealed record Props(string? Model, bool CanSend, string? ThinkingLevel, string? ExecutionMode, string? Title,
         IReadOnlyList<string> Recoverable, string? Plan, IReadOnlyList<HostBackgroundCommand> Background,
-        IReadOnlyList<NativeSubagentJobSnapshot> Subagents, UsageTotals? Usage);
+        IReadOnlyList<NativeSubagentJobSnapshot> Subagents, UsageTotals? Usage,
+        long? ContextTokens, double? CompactionThreshold);
 
     // 用量按整段历史计算；只在消息落定与回合结束时重算，流式与其他边界沿用上次结果。
     private volatile UsageTotals? _usage;
@@ -339,6 +340,7 @@ internal sealed partial class HubSession : IAsyncDisposable
             _usage = CountUsage();
             _services.Resources.RecordSessionUsage(Info.Id, _usage);
         }
+        var contextTokens = native?.LatestPromptTokens ?? LatestHistoryPromptTokens();
         return new(
             chat.CurrentModel,
             chat.CanSend,
@@ -349,7 +351,27 @@ internal sealed partial class HubSession : IAsyncDisposable
             native?.CurrentPlanSnippet,
             native?.BackgroundCommands.Select(c => new HostBackgroundCommand(c.Id, c.Command, c.StartedAt)).ToArray() ?? [],
             native?.ListSubagentJobs() ?? [],
-            _usage);
+            _usage,
+            contextTokens,
+            native?.CompactionThreshold);
+    }
+
+    private long? LatestHistoryPromptTokens()
+    {
+        try
+        {
+            var messages = Session.History.CurrentBranchMessages;
+            for (var i = messages.Count - 1; i >= 0; i--)
+            {
+                var m = messages[i];
+                if (!string.Equals(m.Role, "assistant", StringComparison.Ordinal) ||
+                    m.Usage is not { Input: { } input } usage || input < 0)
+                    continue;
+                return input + (usage.CacheRead ?? 0) + (usage.CacheWrite ?? 0);
+            }
+        }
+        catch { }
+        return null;
     }
 
     private UsageTotals? CountUsage()
@@ -364,7 +386,8 @@ internal sealed partial class HubSession : IAsyncDisposable
         return new(_connection, _activity, _lastOutcome, busy, props.CanSend && !busy,
             _activity != SessionActivity.Idle || _queue.Count > 0 || _workerPending, props.Model, props.ThinkingLevel,
             props.ExecutionMode, props.Title, _queue, props.Recoverable, props.Plan, props.Background, props.Subagents,
-            _previousRunInterrupted, ImagesAllowed(props.Model), ContextWindowFor(props.Model), props.Usage);
+            _previousRunInterrupted, ImagesAllowed(props.Model), ContextWindowFor(props.Model, startProbe: !_closed), props.Usage,
+            props.ContextTokens, props.CompactionThreshold);
     }
 
     /// <summary>持锁调用：按序列化结果判断是否变化（记录里的列表按引用比较，不可靠）。</summary>

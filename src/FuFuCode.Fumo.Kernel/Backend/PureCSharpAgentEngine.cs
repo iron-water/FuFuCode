@@ -118,6 +118,11 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
     private string? _modelId;
     private volatile bool _isRunning;
     public ContextSnapshot InspectContext() => Events.InspectContext(_isRunning);
+    public long? LastResolvedContextTokens => _contextResolved ? _resolvedContextTokens : null;
+    public string? LastResolvedContextModel => _resolvedContextModel;
+    public long? LatestPromptTokens => Events.InspectContext(_isRunning).PromptTokens is { } live
+        ? live
+        : (_lastPromptTokens > 0 ? _lastPromptTokens : null);
 
     /// <summary>
     /// 模型声明的上下文窗口（tokens）。由宿主按模型目录注入；返回 null 表示未知。

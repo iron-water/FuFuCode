@@ -39,6 +39,13 @@ public sealed record BuildInfo(
 {
     public const string FileName = "build-info.json";
 
+    /// <summary>官方 GitHub 仓库默认坐标（供本地构建查询最新版本参考）。</summary>
+    public const string DefaultGitHubRepository = "iron-water/FuFuCode";
+
+    /// <summary>解析仓库坐标：构建已注入时优先使用，否则回退默认仓库坐标。</summary>
+    public string ResolveGitHubRepository() =>
+        string.IsNullOrWhiteSpace(GitHubRepository) ? DefaultGitHubRepository : GitHubRepository.Trim();
+
     /// <summary>正式发布渠道标记值（package-native.ps1 写入）。</summary>
     public const string ReleaseChannel = "github";
 

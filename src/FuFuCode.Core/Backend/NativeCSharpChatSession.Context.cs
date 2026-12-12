@@ -18,6 +18,12 @@ public sealed partial class NativeCSharpChatSession
     public IKernelEventLog KernelEvents => ((PureCSharpAgentEngine)_engine).Events;
     public ContextSnapshot InspectContext() => _engine is PureCSharpAgentEngine engine ? engine.InspectContext()
         : ContextSnapshot.Empty with { Reason = "当前引擎未提供请求事件日志" };
+    public double? CompactionThreshold => (_engine as PureCSharpAgentEngine)?.CompactionThreshold;
+    public long? ResolvedContextWindow => _engine is PureCSharpAgentEngine engine &&
+        string.Equals(engine.LastResolvedContextModel, CurrentModel, StringComparison.Ordinal)
+        ? engine.LastResolvedContextTokens
+        : null;
+    public long? LatestPromptTokens => (_engine as PureCSharpAgentEngine)?.LatestPromptTokens;
     public bool ResetInvocationTimeout(string id, TimeSpan remaining) => (_engine as PureCSharpAgentEngine)?.Scheduler.ResetTimeout(id, remaining) == true;
     public TerminalFacts TerminalFacts => TerminalFacts.From(KernelEvents.Read());
     public KernelHost? Host => (_engine as PureCSharpAgentEngine)?.Host;

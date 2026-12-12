@@ -33,7 +33,9 @@ public sealed record HostSessionState(
     bool PreviousRunInterrupted,
     bool CanSendImages,
     long? ContextWindow,
-    UsageTotals? Usage)
+    UsageTotals? Usage,
+    long? ContextTokens = null,
+    double? CompactionThreshold = null)
 {
     public int QueuedCount => Queue.Count;
 }
@@ -67,7 +69,8 @@ public sealed record HostInspection(
     long? ContextWindow,
     string? ContextWindowSource,
     string? ContextWindowUnknownReason,
-    ContextSnapshot? Round);
+    ContextSnapshot? Round,
+    double? CompactionThreshold = null);
 
 public sealed record HostMoved(HostSessionInfo Session, string TargetProjectPath, string TargetProjectName,
     string? TargetSectionName, bool CreatedProject, int RelocatedAssets);

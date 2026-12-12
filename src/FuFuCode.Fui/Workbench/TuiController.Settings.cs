@@ -601,7 +601,7 @@ internal sealed partial class TuiController
                         : SettingsSearchChoices();
         var footer = resolvedCategoryId is not null
             ? "←→ 滑条/选项微调 · Space 开关 · Esc/Backspace 返回设置主页"
-            : "Enter 进入二级菜单 · 直接输入关键词跨分类搜索全部配置 · 再点⚙收起";
+            : $"Enter 进入二级菜单 · 直接输入关键词跨分类搜索全部配置 · 再点{FuiGlyphs.Settings}收起";
 
         OpenPicker("settings", title, choices, query,
             new FuiPickerOptions(
@@ -1178,6 +1178,8 @@ internal sealed partial class TuiController
                 return AdjustSettingInline(hit.SettingKey, 0, sliderRatio: ratio);
             case PickerControlHitKind.DetailOption when hit.SettingKey.StartsWith("effort:", StringComparison.Ordinal):
                 return HandleModelEffortDetailClick(hit.SettingKey["effort:".Length..], timestampMs);
+            case PickerControlHitKind.DetailOption when hit.SettingKey.StartsWith("tool-badge:", StringComparison.Ordinal):
+                return HandleToolsHubDetailClick(hit.SettingKey["tool-badge:".Length..]);
             default:
                 return false;
         }
@@ -1471,6 +1473,11 @@ internal sealed partial class TuiController
         if (FuiSettingCatalog.Find(key) is not { } definition)
         {
             Error($"未知设置：{key}");
+            return;
+        }
+        if (key == "status-tools")
+        {
+            OpenToolsHub();
             return;
         }
         if (key == "title-model")
@@ -1833,6 +1840,74 @@ internal sealed partial class TuiController
             ? FuiNotificationEventKind.Complete
             : FuiNotificationEventKind.Error;
         NotifyEvent(kind, body);
+    }
+
+    private FuiToolBadgeContext CurrentToolBadgeContext()
+    {
+        var ver = _versionSnapshot ?? FuiVersionChecker.GetQuickSnapshot(RunningFuiBuild);
+        var plan = CurrentPlan;
+        var jobsRunning = _agentActivity.Jobs.Count(j => j.State == FuiAgentState.Running) + _backgroundCommands.Count;
+        var jobsTotal = _agentActivity.Jobs.Count + _backgroundCommands.Count;
+        var provider = _active as IFuiStatusProvider;
+        return new FuiToolBadgeContext(
+            ContextTokens: CurrentContextTokens(),
+            ContextWindow: CurrentContextWindow(),
+            CompactionThreshold: CurrentCompactionThreshold(),
+            CurrentVersion: ver.CurrentVersion,
+            LatestVersionSummary: ver.Summary,
+            PendingLocalVersion: ver.PendingLocalVersion,
+            LatestRemoteVersion: ver.LatestRemoteVersion,
+            UpdateAvailable: ver.UpdateAvailable,
+            PlanCompleted: plan.Completed,
+            PlanTotal: plan.Items.Count,
+            AgentsRunning: _agentActivity.RunningCount,
+            AgentsTotal: _agentActivity.Jobs.Count,
+            JobsActive: jobsRunning,
+            JobsTotal: jobsTotal,
+            Changes: string.Equals(_sidebarChangesProject, _active.Project, StringComparison.Ordinal) ? _sidebarChangesReport : null,
+            Busy: _busy,
+            ClientElevated: FuFuCode.Core.Hosting.HostElevation.IsCurrentProcessElevated(),
+            HostElevated: provider?.HostIsElevated);
+    }
+
+    private IReadOnlyList<FuiStatusToolBadge> CurrentToolBadges()
+    {
+        if (_settings.StatusTools.Contains("changes", StringComparer.Ordinal) &&
+            (_sidebarChangesReport is null || !string.Equals(_sidebarChangesProject, _active.Project, StringComparison.Ordinal)))
+        {
+            RefreshSidebarChanges(force: false);
+        }
+        if (_settings.StatusTools.Contains("info", StringComparer.Ordinal) && _versionSnapshot is null && _active is IFuiDoctorSession)
+            RefreshLatestVersion(force: false);
+        return FuiToolStatusCatalog.RenderPinnedBadges(_settings, CurrentToolBadgeContext());
+    }
+
+    private bool HandleToolsHubDetailClick(string payload)
+    {
+        var sep = payload.LastIndexOf(':');
+        if (sep <= 0 || sep + 1 >= payload.Length) return false;
+        var toolId = payload[..sep];
+        var mode = payload[(sep + 1)..];
+        var target = mode == "show" ? true : mode == "hide" ? false : (bool?)null;
+        return ToggleToolsHubBadge(toolId, target);
+    }
+
+    private bool ToggleToolsHubBadge(string toolId, bool? pinned = null)
+    {
+        if (FuiToolStatusCatalog.Find(toolId) is not { } def) return false;
+        var next = FuiToolStatusCatalog.TogglePinned(_settings, def.Id, pinned);
+        var isPinned = next.StatusTools.Contains(def.Id, StringComparer.Ordinal);
+        if (next != _settings)
+        {
+            ApplySettings(next, $"右下角工具 · {def.Title}：{(isPinned ? "显示" : "隐藏")}", preserveScroll: true);
+        }
+        else
+        {
+            _status = $"右下角工具 · {def.Title}：{(isPinned ? "已显示" : "已隐藏")}";
+        }
+        RefreshToolsHubIfOpen();
+        Dirty = true;
+        return true;
     }
 
     private IReadOnlyList<string> StatusSegments()
