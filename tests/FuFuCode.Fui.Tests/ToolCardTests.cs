@@ -76,8 +76,10 @@ internal static class ToolCardTests
         var edit = Project("edit_file", editArgs, ToolCallStatus.Completed,
             "已成功更新 'src/Program.cs'（替换了 2 处）。\n@@ 第 1 行附近变更 @@\n- old\n+ new\n+ second", null);
         Eq(ToolCardKind.Edit, edit.Kind, "edit kind");
-        Check(edit.Stats.Contains("1 处编辑"), "edit argument count");
-        Check(edit.Stats.Contains("替换 2 处"), "edit replacement count from output");
+        Check(!edit.Stats.Any(s => s.Contains("处编辑", StringComparison.Ordinal) ||
+                                   s.Contains("条编辑", StringComparison.Ordinal) ||
+                                   s.Contains("替换 ", StringComparison.Ordinal)),
+            "edit stats omit redundant edit/replacement count labels");
         Check(edit.Stats.Contains("+2 / -1"), "edit diff line counts from output");
         Check(edit.Sections.Any(section => section.Title == "改动参数" && section.Truncated == false),
             "edit argument diff preview");

@@ -169,10 +169,6 @@ internal static class ToolCallProjection
     private const int OutputLineLimit = 140;
     private const int OutputCharLimit = 20 * 1024;
 
-    private static readonly Regex ReplacementCount = new(
-        @"(?:替换了|共替换)\s*(?<count>\d+)\s*处",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
-
     internal static ToolCardView Project(ToolCallSnapshot snapshot)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
@@ -539,15 +535,8 @@ internal static class ToolCallProjection
                     stats.Add($"内容 {LineCount(content)} 行");
                 break;
             case ToolCardKind.Edit:
-                if (root is { } editRoot)
-                {
-                    if (TryArrayLength(editRoot, "edits", out var editCount)) stats.Add($"{editCount} 条编辑");
-                    else if (StringArg(editRoot, "old_string") is not null) stats.Add("1 处编辑");
-                }
                 if (output is { } editOutput)
                 {
-                    var match = ReplacementCount.Match(editOutput);
-                    if (match.Success) stats.Add($"替换 {match.Groups["count"].Value} 处");
                     var (added, removed) = DiffStats(editOutput);
                     if (added + removed > 0) stats.Add($"+{added} / -{removed}");
                 }
