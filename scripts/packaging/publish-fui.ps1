@@ -12,7 +12,9 @@ param(
     [string]$AppVersion = '',
     [switch]$SharedRuntime,
     [switch]$NoRestore,
-    [switch]$NoReadyToRun
+    [switch]$NoBuild,
+    [switch]$NoReadyToRun,
+    [switch]$IncrementalLibraries
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
@@ -38,6 +40,8 @@ if (![string]::IsNullOrWhiteSpace($AppVersion)) {
 }
 if ($ArtifactsPath) { $publishArgs += @('--artifacts-path', $ArtifactsPath) }
 if ($NoRestore) { $publishArgs += '--no-restore' }
+if ($NoBuild) { $publishArgs += '--no-build' }
+if ($IncrementalLibraries) { $publishArgs += '-p:FuFuCodeIncrementalLibraries=true' }
 $channel = if ([string]::IsNullOrWhiteSpace($env:FUFUCODE_BUILD_CHANNEL)) { 'local' } else { $env:FUFUCODE_BUILD_CHANNEL }
 if ($channel -eq 'local') {
     $publishArgs += @('-p:EnableSourceLink=false', '-p:EmbedUntrackedSources=false')

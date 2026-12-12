@@ -13,6 +13,9 @@ param(
     [string]$ArtifactsPath = '',
     [string]$AppVersion = '',
     [switch]$NoRestore,
+    [switch]$NoBuild,
+    [switch]$IncrementalLibraries,
+    [string]$PluginOutputMapFile = '',
     [switch]$IncludeLocal,
     [switch]$StripAllPdbs,
     [switch]$CreateZips,
@@ -202,21 +205,39 @@ $standardEntries = @($catalog.Plugins | Where-Object {
 })
 
 if ($standardEntries.Count -gt 0) {
-    $mapFile = Join-Path ([IO.Path]::GetTempPath()) ('fufucode-plugin-map-' + [guid]::NewGuid().ToString('N') + '.txt')
+    $ownsMapFile = $false
+    $mapFile = $PluginOutputMapFile
+    if ([string]::IsNullOrWhiteSpace($mapFile)) {
+        $ownsMapFile = $true
+        $mapFile = Join-Path ([IO.Path]::GetTempPath()) ('fufucode-plugin-map-' + [guid]::NewGuid().ToString('N') + '.txt')
+    }
     try {
         $buildProj = Join-Path $root 'build/Plugins.Build.csproj'
-        $buildArgs = @('build', $buildProj, '-c', $Configuration, '-m', '--nologo', '-v', 'q',
-            "-p:PluginOutputMapFile=$mapFile")
-        if ($NoRestore) { $buildArgs += '--no-restore' }
-        if (![string]::IsNullOrWhiteSpace($ArtifactsPath)) { $buildArgs += @('--artifacts-path', $ArtifactsPath) }
-        if (![string]::IsNullOrWhiteSpace($AppVersion)) { $buildArgs += "-p:Version=$AppVersion" }
-        if ($DisableSourceLink) {
-            $buildArgs += @('-p:EnableSourceLink=false', '-p:EmbedUntrackedSources=false')
-        }
+        if ($NoBuild) {
+            if (!(Test-Path -LiteralPath $mapFile -PathType Leaf)) {
+                $mapArgs = @('msbuild', $buildProj, '/t:WritePluginOutputMap', '-m', '--nologo', '-v:q',
+                    "-p:Configuration=$Configuration", "-p:PluginOutputMapFile=$mapFile")
+                if (![string]::IsNullOrWhiteSpace($RuntimeIdentifier)) { $mapArgs += "-p:RuntimeIdentifier=$RuntimeIdentifier" }
+                if (![string]::IsNullOrWhiteSpace($ArtifactsPath)) { $mapArgs += "-p:ArtifactsPath=$ArtifactsPath" }
+                if ($IncrementalLibraries) { $mapArgs += '-p:FuFuCodeIncrementalLibraries=true' }
+                & dotnet @mapArgs
+                if ($LASTEXITCODE -ne 0) { throw 'Plugins output map query failed.' }
+            }
+        } else {
+            $buildArgs = @('build', $buildProj, '-c', $Configuration, '-m', '--nologo', '-v', 'q',
+                "-p:PluginOutputMapFile=$mapFile")
+            if ($NoRestore) { $buildArgs += '--no-restore' }
+            if (![string]::IsNullOrWhiteSpace($ArtifactsPath)) { $buildArgs += @('--artifacts-path', $ArtifactsPath) }
+            if (![string]::IsNullOrWhiteSpace($AppVersion) -and !$IncrementalLibraries) { $buildArgs += "-p:Version=$AppVersion" }
+            if ($IncrementalLibraries) { $buildArgs += '-p:FuFuCodeIncrementalLibraries=true' }
+            if ($DisableSourceLink) {
+                $buildArgs += @('-p:EnableSourceLink=false', '-p:EmbedUntrackedSources=false')
+            }
 
-        Write-Host "Building $($standardEntries.Count) plugins in parallel via Plugins.Build.csproj ($Configuration)..."
-        & dotnet @buildArgs
-        if ($LASTEXITCODE -ne 0) { throw 'Plugins parallel build failed.' }
+            Write-Host "Building $($standardEntries.Count) plugins in parallel via Plugins.Build.csproj ($Configuration)..."
+            & dotnet @buildArgs
+            if ($LASTEXITCODE -ne 0) { throw 'Plugins parallel build failed.' }
+        }
 
         if (!(Test-Path -LiteralPath $mapFile -PathType Leaf)) {
             throw "Plugins.Build.csproj 未生成输出映射：$mapFile"
@@ -257,7 +278,7 @@ if ($standardEntries.Count -gt 0) {
             }
         }
     } finally {
-        if (Test-Path -LiteralPath $mapFile) { Remove-Item -LiteralPath $mapFile -Force -ErrorAction SilentlyContinue }
+        if ($ownsMapFile -and (Test-Path -LiteralPath $mapFile)) { Remove-Item -LiteralPath $mapFile -Force -ErrorAction SilentlyContinue }
     }
 }
 
@@ -271,8 +292,10 @@ if ($IncludeLocal -and ![string]::IsNullOrWhiteSpace($AppStageDir)) {
         $pubArgs = @('publish', $localProj, '-c', $Configuration, '-r', $RuntimeIdentifier, '--self-contained', 'false',
             '-o', $localOut, '--nologo', '-v', 'q')
         if ($NoRestore) { $pubArgs += '--no-restore' }
+        if ($NoBuild) { $pubArgs += '--no-build' }
         if (![string]::IsNullOrWhiteSpace($ArtifactsPath)) { $pubArgs += @('--artifacts-path', $ArtifactsPath) }
-        if (![string]::IsNullOrWhiteSpace($AppVersion)) { $pubArgs += "-p:Version=$AppVersion" }
+        if (![string]::IsNullOrWhiteSpace($AppVersion) -and !$IncrementalLibraries) { $pubArgs += "-p:Version=$AppVersion" }
+        if ($IncrementalLibraries) { $pubArgs += '-p:FuFuCodeIncrementalLibraries=true' }
         if ($DisableSourceLink) {
             $pubArgs += @('-p:EnableSourceLink=false', '-p:EmbedUntrackedSources=false')
         }

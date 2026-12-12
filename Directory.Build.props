@@ -21,4 +21,18 @@
     <EnableDevTooling Condition="'$(EnableDevTooling)' == '' and '$(LocalPreviewFeatures)' == 'true'">true</EnableDevTooling>
     <EnableDevTooling Condition="'$(EnableDevTooling)' == ''">false</EnableDevTooling>
   </PropertyGroup>
+
+  <!--
+    本机增量部署专用（默认关闭）：仅当 deploy-install / publish-local 显式传
+    `-p:FuFuCodeIncrementalLibraries=true` 且非 GitHub 发布构建时，将非宿主入口库与插件的
+    程序集版本固定为 Major.Minor.0 并关闭 SourceRevisionId 嵌入。
+    四个宿主入口（App / Cli / Fui / Daemon）与 build-info.json 仍保留完整提交版本，
+    从而在每次 commit 自动递进 Patch 版本号时保持底层公共库与插件的 MSBuild/Roslyn 增量缓存命中。
+  -->
+  <PropertyGroup Condition="'$(FuFuCodeIncrementalLibraries)' == 'true' And '$(FUFUCODE_BUILD_CHANNEL)' != 'github' And !$([System.String]::Copy('$(MSBuildProjectFullPath)').StartsWith('$(_FuFuCodeReferencePrefix)')) And '$(MSBuildProjectName)' != 'FuFuCode.App' And '$(MSBuildProjectName)' != 'FuFuCode.Cli' And '$(MSBuildProjectName)' != 'FuFuCode.Fui' And '$(MSBuildProjectName)' != 'FuFuCode.Daemon'">
+    <_FuFuCodeStableMinorVersion>$([System.Text.RegularExpressions.Regex]::Replace('$(Version)', '^(\d+\.\d+)\.\d+.*$', '$1.0'))</_FuFuCodeStableMinorVersion>
+    <Version Condition="'$(_FuFuCodeStableMinorVersion)' != ''">$(_FuFuCodeStableMinorVersion)</Version>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
+  </PropertyGroup>
 </Project>
