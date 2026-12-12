@@ -10,7 +10,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <InternalsVisibleTo Include="FuFuCode.PerformanceMonitor.Tests" />
+    <InternalsVisibleTo Include="FuFuCode.Extensions.Tests" />
   </ItemGroup>
 
   <ItemGroup>

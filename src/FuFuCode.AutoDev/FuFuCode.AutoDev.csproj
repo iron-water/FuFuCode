@@ -10,13 +10,10 @@
     <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.0" />
   </ItemGroup>
   <ItemGroup>
-    <InternalsVisibleTo Include="FuFuCode.App.Graph.Domain.Tests" />
-    <InternalsVisibleTo Include="FuFuCode.App.Graph.Organization.Tests" />
-    <InternalsVisibleTo Include="FuFuCode.GraphDevelopmentHost.Git.Tests" />
+    <InternalsVisibleTo Include="FuFuCode.AutoDev.Tests" />
     <InternalsVisibleTo Include="FuFuCode.App" />
     <InternalsVisibleTo Include="FuFuCode.Cli" />
-    <InternalsVisibleTo Include="FuFuCode.App.Ui1.Tests" />
-    <InternalsVisibleTo Include="FuFuCode.App.Graph.Integration.Tests" />
-    <InternalsVisibleTo Include="FuFuCode.Daemon.Tests" />
+    <InternalsVisibleTo Include="FuFuCode.App.Tests" />
+    <InternalsVisibleTo Include="FuFuCode.Host.Tests" />
   </ItemGroup>
 </Project>

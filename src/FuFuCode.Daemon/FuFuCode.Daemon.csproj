@@ -13,8 +13,8 @@
     <ProjectReference Include="../FuFuCode.Imaging/FuFuCode.Imaging.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <InternalsVisibleTo Include="FuFuCode.Daemon.Tests" />
+    <InternalsVisibleTo Include="FuFuCode.Host.Tests" />
     <InternalsVisibleTo Include="FuFuCode.Fui.Tests" />
-    <InternalsVisibleTo Include="FuFuCode.App.Settings.Tests" />
+    <InternalsVisibleTo Include="FuFuCode.App.Tests" />
   </ItemGroup>
 </Project>

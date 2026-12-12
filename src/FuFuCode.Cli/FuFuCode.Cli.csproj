@@ -15,6 +15,6 @@
     <ProjectReference Include="../FuFuCode.AutoDev/FuFuCode.AutoDev.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <InternalsVisibleTo Include="FuFuCode.Daemon.Tests" />
+    <InternalsVisibleTo Include="FuFuCode.Host.Tests" />
   </ItemGroup>
 </Project>

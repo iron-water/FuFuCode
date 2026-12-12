@@ -11,7 +11,7 @@
   <ItemGroup>
     <None Include="..\manifest.json" Link="manifest.json" CopyToOutputDirectory="PreserveNewest" />
     <InternalsVisibleTo Include="FuFuCode.Extensions.PerformanceMonitor.Avalonia" />
-    <InternalsVisibleTo Include="FuFuCode.PerformanceMonitor.Tests" />
+    <InternalsVisibleTo Include="FuFuCode.Extensions.Tests" />
   </ItemGroup>
 
   <ItemGroup>

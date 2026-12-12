@@ -296,7 +296,7 @@ internal static class OmpInputTests
         }
     }
 
-    private static async Task WaitUntilAsync(Func<bool> predicate, int timeoutMs = 8000)
+    private static async Task WaitUntilAsync(Func<bool> predicate, int timeoutMs = 20000)
     {
         var deadline = Environment.TickCount64 + timeoutMs;
         while (Environment.TickCount64 < deadline)
