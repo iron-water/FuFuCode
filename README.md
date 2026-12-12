@@ -396,9 +396,9 @@ Windows installs and release archives share a single `.NET 11` runtime across al
 │   ├── current.txt               # -> versions\<id>\FumoHost.dll
 │   └── versions/<id>/
 ├── app/
-│   ├── FuFuCode.App.exe + dlls   # ReadyToRun, untrimmed for runtime extension safety
-│   ├── build-info.json
-│   └── extensions/browser-extension-mv3/
+│   ├── FuFuCode.App.exe          # Native hostfxr stub, reads current.txt atomically
+│   ├── current.txt               # -> versions\<id>\FuFuCode.App.dll
+│   └── versions/<id>/            # ReadyToRun payload, untrimmed for runtime extension safety
 ├── ext/<plugin-id>/              # Top-level extensions shared equally by App, FUI & CLI
 ├── licenses/                     # Runtime & third-party notices
 └── integrity-native.sha256.json

@@ -395,9 +395,9 @@ FuFuCode 通过统一的 **`sdk: 2`** 清单（`manifest.json`）+ 可逆 `IExte
 │   ├── current.txt               # -> versions\<id>\FumoHost.dll
 │   └── versions/<id>/
 ├── app/
-│   ├── FuFuCode.App.exe + dlls   # ReadyToRun，禁用裁剪保障运行期插件兼容性
-│   ├── build-info.json
-│   └── extensions/browser-extension-mv3/
+│   ├── FuFuCode.App.exe          # 原生 hostfxr 存根，原子读取 current.txt
+│   ├── current.txt               # -> versions\<id>\FuFuCode.App.dll
+│   └── versions/<id>/            # ReadyToRun 载荷，禁用裁剪保障运行期插件兼容性
 ├── ext/<plugin-id>/              # 顶层共享扩展目录，App / FUI / CLI 平级加载
 ├── licenses/                     # 运行时与第三方许可清单
 └── integrity-native.sha256.json
