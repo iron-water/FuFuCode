@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using System.Threading.Channels;
 using FuFuCode.App.Abstractions;
 using FuFuCode.App.Streaming;
@@ -250,7 +251,12 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
                     case PiThinkingBlock thinking: Add(new("thinking", thinking.Thinking), entry.Id); break;
                     case PiToolCallBlock tool:
                     {
-                        var arguments = tool.Arguments?.GetRawText() ?? "";
+                        // 历史回放里没有参数的工具调用会带一个 JSON null（PiToolCallBlock.Arguments 非空但
+                        // ValueKind=Null）。GetRawText() 会得到字面量 "null"，那既不是工具参数也会让下游把
+                        // 它当成非对象根；这里统一收敛成空串，表示"没有参数"。
+                        var arguments = tool.Arguments is { ValueKind: not JsonValueKind.Null } argumentsElement
+                            ? argumentsElement.GetRawText()
+                            : "";
                         ToolCallSnapshot snapshot;
                         string toolText;
                         if (!string.IsNullOrEmpty(tool.Id) &&
