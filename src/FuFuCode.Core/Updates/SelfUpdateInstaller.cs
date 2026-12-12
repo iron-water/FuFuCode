@@ -121,6 +121,119 @@ public static class SelfUpdateInstaller
                File.Exists(Path.Combine(directory, "app", "current.txt"));
     }
 
+    /// <summary>启动期历史版本清理结果。</summary>
+    public sealed class VersionPruneReport
+    {
+        public List<string> Removed { get; } = new();
+        public List<string> Retained { get; } = new();
+        public List<string> TrashRemoved { get; } = new();
+        public bool Changed => Removed.Count > 0 || TrashRemoved.Count > 0;
+    }
+
+    /// <summary>
+    /// 启动期清理：收掉 <c>app/</c>、<c>fui/</c>、<c>host/</c> 的历史版本目录与安装根 <c>.update-old/</c> 残留。
+    /// 保留规则：<c>current.txt</c> 指向的版本 + 其余最新目录（默认共 2 个，即当前 + 上一版）。
+    /// 仍被旧进程占用的目录静默保留（记录在 Retained），等下次任一宿主启动时再清。
+    /// 永不抛异常，供各宿主在启动后台调用。
+    /// </summary>
+    public static VersionPruneReport PruneStaleVersions(string? installRoot = null, int keepVersions = 2)
+    {
+        var report = new VersionPruneReport();
+        try
+        {
+            var root = string.IsNullOrWhiteSpace(installRoot) ? ResolveInstallRoot() : NormalizePath(installRoot);
+            if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root)) return report;
+            var keep = Math.Max(1, keepVersions);
+
+            foreach (var component in new[] { "app", "fui", "host" })
+            {
+                var componentDir = Path.Combine(root, component);
+                var versionsDir = Path.Combine(componentDir, "versions");
+                if (!Directory.Exists(versionsDir)) continue;
+
+                var activeFolder = string.Empty;
+                var pointer = ReadRelativePointer(Path.Combine(componentDir, "current.txt"));
+                if (!string.IsNullOrWhiteSpace(pointer))
+                {
+                    var parts = pointer.Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+                    if (parts.Length >= 2 && string.Equals(parts[0], "versions", StringComparison.OrdinalIgnoreCase))
+                        activeFolder = parts[1];
+                }
+
+                List<DirectoryInfo> dirs;
+                try
+                {
+                    dirs = Directory.EnumerateDirectories(versionsDir)
+                        .Select(d => new DirectoryInfo(d))
+                        .ToList();
+                }
+                catch (Exception) { continue; }
+
+                // 保留排序：能解析出 X.Y.Z 版本前缀的目录优先（版本号大者优先），
+                // 认不出版本的目录（例如外部残留）排在所有版本目录之后，最后才按写入时间比较。
+                var ranked = dirs
+                    .OrderByDescending(d => TryParseDirectoryVersion(d.Name) is not null)
+                    .ThenByDescending(d => TryParseDirectoryVersion(d.Name))
+                    .ThenByDescending(d => d.LastWriteTimeUtc)
+                    .ToList();
+
+                var kept = new List<string>();
+                if (!string.IsNullOrEmpty(activeFolder) && dirs.Any(d => string.Equals(d.Name, activeFolder, PathComparison)))
+                    kept.Add(activeFolder);
+                foreach (var dir in ranked)
+                {
+                    if (kept.Count >= keep) break;
+                    if (string.Equals(dir.Name, activeFolder, PathComparison)) continue;
+                    if (dir.Name.StartsWith(".staging-", StringComparison.OrdinalIgnoreCase))
+                    {
+                        try { dir.Delete(recursive: true); report.Removed.Add($"{component}/{dir.Name}"); } catch { report.Retained.Add($"{component}/{dir.Name}"); }
+                        continue;
+                    }
+                    kept.Add(dir.Name);
+                }
+                foreach (var dir in dirs)
+                {
+                    if (kept.Contains(dir.Name, PathComparer)) continue;
+                    try
+                    {
+                        dir.Delete(recursive: true);
+                        report.Removed.Add($"{component}/{dir.Name}");
+                    }
+                    catch (Exception)
+                    {
+                        // 仍被运行中的旧进程映射，留到下次启动再清。
+                        report.Retained.Add($"{component}/{dir.Name}");
+                    }
+                }
+            }
+
+            var trashRoot = Path.Combine(root, OldTrashDirectoryName);
+            if (Directory.Exists(trashRoot))
+            {
+                foreach (var entry in Directory.EnumerateFileSystemEntries(trashRoot).ToArray())
+                {
+                    try
+                    {
+                        if (Directory.Exists(entry)) Directory.Delete(entry, recursive: true);
+                        else File.Delete(entry);
+                        report.TrashRemoved.Add(Path.GetFileName(entry));
+                    }
+                    catch (Exception) { report.Retained.Add($"{OldTrashDirectoryName}/{Path.GetFileName(entry)}"); }
+                }
+                try
+                {
+                    if (!Directory.EnumerateFileSystemEntries(trashRoot).Any()) Directory.Delete(trashRoot);
+                }
+                catch (Exception) { }
+            }
+        }
+        catch (Exception)
+        {
+            // 清理属维护性动作，任何异常都不应影响宿主启动。
+        }
+        return report;
+    }
+
     /// <summary>解析桌面端 App 启动入口（Windows 为 app/FuFuCode.App.exe，Linux 为 bin/fufucode 或 app/FuFuCode.App）。</summary>
     public static string? ResolveAppLauncherPath(string installRoot)
     {
@@ -1103,6 +1216,17 @@ public static class SelfUpdateInstaller
         foreach (var c in version.Trim())
             sb.Append(char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_' ? c : '_');
         return sb.Length > 0 ? sb.ToString() : "latest";
+    }
+
+    private static Version? TryParseDirectoryVersion(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return null;
+        var digits = 0;
+        while (digits < name.Length && (char.IsAsciiDigit(name[digits]) || name[digits] == '.')) digits++;
+        if (digits == 0) return null;
+        var text = name[..digits].TrimEnd('.');
+        if (!text.Contains('.', StringComparison.Ordinal)) return null;
+        return Version.TryParse(text, out var parsed) ? parsed : null;
     }
 
     private static string NormalizePath(string path) =>

@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using FuFuCode.App.Features.Performance;
@@ -134,6 +135,22 @@ public static class Program
         {
             Console.WriteLine("待重启部署收尾失败：" + error.Message);
         }
+
+        // 启动后台清理历史版本目录与 .update-old 残留（当前 + 上一版保留，被占用的留到下次）：
+        // 旧实例退出后不必等下一次部署，下次任一宿主启动就会收掉它的版本目录。
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                var pruned = FuFuCode.Core.Updates.SelfUpdateInstaller.PruneStaleVersions(
+                    FuFuCode.Core.Updates.SelfUpdateInstaller.ResolveInstallRoot());
+                foreach (var removed in pruned.Removed) Startup?.Mark("versions.pruned", removed);
+            }
+            catch (Exception)
+            {
+                // 维护性清理失败不影响启动。
+            }
+        });
 
         Startup?.Mark("avalonia.setup", "Avalonia app builder configured");
         // 默认后端为 FUMO 原生内核；--mock 回到脚本化演示会话

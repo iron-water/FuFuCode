@@ -119,6 +119,34 @@ Console.CancelKeyPress += (_, e) =>
 AppDomain.CurrentDomain.ProcessExit += (_, _) => runtime.RequestShutdown(force: true);
 Console.WriteLine($"FumoHost {runtime.Epoch} listening on 127.0.0.1:{runtime.Port} ({layout.Root})");
 
+// 常驻宿主顺带做历史版本清理：启动一次，之后每 30 分钟一次。
+// FUI/App 退出后它们占用的版本目录会随之解锁，这里就能收掉，不必等下一次部署。
+_ = Task.Run(async () =>
+{
+    var installRoot = FuFuCode.Core.Updates.SelfUpdateInstaller.ResolveInstallRoot();
+    if (string.IsNullOrWhiteSpace(installRoot)) return;
+    void Sweep()
+    {
+        try
+        {
+            var pruned = FuFuCode.Core.Updates.SelfUpdateInstaller.PruneStaleVersions(installRoot);
+            if (pruned.Changed)
+                runtime.Log.Write($"版本清理：删除 {string.Join(", ", pruned.Removed.Concat(pruned.TrashRemoved))}");
+        }
+        catch (Exception e)
+        {
+            runtime.Log.Write("版本清理失败：" + e.Message);
+        }
+    }
+    Sweep();
+    using var timer = new PeriodicTimer(TimeSpan.FromMinutes(30));
+    while (await timer.WaitForNextTickAsync())
+    {
+        if (runtime.StopRequested.IsCompleted) break;
+        Sweep();
+    }
+});
+
 await runtime.StopRequested;
 await runtime.DisposeAsync();
 return 0;

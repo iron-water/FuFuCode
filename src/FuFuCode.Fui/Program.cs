@@ -18,6 +18,13 @@ internal static class Program
         if (!TerminalSurface.IsSupported)
             return Fail("FUI 需要交互终端；脚本和管道请使用 fufucode（CLI）。", 2);
 
+        // 启动后台清理历史版本目录（当前 + 上一版保留）：别的实例退出后遗留的版本目录不必等下次部署。
+        _ = Task.Run(() =>
+        {
+            try { FuFuCode.Core.Updates.SelfUpdateInstaller.PruneStaleVersions(FuFuCode.Core.Updates.SelfUpdateInstaller.ResolveInstallRoot()); }
+            catch (Exception) { }
+        });
+
         using var lifetime = new CancellationTokenSource();
         using var wakeSignal = new SemaphoreSlim(0, 1);
         var wakePending = 0;

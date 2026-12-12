@@ -23,6 +23,52 @@ internal static class SelfUpdateTests
         await TestApplyZipHotSwitchAndSafetyAsync(checks);
         await TestAppFlatToVersionedMigrationAndLegacyFallbackAsync(checks);
         await TestApplyTarGzAndTamperRejectionAsync(checks);
+        TestPruneStaleVersionsKeepsCurrentAndPrevious(checks);
+    }
+
+    private static void TestPruneStaleVersionsKeepsCurrentAndPrevious(Checks checks)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "fufu-prune-" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            // 每个组件四个历史版本 + 一个认不出版本的残留目录：
+            // current.txt 指向 2.3.3-ccc，2.3.2-bbb 应作为上一版保留，2.3.0-aaa 与 zz-junk 应被清掉。
+            var ages = new Dictionary<string, int>
+            {
+                ["2.3.0-aaa"] = 4, ["2.3.1-aab"] = 3, ["2.3.2-bbb"] = 2, ["2.3.3-ccc"] = 1, ["zz-junk"] = 0,
+            };
+            foreach (var component in new[] { "app", "fui", "host" })
+            {
+                var versionsDir = Path.Combine(root, component, "versions");
+                Directory.CreateDirectory(versionsDir);
+                foreach (var (name, ageDays) in ages)
+                {
+                    var versionDir = Directory.CreateDirectory(Path.Combine(versionsDir, name));
+                    File.WriteAllText(Path.Combine(versionDir.FullName, "payload.bin"), name);
+                    versionDir.LastWriteTimeUtc = DateTime.UtcNow.AddDays(-ageDays);
+                }
+                File.WriteAllText(Path.Combine(root, component, "current.txt"), $"versions/2.3.3-ccc/{component}.dll");
+            }
+            var trashLeaf = Path.Combine(root, ".update-old", "20260101-aa", "cli");
+            Directory.CreateDirectory(trashLeaf);
+            File.WriteAllText(Path.Combine(trashLeaf, "old.dll"), "stale");
+
+            var report = SelfUpdateInstaller.PruneStaleVersions(root, keepVersions: 2);
+
+            foreach (var component in new[] { "app", "fui", "host" })
+            {
+                var left = Directory.GetDirectories(Path.Combine(root, component, "versions"))
+                    .Select(Path.GetFileName).OrderBy(n => n, StringComparer.Ordinal).ToArray();
+                checks.Equal("2.3.2-bbb,2.3.3-ccc", string.Join(",", left),
+                    $"{component} 启动清理保留当前 + 上一版，且不把认不出版本的残留当成上一版");
+            }
+            checks.Equal(9, report.Removed.Count, "报告删除 9 个目录（每组件 2 个旧版本 + 1 个残留）");
+            checks.Check(!Directory.Exists(Path.Combine(root, ".update-old")), "启动清理收掉 .update-old 残留");
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
     }
 
     private static void TestSha256SumsParsing(Checks checks)
