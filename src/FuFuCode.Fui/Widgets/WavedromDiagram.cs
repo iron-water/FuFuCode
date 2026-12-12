@@ -357,6 +357,8 @@ internal static class WavedromDiagram
 
     private static bool TryGetProp(JsonElement obj, string name, out JsonElement val)
     {
+        // 图表 JSON 来自模型输出，形状不可控：非对象元素上 TryGetProperty/EnumerateObject 会抛异常。
+        if (obj.ValueKind != JsonValueKind.Object) { val = default; return false; }
         if (obj.TryGetProperty(name, out val)) return true;
         foreach (var p in obj.EnumerateObject())
         {

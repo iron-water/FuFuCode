@@ -767,6 +767,8 @@ internal static class PlotDiagram
 
     private static bool TryGetProp(JsonElement obj, string name, out JsonElement value)
     {
+        // 图表 JSON 来自模型输出，形状不可控：非对象元素上 TryGetProperty/EnumerateObject 会抛异常。
+        if (obj.ValueKind != JsonValueKind.Object) { value = default; return false; }
         if (obj.TryGetProperty(name, out value)) return true;
         foreach (var prop in obj.EnumerateObject())
         {

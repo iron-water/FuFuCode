@@ -17,6 +17,7 @@ internal static class ToolCardTests
         CommandFacts();
         StreamingJsonAndSanitization();
         Fallbacks();
+        NonObjectArguments();
         BoundedOutput();
         Layout();
         EventProjection();
@@ -204,6 +205,39 @@ internal static class ToolCardTests
             ToolCallStatus.Running, null, null).Kind, "web search kind");
         Eq("https://example.test/中", Project("fetch", """{"url":"https://example.test/中"}""",
             ToolCallStatus.Running, null, null).Target, "fetch URL target");
+    }
+
+    private static void NonObjectArguments()
+    {
+        // 历史日志里存在参数为 JSON null / 数组 / 标量的工具调用。JsonElement.TryGetProperty 在
+        // 非对象元素上会抛 InvalidOperationException，投影层必须把它们一律当成“没有可用参数”，
+        // 否则恢复该会话时整屏渲染直接崩掉（/resume 之后退出码 3）。
+        foreach (var args in new[] { "null", "[]", "\"text\"", "42", "true" })
+        {
+            var card = Project("read_file", args, ToolCallStatus.Completed, "1\tcontent", false);
+            Eq(ToolCardKind.Read, card.Kind, "non-object args keep kind: " + args);
+            Eq(null, card.Target, "non-object args do not fabricate a target: " + args);
+            Check(card.Sections.Any(section => section.Title == "参数（未完整）"),
+                "non-object args fall back to the raw argument placeholder: " + args);
+        }
+
+        // 空白参数本来就不渲染参数区（既有降级行为），只要不崩、不编造目标即可。
+        Eq(null, Project("read_file", "   ", ToolCallStatus.Completed, "1\tcontent", false).Target,
+            "blank args do not fabricate a target");
+
+        // 需要额外解析 root 的分支（计划 / 问答 / 子代理 / 命令 / 写盘 / 编辑）同样不能崩。
+        Eq(ToolCardKind.Plan, Project("update_plan", "null", ToolCallStatus.Completed,
+            "TODO 1/1 · 进行中\n  ▶ 步骤", false).Kind, "plan with null args");
+        Eq(ToolCardKind.AskUser, Project("ask_user", "null", ToolCallStatus.Completed, null, null).Kind,
+            "ask_user with null args");
+        Eq(ToolCardKind.Task, Project("subagent", "null", ToolCallStatus.Completed, null, null).Kind,
+            "subagent with null args");
+        Eq(ToolCardKind.Command, Project("run_command", "null", ToolCallStatus.Completed,
+            "ExitCode: 0\nSTDOUT:\nok", false).Kind, "command with null args");
+        Eq(ToolCardKind.Write, Project("write_file", "null", ToolCallStatus.Completed, "已写入", false).Kind,
+            "write with null args");
+        Eq(ToolCardKind.Edit, Project("edit_file", "null", ToolCallStatus.Completed, "已替换 1 处", false).Kind,
+            "edit with null args");
     }
 
     private static void BoundedOutput()

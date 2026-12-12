@@ -180,7 +180,10 @@ internal static class ToolCallProjection
             ? null
             : TerminalText.Clean(snapshot.StatusText).Trim();
         using var json = ParseJson(args);
-        var root = json?.RootElement;
+        // 工具参数必须是 JSON 对象。历史里存在参数为 null（或其它非对象根）的调用，
+        // 这类根节点不能按对象访问——JsonElement.TryGetProperty 在非对象元素上会抛
+        // InvalidOperationException，而不是返回 false，一旦崩溃会连带整个会话无法恢复。
+        var root = json?.RootElement is { ValueKind: JsonValueKind.Object } parsedArgs ? parsedArgs : (JsonElement?)null;
 
         var plan = kind == ToolCardKind.Plan ? ReadPlan(root, output) : PlanFacts.Empty;
         var command = kind is ToolCardKind.Command or ToolCardKind.BackgroundCommand ? ReadCommand(output) : CommandFacts.Empty;
@@ -247,6 +250,7 @@ internal static class ToolCallProjection
     private static void AddArgumentSections(List<ToolCardSection> sections, ToolCardKind kind,
         JsonElement? root, string args, PlanFacts plan)
     {
+        root = TryObject(root, out var objectRoot) ? objectRoot : null;
         if (kind == ToolCardKind.AskUser)
         {
             if (root is { } r && r.TryGetProperty("questions", out var qs) && qs.ValueKind == JsonValueKind.Array)
@@ -489,8 +493,10 @@ internal static class ToolCallProjection
         sections.Add(Bound(title, args, "json", maxLines: ArgumentLineLimit, maxChars: ArgumentCharLimit));
     }
 
-    private static string? ReadTarget(ToolCardKind kind, JsonElement? root, PlanFacts plan, CommandFacts command) =>
-        kind switch
+    private static string? ReadTarget(ToolCardKind kind, JsonElement? root, PlanFacts plan, CommandFacts command)
+    {
+        root = TryObject(root, out var args) ? args : null;
+        return kind switch
         {
             ToolCardKind.Read or ToolCardKind.Write or ToolCardKind.Edit or ToolCardKind.List =>
                 root is { } r ? PathArg(r) : null,
@@ -519,11 +525,13 @@ internal static class ToolCallProjection
                 : null,
             _ => null
         };
+    }
 
     private static IReadOnlyList<string> ReadStats(ToolCallSnapshot snapshot, ToolCardKind kind,
         JsonElement? root, string? output, PlanFacts plan, CommandFacts command,
         ListFacts list, GrepFacts grep, GlobFacts glob)
     {
+        root = TryObject(root, out var args) ? args : null;
         var stats = new List<string>();
         switch (kind)
         {
@@ -619,7 +627,7 @@ internal static class ToolCallProjection
             if (parsed.HasItems) return new(parsed.Items, parsed.Notes);
         }
 
-        if (root is not { } value || !value.TryGetProperty("steps", out var steps) ||
+        if (!TryObject(root, out var value) || !value.TryGetProperty("steps", out var steps) ||
             steps.ValueKind != JsonValueKind.Array) return PlanFacts.Empty;
         var items = new List<FuiPlanItem>();
         var number = 0;
@@ -742,6 +750,7 @@ internal static class ToolCallProjection
     private static string EditArgumentPreview(JsonElement root)
     {
         var builder = new StringBuilder();
+        if (root.ValueKind != JsonValueKind.Object) return "";
         if (root.TryGetProperty("edits", out var edits) && edits.ValueKind == JsonValueKind.Array)
         {
             var index = 0;
@@ -864,12 +873,14 @@ internal static class ToolCallProjection
 
     private static void AddBoolFact(List<ToolCardText> lines, string name, JsonElement root, string property)
     {
+        if (root.ValueKind != JsonValueKind.Object) return;
         if (root.TryGetProperty(property, out var value) && value.ValueKind is JsonValueKind.True or JsonValueKind.False)
             lines.Add(new($"{name} · {(value.GetBoolean() ? "true" : "false")}"));
     }
 
     private static void AddNumberFact(List<ToolCardText> lines, string name, JsonElement root, string property)
     {
+        if (root.ValueKind != JsonValueKind.Object) return;
         if (root.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.Number &&
             value.TryGetInt64(out var number))
             lines.Add(new($"{name} · {number.ToString(CultureInfo.InvariantCulture)}"));
@@ -892,8 +903,21 @@ internal static class ToolCallProjection
         }
     }
 
+    /// <summary>
+    /// 把可空 JsonElement 归一化成"确定是 JSON 对象"的值。历史日志里存在参数为 JSON <c>null</c>
+    /// 或数组等非对象根的调用；<see cref="JsonElement.TryGetProperty"/> 在非对象元素上会抛
+    /// <see cref="InvalidOperationException"/>（不是返回 false），投影层必须一律当成"没有可用参数"。
+    /// </summary>
+    private static bool TryObject(JsonElement? root, out JsonElement value)
+    {
+        if (root is { ValueKind: JsonValueKind.Object } element) { value = element; return true; }
+        value = default;
+        return false;
+    }
+
     private static string? StringArg(JsonElement root, params string[] names)
     {
+        if (root.ValueKind != JsonValueKind.Object) return null;
         foreach (var name in names)
         {
             if (!root.TryGetProperty(name, out var value) || value.ValueKind != JsonValueKind.String) continue;
@@ -904,7 +928,7 @@ internal static class ToolCallProjection
     }
 
     private static string? PathArg(JsonElement? root) =>
-        root is { } value ? StringArg(value, "path", "file_path", "filePath", "file", "filename") : null;
+        TryObject(root, out var value) ? StringArg(value, "path", "file_path", "filePath", "file", "filename") : null;
 
     private static string? FirstMeaningfulString(JsonElement root)
     {
@@ -930,6 +954,7 @@ internal static class ToolCallProjection
     private static bool TryArrayLength(JsonElement root, string name, out int count)
     {
         count = 0;
+        if (root.ValueKind != JsonValueKind.Object) return false;
         if (!root.TryGetProperty(name, out var value) || value.ValueKind != JsonValueKind.Array) return false;
         count = value.GetArrayLength();
         return true;
@@ -957,7 +982,7 @@ internal static class ToolCallProjection
 
     private static string? ReadAskUserTarget(JsonElement? root)
     {
-        if (root is not { } r) return null;
+        if (!TryObject(root, out var r)) return null;
         var title = FirstLine(StringArg(r, "title"));
         if (r.TryGetProperty("questions", out var qs) && qs.ValueKind == JsonValueKind.Array)
         {
@@ -1038,7 +1063,8 @@ internal static class ToolCallProjection
     private static bool TryIntArg(JsonElement root, string name, out int value)
     {
         value = 0;
-        return root.TryGetProperty(name, out var prop) &&
+        return root.ValueKind == JsonValueKind.Object &&
+               root.TryGetProperty(name, out var prop) &&
                prop.ValueKind == JsonValueKind.Number &&
                prop.TryGetInt32(out value);
     }
@@ -1046,7 +1072,8 @@ internal static class ToolCallProjection
     private static bool TryLongArg(JsonElement root, string name, out long value)
     {
         value = 0;
-        return root.TryGetProperty(name, out var prop) &&
+        return root.ValueKind == JsonValueKind.Object &&
+               root.TryGetProperty(name, out var prop) &&
                prop.ValueKind == JsonValueKind.Number &&
                prop.TryGetInt64(out value);
     }
