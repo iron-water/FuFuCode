@@ -69,17 +69,20 @@ public sealed partial class ProductionToolDispatcher
             return new PureToolResult(call.Id, false, $"无效的通配符模式：'{pattern}'。");
         var filter = globMatcher is null
             ? CandidateFilter.All
-            : new WildcardCandidateFilter(globMatcher, ScopePrefix(targetDir));
+            : new WildcardCandidateFilter(globMatcher, GlobPrefix.Literal(pattern));
+        // 与 grep_search 共用同一套检索上下文：起点自己的 .gitignore 与仓库祖先规则都要生效。
+        var scope = CreateSearchScope(targetDir, includeIgnored);
+        var notes = new TraversalNotes();
 
         var matched = new List<string>();
         var truncated = false;
         {
             using var scanSpan = PerfTracer.Step("tool.glob.scan");
-            foreach (var (_, relative) in FileCandidates(targetDir, filter, includeIgnored, ct))
+            foreach (var (_, display) in EnumerateDirectoryCandidates(scope, filter, includeIgnored, notes, ct))
             {
                 // 多看一条再截断：恰好 max_results 条时不误报"已截断"。
                 if (matched.Count == maxResults) { truncated = true; break; }
-                matched.Add(relative);
+                matched.Add(display);
             }
             matched.Sort(StringComparer.Ordinal);
             scanSpan.Tag("matched", matched.Count);
@@ -87,14 +90,29 @@ public sealed partial class ProductionToolDispatcher
         }
 
         if (matched.Count == 0)
-            return new PureToolResult(call.Id, true, "未找到匹配文件。");
+        {
+            var miss = new StringBuilder("未找到匹配文件。");
+            AppendTraversalNotes(miss, notes);
+            return new PureToolResult(call.Id, true, miss.ToString());
+        }
 
-        var output = string.Join("\n", matched);
+        var output = new StringBuilder(string.Join("\n", matched));
         if (truncated)
-            output +=
+            output.Append(
                 $"\n[已达到最大数量（{maxResults} 条），列表被截断。收窄方式：让 pattern 更具体（如 src/**/*.cs）、" +
-                "指定更小的 path，或提高 max_results 后重试]";
+                "指定更小的 path，或提高 max_results 后重试]");
+        AppendTraversalNotes(output, notes);
 
-        return new PureToolResult(call.Id, true, output);
+        return new PureToolResult(call.Id, true, output.ToString());
+    }
+
+    /// <summary>默认排除目录与目录符号链接不再静默跳过：跳过数量写进结果，避免"未找到"被误读成"不存在"。</summary>
+    private static void AppendTraversalNotes(StringBuilder output, TraversalNotes notes)
+    {
+        if (notes.ExcludedDirectories > 0)
+            output.Append($"\n[已跳过 {notes.ExcludedDirectories} 个默认排除目录（bin、obj、node_modules、target 等）；" +
+                          "需要检索它们请加 include_ignored: true]");
+        if (notes.LinkedDirectories > 0)
+            output.Append($"\n[已跳过 {notes.LinkedDirectories} 个目录符号链接/联接（不跟随，避免越出检索范围或成环）]");
     }
 }

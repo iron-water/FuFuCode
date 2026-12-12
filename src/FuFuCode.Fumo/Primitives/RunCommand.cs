@@ -179,7 +179,6 @@ public sealed partial class ProductionToolDispatcher
             span.Tag("exitCode", -1);
             span.Tag("timedOut", true);
             span.Fail("timeout");
-            InvalidateWorkspaceIndex();
             var reason = scheduledDeadline?.WasOverridden == true
                 ? "命令在启动阶段超时，已中止。"
                 : $"命令在启动阶段超时（超过 {timeoutSeconds} 秒），已中止。";
@@ -252,8 +251,6 @@ public sealed partial class ProductionToolDispatcher
         if (timedOut) span.Fail("timeout");
         else if (process.ExitCode != 0) span.Tag("ok", false);
 
-        // 命令可能改动了工作区：文件索引必须失效。
-        InvalidateWorkspaceIndex();
         if (timedOut)
         {
             var partial = BuildTimedOutCommandOutput(stdout, stderr);

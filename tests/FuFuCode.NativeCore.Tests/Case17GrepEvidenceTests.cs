@@ -128,6 +128,7 @@ internal static class Case17GrepEvidenceTests
             await CheckWildcardsAsync(checks, root, dispatcher);
             await GrepUpgradeTests.RunAsync(checks);
             await GrepAlignmentTests.RunAsync(checks);
+            await GrepScopeTests.RunAsync(checks);
             CheckManagedWorkspaceBoundary(checks, root);
         }
         finally { TestTemp.Delete(root); }

@@ -657,37 +657,41 @@ internal sealed class GitIgnoreRules
 }
 
 /// <summary>
-/// 从工作区根到当前目录的 .gitignore 分层（不可变，子目录在父层上追加）。
+/// 从仓库根到当前目录的 .gitignore 分层（不可变，子目录在父层上追加）。
 /// 深层规则覆盖浅层，层内最后命中者生效；每层只用相对该层目录的路径匹配。
+///
+/// 层键是**绝对路径**（正斜杠、带尾 <c>/</c>）而不是"工作区相对路径"：外部目录检索（含 WSL2 UNC 目标）
+/// 根本没有工作区相对坐标可借，把层键绑死在工作区根上会让目标仓库自己的 .gitignore 与它的祖先规则全部丢失。
 /// </summary>
 internal sealed class IgnoreStack
 {
+    private static readonly StringComparison PathComparison =
+        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
     public static readonly IgnoreStack None = new([]);
-    private readonly (string Base, GitIgnoreRules Rules)[] _layers;
+    private readonly (string BasePath, GitIgnoreRules Rules)[] _layers;
     private IgnoreStack((string, GitIgnoreRules)[] layers) => _layers = layers;
 
-    public static IgnoreStack Root(GitIgnoreRules rules) => rules.IsEmpty ? None : new([(string.Empty, rules)]);
+    public bool IsEmpty => _layers.Length == 0;
 
-    /// <param name="baseRelative">该层目录相对工作区根的路径，带尾 <c>/</c>。</param>
-    public IgnoreStack With(string baseRelative, GitIgnoreRules rules)
+    /// <param name="basePath">该层目录的绝对路径，正斜杠、带尾 <c>/</c>。</param>
+    public IgnoreStack With(string basePath, GitIgnoreRules rules)
     {
         if (rules.IsEmpty) return this;
         var layers = new (string, GitIgnoreRules)[_layers.Length + 1];
         _layers.CopyTo(layers, 0);
-        layers[^1] = (baseRelative, rules);
+        layers[^1] = (basePath, rules);
         return new IgnoreStack(layers);
     }
 
-    /// <param name="relative">相对工作区根、正斜杠；目录带尾 <c>/</c>。</param>
-    public bool IsIgnored(string relative)
+    /// <param name="absolutePath">绝对路径，正斜杠；目录带尾 <c>/</c>。</param>
+    public bool IsIgnored(string absolutePath)
     {
         var ignored = false;
-        foreach (var (baseRelative, rules) in _layers)
+        foreach (var (basePath, rules) in _layers)
         {
-            if (baseRelative.Length > 0 &&
-                !relative.StartsWith(baseRelative, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
-                continue;
-            if (rules.Match(relative.AsSpan(baseRelative.Length)) is { } decision) ignored = decision;
+            if (!absolutePath.StartsWith(basePath, PathComparison)) continue;
+            if (rules.Match(absolutePath.AsSpan(basePath.Length)) is { } decision) ignored = decision;
         }
         return ignored;
     }

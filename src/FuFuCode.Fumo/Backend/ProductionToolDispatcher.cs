@@ -55,61 +55,19 @@ public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICap
     private bool SecurityReadable(string path) => SecurityEvaluator is null ||
         SecurityEvaluator.FileAction(path) == Security.SecurityAction.Allow;
 
-    // 会话级工作区文件索引（对 fff 的可移植借鉴）：避免每次 grep 都重新递归目录。
-    // 文件写/编辑/命令执行后失效；另有 30 秒 TTL 兜底外部改动。
-    // TTL 内再用根目录 mtime 复核：外部进程在根目录新建/删除文件或子目录会改变它，
-    // 只花一次 stat 就能让这些改动立刻可见（深层改动仍由 TTL 兜底）。
-    private List<string>? _workspaceFiles;
-    private DateTime _workspaceFilesAt;
-    private DateTime _workspaceRootStamp;
-    private readonly object _workspaceFilesGate = new();
+    // 会话级工作区文件索引已移除：单把全局锁 + 30 秒浅 mtime 陈旧期让深层改动最长 30 秒不可见，
+    // 索引为空时还要把同一棵树遍历第二遍，而且它只覆盖"检索起点恰好是工作区根"这一种情况。
+    // 现在每次检索都直接遍历磁盘（惰性、可剪枝、按遍历序），只有一条事实源，不存在陈旧窗口。
 
     private string Relative(string fullPath) =>
         Path.GetRelativePath(_workspaceRoot, fullPath).Replace('\\', '/');
 
-    private bool IsWorkspaceRoot(string fullPath) => string.Equals(
-        Path.TrimEndingDirectorySeparator(Path.GetFullPath(fullPath)),
-        _workspaceRoot,
-        PathComparison);
-
-    private void InvalidateWorkspaceIndex()
-    {
-        lock (_workspaceFilesGate) _workspaceFiles = null;
-    }
-
     /// <summary>
-    /// 返回工作区内参与检索的相对路径（正斜杠）。索引在写/编辑/命令后失效，
-    /// 并带 30 秒 TTL 兼顾同会话重复 grep；TTL 内额外比对根目录 mtime，
-    /// 外部进程在根目录新建/删除条目时立刻重建。
+    /// 为一次检索建立独立上下文：检索根、展示基准与从仓库根到检索根的 .gitignore 分层。
+    /// 工作区根只用来决定展示路径，不参与检索坐标。
     /// </summary>
-    private IReadOnlyList<string> WorkspaceFiles(CancellationToken ct)
-    {
-        lock (_workspaceFilesGate)
-        {
-            if (_workspaceFiles is not null &&
-                (DateTime.UtcNow - _workspaceFilesAt).TotalSeconds < 30 &&
-                WorkspaceRootStamp() == _workspaceRootStamp)
-                return _workspaceFiles;
-
-            var files = new List<string>();
-            foreach (var (_, relative) in EnumerateDirectoryCandidates(_workspaceRoot, CandidateFilter.All, includeIgnored: false, ct))
-                files.Add(relative);
-
-            // 保持磁盘遍历顺序（每层先文件后子目录），与索引为空时的回退枚举、子目录检索一致，cursor 才不随路径漂移。
-            _workspaceFiles = files;
-            _workspaceFilesAt = DateTime.UtcNow;
-            // 索引建立时记录根目录时间戳：扫描期间发生的新建会被下一次 stat 发现并触发重建。
-            _workspaceRootStamp = WorkspaceRootStamp();
-            return _workspaceFiles;
-        }
-    }
-
-    /// <summary>根目录 mtime；读取失败视为"已变化"（返回 MinValue 只在索引时间戳也为 MinValue 时相等）。</summary>
-    private DateTime WorkspaceRootStamp()
-    {
-        try { return Directory.GetLastWriteTimeUtc(_workspaceRoot); }
-        catch { return DateTime.MinValue; }
-    }
+    private SearchScope CreateSearchScope(string targetDirectory, bool includeIgnored) =>
+        SearchScope.Create(_workspaceRoot, targetDirectory, includeIgnored, NestedIgnoreRules);
 
     private volatile PermissionMode _mode = PermissionMode.Default;
 

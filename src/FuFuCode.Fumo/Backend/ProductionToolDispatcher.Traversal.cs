@@ -6,56 +6,32 @@ using System.Threading;
 
 namespace FuFuCode.Core.Backend;
 
-/// <summary>grep_search 与 glob_files 共用的工作区遍历与通配符匹配。</summary>
+/// <summary>
+/// 遍历期的跳过统计。默认排除目录与目录符号链接以前是静默跳过，与二进制/超大/非 UTF-8 的提示口径不一致：
+/// 模型看到"未找到"却不知道有一整棵子树没被检索。这里如实计数，由调用方写进页尾说明。
+/// </summary>
+internal sealed class TraversalNotes
+{
+    public int ExcludedDirectories { get; private set; }
+    public int LinkedDirectories { get; private set; }
+
+    public void NoteExcludedDirectory() => ExcludedDirectories++;
+    public void NoteLinkedDirectory() => LinkedDirectories++;
+}
+
+/// <summary>grep_search 与 glob_files 共用的目录遍历与通配符匹配。</summary>
 public sealed partial class ProductionToolDispatcher
 {
     /// <summary>
-    /// 检索候选文件（有序、惰性）：起点是工作区根时走索引，索引为空则回退磁盘枚举；子目录直接枚举该子树
-    /// （工作区根索引在大型主目录下会触碰所有兄弟目录，既拖慢 scoped 查询，也让索引 TTL 产生子目录假阴性）。
-    /// <paramref name="includeIgnored"/> 为真时不读 .gitignore、不跳过默认排除目录（.git 除外），且不走索引。
-    /// </summary>
-    private IEnumerable<(string Full, string Relative)> FileCandidates(string directory, CandidateFilter filter,
-        bool includeIgnored, CancellationToken ct)
-    {
-        if (!includeIgnored && IsWorkspaceRoot(directory))
-        {
-            var indexed = false;
-            foreach (var candidate in IndexedCandidates(filter, () => indexed = true, ct)) yield return candidate;
-            if (indexed) yield break;
-        }
-        foreach (var candidate in EnumerateDirectoryCandidates(directory, filter, includeIgnored, ct))
-            yield return candidate;
-    }
-
-    /// <summary>
-    /// 工作区根检索用 30 秒 TTL 索引。<paramref name="indexed"/> 在每个索引条目上调用（glob 过滤之前）：
-    /// 一次都没调用表示索引为空（根目录是索引建立之后才写入的，比如 run_command 刚生成的文件），
-    /// 此时索引给不出可信结果，调用方必须回退磁盘真实枚举，否则"未找到"是假阴性。
-    /// </summary>
-    private IEnumerable<(string Full, string Relative)> IndexedCandidates(CandidateFilter filter, Action indexed,
-        CancellationToken ct)
-    {
-        foreach (var relative in WorkspaceFiles(ct))
-        {
-            ct.ThrowIfCancellationRequested();
-            indexed();
-            if (!filter.Accept(relative)) continue;
-            var full = Path.Combine(_workspaceRoot, relative.Replace('/', Path.DirectorySeparatorChar));
-            if (!SecurityReadable(full)) continue;
-            yield return (full, relative);
-        }
-    }
-
-    /// <summary>
     /// 磁盘真实枚举：每层先按序号序给文件，再按序号序深入子目录（深度优先，cursor 依赖此顺序）。
-    /// 惰性产出，早停时不触碰剩余目录。.gitignore 按目录分层：起点祖先上的规则先装入，
-    /// 遍历中遇到的子目录 .gitignore 追加为更深的一层。
+    /// 惰性产出，早停时不触碰剩余目录。所有坐标都由 <see cref="SearchScope"/> 给出——
+    /// .gitignore 分层已从仓库根一路装到检索根（含起点自己那一层），不再按工作区根猜。
     /// </summary>
-    private IEnumerable<(string Full, string Relative)> EnumerateDirectoryCandidates(string root, CandidateFilter filter,
-        bool includeIgnored, CancellationToken ct)
+    private IEnumerable<(string Full, string Display)> EnumerateDirectoryCandidates(SearchScope scope,
+        CandidateFilter filter, bool includeIgnored, TraversalNotes? notes, CancellationToken ct)
     {
         var pending = new Stack<(string Directory, IgnoreStack Ignore)>();
-        pending.Push((root, includeIgnored ? IgnoreStack.None : AncestorIgnore(root)));
+        pending.Push((scope.Root, scope.Ignore));
         while (pending.Count > 0)
         {
             ct.ThrowIfCancellationRequested();
@@ -71,19 +47,21 @@ public sealed partial class ProductionToolDispatcher
                 continue;
             }
 
-            // 起点及其祖先的 .gitignore 已由 AncestorIgnore 装入；更深目录在这里追加。
-            if (!includeIgnored && !PathEquals(currentDir, root) &&
+            // 检索根（及其祖先）的 .gitignore 已由 SearchScope 装入；更深目录在这里追加。
+            if (!includeIgnored && !PathEquals(currentDir, scope.Root) &&
                 files.Any(file => Path.GetFileName(file).Equals(".gitignore", StringComparison.OrdinalIgnoreCase)))
-                ignore = ignore.With(ScopePrefix(currentDir), NestedIgnoreRules(Path.Combine(currentDir, ".gitignore")));
+                ignore = ignore.With(SearchScope.DirectoryPath(currentDir),
+                    NestedIgnoreRules(Path.Combine(currentDir, ".gitignore")));
 
             foreach (var file in files)
             {
                 ct.ThrowIfCancellationRequested();
+                // 纯字符串判定先行：被忽略或被过滤掉的文件不付安全策略查询与后续开销。
+                var normalized = SearchScope.FilePath(file);
+                if (ignore.IsIgnored(normalized)) continue;
+                if (!filter.Accept(scope.RelativeToRoot(normalized))) continue;
                 if (!SecurityReadable(file)) continue;
-                var relative = Path.GetRelativePath(_workspaceRoot, file).Replace('\\', '/');
-                if (ignore.IsIgnored(relative)) continue;
-                if (!filter.Accept(relative)) continue;
-                yield return (file, relative);
+                yield return (file, scope.Display(normalized));
             }
 
             string[] subDirs;
@@ -98,21 +76,38 @@ public sealed partial class ProductionToolDispatcher
 
             // 栈后进先出：逆序压栈，保证按序号序深入。
             for (var i = subDirs.Length - 1; i >= 0; i--)
-                if (IsTraversableDirectory(subDirs[i], ignore, includeIgnored)) pending.Push((subDirs[i], ignore));
+                if (TryDescend(subDirs[i], scope, ignore, includeIgnored, filter, notes))
+                    pending.Push((subDirs[i], ignore));
         }
     }
 
-    private bool IsTraversableDirectory(string subDir, IgnoreStack ignore, bool includeIgnored)
+    /// <summary>
+    /// 是否下钻该目录：.git 与默认排除目录直接跳过（计数上报），.gitignore 命中跳过，
+    /// 锚定 glob 的目录前缀不可达时整棵子树剪掉，目录符号链接/联接不跟随。
+    /// </summary>
+    private bool TryDescend(string subDir, SearchScope scope, IgnoreStack ignore, bool includeIgnored,
+        CandidateFilter filter, TraversalNotes? notes)
     {
         try
         {
             var name = Path.GetFileName(subDir);
-            if (includeIgnored ? name.Equals(".git", StringComparison.OrdinalIgnoreCase) : ExcludedDirectories.Contains(name))
+            if (name.Equals(".git", StringComparison.OrdinalIgnoreCase)) return false;
+            if (ignore.IsIgnored(SearchScope.DirectoryPath(subDir))) return false;
+            // 剪枝先于"默认排除目录"计数：整棵不可达子树不下钻，也不该被算成一次主动跳过。
+            if (!filter.MayContainAccepted(scope.RelativeToRoot(subDir) + "/")) return false;
+            if (!includeIgnored && ExcludedDirectories.Contains(name))
+            {
+                notes?.NoteExcludedDirectory();
                 return false;
+            }
             if (!SecurityReadable(subDir)) return false;
-            // 不跟随目录符号链接/联接，避免扫描到工作区外或形成环。
-            if (new DirectoryInfo(subDir).Attributes.HasFlag(FileAttributes.ReparsePoint)) return false;
-            return !ignore.IsIgnored(Relative(subDir) + "/");
+            // 不跟随目录符号链接/联接，避免扫描到检索范围外或形成环。
+            if (new DirectoryInfo(subDir).Attributes.HasFlag(FileAttributes.ReparsePoint))
+            {
+                notes?.NoteLinkedDirectory();
+                return false;
+            }
+            return true;
         }
         catch (Exception error) when (IsTraversalFailure(error))
         {
@@ -128,34 +123,14 @@ public sealed partial class ProductionToolDispatcher
 
     internal const int MaxNestedIgnoreCacheEntries = 512;
 
-    private IgnoreStack? _rootIgnore;
-    private DateTime _rootIgnoreStamp;
     private readonly object _ignoreGate = new();
     private readonly Dictionary<string, (DateTime Stamp, GitIgnoreRules Rules)> _nestedIgnore = new(StringComparer.OrdinalIgnoreCase);
     private readonly Queue<string> _nestedIgnoreOrder = new();
 
-    /// <summary>根 .gitignore 与 .git/info/exclude（按修改时间缓存）。</summary>
-    private IgnoreStack RootIgnore()
-    {
-        lock (_ignoreGate)
-        {
-            var gitignore = Path.Combine(_workspaceRoot, ".gitignore");
-            var exclude = Path.Combine(_workspaceRoot, ".git", "info", "exclude");
-            var stamp = new[] { StampOf(gitignore), StampOf(exclude) }.Max();
-            if (_rootIgnore is not null && stamp == _rootIgnoreStamp) return _rootIgnore;
-            var lines = new List<string>();
-            foreach (var path in new[] { gitignore, exclude })
-            {
-                try { if (File.Exists(path)) lines.AddRange(File.ReadLines(path)); }
-                catch (Exception error) when (IsTraversalFailure(error)) { }
-            }
-            _rootIgnore = IgnoreStack.Root(GitIgnoreRules.Parse(lines));
-            _rootIgnoreStamp = stamp;
-            return _rootIgnore;
-        }
-    }
-
-    /// <summary>子目录 .gitignore（按完整路径 + 修改时间缓存，带容量上限防止长会话遍历大树无限增长）。</summary>
+    /// <summary>
+    /// 任意一份 .gitignore / .git/info/exclude 的规则（按完整路径 + 修改时间缓存，
+    /// 带容量上限防止长会话遍历大树无限增长）。
+    /// </summary>
     private GitIgnoreRules NestedIgnoreRules(string path)
     {
         var stamp = StampOf(path);
@@ -164,7 +139,7 @@ public sealed partial class ProductionToolDispatcher
             if (_nestedIgnore.TryGetValue(path, out var cached) && cached.Stamp == stamp) return cached.Rules;
         }
         GitIgnoreRules rules;
-        try { rules = GitIgnoreRules.Parse(File.ReadLines(path)); }
+        try { rules = File.Exists(path) ? GitIgnoreRules.Parse(File.ReadLines(path)) : GitIgnoreRules.Empty; }
         catch (Exception error) when (IsTraversalFailure(error)) { rules = GitIgnoreRules.Empty; }
         lock (_ignoreGate)
         {
@@ -177,22 +152,6 @@ public sealed partial class ProductionToolDispatcher
             _nestedIgnore[path] = (stamp, rules);
         }
         return rules;
-    }
-
-    /// <summary>从工作区根到 <paramref name="directory"/>（含）沿途所有 .gitignore 组成的分层。</summary>
-    private IgnoreStack AncestorIgnore(string directory)
-    {
-        var stack = RootIgnore();
-        var relative = Relative(directory);
-        if (relative is "." or "" || relative.StartsWith("..", StringComparison.Ordinal)) return stack;
-        var current = _workspaceRoot;
-        foreach (var segment in relative.Split('/', StringSplitOptions.RemoveEmptyEntries))
-        {
-            current = Path.Combine(current, segment);
-            var gitignore = Path.Combine(current, ".gitignore");
-            if (File.Exists(gitignore)) stack = stack.With(ScopePrefix(current), NestedIgnoreRules(gitignore));
-        }
-        return stack;
     }
 
     private static DateTime StampOf(string path)
@@ -212,12 +171,5 @@ public sealed partial class ProductionToolDispatcher
     {
         if (pattern is "*" or "**/*" or "**") return null;
         return GlobMatcher.TryParseWildcard(pattern.Replace('\\', '/'), ignoreCase: OperatingSystem.IsWindows()) ?? NeverMatch;
-    }
-
-    /// <summary>检索起点相对工作区根的前缀（带尾 <c>/</c>）；起点是根时为空。</summary>
-    private string ScopePrefix(string directory)
-    {
-        var relative = Relative(directory).TrimEnd('/');
-        return relative is "." or "" ? string.Empty : relative + "/";
     }
 }

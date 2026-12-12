@@ -424,7 +424,6 @@ public sealed partial class ProductionToolDispatcher
             {
                 File.Move(temp, writeTarget, overwrite: true);
             }
-            InvalidateWorkspaceIndex();
         }
         finally
         {
@@ -780,6 +779,5 @@ public sealed partial class ProductionToolDispatcher
             FileShare.ReadWrite | FileShare.Delete, bufferSize: 64 * 1024, useAsync: true);
         await stream.WriteAsync(bytes, ct).ConfigureAwait(false);
         await stream.FlushAsync(ct).ConfigureAwait(false);
-        InvalidateWorkspaceIndex();
     }
 }
