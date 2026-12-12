@@ -217,7 +217,6 @@ if ($standardEntries.Count -gt 0) {
             if (!(Test-Path -LiteralPath $mapFile -PathType Leaf)) {
                 $mapArgs = @('msbuild', $buildProj, '/t:WritePluginOutputMap', '-m', '--nologo', '-v:q',
                     "-p:Configuration=$Configuration", "-p:PluginOutputMapFile=$mapFile")
-                if (![string]::IsNullOrWhiteSpace($RuntimeIdentifier)) { $mapArgs += "-p:RuntimeIdentifier=$RuntimeIdentifier" }
                 if (![string]::IsNullOrWhiteSpace($ArtifactsPath)) { $mapArgs += "-p:ArtifactsPath=$ArtifactsPath" }
                 if ($IncrementalLibraries) { $mapArgs += '-p:FuFuCodeIncrementalLibraries=true' }
                 & dotnet @mapArgs

@@ -36,7 +36,7 @@ $targets = foreach ($role in ($Roles | Select-Object -Unique)) {
                 Kind = 'host'; Role = 'cli'; ProductName = 'FuFuCode CLI'; InternalName = 'FuFuCode.Cli.exe'
                 TargetDll = 'FuFuCode.Cli.dll'; IsGui = $false; AllowCurrent = $false
                 SourceDir = $hostDir
-                InputFiles = @((Join-Path $hostDir 'host.c'), (Join-Path $hostDir 'host.rc'))
+                InputFiles = (Get-NativeHostInputFiles -ScriptsDir $PSScriptRoot -RepoRoot $root -HostDir $hostDir -IsGui $false)
             }
         }
         'fui' {
@@ -44,7 +44,7 @@ $targets = foreach ($role in ($Roles | Select-Object -Unique)) {
                 Kind = 'host'; Role = 'fui'; ProductName = 'FUI'; InternalName = 'fui.exe'
                 TargetDll = 'fui.dll'; IsGui = $false; AllowCurrent = $true
                 SourceDir = $hostDir
-                InputFiles = @((Join-Path $hostDir 'host.c'), (Join-Path $hostDir 'host.rc'))
+                InputFiles = (Get-NativeHostInputFiles -ScriptsDir $PSScriptRoot -RepoRoot $root -HostDir $hostDir -IsGui $false)
             }
         }
         'host' {
@@ -52,20 +52,15 @@ $targets = foreach ($role in ($Roles | Select-Object -Unique)) {
                 Kind = 'host'; Role = 'host'; ProductName = 'FumoHost'; InternalName = 'FumoHost.exe'
                 TargetDll = 'FumoHost.dll'; IsGui = $false; AllowCurrent = $true
                 SourceDir = $hostDir
-                InputFiles = @((Join-Path $hostDir 'host.c'), (Join-Path $hostDir 'host.rc'))
+                InputFiles = (Get-NativeHostInputFiles -ScriptsDir $PSScriptRoot -RepoRoot $root -HostDir $hostDir -IsGui $false)
             }
         }
         'app' {
             [pscustomobject]@{
                 Kind = 'host'; Role = 'app'; ProductName = 'FuFuCode'; InternalName = 'FuFuCode.App.exe'
-                TargetDll = 'FuFuCode.App.dll'; IsGui = $true; AllowCurrent = $false
+                TargetDll = 'FuFuCode.App.dll'; IsGui = $true; AllowCurrent = $true
                 SourceDir = $hostDir
-                InputFiles = @(
-                    (Join-Path $hostDir 'host.c'),
-                    (Join-Path $hostDir 'host.rc'),
-                    (Join-Path $root 'assets\icon\fufucode.ico'),
-                    (Join-Path $root 'src\FuFuCode.App\app.manifest')
-                )
+                InputFiles = (Get-NativeHostInputFiles -ScriptsDir $PSScriptRoot -RepoRoot $root -HostDir $hostDir -IsGui $true)
             }
         }
         'launcher' {

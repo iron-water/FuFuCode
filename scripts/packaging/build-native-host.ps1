@@ -44,15 +44,7 @@ if (!$toolchain) {
     throw 'Neither MinGW (gcc + windres) nor Visual Studio C++ Build Tools (vcvars64.bat) was found.'
 }
 
-$inputFiles = @(
-    (Join-Path $hostDir 'host.c'),
-    (Join-Path $hostDir 'host.rc'),
-    (Join-Path $PSScriptRoot 'build-native-host.ps1')
-)
-if ($isGui) {
-    $inputFiles += (Join-Path $root 'assets\icon\fufucode.ico')
-    $inputFiles += (Join-Path $root 'src\FuFuCode.App\app.manifest')
-}
+$inputFiles = Get-NativeHostInputFiles -ScriptsDir $PSScriptRoot -RepoRoot $root -HostDir $hostDir -IsGui $isGui
 $cacheKey = Get-NativeBinaryCacheKey -TargetKind 'host' -Role $Role -NumericVersion $numericString `
     -ProductName $ProductName -InternalName $InternalName -ToolchainIdentity $toolchain.Identity -InputFiles $inputFiles
 $cacheDir = Get-NativeBinaryCacheDirectory -RepoRoot $root

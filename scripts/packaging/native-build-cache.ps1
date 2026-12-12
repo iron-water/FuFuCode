@@ -124,6 +124,25 @@ function Get-NativeBinaryCacheKey {
     return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($payload)).ToLowerInvariant()
 }
 
+function Get-NativeHostInputFiles {
+    param(
+        [Parameter(Mandatory = $true)][string]$ScriptsDir,
+        [Parameter(Mandatory = $true)][string]$RepoRoot,
+        [Parameter(Mandatory = $true)][string]$HostDir,
+        [bool]$IsGui = $false
+    )
+
+    $files = [Collections.Generic.List[string]]::new()
+    $files.Add((Join-Path $HostDir 'host.c'))
+    $files.Add((Join-Path $HostDir 'host.rc'))
+    $files.Add((Join-Path $ScriptsDir 'build-native-host.ps1'))
+    if ($IsGui) {
+        $files.Add((Join-Path $RepoRoot 'assets\icon\fufucode.ico'))
+        $files.Add((Join-Path $RepoRoot 'src\FuFuCode.App\app.manifest'))
+    }
+    return @($files.ToArray())
+}
+
 function Save-NativeBinaryCache {
     param(
         [Parameter(Mandatory = $true)][string]$BinaryPath,
