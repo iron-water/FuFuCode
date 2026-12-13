@@ -43,8 +43,7 @@ internal static class CliBrowserRelayCommands
         {
             case "native-host":
             {
-                if (args.Count > 1)
-                    throw new ArgumentException($"未知 native-host 参数：{args[1]}");
+                ValidateNativeHostArgs(args);
                 await using var host = new BrowserRelayNativeHost(layout, autoStartHost: true);
                 await host.RunAsync(cancellationToken);
                 return 0;
@@ -65,6 +64,21 @@ internal static class CliBrowserRelayCommands
                 return await RunServeAsync(layout, options, args.Skip(1).ToArray(), output, cancellationToken);
             default:
                 throw new ArgumentException($"未知的 browser-relay 子命令：{args[0]}\n\n{Usage}");
+        }
+    }
+
+    internal static void ValidateNativeHostArgs(IReadOnlyList<string> args)
+    {
+        // Chromium/Edge 调起 Native Messaging Host 时会附加扩展源（chrome-extension://...）及 Windows 下的 --parent-window=<hwnd>；
+        // Firefox 可能传入清单路径或扩展 ID。拒绝明确非法的新标志，放行浏览器标准调用参数。
+        foreach (var extra in args.Skip(1))
+        {
+            if (extra.StartsWith("--parent-window=", StringComparison.OrdinalIgnoreCase) ||
+                extra.StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase) ||
+                extra.StartsWith("moz-extension://", StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (!extra.StartsWith('-')) continue;
+            throw new ArgumentException($"未知 native-host 参数：{extra}");
         }
     }
 

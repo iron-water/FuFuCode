@@ -369,6 +369,7 @@ internal static class CliTests
             new[] { "browser-relay", "serve", "--port", "70000", "--app-data", work },
             new[] { "browser-relay", "serve", "--bind", "not-an-ip", "--app-data", work },
             new[] { "browser-relay", "devices", "revoke", "d1", "extra", "--app-data", work },
+            new[] { "browser-relay", "native-host", "--bogus", "--app-data", work },
             new[] { "graph", "bogus-cmd", "--project", project, "--app-data", work },
             new[] { "graph", "trust", "bogus", "--project", project, "--app-data", work },
             new[] { "graph", "reference", "999", "r1", "--project", project, "--app-data", work },
@@ -381,6 +382,11 @@ internal static class CliTests
 
         var portErr = await RunAsync("browser-relay", "serve", "--port", "abc", "--app-data", work);
         Check(portErr.Err.Contains("端口号", StringComparison.Ordinal), "browser-relay serve --port bad-int reports port error without shifting args");
+
+        CliBrowserRelayCommands.ValidateNativeHostArgs([
+            "native-host", "chrome-extension://lpcjnbacienfhnhbkbnjhhnglhedofgm/", "--parent-window=0"
+        ]);
+        Console.WriteLine("PASS browser-relay native-host accepts Chrome/Edge caller origin and --parent-window arguments");
 
         var diffMissing = await RunAsync("changes", "diff", "--project", project, "--app-data", work);
         Check(diffMissing.Code == 2 && diffMissing.Err.Contains("changes diff", StringComparison.Ordinal),
