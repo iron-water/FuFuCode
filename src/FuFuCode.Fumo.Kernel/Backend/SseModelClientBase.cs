@@ -83,7 +83,10 @@ public abstract class SseModelClientBase : IPureModelClient, IStreamingModelClie
     }
 
     protected abstract JsonElement BuildBody(PureModelRequest request, string model, bool streaming);
+    protected virtual (JsonElement Body, object? AttemptState) BuildBodyWithState(PureModelRequest request, string model, bool streaming) =>
+        (BuildBody(request, model, streaming), null);
     protected abstract void ApplyHeaders(HttpRequestMessage request);
+    protected virtual void ApplyHeaders(HttpRequestMessage request, object? attemptState) => ApplyHeaders(request);
     protected abstract PureModelResponse ParseResponse(JsonElement root, int statusCode, string rawBody);
     protected abstract IModelStreamParser CreateStreamParser();
 
@@ -91,6 +94,7 @@ public abstract class SseModelClientBase : IPureModelClient, IStreamingModelClie
     /// 网关以 4xx 拒绝了请求：子类可去掉引起拒绝的可选特性（或剥离失效的回传状态）并返回 true 立即重发。
     /// </summary>
     protected virtual bool TryRecover(ModelClientException error) => false;
+    protected virtual bool TryRecover(ModelClientException error, object? attemptState) => TryRecover(error);
 
     private string ResolveModel(PureModelRequest request)
     {
@@ -101,19 +105,19 @@ public abstract class SseModelClientBase : IPureModelClient, IStreamingModelClie
         return model;
     }
 
-    private HttpRequestMessage CreateRequest(PureModelRequest request, bool streaming)
+    private (HttpRequestMessage Request, object? AttemptState) CreateRequest(PureModelRequest request, bool streaming)
     {
         var model = ResolveModel(request);
-        var body = BuildBody(request, model, streaming);
+        var (body, attemptState) = BuildBodyWithState(request, model, streaming);
         var httpRequest = new HttpRequestMessage(HttpMethod.Post, ResolveEndpoint(model, streaming))
         {
             Content = new StringContent(body.GetRawText(), Encoding.UTF8, "application/json"),
         };
-        ApplyHeaders(httpRequest);
+        ApplyHeaders(httpRequest, attemptState);
         if (streaming) httpRequest.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
         foreach (var header in AdditionalHeaders)
             httpRequest.Headers.TryAddWithoutValidation(header.Key, header.Value);
-        return httpRequest;
+        return (httpRequest, attemptState);
     }
 
     public async Task<PureModelResponse> GenerateAsync(PureModelRequest request, CancellationToken cancellationToken = default)
@@ -125,7 +129,8 @@ public abstract class SseModelClientBase : IPureModelClient, IStreamingModelClie
         var recoveries = 0;
         for (var attempt = 1; ; attempt++)
         {
-            using var httpRequest = CreateRequest(request, streaming: false);
+            var (httpRequest, attemptState) = CreateRequest(request, streaming: false);
+            using var ownedRequest = httpRequest;
             using var timeout = CreateAttemptTimeout(cancellationToken);
             var attemptToken = timeout?.Token ?? cancellationToken;
             try
@@ -164,7 +169,7 @@ public abstract class SseModelClientBase : IPureModelClient, IStreamingModelClie
                 throw AttemptTimeout(error);
             }
             catch (ModelClientException error) when (error.Kind == ModelClientErrorKind.InvalidRequest &&
-                                                     recoveries < MaxRecoveries && TryRecover(error))
+                                                     recoveries < MaxRecoveries && TryRecover(error, attemptState))
             {
                 recoveries++;
                 span.Tag($"recovered{recoveries}", error.ErrorCode ?? "invalid_request");
@@ -193,7 +198,8 @@ public abstract class SseModelClientBase : IPureModelClient, IStreamingModelClie
         var recoveries = 0;
         for (var attempt = 1; ; attempt++)
         {
-            using var httpRequest = CreateRequest(request, streaming: true);
+            var (httpRequest, attemptState) = CreateRequest(request, streaming: true);
+            using var ownedRequest = httpRequest;
             using var timeout = CreateAttemptTimeout(cancellationToken);
             var attemptToken = timeout?.Token ?? cancellationToken;
             var delivered = false;
@@ -218,7 +224,7 @@ public abstract class SseModelClientBase : IPureModelClient, IStreamingModelClie
                 throw;
             }
             catch (ModelClientException error) when (!delivered && error.Kind == ModelClientErrorKind.InvalidRequest &&
-                                                     recoveries < MaxRecoveries && TryRecover(error))
+                                                     recoveries < MaxRecoveries && TryRecover(error, attemptState))
             {
                 recoveries++;
                 http.Tag($"recovered{recoveries}", error.ErrorCode ?? "invalid_request");

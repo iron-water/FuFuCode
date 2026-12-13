@@ -430,19 +430,25 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
                 Describe = Describe,
                 Workspace = Host?.Workspace ?? Primitives?.WorkspaceRoot ?? Environment.CurrentDirectory,
                 Budget = Host?.Budget ?? new(),
-                RecordEvent = e => Events.Append(e).Sequence
+                RecordEvent = e => Events.Append(e).Sequence,
+                HistorySync = _gate
             }, cancellationToken: cancellationToken)
                 .ConfigureAwait(false);
             if (result.Status == PureAgentTurnStatus.Completed && Rendering.ObserveTurn(Events, _loop.CompletedModelCalls - callsBefore,
                 Events.Read(preceding).Where(e => e.Kind == "message" && e.Usage is not null).Select(e => e.Usage!).ToArray()) is { } fallback)
             {
-                NewGeneration("automatic-rollback", fallback, Events.Frame); _history.Clear(); _history.AddRange(fallback);
+                lock (_gate)
+                {
+                    NewGeneration("automatic-rollback", fallback, Events.Frame);
+                    _history.Clear();
+                    _history.AddRange(fallback);
+                }
             }
             return result;
         }
         finally
         {
-            _isRunning = false;
+            lock (_gate) _isRunning = false;
             _turnGate.Release();
         }
     }

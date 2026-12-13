@@ -61,6 +61,8 @@ public sealed record CapabilityDescriptor(PureToolDefinition Definition, ToolEff
     public Func<PureToolCall, string, IReadOnlyList<ResourceClaim>>? CustomClaims { get; init; }
     /// <summary>为 true 时表示能力内部自行编排父工作区检查点，外层 WorkspaceTimeline.Track 不重复套锁拍照。</summary>
     public bool TracksOwnCheckpoints { get; init; }
+    /// <summary>按单次调用参数解析调度器默认超时（在容量池、检查点锁与启动流程之前即武装；null 表示不设默认超时）。</summary>
+    public Func<PureToolCall, TimeSpan?>? DefaultTimeout { get; init; }
     public IReadOnlyList<ResourceClaim> Claims(PureToolCall call, string root) =>
         CustomClaims is { } customClaims && !Effects.HasFlag(ToolEffect.Unknown)
             ? customClaims(call, root)

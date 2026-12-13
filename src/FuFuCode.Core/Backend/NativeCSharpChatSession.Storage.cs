@@ -149,7 +149,8 @@ public sealed partial class NativeCSharpChatSession
                 _activity = SessionActivity.Cancelling;
             var oldBg = _backgroundToolsCts;
             _backgroundToolsCts = new CancellationTokenSource();
-            try { oldBg.Cancel(); oldBg.Dispose(); } catch (ObjectDisposedException) { }
+            _retiredBackgroundCts.Add(oldBg);
+            try { oldBg.Cancel(); } catch (ObjectDisposedException) { }
         }
         _subagents?.CancelAllBackground();
         if (cleared.Length > 0)
@@ -167,6 +168,35 @@ public sealed partial class NativeCSharpChatSession
         }
 
         await turn.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await DrainDetachedTasksAsync(cancellationToken).ConfigureAwait(false);
+        List<CancellationTokenSource>? retiredBg = null;
+        lock (_gate)
+        {
+            if (_detachedTasks.Count == 0 && _retiredBackgroundCts.Count > 0)
+            {
+                retiredBg = [.. _retiredBackgroundCts];
+                _retiredBackgroundCts.Clear();
+            }
+        }
+        if (retiredBg is not null)
+        {
+            foreach (var bg in retiredBg)
+                bg.Dispose();
+        }
+    }
+
+    private async Task DrainDetachedTasksAsync(CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            Task[] pending;
+            lock (_gate)
+            {
+                if (_detachedTasks.Count == 0) return;
+                pending = [.. _detachedTasks.Values];
+            }
+            await Task.WhenAll(pending).WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
     }
 
     public void Dispose()
@@ -177,28 +207,41 @@ public sealed partial class NativeCSharpChatSession
             _disposed = true;
             _activeCts?.Cancel();
             try { _backgroundToolsCts.Cancel(); } catch (ObjectDisposedException) { }
+            foreach (var retiredBg in _retiredBackgroundCts)
+            {
+                try { retiredBg.Cancel(); } catch (ObjectDisposedException) { }
+            }
         }
     }
 
     public async ValueTask DisposeAsync()
     {
         Dispose();
+        _subagents?.CancelAllBackground();
         Task turn;
         lock (_gate) turn = _activeTurn;
         await turn.ConfigureAwait(false);
+        await DrainDetachedTasksAsync(CancellationToken.None).ConfigureAwait(false);
         if (_subagents is not null) await _subagents.DisposeAsync().ConfigureAwait(false);
         if (_scripts is not null) await _scripts.DisposeAsync().ConfigureAwait(false);
         if (_mcp is not null)
             await _mcp.DisposeAsync().ConfigureAwait(false);
-        // 回合已结束再释放模型客户端，避免关闭请求中途拆掉仍被使用的连接池。
+        // 回合与后台任务均已结束再释放模型客户端与 CTS，避免关闭中途拆掉连接池或仍在链接的令牌。
         var owned = Interlocked.Exchange(ref _ownedResource, null);
         owned?.Dispose();
         List<IDisposable> retired;
+        List<CancellationTokenSource> retiredBg;
+        CancellationTokenSource activeBg;
         lock (_gate)
         {
             retired = [.. _retiredResources];
             _retiredResources.Clear();
+            retiredBg = [.. _retiredBackgroundCts];
+            _retiredBackgroundCts.Clear();
+            activeBg = _backgroundToolsCts;
         }
         foreach (var resource in retired) resource.Dispose();
+        foreach (var bg in retiredBg) bg.Dispose();
+        activeBg.Dispose();
     }
 }

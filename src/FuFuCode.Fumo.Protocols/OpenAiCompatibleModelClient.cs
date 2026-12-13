@@ -75,7 +75,8 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
         using var span = PerfTracer.Step("model.http", "mode", "non-streaming");
         for (var attempt = 1; ; attempt++)
         {
-            using var httpRequest = CreateRequest(request, streaming: false);
+            var (httpRequest, attemptState) = CreateRequest(request, streaming: false);
+            using var ownedRequest = httpRequest;
             using var timeout = CreateAttemptTimeout(cancellationToken);
             var attemptToken = timeout?.Token ?? cancellationToken;
             HttpResponseMessage? response = null;
@@ -99,7 +100,7 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
             }
             catch (ModelClientException error) when (request.NativeWebSearch &&
                                                      error.Kind == ModelClientErrorKind.InvalidRequest &&
-                                                     TryDowngradeWebSearch(error, span))
+                                                     TryDowngradeWebSearch(error, span, attemptState))
             {
                 // 端点不支持当前服务端搜索工具（如 deepseek-v4-pro 拒绝 deepseek_web_search，或网关拒绝 web_search）：
                 // 降级后立即重试，不消耗重试预算。
@@ -249,7 +250,8 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
         using var http = PerfTracer.Step("model.http", "mode", "streaming");
         for (var attempt = 1; ; attempt++)
         {
-            using var httpRequest = CreateRequest(request, streaming: true);
+            var (httpRequest, attemptState) = CreateRequest(request, streaming: true);
+            using var ownedRequest = httpRequest;
             using var timeout = CreateAttemptTimeout(cancellationToken);
             var attemptToken = timeout?.Token ?? cancellationToken;
             var delivered = false;
@@ -276,19 +278,19 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
             }
             catch (ModelClientException error) when (!delivered && request.NativeWebSearch &&
                                                      error.Kind == ModelClientErrorKind.InvalidRequest &&
-                                                     TryDowngradeWebSearch(error, http))
+                                                     TryDowngradeWebSearch(error, http, attemptState))
             {
                 // 端点不支持当前服务端搜索工具：降级后立即重试，不消耗重试预算。
                 attempt--;
                 continue;
             }
             catch (ModelClientException error) when (attempt < MaxAttempts && !delivered &&
-                                                     _streamUsageSupported &&
+                                                     attemptState.StreamUsageSupported &&
                                                      error.Kind == ModelClientErrorKind.InvalidRequest &&
                                                      MentionsStreamOptions(error))
             {
                 // 旧网关不认识 stream_options：去掉它再试，不消耗重试预算。
-                _streamUsageSupported = false;
+                lock (_stateGate) _streamUsageSupported = false;
                 http.Tag("streamOptions", "unsupported");
                 attempt--;
                 continue;
@@ -500,15 +502,22 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
         return parser.Completion;
     }
 
-    private HttpRequestMessage CreateRequest(PureModelRequest request, bool streaming)
+    private (HttpRequestMessage Request, AttemptState State) CreateRequest(PureModelRequest request, bool streaming)
     {
         var model = string.IsNullOrWhiteSpace(request.ModelId) ? _defaultModelId : request.ModelId;
         if (string.IsNullOrWhiteSpace(model))
             throw new ModelClientException(ModelClientErrorKind.InvalidRequest,
                 "未配置模型：请在设置中填写端点模型或选择可用模型。");
-        var searchToolType = ResolveNativeWebSearchToolType(request, model);
-        _lastWebSearchToolType = searchToolType;
-        var requestBody = BuildRequestBody(request, model, streaming, _streamUsageSupported,
+        bool streamUsageSupported;
+        NativeSearchMode webSearchMode;
+        lock (_stateGate)
+        {
+            streamUsageSupported = _streamUsageSupported;
+            webSearchMode = _webSearchMode;
+        }
+        var searchToolType = ResolveNativeWebSearchToolType(request, model, webSearchMode);
+        var attemptState = new AttemptState(streamUsageSupported, webSearchMode, searchToolType);
+        var requestBody = BuildRequestBody(request, model, streaming, streamUsageSupported,
             includeNativeWebSearch: searchToolType is not null, nativeWebSearchToolType: searchToolType);
 
         var json = JsonSerializer.Serialize(requestBody);
@@ -532,7 +541,7 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
             httpRequest.Headers.TryAddWithoutValidation(header.Key, header.Value);
         }
 
-        return httpRequest;
+        return (httpRequest, attemptState);
     }
 
     /// <summary>
@@ -541,39 +550,46 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
     /// </summary>
     public int MaxAttempts { get; set; } = 3;
 
+    private readonly Lock _stateGate = new();
+
     /// <summary>网关明确拒绝 stream_options 后降级，后续请求不再索取流式 usage。</summary>
     private bool _streamUsageSupported = true;
 
     private enum NativeSearchMode { Auto, StandardOnly, Disabled }
 
+    private sealed record AttemptState(bool StreamUsageSupported, NativeSearchMode WebSearchMode, string? SearchToolType);
+
     /// <summary>服务端搜索工具降级状态：官方 DeepSeek 优先 deepseek_web_search，被拒则退回 web_search，再被拒则关闭。</summary>
     private NativeSearchMode _webSearchMode = NativeSearchMode.Auto;
-    private string? _lastWebSearchToolType;
 
-    private string? ResolveNativeWebSearchToolType(PureModelRequest request, string model)
+    private string? ResolveNativeWebSearchToolType(PureModelRequest request, string model, NativeSearchMode mode)
     {
-        if (!request.NativeWebSearch || _webSearchMode == NativeSearchMode.Disabled) return null;
-        if (_webSearchMode == NativeSearchMode.Auto && SseModelClientBase.IsOfficialDeepSeekTarget(_baseUrl, model))
+        if (!request.NativeWebSearch || mode == NativeSearchMode.Disabled) return null;
+        if (mode == NativeSearchMode.Auto && SseModelClientBase.IsOfficialDeepSeekTarget(_baseUrl, model))
             return "deepseek_web_search";
         return "web_search";
     }
 
-    private bool TryDowngradeWebSearch(ModelClientException error, PerfSpan span)
+    private bool TryDowngradeWebSearch(ModelClientException error, PerfSpan span, AttemptState attempt)
     {
         if (!MentionsWebSearch(error)) return false;
-        if (_lastWebSearchToolType == "deepseek_web_search" && _webSearchMode == NativeSearchMode.Auto)
+        lock (_stateGate)
         {
-            _webSearchMode = NativeSearchMode.StandardOnly;
-            span.Tag("nativeWebSearch", "standard-fallback");
-            return true;
+            if (attempt.SearchToolType == "deepseek_web_search" && attempt.WebSearchMode == NativeSearchMode.Auto)
+            {
+                if (_webSearchMode == NativeSearchMode.Auto)
+                    _webSearchMode = NativeSearchMode.StandardOnly;
+                span.Tag("nativeWebSearch", "standard-fallback");
+                return true;
+            }
+            if (attempt.SearchToolType == "web_search" && attempt.WebSearchMode != NativeSearchMode.Disabled)
+            {
+                _webSearchMode = NativeSearchMode.Disabled;
+                span.Tag("nativeWebSearch", "unsupported");
+                return true;
+            }
+            return false;
         }
-        if (_lastWebSearchToolType == "web_search" && _webSearchMode != NativeSearchMode.Disabled)
-        {
-            _webSearchMode = NativeSearchMode.Disabled;
-            span.Tag("nativeWebSearch", "unsupported");
-            return true;
-        }
-        return false;
     }
 
     // 重试规则与其他原生客户端共用（ModelRetryPolicy）。

@@ -85,30 +85,42 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
             MarkUnavailable(UnavailableReason ?? "当前工作区未启用影子检查点。");
             return;
         }
+        await _writes.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            var id = await _history!.CheckpointAsync(ct).ConfigureAwait(false);
-            _log.Append(new("baseline") { Checkpoint = id });
+            if (_log.CurrentCheckpoint is not null || !IsAvailable) return;
+            try
+            {
+                var id = await _history!.CheckpointAsync(ct).ConfigureAwait(false);
+                _log.Append(new("baseline") { Checkpoint = id });
+            }
+            catch (NotSupportedException ex)
+            {
+                MarkUnavailable(ex.Message);
+            }
         }
-        catch (NotSupportedException ex)
-        {
-            MarkUnavailable(ex.Message);
-        }
+        finally { _writes.Release(); }
     }
 
     public async Task EndRound(CancellationToken ct)
     {
         if (!_perRound || !IsAvailable) return;
+        await _writes.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            var id = await _history!.CheckpointAsync(ct).ConfigureAwait(false);
-            _log.Append(new("round-checkpoint") { Checkpoint = id });
-            _onRound?.Invoke(id);
+            if (!IsAvailable) return;
+            try
+            {
+                var id = await _history!.CheckpointAsync(ct).ConfigureAwait(false);
+                _log.Append(new("round-checkpoint") { Checkpoint = id });
+                _onRound?.Invoke(id);
+            }
+            catch (NotSupportedException ex)
+            {
+                MarkUnavailable(ex.Message);
+            }
         }
-        catch (NotSupportedException ex)
-        {
-            MarkUnavailable(ex.Message);
-        }
+        finally { _writes.Release(); }
     }
 
     public Capability Track(Capability tool) =>
@@ -121,43 +133,57 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
                     : RunTrackedAsync(call, token => tool.Execute(call, token), tool.Descriptor.ExternalEffects, ct)
             };
 
-    /// <summary>围绕一次父工作区写入动作前后各拍一次影子 Git 检查点（受 _writes 串行保护）；不可用时降级放行。</summary>
+    /// <summary>围绕一次父工作区写入动作前后各拍一次影子 Git 检查点；仅在拍照/还原与事件落盘时持 _writes 串行保护，绝不在 action 执行期间持锁以免后台命令或并行写入造成饥饿与自死锁；不可用时降级放行。</summary>
     public async Task<PureToolResult> RunTrackedAsync(PureToolCall call, Func<CancellationToken, Task<PureToolResult>> action,
         bool externalEffects = false, CancellationToken ct = default)
     {
         if (_perRound || !IsAvailable) return await action(ct).ConfigureAwait(false);
+        var tracked = false;
         await _writes.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            if (!IsAvailable) return await action(ct).ConfigureAwait(false);
-            try
+            if (IsAvailable)
             {
-                var before = await _history!.CheckpointAsync(ct).ConfigureAwait(false);
-                _log.Append(new("before", Call: call) { Checkpoint = before });
-            }
-            catch (NotSupportedException ex)
-            {
-                MarkUnavailable(ex.Message);
-                return await action(ct).ConfigureAwait(false);
-            }
-            try { return await action(ct).ConfigureAwait(false); }
-            finally
-            {
-                if (IsAvailable)
+                try
                 {
-                    try
-                    {
-                        var after = await _history!.CheckpointAsync(CancellationToken.None).ConfigureAwait(false);
-                        _log.Append(new("checkpoint", Call: call, ExternalEffects: externalEffects) { Checkpoint = after });
-                    }
-                    catch (NotSupportedException ex)
-                    {
-                        MarkUnavailable(ex.Message);
-                    }
+                    var before = await _history!.CheckpointAsync(ct).ConfigureAwait(false);
+                    _log.Append(new("before", Call: call) { Checkpoint = before });
+                    tracked = true;
+                }
+                catch (NotSupportedException ex)
+                {
+                    MarkUnavailable(ex.Message);
                 }
             }
         }
         finally { _writes.Release(); }
+
+        if (!tracked) return await action(ct).ConfigureAwait(false);
+
+        try { return await action(ct).ConfigureAwait(false); }
+        finally
+        {
+            if (IsAvailable)
+            {
+                await _writes.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+                try
+                {
+                    if (IsAvailable)
+                    {
+                        try
+                        {
+                            var after = await _history!.CheckpointAsync(CancellationToken.None).ConfigureAwait(false);
+                            _log.Append(new("checkpoint", Call: call, ExternalEffects: externalEffects) { Checkpoint = after });
+                        }
+                        catch (NotSupportedException ex)
+                        {
+                            MarkUnavailable(ex.Message);
+                        }
+                    }
+                }
+                finally { _writes.Release(); }
+            }
+        }
     }
 
     /// <summary>

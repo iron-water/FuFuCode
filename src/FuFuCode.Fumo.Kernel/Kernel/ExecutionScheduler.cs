@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 
 namespace FuFuCode.Core.Backend;
 
@@ -34,18 +35,23 @@ public static class ProcessCapacity
     { private SemaphoreSlim? _gate = gate; public void Dispose() => Interlocked.Exchange(ref _gate, null)?.Release(); }
 }
 
-/// <summary>一次调用只有一个超时 CTS；原语提供初值，明确重设后不能再被原语覆盖。</summary>
+/// <summary>一次调用只有一个超时 CTS；原语提供初值，明确重设后不能再被原语覆盖。审批交互期间可暂停倒计时。</summary>
 public sealed class InvocationDeadline : IDisposable
 {
     private readonly Lock _gate = new();
     private readonly CancellationTokenSource _timer = new();
     private readonly CancellationToken _parent;
-    private bool _overridden, _disposed;
+    private bool _hasDefault, _overridden, _disposed, _paused;
+    private TimeSpan? _remaining;
+    private long _armedAtTicks;
+    private int _suspendDepth;
+
     internal InvocationDeadline(TimeSpan? initial, CancellationToken parent = default)
     {
         _parent = parent;
-        if (initial is { } time) _timer.CancelAfter(time);
+        if (initial is { } time) ArmLocked(time, isOverride: false);
     }
+
     public CancellationToken Token => _timer.Token;
     /// <summary>当前异步执行上下文关联的调度超时控制器；未经过 <see cref="KernelScheduler"/> 调度时为 null。</summary>
     public static InvocationDeadline? Active => Current.Value;
@@ -53,12 +59,90 @@ public sealed class InvocationDeadline : IDisposable
     public bool IsTimedOut => _timer.IsCancellationRequested && !_parent.IsCancellationRequested;
     public bool WasOverridden { get { lock (_gate) return _overridden; } }
     internal static readonly AsyncLocal<InvocationDeadline?> Current = new();
-    public void SetDefault(TimeSpan value) { lock (_gate) if (!_disposed && !_overridden) _timer.CancelAfter(value); }
+
+    private void ArmLocked(TimeSpan value, bool isOverride)
+    {
+        var effective = value < TimeSpan.Zero ? TimeSpan.Zero : value;
+        _hasDefault = true;
+        if (isOverride) _overridden = true;
+        _remaining = effective;
+        _armedAtTicks = Stopwatch.GetTimestamp();
+        if (!_paused) _timer.CancelAfter(effective);
+    }
+
+    public void SetDefault(TimeSpan value)
+    {
+        lock (_gate)
+        {
+            if (_disposed || _overridden || _hasDefault || _timer.IsCancellationRequested) return;
+            ArmLocked(value, isOverride: false);
+        }
+    }
+
     public bool Reset(TimeSpan value)
     {
-        lock (_gate) { if (_disposed || _timer.IsCancellationRequested) return false; _timer.CancelAfter(value); _overridden = true; return true; }
+        lock (_gate)
+        {
+            if (_disposed || _timer.IsCancellationRequested) return false;
+            ArmLocked(value, isOverride: true);
+            return true;
+        }
     }
+
+    /// <summary>在等待人工交互（审批弹窗等）期间暂停超时倒计时，退出作用域后恢复剩余时间。</summary>
+    public IDisposable Suspend()
+    {
+        lock (_gate)
+        {
+            if (_disposed || _timer.IsCancellationRequested) return NoopDisposable.Instance;
+            if (_suspendDepth == 0)
+            {
+                if (_remaining is { } configured)
+                {
+                    var left = configured - Stopwatch.GetElapsedTime(_armedAtTicks);
+                    if (left <= TimeSpan.Zero)
+                    {
+                        _timer.Cancel();
+                        return NoopDisposable.Instance;
+                    }
+                    _remaining = left;
+                    _timer.CancelAfter(Timeout.InfiniteTimeSpan);
+                }
+                _paused = true;
+            }
+            _suspendDepth++;
+            return new SuspendScope(this);
+        }
+    }
+
+    private void Resume()
+    {
+        lock (_gate)
+        {
+            if (_suspendDepth <= 0 || --_suspendDepth != 0 || !_paused) return;
+            _paused = false;
+            if (_disposed || _timer.IsCancellationRequested) return;
+            if (_remaining is { } rem)
+            {
+                _armedAtTicks = Stopwatch.GetTimestamp();
+                _timer.CancelAfter(rem);
+            }
+        }
+    }
+
     public void Dispose() { lock (_gate) { _disposed = true; _timer.Dispose(); } }
+
+    private sealed class SuspendScope(InvocationDeadline owner) : IDisposable
+    {
+        private InvocationDeadline? _owner = owner;
+        public void Dispose() => Interlocked.Exchange(ref _owner, null)?.Resume();
+    }
+
+    private sealed class NoopDisposable : IDisposable
+    {
+        public static readonly NoopDisposable Instance = new();
+        public void Dispose() { }
+    }
 }
 
 /// <summary>不同路径可以越过被挡住的等待者；同一资源必须尊重之前的等待者，未知效应两侧都不能越过。</summary>
@@ -141,16 +225,18 @@ public sealed class KernelScheduler
 
             async Task<PureToolResult> Invoke()
             {
-                using var timer = new InvocationDeadline(rules.DefaultTimeout, cancellation.Token);
+                var initialTimeout = rules.DefaultTimeout ?? descriptor.DefaultTimeout?.Invoke(call);
+                using var timer = new InvocationDeadline(initialTimeout, cancellation.Token);
                 if (!_active.TryAdd(call.Id, timer)) return Error(call, "当前会话有同 ID 的在途调用。");
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token, timer.Token);
                 List<IDisposable> leases = []; var previous = InvocationDeadline.Current.Value;
                 try
                 {
+                    InvocationDeadline.Current.Value = timer;
                     foreach (var claim in descriptor.Pools.OrderBy(p => p.Name, StringComparer.Ordinal))
                         leases.Add(await ProcessCapacity.EnterAsync(claim, linked.Token).ConfigureAwait(false));
                     linked.Token.ThrowIfCancellationRequested();
-                    InvocationDeadline.Current.Value = timer; options.OnToolStarting?.Invoke(call);
+                    options.OnToolStarting?.Invoke(call);
                     return await execute(call, linked.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (timer.Token.IsCancellationRequested && !cancellation.IsCancellationRequested) { return Error(call, "执行超时"); }

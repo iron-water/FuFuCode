@@ -50,6 +50,7 @@ public sealed class SecurityToolDispatcher : IGuardedToolDispatcher
                 EscalationSlot.Value = decision.EscalationApproval;
                 try
                 {
+                    using var suspendDeadline = InvocationDeadline.Active?.Suspend();
                     using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
                     timeout.CancelAfter(TimeSpan.FromMinutes(5));
                     bool approved;

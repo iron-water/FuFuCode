@@ -81,8 +81,14 @@ public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICap
     public sealed record PlanStep(string Title, string Status);
     public sealed record AgentPlan(IReadOnlyList<PlanStep> Steps, string? Notes);
 
+    private volatile AgentPlan? _currentPlan;
+
     /// <summary>模型当前维护的结构化计划快照。</summary>
-    public AgentPlan? CurrentPlan { get; private set; }
+    public AgentPlan? CurrentPlan
+    {
+        get => _currentPlan;
+        private set => _currentPlan = value;
+    }
 
     public string? FormatPlanSnippet()
     {
@@ -107,7 +113,12 @@ public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICap
     }
 
     public CapabilityDescriptor? DescribeTool(string name) =>
-        Registry.Value.TryGetValue(name, out var item) ? item.Descriptor : null;
+        Registry.Value.TryGetValue(name, out var item) ? BindDescriptor(item.Descriptor) : null;
+
+    private CapabilityDescriptor BindDescriptor(CapabilityDescriptor descriptor) =>
+        descriptor.Name == "run_command" && FumoSettingsProvider is { } provider
+            ? descriptor with { DefaultTimeout = call => ResolveDefaultCommandTimeout(call, provider()) }
+            : descriptor;
 
     private sealed record Primitive(CapabilityDescriptor Descriptor,
         Func<ProductionToolDispatcher, PureToolCall, CancellationToken, Task<PureToolResult>> Execute);
@@ -121,7 +132,7 @@ public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICap
         ? item.Descriptor : CapabilityDescriptor.External(new(name, "", "{}"));
     public static IReadOnlyList<PureToolDefinition> GetBuiltinToolDefinitions() =>
         Registry.Value.Values.Select(p => p.Descriptor.Definition).ToArray();
-    public IEnumerable<Capability> Capabilities => Registry.Value.Values.Select(p => new Capability(p.Descriptor, DispatchAsync));
+    public IEnumerable<Capability> Capabilities => Registry.Value.Values.Select(p => new Capability(BindDescriptor(p.Descriptor), DispatchAsync));
 
     /// <summary>是否为内核元工具、保留入口或原生原语名（插件不得同名覆盖）。</summary>
     public static bool IsBuiltinToolName(string toolName) =>

@@ -283,7 +283,7 @@ public static class NativeSubagentContract
             if (root.ValueKind != JsonValueKind.Object) return false;
             var action = root.TryGetProperty("action", out var a) && a.ValueKind == JsonValueKind.String ? a.GetString() : "run";
             if (action is "list" or "read_result" or "status" or "wait" or "stop") return false;
-            // background=true 立即返回句柄，不阻塞同回合其它工具启动（内部写入仍经 WorkspaceTimeline._writes 串行拍照）。
+            // background=true 立即返回句柄，不阻塞同回合其它工具启动（内部写入仅在前后拍照瞬间经 WorkspaceTimeline._writes 串行）。
             if (root.TryGetProperty("background", out var bg) && bg.ValueKind == JsonValueKind.True)
                 return false;
             if (action is "send")

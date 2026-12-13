@@ -42,8 +42,50 @@ public sealed partial class ProductionToolDispatcher
                 },
                 "required": ["command"]
             }
-            """), ToolEffect.Execute, Detachable: true) { MaxResultChars = RunCommandMaxResultChars },
+            """), ToolEffect.Execute, Detachable: true)
+        {
+            MaxResultChars = RunCommandMaxResultChars,
+            DefaultTimeout = static call => ResolveDefaultCommandTimeout(call, null),
+        },
         static (d, c, t) => d.ExecuteRunCommandAsync(c, t));
+
+    internal static TimeSpan? ResolveDefaultCommandTimeout(PureToolCall call, FumoSettings? settings)
+    {
+        var effective = settings ?? FumoRuntimeSettings.Current;
+        try
+        {
+            using var doc = JsonDocument.Parse(call.ArgumentsJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return null;
+            return TryResolveTimeoutSeconds(doc.RootElement, effective, out var seconds, out _)
+                ? TimeSpan.FromSeconds(seconds)
+                : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static bool TryResolveTimeoutSeconds(JsonElement root, FumoSettings fumo, out int timeoutSeconds, out string? error)
+    {
+        // 构建/测试命令经常超过 2 分钟；默认值来自 设置 → 高级（默认 300 秒）。
+        timeoutSeconds = Math.Clamp(fumo.CommandTimeoutSeconds, 1, FumoSettings.MaxCommandTimeoutSeconds);
+        error = null;
+        if (root.TryGetProperty("timeout_seconds", out var timeoutElem) &&
+            timeoutElem.ValueKind != JsonValueKind.Null)
+        {
+            if (timeoutElem.ValueKind != JsonValueKind.Number ||
+                !timeoutElem.TryGetInt32(out var requestedTimeout) ||
+                requestedTimeout < 1)
+            {
+                error = $"参数 'timeout_seconds' 必须是 1–{FumoSettings.MaxCommandTimeoutSeconds} 的整数。";
+                return false;
+            }
+            // 上限 3600 秒：完整构建/测试套件可能远超 10 分钟，600 秒的硬顶会误杀正常任务。
+            timeoutSeconds = Math.Clamp(requestedTimeout, 1, FumoSettings.MaxCommandTimeoutSeconds);
+        }
+        return true;
+    }
 
     private async Task<PureToolResult> ExecuteRunCommandAsync(PureToolCall call, CancellationToken ct)
     {
@@ -78,19 +120,9 @@ public sealed partial class ProductionToolDispatcher
         }
 
         var fumo = FumoSettingsProvider?.Invoke() ?? FumoRuntimeSettings.Current;
-        // 构建/测试命令经常超过 2 分钟；默认值来自 设置 → 高级（默认 300 秒）。
-        var timeoutSeconds = Math.Clamp(fumo.CommandTimeoutSeconds, 1, FumoSettings.MaxCommandTimeoutSeconds);
-        if (doc.RootElement.TryGetProperty("timeout_seconds", out var timeoutElem) &&
-            timeoutElem.ValueKind != JsonValueKind.Null)
-        {
-            if (timeoutElem.ValueKind != JsonValueKind.Number ||
-                !timeoutElem.TryGetInt32(out var requestedTimeout) ||
-                requestedTimeout < 1)
-                return new PureToolResult(call.Id, false,
-                    $"参数 'timeout_seconds' 必须是 1–{FumoSettings.MaxCommandTimeoutSeconds} 的整数。");
-            // 上限 3600 秒：完整构建/测试套件可能远超 10 分钟，600 秒的硬顶会误杀正常任务。
-            timeoutSeconds = Math.Clamp(requestedTimeout, 1, FumoSettings.MaxCommandTimeoutSeconds);
-        }
+        if (!TryResolveTimeoutSeconds(doc.RootElement, fumo, out var timeoutSeconds, out var timeoutError))
+            return new PureToolResult(call.Id, false, timeoutError!);
+        InvocationDeadline.Active?.SetDefault(TimeSpan.FromSeconds(timeoutSeconds));
 
         // 模型可按次指定 shell；否则用设置中的默认解释器（未设置时 pwsh 7 → Windows PowerShell → cmd）。
         string? requestedShell = null;

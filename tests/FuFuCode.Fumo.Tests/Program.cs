@@ -33,7 +33,7 @@ internal static class Program
             "shared", "kernel", "services", "scheduler", "scripts", "csharp",
             "sandbox", "read", "output", "sources", "microkernel",
             "security", "gitsnapshot", "contracts", "protocols", "sse",
-            "loop", "shell", "longhorizon", "context", "catalog", "streaming",
+            "loop", "shell", "longhorizon", "context", "catalog", "streaming", "concurrency",
         ];
 
         var requested = new List<string>();
@@ -120,6 +120,7 @@ internal static class Program
         "context" => ContextInjectionTests.RunAsync(checks),
         "catalog" => ModelCatalogTests.RunAsync(checks),
         "streaming" => NativeChatSessionStreamingTests.RunAsync(checks),
+        "concurrency" => ConcurrencyRegressionTests.RunAsync(checks),
         _ => throw new InvalidOperationException("unknown case " + name),
     };
 

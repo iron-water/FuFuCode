@@ -270,7 +270,7 @@ public sealed class HttpMcpTransport : IMcpTransport
     private readonly McpServerConfig _config;
     private readonly OAuthTokenProvider? _tokens;
     private readonly SemaphoreSlim _tokenGate = new(1, 1);
-    private string? _sessionId;
+    private volatile string? _sessionId;
 
     public HttpMcpTransport(McpServerConfig config, OAuthTokenProvider? tokens, HttpClient? httpClient = null)
     {

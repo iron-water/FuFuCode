@@ -26,20 +26,27 @@ public sealed class AnthropicMessagesModelClient : SseModelClientBase
 
     private enum ThinkingMode { Auto, Adaptive, Budget, Off }
 
-    private ThinkingMode _thinkingOverride = ThinkingMode.Auto;
-    private int? _maxTokensCap;
-    private bool _noCacheControl;
-    private bool _noEagerStreaming;
-    private bool _noEffort;
-    private bool _noDisplay;
-    private bool _effortDowngraded;
-    private bool _dropInvalidThinking;
-    private bool _stripReplayedThinking;
-    private bool _bindingBetaUnsupported;
-    private bool _noWebSearch;
-    private bool _stripReplayedWebSearch;
-    private bool _webSearchSent;
-    private bool _replayedWebSearch;
+    private sealed record CapabilityState(
+        ThinkingMode ThinkingOverride = ThinkingMode.Auto,
+        int? MaxTokensCap = null,
+        bool NoCacheControl = false,
+        bool NoEagerStreaming = false,
+        bool NoEffort = false,
+        bool NoDisplay = false,
+        bool EffortDowngraded = false,
+        bool DropInvalidThinking = false,
+        bool StripReplayedThinking = false,
+        bool BindingBetaUnsupported = false,
+        bool NoWebSearch = false,
+        bool StripReplayedWebSearch = false);
+
+    private sealed record AttemptState(
+        CapabilityState Snapshot,
+        bool WebSearchSent,
+        bool ReplayedWebSearch);
+
+    private readonly Lock _stateGate = new();
+    private CapabilityState _caps = new();
 
     public AnthropicMessagesModelClient(string baseUrl, string? apiKey = null, string defaultModelId = "",
         HttpClient? httpClient = null, TimeSpan? requestTimeout = null)
@@ -57,8 +64,14 @@ public sealed class AnthropicMessagesModelClient : SseModelClientBase
         (uri.Host.Equals("api.anthropic.com", StringComparison.OrdinalIgnoreCase) ||
          uri.Host.EndsWith(".anthropic.com", StringComparison.OrdinalIgnoreCase));
 
-    protected override void ApplyHeaders(HttpRequestMessage request)
+    protected override void ApplyHeaders(HttpRequestMessage request) => ApplyHeaders(request, (object?)null);
+
+    protected override void ApplyHeaders(HttpRequestMessage request, object? rawState)
     {
+        CapabilityState caps;
+        if (rawState is AttemptState attempt) caps = attempt.Snapshot;
+        else lock (_stateGate) caps = _caps;
+
         request.Headers.TryAddWithoutValidation("anthropic-version", ApiVersion);
         if (!string.IsNullOrWhiteSpace(ApiKey))
         {
@@ -66,7 +79,7 @@ public sealed class AnthropicMessagesModelClient : SseModelClientBase
             // 第三方 Anthropic 兼容网关多数按 Bearer 鉴权；官方端点只用 x-api-key。
             if (!IsFirstParty) request.Headers.TryAddWithoutValidation("Authorization", "Bearer " + ApiKey);
         }
-        if (_dropInvalidThinking) request.Headers.TryAddWithoutValidation("anthropic-beta", BindingBeta);
+        if (caps.DropInvalidThinking) request.Headers.TryAddWithoutValidation("anthropic-beta", BindingBeta);
     }
 
     // ───────────────────────── 请求体 ─────────────────────────
@@ -89,9 +102,15 @@ public sealed class AnthropicMessagesModelClient : SseModelClientBase
         var value => value,
     };
 
-    protected override JsonElement BuildBody(PureModelRequest request, string model, bool streaming)
+    protected override JsonElement BuildBody(PureModelRequest request, string model, bool streaming) =>
+        BuildBodyWithState(request, model, streaming).Body;
+
+    protected override (JsonElement Body, object? AttemptState) BuildBodyWithState(PureModelRequest request, string model, bool streaming)
     {
-        var maxTokens = Math.Min(_maxTokensCap ?? int.MaxValue, streaming ? 64000 : 16000);
+        CapabilityState caps;
+        lock (_stateGate) caps = _caps;
+
+        var maxTokens = Math.Min(caps.MaxTokensCap ?? int.MaxValue, streaming ? 64000 : 16000);
         var body = new JsonObject
         {
             ["model"] = model,
@@ -104,9 +123,7 @@ public sealed class AnthropicMessagesModelClient : SseModelClientBase
         if (system.Length > 0) body["system"] = system;
 
         var tools = ResolveTools(request);
-        var includeWebSearch = request.NativeWebSearch && !_noWebSearch && !HasClientWebSearch(tools);
-        _webSearchSent = includeWebSearch;
-        _replayedWebSearch = false;
+        var includeWebSearch = request.NativeWebSearch && !caps.NoWebSearch && !HasClientWebSearch(tools);
         if (tools.Count > 0 || includeWebSearch)
         {
             var array = new JsonArray();
@@ -119,7 +136,7 @@ public sealed class AnthropicMessagesModelClient : SseModelClientBase
                     ["input_schema"] = JsonNode.Parse(ToolSchema(tool).GetRawText()),
                 };
                 // 大参数（整文件内容）边生成边下发；代理与旧部署可能不认该字段，所以只对官方端点开启。
-                if (streaming && IsFirstParty && !_noEagerStreaming) node["eager_input_streaming"] = true;
+                if (streaming && IsFirstParty && !caps.NoEagerStreaming) node["eager_input_streaming"] = true;
                 array.Add(node);
             }
             if (includeWebSearch)
@@ -133,16 +150,17 @@ public sealed class AnthropicMessagesModelClient : SseModelClientBase
             body["tools"] = array;
         }
 
-        ApplyThinking(body, model, Effort(request.ReasoningEffort), maxTokens);
-        if (!_noCacheControl) body["cache_control"] = new JsonObject { ["type"] = "ephemeral" };
+        ApplyThinking(body, model, Effort(request.ReasoningEffort), maxTokens, caps);
+        if (!caps.NoCacheControl) body["cache_control"] = new JsonObject { ["type"] = "ephemeral" };
         if (streaming) body["stream"] = true;
-        body["messages"] = BuildMessages(request.Messages);
-        return JsonSerializer.SerializeToElement(body);
+        var replayedWebSearch = false;
+        body["messages"] = BuildMessages(request.Messages, caps, ref replayedWebSearch);
+        return (JsonSerializer.SerializeToElement(body), new AttemptState(caps, includeWebSearch, replayedWebSearch));
     }
 
-    private void ApplyThinking(JsonObject body, string model, string? effort, int maxTokens)
+    private static void ApplyThinking(JsonObject body, string model, string? effort, int maxTokens, CapabilityState caps)
     {
-        var style = _thinkingOverride switch
+        var style = caps.ThinkingOverride switch
         {
             ThinkingMode.Adaptive => "adaptive",
             ThinkingMode.Budget => "budget",
@@ -153,13 +171,13 @@ public sealed class AnthropicMessagesModelClient : SseModelClientBase
         if (style == "adaptive")
         {
             var thinking = new JsonObject { ["type"] = "adaptive" };
-            if (!_noDisplay) thinking["display"] = "summarized";
-            if (_dropInvalidThinking)
+            if (!caps.NoDisplay) thinking["display"] = "summarized";
+            if (caps.DropInvalidThinking)
                 thinking["block_binding"] = new JsonObject { ["prefix_mismatch_behavior"] = "drop_block" };
             body["thinking"] = thinking;
-            if (!_noEffort)
+            if (!caps.NoEffort)
             {
-                var value = _effortDowngraded && effort is "xhigh" or "max" ? "high" : effort;
+                var value = caps.EffortDowngraded && effort is "xhigh" or "max" ? "high" : effort;
                 body["output_config"] = new JsonObject { ["effort"] = value };
             }
             return;
@@ -177,7 +195,7 @@ public sealed class AnthropicMessagesModelClient : SseModelClientBase
         body["thinking"] = new JsonObject { ["type"] = "enabled", ["budget_tokens"] = budget };
     }
 
-    private JsonArray BuildMessages(IReadOnlyList<PureAgentMessage> messages)
+    private static JsonArray BuildMessages(IReadOnlyList<PureAgentMessage> messages, CapabilityState caps, ref bool replayedWebSearch)
     {
         var turns = new List<(string Role, JsonArray Content)>();
         void Append(string role, JsonArray content)
@@ -206,7 +224,7 @@ public sealed class AnthropicMessagesModelClient : SseModelClientBase
                     Append("user", new JsonArray(BuildToolResultBlock(message)));
                     break;
                 case PureAgentRole.Assistant:
-                    Append("assistant", AssistantContent(message));
+                    Append("assistant", AssistantContent(message, caps, ref replayedWebSearch));
                     break;
                 default:
                     Append("user", UserContent(message));
@@ -288,7 +306,7 @@ public sealed class AnthropicMessagesModelClient : SseModelClientBase
     /// 助手内容：保存的原始块与当前消息一致（正文、工具调用未被改写）时逐字节回放，
     /// 签名思考块才有效；不一致或已剥离思考时按正文与工具调用重建。
     /// </summary>
-    private JsonArray AssistantContent(PureAgentMessage message)
+    private static JsonArray AssistantContent(PureAgentMessage message, CapabilityState caps, ref bool replayedWebSearch)
     {
         var saved = ReadState(message.ProviderState);
         if (saved is not null && MatchesMessage(saved, message))
@@ -298,17 +316,17 @@ public sealed class AnthropicMessagesModelClient : SseModelClientBase
             {
                 if (block is null) continue;
                 var type = block["type"]?.GetValue<string>();
-                if (_stripReplayedThinking && type is "thinking" or "redacted_thinking") continue;
-                if (_stripReplayedWebSearch && type is "server_tool_use" or "web_search_tool_result") continue;
+                if (caps.StripReplayedThinking && type is "thinking" or "redacted_thinking") continue;
+                if (caps.StripReplayedWebSearch && type is "server_tool_use" or "web_search_tool_result") continue;
                 var clone = block.DeepClone();
                 if (type is "server_tool_use" or "web_search_tool_result")
                 {
-                    _replayedWebSearch = true;
+                    replayedWebSearch = true;
                 }
                 else if (type == "text" && clone is JsonObject textObj && textObj.ContainsKey("citations"))
                 {
-                    if (_stripReplayedWebSearch) textObj.Remove("citations");
-                    else _replayedWebSearch = true;
+                    if (caps.StripReplayedWebSearch) textObj.Remove("citations");
+                    else replayedWebSearch = true;
                 }
                 replay.Add(clone);
             }
@@ -373,67 +391,89 @@ public sealed class AnthropicMessagesModelClient : SseModelClientBase
 
     private static readonly Regex MaxTokensLimit = new(@"(?:>\s*|maximum[^0-9]{0,40})(\d{3,7})", RegexOptions.IgnoreCase);
 
-    protected override bool TryRecover(ModelClientException error)
+    protected override bool TryRecover(ModelClientException error) => TryRecover(error, (object?)null);
+
+    protected override bool TryRecover(ModelClientException error, object? rawState)
     {
         var text = (error.ErrorBody ?? "") + " " + error.Message;
         bool Mentions(string value) => text.Contains(value, StringComparison.OrdinalIgnoreCase);
 
-        if (Mentions("signature") && Mentions("thinking"))
+        lock (_stateGate)
         {
-            // 对话前缀变了（系统提示/工具集重建），旧思考块失效：先让服务端丢弃失效块，网关不认 beta 再整段剥离。
-            if (!_dropInvalidThinking && !_bindingBetaUnsupported && !_stripReplayedThinking)
+            var attempt = rawState as AttemptState ?? new AttemptState(_caps, false, false);
+            var snapshot = attempt.Snapshot;
+
+            if (Mentions("signature") && Mentions("thinking"))
             {
-                _dropInvalidThinking = true;
+                if (snapshot.StripReplayedThinking) return false;
+                // 对话前缀变了（系统提示/工具集重建），旧思考块失效：先让服务端丢弃失效块，网关不认 beta 再整段剥离。
+                if (!snapshot.DropInvalidThinking && !snapshot.BindingBetaUnsupported)
+                {
+                    if (!_caps.DropInvalidThinking && !_caps.BindingBetaUnsupported && !_caps.StripReplayedThinking)
+                        _caps = _caps with { DropInvalidThinking = true };
+                    return true;
+                }
+                _caps = _caps with { DropInvalidThinking = false, StripReplayedThinking = true };
                 return true;
             }
-            if (_stripReplayedThinking) return false;
-            _dropInvalidThinking = false;
-            _stripReplayedThinking = true;
-            return true;
+            if (snapshot.DropInvalidThinking && (Mentions("anthropic-beta") || Mentions("block_binding") || Mentions(BindingBeta)))
+            {
+                _caps = _caps with { DropInvalidThinking = false, BindingBetaUnsupported = true, StripReplayedThinking = true };
+                return true;
+            }
+            if (Mentions("max_tokens"))
+            {
+                var match = MaxTokensLimit.Matches(text).Select(m => int.Parse(m.Groups[1].Value)).Where(v => v >= 1024).ToArray();
+                var current = snapshot.MaxTokensCap ?? 64000;
+                var next = match.Length > 0 ? match.Min() : current / 2;
+                if (next >= current || next < 1024) return false;
+                _caps = _caps with { MaxTokensCap = _caps.MaxTokensCap is { } existing ? Math.Min(existing, next) : next };
+                return true;
+            }
+            if (attempt.ReplayedWebSearch && !snapshot.StripReplayedWebSearch &&
+                (Mentions("server_tool_use") || Mentions("web_search_tool_result") || Mentions("web_search_result") ||
+                 Mentions("encrypted_content") || Mentions("encrypted_index") || Mentions("citations")))
+            {
+                _caps = _caps with { StripReplayedWebSearch = true };
+                return true;
+            }
+            if (attempt.WebSearchSent && !snapshot.NoWebSearch &&
+                (Mentions("web_search") || Mentions("20250305") ||
+                 (Mentions("tools") && (Mentions("unsupported") || Mentions("invalid") || Mentions("unknown") || Mentions("not allowed")))))
+            {
+                _caps = _caps with { NoWebSearch = true };
+                return true;
+            }
+            if (Mentions("cache_control") && !snapshot.NoCacheControl) { _caps = _caps with { NoCacheControl = true }; return true; }
+            if (Mentions("eager_input_streaming") && !snapshot.NoEagerStreaming) { _caps = _caps with { NoEagerStreaming = true }; return true; }
+            if (Mentions("display") && !snapshot.NoDisplay) { _caps = _caps with { NoDisplay = true }; return true; }
+            if ((Mentions("effort") || Mentions("output_config")) && !snapshot.NoEffort)
+            {
+                if (!snapshot.EffortDowngraded && (Mentions("xhigh") || Mentions("max")))
+                {
+                    if (!_caps.EffortDowngraded && !_caps.NoEffort) _caps = _caps with { EffortDowngraded = true };
+                    return true;
+                }
+                _caps = _caps with { NoEffort = true };
+                return true;
+            }
+            if (Mentions("budget_tokens") && snapshot.ThinkingOverride != ThinkingMode.Adaptive)
+            {
+                if (_caps.ThinkingOverride == snapshot.ThinkingOverride) _caps = _caps with { ThinkingOverride = ThinkingMode.Adaptive };
+                return true;
+            }
+            if (Mentions("adaptive") && snapshot.ThinkingOverride != ThinkingMode.Budget)
+            {
+                if (_caps.ThinkingOverride == snapshot.ThinkingOverride) _caps = _caps with { ThinkingOverride = ThinkingMode.Budget };
+                return true;
+            }
+            if (Mentions("thinking") && snapshot.ThinkingOverride != ThinkingMode.Off)
+            {
+                _caps = _caps with { ThinkingOverride = ThinkingMode.Off };
+                return true;
+            }
+            return false;
         }
-        if (_dropInvalidThinking && (Mentions("anthropic-beta") || Mentions("block_binding") || Mentions(BindingBeta)))
-        {
-            _dropInvalidThinking = false;
-            _bindingBetaUnsupported = true;
-            _stripReplayedThinking = true;
-            return true;
-        }
-        if (Mentions("max_tokens"))
-        {
-            var match = MaxTokensLimit.Matches(text).Select(m => int.Parse(m.Groups[1].Value)).Where(v => v >= 1024).ToArray();
-            var current = _maxTokensCap ?? 64000;
-            var next = match.Length > 0 ? match.Min() : current / 2;
-            if (next >= current || next < 1024) return false;
-            _maxTokensCap = next;
-            return true;
-        }
-        if (_replayedWebSearch && !_stripReplayedWebSearch &&
-            (Mentions("server_tool_use") || Mentions("web_search_tool_result") || Mentions("web_search_result") ||
-             Mentions("encrypted_content") || Mentions("encrypted_index") || Mentions("citations")))
-        {
-            _stripReplayedWebSearch = true;
-            return true;
-        }
-        if (_webSearchSent && !_noWebSearch &&
-            (Mentions("web_search") || Mentions("20250305") ||
-             (Mentions("tools") && (Mentions("unsupported") || Mentions("invalid") || Mentions("unknown") || Mentions("not allowed")))))
-        {
-            _noWebSearch = true;
-            return true;
-        }
-        if (Mentions("cache_control") && !_noCacheControl) { _noCacheControl = true; return true; }
-        if (Mentions("eager_input_streaming") && !_noEagerStreaming) { _noEagerStreaming = true; return true; }
-        if (Mentions("display") && !_noDisplay) { _noDisplay = true; return true; }
-        if ((Mentions("effort") || Mentions("output_config")) && !_noEffort)
-        {
-            if (!_effortDowngraded && (Mentions("xhigh") || Mentions("max"))) { _effortDowngraded = true; return true; }
-            _noEffort = true;
-            return true;
-        }
-        if (Mentions("budget_tokens") && _thinkingOverride != ThinkingMode.Adaptive) { _thinkingOverride = ThinkingMode.Adaptive; return true; }
-        if (Mentions("adaptive") && _thinkingOverride != ThinkingMode.Budget) { _thinkingOverride = ThinkingMode.Budget; return true; }
-        if (Mentions("thinking") && _thinkingOverride != ThinkingMode.Off) { _thinkingOverride = ThinkingMode.Off; return true; }
-        return false;
     }
 
     // ───────────────────────── 响应 ─────────────────────────

@@ -1598,6 +1598,7 @@ public sealed class SubagentRunner : IDisposable
             };
             if (mustAsk)
             {
+                using var suspendDeadline = InvocationDeadline.Active?.Suspend();
                 var approved = await ask(call, cancellationToken).ConfigureAwait(false);
                 if (!approved)
                     return new(call.Id, false, "<tool_use_error>子代理收紧审批门拒绝了本次调用。</tool_use_error>");

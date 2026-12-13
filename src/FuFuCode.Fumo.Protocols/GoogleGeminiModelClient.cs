@@ -21,12 +21,19 @@ public sealed class GoogleGeminiModelClient : SseModelClientBase
 {
     internal const string StateKind = "google-generative-ai";
 
-    private bool _noWebSearch;
-    private bool _noThinkingConfig;
-    private bool _stripProviderState;
-    private bool _webSearchSent;
-    private bool _thinkingConfigSent;
-    private bool _replayedState;
+    private sealed record CapabilityState(
+        bool NoWebSearch = false,
+        bool NoThinkingConfig = false,
+        bool StripProviderState = false);
+
+    private sealed record AttemptState(
+        CapabilityState Snapshot,
+        bool WebSearchSent,
+        bool ThinkingConfigSent,
+        bool ReplayedState);
+
+    private readonly Lock _stateGate = new();
+    private CapabilityState _caps = new();
 
     public GoogleGeminiModelClient(string baseUrl, string? apiKey = null, string defaultModelId = "",
         HttpClient? httpClient = null, TimeSpan? requestTimeout = null)
@@ -105,8 +112,14 @@ public sealed class GoogleGeminiModelClient : SseModelClientBase
         _ => 8192,
     };
 
-    protected override JsonElement BuildBody(PureModelRequest request, string model, bool streaming)
+    protected override JsonElement BuildBody(PureModelRequest request, string model, bool streaming) =>
+        BuildBodyWithState(request, model, streaming).Body;
+
+    protected override (JsonElement Body, object? AttemptState) BuildBodyWithState(PureModelRequest request, string model, bool streaming)
     {
+        CapabilityState caps;
+        lock (_stateGate) caps = _caps;
+
         var body = new JsonObject();
 
         var system = string.Join("\n\n", request.Messages
@@ -121,10 +134,9 @@ public sealed class GoogleGeminiModelClient : SseModelClientBase
         }
 
         var tools = ResolveTools(request);
-        var includeWebSearch = request.NativeWebSearch && !_noWebSearch && !HasClientWebSearch(tools);
-        _webSearchSent = includeWebSearch;
-        _thinkingConfigSent = false;
-        _replayedState = false;
+        var includeWebSearch = request.NativeWebSearch && !caps.NoWebSearch && !HasClientWebSearch(tools);
+        var thinkingConfigSent = false;
+        var replayedState = false;
 
         if (tools.Count > 0 || includeWebSearch)
         {
@@ -153,24 +165,24 @@ public sealed class GoogleGeminiModelClient : SseModelClientBase
         if (request.Temperature is { } temperature)
             generationConfig["temperature"] = temperature;
         var budget = ThinkingBudget(request.ReasoningEffort);
-        if (budget is { } thinkingBudget && !_noThinkingConfig)
+        if (budget is { } thinkingBudget && !caps.NoThinkingConfig)
         {
             generationConfig["thinkingConfig"] = new JsonObject
             {
                 ["includeThoughts"] = true,
                 ["thinkingBudget"] = thinkingBudget,
             };
-            _thinkingConfigSent = true;
+            thinkingConfigSent = true;
         }
         if (generationConfig.Count > 0)
             body["generationConfig"] = generationConfig;
 
         // 唯一增长的数组放在最末，保持 HTTP 传输前缀逐字节稳定。
-        body["contents"] = BuildContents(request.Messages);
-        return JsonSerializer.SerializeToElement(body);
+        body["contents"] = BuildContents(request.Messages, caps.StripProviderState, ref replayedState);
+        return (JsonSerializer.SerializeToElement(body), new AttemptState(caps, includeWebSearch, thinkingConfigSent, replayedState));
     }
 
-    private JsonArray BuildContents(IReadOnlyList<PureAgentMessage> messages)
+    private static JsonArray BuildContents(IReadOnlyList<PureAgentMessage> messages, bool stripProviderState, ref bool replayedState)
     {
         var contents = new JsonArray();
         var callNames = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -240,11 +252,11 @@ public sealed class GoogleGeminiModelClient : SseModelClientBase
                 }
 
                 JsonArray parts;
-                if (!_stripProviderState && ReadState(message.ProviderState) is { Count: > 0 } saved)
+                if (!stripProviderState && ReadState(message.ProviderState) is { Count: > 0 } saved)
                 {
                     parts = new JsonArray();
                     foreach (var node in saved) parts.Add(node?.DeepClone());
-                    _replayedState = true;
+                    replayedState = true;
                 }
                 else
                 {
@@ -377,32 +389,40 @@ public sealed class GoogleGeminiModelClient : SseModelClientBase
         catch (Exception error) when (error is JsonException or InvalidOperationException) { return null; }
     }
 
-    protected override bool TryRecover(ModelClientException error)
+    protected override bool TryRecover(ModelClientException error) => TryRecover(error, (object?)null);
+
+    protected override bool TryRecover(ModelClientException error, object? rawState)
     {
         var text = (error.ErrorBody ?? "") + " " + error.Message;
         bool Mentions(string value) => text.Contains(value, StringComparison.OrdinalIgnoreCase);
 
-        if (_replayedState && !_stripProviderState &&
-            (Mentions("thought_signature") || Mentions("thoughtSignature") || Mentions("signature")))
+        lock (_stateGate)
         {
-            _stripProviderState = true;
-            return true;
+            var attempt = rawState as AttemptState ?? new AttemptState(_caps, false, false, false);
+            var snapshot = attempt.Snapshot;
+
+            if (attempt.ReplayedState && !snapshot.StripProviderState &&
+                (Mentions("thought_signature") || Mentions("thoughtSignature") || Mentions("signature")))
+            {
+                _caps = _caps with { StripProviderState = true };
+                return true;
+            }
+            if (attempt.WebSearchSent && !snapshot.NoWebSearch &&
+                (Mentions("google_search") || Mentions("search") ||
+                 (Mentions("tools") && (Mentions("unsupported") || Mentions("invalid") || Mentions("unknown") || Mentions("cannot")))))
+            {
+                _caps = _caps with { NoWebSearch = true };
+                return true;
+            }
+            if (attempt.ThinkingConfigSent && !snapshot.NoThinkingConfig &&
+                (Mentions("thinkingConfig") || Mentions("thinking_config") || Mentions("thinkingBudget") ||
+                 Mentions("thinking_budget") || Mentions("includeThoughts") || Mentions("thinking")))
+            {
+                _caps = _caps with { NoThinkingConfig = true };
+                return true;
+            }
+            return false;
         }
-        if (_webSearchSent && !_noWebSearch &&
-            (Mentions("google_search") || Mentions("search") ||
-             (Mentions("tools") && (Mentions("unsupported") || Mentions("invalid") || Mentions("unknown") || Mentions("cannot")))))
-        {
-            _noWebSearch = true;
-            return true;
-        }
-        if (_thinkingConfigSent && !_noThinkingConfig &&
-            (Mentions("thinkingConfig") || Mentions("thinking_config") || Mentions("thinkingBudget") ||
-             Mentions("thinking_budget") || Mentions("includeThoughts") || Mentions("thinking")))
-        {
-            _noThinkingConfig = true;
-            return true;
-        }
-        return false;
     }
 
     protected override PureModelResponse ParseResponse(JsonElement root, int statusCode, string rawBody)

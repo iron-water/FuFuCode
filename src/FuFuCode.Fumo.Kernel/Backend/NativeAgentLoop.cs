@@ -73,6 +73,13 @@ public sealed class NativeAgentLoop
         var definitions = options.ToolDefinitions is { } defs ? Array.AsReadOnly(defs.ToArray()) : null;
 
         CapabilityDescriptor Describe(PureToolCall call) => options.Describe(call.Name);
+        void AppendHistory(PureAgentMessage msg)
+        {
+            if (options.HistorySync is { } sync)
+                lock (sync) conversationHistory.Add(msg);
+            else
+                conversationHistory.Add(msg);
+        }
         var allToolResults = new List<PureToolResult>();
         PureUsage? lastUsage = null;
         var iterations = 0;
@@ -89,7 +96,7 @@ public sealed class NativeAgentLoop
                                  "结果可能未完成；请检查已完成的工具结果后继续。]";
                 var budgetResponse = PureModelResponse.FromText(budgetText);
                 var budgetMsg = new PureAgentMessage(PureAgentRole.Assistant, budgetText);
-                conversationHistory.Add(budgetMsg);
+                AppendHistory(budgetMsg);
                 options.OnMessageAppended?.Invoke(budgetMsg);
                 return new PureAgentTurnResult(PureAgentTurnStatus.Completed, budgetResponse, allToolResults,
                     "外部任务轮次预算已耗尽", lastUsage, Truncated: true);
@@ -100,7 +107,7 @@ public sealed class NativeAgentLoop
             // Steer：在下一轮模型请求之前注入用户插队消息。
             while (NextSteering(options.TakeSteeringMessage, options.TakeSteering) is { } steerMsg)
             {
-                conversationHistory.Add(steerMsg);
+                AppendHistory(steerMsg);
                 options.OnMessageAppended?.Invoke(steerMsg);
             }
 
@@ -191,14 +198,14 @@ public sealed class NativeAgentLoop
                     ProviderState = response.ProviderState,
                     WebSearches = response.WebSearches,
                 };
-                conversationHistory.Add(finalMsg);
+                AppendHistory(finalMsg);
                 options.OnMessageAppended?.Invoke(finalMsg);
                 if(options.EndRound is not null) await options.EndRound(cancellationToken);
                 // 纯文本流期间也允许插话：模型本轮结束不代表在途用户输入已处理。
                 // 先将它入历史，再继续请求，避免留到用户下一次发送才生效。
                 if (NextSteering(options.TakeSteeringMessage, options.TakeSteering) is { } userMessage)
                 {
-                    conversationHistory.Add(userMessage);
+                    AppendHistory(userMessage);
                     options.OnMessageAppended?.Invoke(userMessage);
                     continue;
                 }
@@ -226,7 +233,7 @@ public sealed class NativeAgentLoop
                 ProviderState = response.ProviderState,
                 WebSearches = response.WebSearches,
             };
-            conversationHistory.Add(assistantToolMsg);
+            AppendHistory(assistantToolMsg);
             options.OnMessageAppended?.Invoke(assistantToolMsg);
 
             // 3. 执行工具调用：只读安全工具并发并行执行，写操作独占串行执行，结果严格保序回填
@@ -242,7 +249,7 @@ public sealed class NativeAgentLoop
                     {
                         ToolIsError = true,
                     };
-                    conversationHistory.Add(failMsg);
+                    AppendHistory(failMsg);
                     options.OnMessageAppended?.Invoke(failMsg);
                 }
             }
@@ -267,7 +274,7 @@ public sealed class NativeAgentLoop
                         ToolCancelled = result.Cancelled ? true : null,
                         ToolExitCode = result.ExitCode,
                     };
-                    conversationHistory.Add(toolMsg);
+                    AppendHistory(toolMsg);
                     options.OnMessageAppended?.Invoke(toolMsg);
                 }
 
@@ -298,6 +305,7 @@ public sealed class NativeAgentLoop
                         using (var approvalSpan = PerfTracer.Step("tool.approval", "tool", call.Name))
                         {
                             approvalSpan.Tag("safe", Describe(call).PlanSafeFor(call));
+                            using var suspendDeadline = InvocationDeadline.Active?.Suspend();
                             approved = await options.ApprovalGate(call, toolToken).ConfigureAwait(false);
                             approvalSpan.Tag("approved", approved);
                             if (!approved) approvalSpan.Cancel();

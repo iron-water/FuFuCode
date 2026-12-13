@@ -19,18 +19,25 @@ public sealed class OpenAiResponsesModelClient : SseModelClientBase
 {
     internal const string StateKind = "openai-responses";
 
-    private bool _noReasoning;
-    private bool _noSummary;
-    private bool _noInclude;
-    private bool _noStore;
-    private bool _effortDowngraded;
-    private bool _stripReasoningItems;
-    private bool _noWebSearch;
-    private bool _noWebSearchSources;
-    private bool _deepSeekSearchDowngraded;
-    private bool _webSearchSent;
-    private bool _deepSeekSearchSent;
-    private bool _webSearchSourcesSent;
+    private sealed record CapabilityState(
+        bool NoReasoning = false,
+        bool NoSummary = false,
+        bool NoInclude = false,
+        bool NoStore = false,
+        bool EffortDowngraded = false,
+        bool StripReasoningItems = false,
+        bool NoWebSearch = false,
+        bool NoWebSearchSources = false,
+        bool DeepSeekSearchDowngraded = false);
+
+    private sealed record AttemptState(
+        CapabilityState Snapshot,
+        bool WebSearchSent,
+        bool DeepSeekSearchSent,
+        bool WebSearchSourcesSent);
+
+    private readonly Lock _stateGate = new();
+    private CapabilityState _caps = new();
 
     public OpenAiResponsesModelClient(string baseUrl, string? apiKey = null, string defaultModelId = "",
         HttpClient? httpClient = null, TimeSpan? requestTimeout = null)
@@ -47,20 +54,26 @@ public sealed class OpenAiResponsesModelClient : SseModelClientBase
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ApiKey);
     }
 
-    private string? Effort(string? level)
+    private static string? Effort(string? level, bool effortDowngraded)
     {
         var value = level?.Trim().ToLowerInvariant();
         return value switch
         {
             null or "" or "off" => null,
-            "max" => _effortDowngraded ? "high" : "xhigh",
-            "xhigh" when _effortDowngraded => "high",
+            "max" => effortDowngraded ? "high" : "xhigh",
+            "xhigh" when effortDowngraded => "high",
             _ => value,
         };
     }
 
-    protected override JsonElement BuildBody(PureModelRequest request, string model, bool streaming)
+    protected override JsonElement BuildBody(PureModelRequest request, string model, bool streaming) =>
+        BuildBodyWithState(request, model, streaming).Body;
+
+    protected override (JsonElement Body, object? AttemptState) BuildBodyWithState(PureModelRequest request, string model, bool streaming)
     {
+        CapabilityState caps;
+        lock (_stateGate) caps = _caps;
+
         var body = new JsonObject { ["model"] = model };
         var instructions = string.Join("\n\n", request.Messages
             .Where(message => message.Role == PureAgentRole.System && !string.IsNullOrWhiteSpace(message.Content))
@@ -68,11 +81,9 @@ public sealed class OpenAiResponsesModelClient : SseModelClientBase
         if (instructions.Length > 0) body["instructions"] = instructions;
 
         var tools = ResolveTools(request);
-        var includeWebSearch = request.NativeWebSearch && !_noWebSearch && !HasClientWebSearch(tools);
-        var useDeepSeekSearch = includeWebSearch && !_deepSeekSearchDowngraded && IsOfficialDeepSeekTarget(BaseUrl, model);
-        _webSearchSent = includeWebSearch;
-        _deepSeekSearchSent = useDeepSeekSearch;
-        _webSearchSourcesSent = false;
+        var includeWebSearch = request.NativeWebSearch && !caps.NoWebSearch && !HasClientWebSearch(tools);
+        var useDeepSeekSearch = includeWebSearch && !caps.DeepSeekSearchDowngraded && IsOfficialDeepSeekTarget(BaseUrl, model);
+        var webSearchSourcesSent = false;
         if (tools.Count > 0 || includeWebSearch)
         {
             var array = new JsonArray();
@@ -92,32 +103,32 @@ public sealed class OpenAiResponsesModelClient : SseModelClientBase
             body["tools"] = array;
         }
 
-        var effort = Effort(request.ReasoningEffort);
-        if (effort is not null && !_noReasoning)
+        var effort = Effort(request.ReasoningEffort, caps.EffortDowngraded);
+        if (effort is not null && !caps.NoReasoning)
         {
             var reasoning = new JsonObject { ["effort"] = effort };
-            if (!_noSummary) reasoning["summary"] = "auto";
+            if (!caps.NoSummary) reasoning["summary"] = "auto";
             body["reasoning"] = reasoning;
         }
-        if (!_noStore) body["store"] = false;
+        if (!caps.NoStore) body["store"] = false;
         // 无状态续轮需要加密推理内容；启用标准 Responses 原生搜索时顺带请求来源列表；网关拒绝可选字段时逐项剥离。
-        if (!_noInclude && !_noStore)
+        if (!caps.NoInclude && !caps.NoStore)
         {
             var include = new JsonArray("reasoning.encrypted_content");
-            if (includeWebSearch && !useDeepSeekSearch && !_noWebSearchSources)
+            if (includeWebSearch && !useDeepSeekSearch && !caps.NoWebSearchSources)
             {
                 include.Add("web_search_call.action.sources");
-                _webSearchSourcesSent = true;
+                webSearchSourcesSent = true;
             }
             body["include"] = include;
         }
         if (request.Temperature is { } temperature) body["temperature"] = temperature;
         body["stream"] = streaming;
-        body["input"] = BuildInput(request.Messages);
-        return JsonSerializer.SerializeToElement(body);
+        body["input"] = BuildInput(request.Messages, caps.StripReasoningItems);
+        return (JsonSerializer.SerializeToElement(body), new AttemptState(caps, includeWebSearch, useDeepSeekSearch, webSearchSourcesSent));
     }
 
-    private JsonArray BuildInput(IReadOnlyList<PureAgentMessage> messages)
+    private static JsonArray BuildInput(IReadOnlyList<PureAgentMessage> messages, bool stripReasoningItems)
     {
         var input = new JsonArray();
         foreach (var message in messages)
@@ -165,7 +176,7 @@ public sealed class OpenAiResponsesModelClient : SseModelClientBase
                     break;
                 case PureAgentRole.Assistant:
                     // 推理项先于正文与函数调用（与响应中的输出顺序一致）。
-                    if (!_stripReasoningItems && ReadState(message.ProviderState) is { } reasoningItems)
+                    if (!stripReasoningItems && ReadState(message.ProviderState) is { } reasoningItems)
                         foreach (var item in reasoningItems) input.Add(item?.DeepClone());
                     if (!string.IsNullOrEmpty(message.Content))
                         input.Add(new JsonObject { ["role"] = "assistant", ["content"] = message.Content });
@@ -214,42 +225,50 @@ public sealed class OpenAiResponsesModelClient : SseModelClientBase
         catch (Exception error) when (error is JsonException or InvalidOperationException) { return null; }
     }
 
-    protected override bool TryRecover(ModelClientException error)
+    protected override bool TryRecover(ModelClientException error) => TryRecover(error, (object?)null);
+
+    protected override bool TryRecover(ModelClientException error, object? rawState)
     {
         var text = (error.ErrorBody ?? "") + " " + error.Message;
         bool Mentions(string value) => text.Contains(value, StringComparison.OrdinalIgnoreCase);
 
-        // 回传的推理项失效（换了组织/模型、内容不可解密）：剥离后重发。
-        if ((Mentions("encrypted_content") || Mentions("reasoning item") || Mentions("rs_")) && !_stripReasoningItems &&
-            !Mentions("include"))
+        lock (_stateGate)
         {
-            _stripReasoningItems = true;
-            return true;
+            var attempt = rawState as AttemptState ?? new AttemptState(_caps, false, false, false);
+            var snapshot = attempt.Snapshot;
+
+            // 回传的推理项失效（换了组织/模型、内容不可解密）：剥离后重发。
+            if ((Mentions("encrypted_content") || Mentions("reasoning item") || Mentions("rs_")) && !snapshot.StripReasoningItems &&
+                !Mentions("include"))
+            {
+                _caps = _caps with { StripReasoningItems = true };
+                return true;
+            }
+            if (attempt.WebSearchSourcesSent && !snapshot.NoWebSearchSources && Mentions("web_search_call"))
+            {
+                _caps = _caps with { NoWebSearchSources = true };
+                return true;
+            }
+            if (attempt.DeepSeekSearchSent && !snapshot.DeepSeekSearchDowngraded &&
+                (Mentions("deepseek_web_search") || Mentions("web_search") ||
+                 (Mentions("tools") && (Mentions("unsupported") || Mentions("invalid") || Mentions("unknown")))))
+            {
+                _caps = _caps with { DeepSeekSearchDowngraded = true };
+                return true;
+            }
+            if (attempt.WebSearchSent && !snapshot.NoWebSearch &&
+                (Mentions("web_search") || (Mentions("tools") && (Mentions("unsupported") || Mentions("invalid") || Mentions("unknown")))))
+            {
+                _caps = _caps with { NoWebSearch = true };
+                return true;
+            }
+            if (Mentions("include") && !snapshot.NoInclude) { _caps = _caps with { NoInclude = true }; return true; }
+            if (Mentions("summary") && !snapshot.NoSummary) { _caps = _caps with { NoSummary = true }; return true; }
+            if (Mentions("xhigh") && !snapshot.EffortDowngraded) { _caps = _caps with { EffortDowngraded = true }; return true; }
+            if (Mentions("reasoning") && !snapshot.NoReasoning) { _caps = _caps with { NoReasoning = true }; return true; }
+            if (Mentions("store") && !snapshot.NoStore) { _caps = _caps with { NoStore = true }; return true; }
+            return false;
         }
-        if (_webSearchSourcesSent && !_noWebSearchSources && Mentions("web_search_call"))
-        {
-            _noWebSearchSources = true;
-            return true;
-        }
-        if (_deepSeekSearchSent && !_deepSeekSearchDowngraded &&
-            (Mentions("deepseek_web_search") || Mentions("web_search") ||
-             (Mentions("tools") && (Mentions("unsupported") || Mentions("invalid") || Mentions("unknown")))))
-        {
-            _deepSeekSearchDowngraded = true;
-            return true;
-        }
-        if (_webSearchSent && !_noWebSearch &&
-            (Mentions("web_search") || (Mentions("tools") && (Mentions("unsupported") || Mentions("invalid") || Mentions("unknown")))))
-        {
-            _noWebSearch = true;
-            return true;
-        }
-        if (Mentions("include") && !_noInclude) { _noInclude = true; return true; }
-        if (Mentions("summary") && !_noSummary) { _noSummary = true; return true; }
-        if (Mentions("xhigh") && !_effortDowngraded) { _effortDowngraded = true; return true; }
-        if (Mentions("reasoning") && !_noReasoning) { _noReasoning = true; return true; }
-        if (Mentions("store") && !_noStore) { _noStore = true; return true; }
-        return false;
     }
 
     protected override PureModelResponse ParseResponse(JsonElement root, int statusCode, string rawBody)

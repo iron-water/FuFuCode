@@ -13,6 +13,8 @@ internal static class SubagentConcurrency
         public int Limit { get; } = limit;
         public TaskCompletionSource Ready { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public CancellationTokenRegistration Reg;
+        public bool HasReg;
+        public bool Retired;
     }
 
     private sealed class DynamicGate
@@ -36,46 +38,62 @@ internal static class SubagentConcurrency
                 waiter = new Waiter(limit);
                 _waiters.Enqueue(waiter);
             }
-            waiter.Reg = ct.Register(static state =>
+            var reg = ct.Register(static state =>
             {
                 var (self, target, token) = ((DynamicGate, Waiter, CancellationToken))state!;
                 if (target.Ready.TrySetCanceled(token))
                     self.Pump();
             }, (this, waiter, ct), useSynchronizationContext: false);
-            if (waiter.Ready.Task.IsCompleted)
-                waiter.Reg.Dispose();
+
+            var disposeNow = false;
+            lock (_gate)
+            {
+                if (waiter.Retired || waiter.Ready.Task.IsCompleted)
+                    disposeNow = true;
+                else
+                {
+                    waiter.Reg = reg;
+                    waiter.HasReg = true;
+                }
+            }
+            if (disposeNow) reg.Dispose();
             return waiter.Ready.Task;
         }
 
         public void Release()
         {
+            List<CancellationTokenRegistration>? toDispose;
             lock (_gate)
             {
                 if (_active > 0) _active--;
-                PumpLocked();
+                toDispose = PumpLocked();
             }
+            DisposeRegistrations(toDispose);
         }
 
         private void Pump()
         {
-            lock (_gate) PumpLocked();
+            List<CancellationTokenRegistration>? toDispose;
+            lock (_gate) toDispose = PumpLocked();
+            DisposeRegistrations(toDispose);
         }
 
-        private void PumpLocked()
+        private List<CancellationTokenRegistration>? PumpLocked()
         {
+            List<CancellationTokenRegistration>? toDispose = null;
             var count = _waiters.Count;
             for (var i = 0; i < count; i++)
             {
                 var entry = _waiters.Dequeue();
                 if (entry.Ready.Task.IsCompleted)
                 {
-                    entry.Reg.Dispose();
+                    RetireEntry(entry, ref toDispose);
                     continue;
                 }
                 if (_active < entry.Limit)
                 {
                     _active++;
-                    entry.Reg.Dispose();
+                    RetireEntry(entry, ref toDispose);
                     if (!entry.Ready.TrySetResult())
                         _active--;
                 }
@@ -84,6 +102,22 @@ internal static class SubagentConcurrency
                     _waiters.Enqueue(entry);
                 }
             }
+            return toDispose;
+
+            static void RetireEntry(Waiter entry, ref List<CancellationTokenRegistration>? list)
+            {
+                entry.Retired = true;
+                if (!entry.HasReg) return;
+                (list ??= []).Add(entry.Reg);
+                entry.Reg = default;
+                entry.HasReg = false;
+            }
+        }
+
+        private static void DisposeRegistrations(List<CancellationTokenRegistration>? registrations)
+        {
+            if (registrations is null) return;
+            foreach (var reg in registrations) reg.Dispose();
         }
     }
 
@@ -93,14 +127,16 @@ internal static class SubagentConcurrency
     {
         public static Slot Unlimited { get; } = new(null);
 
+        private readonly Lock _gate = new();
         private readonly int? _limit;
-        private int _held;
-        private int _disposed;
+        private bool _held;
+        private bool _disposed;
+        private int _yieldDepth;
 
         internal Slot(int? limit)
         {
             _limit = limit is { } cap ? Math.Max(1, cap) : null;
-            _held = _limit is not null ? 1 : 0;
+            _held = _limit is not null;
         }
 
         /// <summary>在嵌套派发子代理等待期间让出当前槽位，返回后再重新领回（无上限时直接透传）。</summary>
@@ -108,23 +144,45 @@ internal static class SubagentConcurrency
         {
             if (_limit is not { } cap)
                 return await work().ConfigureAwait(false);
-            var yielded = Interlocked.Exchange(ref _held, 0) == 1;
-            if (yielded) ProcessGate.Release();
+
+            var shouldRelease = false;
+            lock (_gate)
+            {
+                _yieldDepth++;
+                if (_held)
+                {
+                    _held = false;
+                    shouldRelease = true;
+                }
+            }
+            if (shouldRelease) ProcessGate.Release();
+
             try
             {
                 return await work().ConfigureAwait(false);
             }
             finally
             {
-                if (yielded && Volatile.Read(ref _disposed) == 0 && !ct.IsCancellationRequested)
+                var shouldReacquire = false;
+                lock (_gate)
+                {
+                    if (_yieldDepth > 0) _yieldDepth--;
+                    shouldReacquire = _yieldDepth == 0 && !_held && !_disposed && !ct.IsCancellationRequested;
+                }
+                if (shouldReacquire)
                 {
                     try
                     {
                         await ProcessGate.AcquireAsync(cap, ct).ConfigureAwait(false);
-                        if (Volatile.Read(ref _disposed) != 0)
-                            ProcessGate.Release();
-                        else
-                            Interlocked.Exchange(ref _held, 1);
+                        var releaseExcess = false;
+                        lock (_gate)
+                        {
+                            if (_disposed || _yieldDepth > 0 || _held)
+                                releaseExcess = true;
+                            else
+                                _held = true;
+                        }
+                        if (releaseExcess) ProcessGate.Release();
                     }
                     catch (OperationCanceledException) { }
                 }
@@ -134,9 +192,18 @@ internal static class SubagentConcurrency
         public ValueTask DisposeAsync()
         {
             if (_limit is null) return ValueTask.CompletedTask;
-            if (Interlocked.Exchange(ref _disposed, 1) != 0) return ValueTask.CompletedTask;
-            if (Interlocked.Exchange(ref _held, 0) == 1)
-                ProcessGate.Release();
+            var shouldRelease = false;
+            lock (_gate)
+            {
+                if (_disposed) return ValueTask.CompletedTask;
+                _disposed = true;
+                if (_held)
+                {
+                    _held = false;
+                    shouldRelease = true;
+                }
+            }
+            if (shouldRelease) ProcessGate.Release();
             return ValueTask.CompletedTask;
         }
     }

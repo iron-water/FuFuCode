@@ -31,7 +31,26 @@ public static class SessionImageStore
                 System.Text.Encoding.UTF8.GetBytes(base64)))[..24];
             var path = Path.Combine(directory, key + extension);
             if (!File.Exists(path))
-                File.WriteAllBytes(path, Convert.FromBase64String(base64));
+            {
+                var bytes = Convert.FromBase64String(base64);
+                var temp = path + "." + Guid.NewGuid().ToString("N")[..8] + ".tmp";
+                try
+                {
+                    File.WriteAllBytes(temp, bytes);
+                    try
+                    {
+                        File.Move(temp, path, overwrite: true);
+                    }
+                    catch (Exception) when (IsCompleteExistingFile(path, bytes.Length))
+                    {
+                        // 同一内容哈希的并发写入方已先完成原子落盘，直接复用已落盘文件。
+                    }
+                }
+                finally
+                {
+                    if (File.Exists(temp)) try { File.Delete(temp); } catch { }
+                }
+            }
             return path;
         }
         catch
@@ -39,6 +58,16 @@ public static class SessionImageStore
             // 存不下就退回内联：正确性优先于体积。
             return null;
         }
+    }
+
+    private static bool IsCompleteExistingFile(string path, int expectedLength)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            return info.Exists && info.Length == expectedLength;
+        }
+        catch { return false; }
     }
 
     /// <summary>取回图片字节：优先缓存，其次读盘；文件缺失时返回 null。</summary>

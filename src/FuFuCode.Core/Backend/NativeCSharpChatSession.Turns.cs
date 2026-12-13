@@ -54,7 +54,7 @@ public sealed partial class NativeCSharpChatSession
             if (running)
             {
                 _steerQueue.Add((text, images));
-                if (_pendingApprovals.Count == 0 && !_stopRequested)
+                if (_pendingApprovals.Count == 0 && _pendingInteractiveUi.Count == 0 && !_stopRequested)
                     signal = _steerSignal;
             }
         }
@@ -73,7 +73,7 @@ public sealed partial class NativeCSharpChatSession
         Task<bool> waitTask;
         lock (_gate)
         {
-            if (_steerQueue.Count > 0 && _pendingApprovals.Count == 0 && !_stopRequested)
+            if (_steerQueue.Count > 0 && _pendingApprovals.Count == 0 && _pendingInteractiveUi.Count == 0 && !_stopRequested)
                 return Task.CompletedTask;
             if (_steerSignal.Task.IsCompleted)
                 _steerSignal = CreateSteerSignal();
@@ -105,63 +105,89 @@ public sealed partial class NativeCSharpChatSession
         var isSubagent = string.Equals(call.Name, NativeSubagentContract.ToolName, StringComparison.Ordinal);
         var label = ExtractBackgroundPreview(call);
         var info = new BackgroundCommandInfo(call.Id, label, DateTimeOffset.UtcNow);
+        var trackingId = Guid.NewGuid();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         BackgroundCommandInfo[] snapshot;
         lock (_gate)
         {
+            if (_disposed) return;
             _backgroundCommands.Add(info);
             snapshot = _backgroundCommands.ToArray();
+            var observed = ObserveDetachedBackgroundCommandAsync(trackingId, started.Task, info, isSubagent, task);
+            _detachedTasks[trackingId] = observed;
         }
-        var prefix = isSubagent ? "子代理已转入后台继续运行：" : "命令已转入后台继续运行：";
-        NotifyBackgroundCommandsChanged(snapshot, $"{prefix}{label}");
-        _ = ObserveDetachedBackgroundCommandAsync(info, isSubagent, task);
-    }
-
-    private async Task ObserveDetachedBackgroundCommandAsync(BackgroundCommandInfo info, bool isSubagent, Task<PureToolResult> task)
-    {
-        PureToolResult? result = null;
-        string? error = null;
         try
         {
-            result = await task.ConfigureAwait(false);
+            var prefix = isSubagent ? "子代理已转入后台继续运行：" : "命令已转入后台继续运行：";
+            NotifyBackgroundCommandsChanged(snapshot, $"{prefix}{label}");
         }
-        catch (OperationCanceledException)
+        finally
         {
-            error = "已取消";
+            started.TrySetResult();
         }
-        catch (Exception ex)
-        {
-            error = ex.GetBaseException().Message;
-        }
+    }
 
-        BackgroundCommandInfo[] snapshot;
-        lock (_gate)
+    private async Task ObserveDetachedBackgroundCommandAsync(
+        Guid trackingId, Task ready, BackgroundCommandInfo info, bool isSubagent, Task<PureToolResult> task)
+    {
+        try
         {
-            _backgroundCommands.RemoveAll(item => string.Equals(item.Id, info.Id, StringComparison.Ordinal));
-            snapshot = _backgroundCommands.ToArray();
-        }
-
-        string notice;
-        var sigil = isSubagent ? "▸ " : "$ ";
-        if (error is not null)
-        {
-            notice = $"{sigil}{info.Command} [后台{error}]";
-        }
-        else
-        {
-            var body = result!.Content ?? "";
-            if (body.Length > 16_000) body = body[..16_000] + "\n… [后台输出已截断]";
-            var state = result.Success ? "完成" : "失败";
+            await ready.ConfigureAwait(false);
+            PureToolResult? result = null;
+            string? error = null;
             try
             {
-                var note = isSubagent
-                    ? $"<subagent_notification label=\"{info.Command}\" success=\"{(result.Success ? "true" : "false")}\">\n{body}\n</subagent_notification>"
-                    : $"<background_command_completed command=\"{info.Command}\" success=\"{(result.Success ? "true" : "false")}\">\n{body}\n</background_command_completed>";
-                AddUserContextNote(note);
+                result = await task.ConfigureAwait(false);
             }
-            catch (ObjectDisposedException) { }
-            notice = $"{sigil}{info.Command} [后台已{state} · 输出已加入上下文]";
+            catch (OperationCanceledException)
+            {
+                error = "已取消";
+            }
+            catch (Exception ex)
+            {
+                error = ex.GetBaseException().Message;
+            }
+
+            BackgroundCommandInfo[] snapshot;
+            bool disposed;
+            lock (_gate)
+            {
+                _backgroundCommands.RemoveAll(item => string.Equals(item.Id, info.Id, StringComparison.Ordinal));
+                snapshot = _backgroundCommands.ToArray();
+                disposed = _disposed;
+            }
+            if (disposed) return;
+
+            string notice;
+            var sigil = isSubagent ? "▸ " : "$ ";
+            if (error is not null)
+            {
+                notice = $"{sigil}{info.Command} [后台{error}]";
+            }
+            else
+            {
+                var body = result!.Content ?? "";
+                if (body.Length > 16_000) body = body[..16_000] + "\n… [后台输出已截断]";
+                var state = result.Success ? "完成" : "失败";
+                try
+                {
+                    var note = isSubagent
+                        ? $"<subagent_notification label=\"{info.Command}\" success=\"{(result.Success ? "true" : "false")}\">\n{body}\n</subagent_notification>"
+                        : $"<background_command_completed command=\"{info.Command}\" success=\"{(result.Success ? "true" : "false")}\">\n{body}\n</background_command_completed>";
+                    AddUserContextNote(note);
+                }
+                catch (ObjectDisposedException) { }
+                notice = $"{sigil}{info.Command} [后台已{state} · 输出已加入上下文]";
+            }
+            NotifyBackgroundCommandsChanged(snapshot, notice);
         }
-        NotifyBackgroundCommandsChanged(snapshot, notice);
+        finally
+        {
+            lock (_gate)
+            {
+                _detachedTasks.Remove(trackingId);
+            }
+        }
     }
 
     private void HandleSubagentBackgroundStateChanged(string jobId, string label, bool isRunning)
@@ -308,16 +334,19 @@ public sealed partial class NativeCSharpChatSession
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_activity != SessionActivity.Idle)
                 throw new InvalidOperationException("请等待当前回合结束后再执行 /compact。");
+            _activity = SessionActivity.Compacting;
         }
         SessionTurnLock? turnLock = null;
-        if (!string.IsNullOrWhiteSpace(_turnLockDirectory) &&
-            !SessionTurnLock.TryAcquire(_turnLockDirectory, SessionId, _turnLockClientName, out turnLock, out _))
-        {
-            throw new InvalidOperationException("该会话正在另一个客户端运行回合，暂不能执行 /compact。");
-        }
-        Emit(new SessionEvent.ActivityChanged(SessionActivity.Compacting));
+        var emittedCompacting = false;
         try
         {
+            if (!string.IsNullOrWhiteSpace(_turnLockDirectory) &&
+                !SessionTurnLock.TryAcquire(_turnLockDirectory, SessionId, _turnLockClientName, out turnLock, out _))
+            {
+                throw new InvalidOperationException("该会话正在另一个客户端运行回合，暂不能执行 /compact。");
+            }
+            emittedCompacting = true;
+            Emit(new SessionEvent.ActivityChanged(SessionActivity.Compacting));
             TrySyncFromDiskIfNewer(out _);
             var res = await pureEngine.CompactNowAsync(_modelId, aggressive, cancellationToken).ConfigureAwait(false);
             if (!res.Compacted)
@@ -328,7 +357,17 @@ public sealed partial class NativeCSharpChatSession
         finally
         {
             turnLock?.Dispose();
-            Emit(new SessionEvent.ActivityChanged(SessionActivity.Idle));
+            if (emittedCompacting)
+                Emit(new SessionEvent.ActivityChanged(SessionActivity.Idle));
+            var queueAdvanced = false;
+            lock (_gate)
+            {
+                if (_activity == SessionActivity.Compacting)
+                    _activity = SessionActivity.Idle;
+                if (!_disposed && !_stopRequested && _activity == SessionActivity.Idle)
+                    queueAdvanced = TryStartNextPendingTurnLocked();
+            }
+            if (queueAdvanced) EmitQueueChanged();
         }
     }
 
@@ -586,7 +625,8 @@ public sealed partial class NativeCSharpChatSession
             {
                 ownsTurn = ReferenceEquals(_activeCts, cts);
                 if (ownsTurn) _lastOutcome = outcome;
-                // 保持当前所有权直到终态事件派发完毕；同步重入 Send 只能追加队列。
+                // 保持当前所有权直到终态事件派发完毕；同步重入 Send 只能追加队列，
+                // 宿主 SettleAsync 也借此确认工作线程彻底放手后再宣布 Idle。
             }
 
             // 事件在锁外派发：订阅者可以安全地再次调用会话方法，不会被持锁回调卡住。
@@ -611,32 +651,40 @@ public sealed partial class NativeCSharpChatSession
                 {
                     _activeCts = null;
                     _activity = SessionActivity.Idle;
-                    // 插话可能恰好在模型终态检查之后抵达；不能静默遗留到下次人工发送。
-                    if (!_disposed && !_stopRequested && _steerQueue.Count > 0)
-                    {
-                        var pending = _steerQueue[0];
-                        _steerQueue.RemoveAt(0);
-                        queueAdvanced = true;
-                        StartTurnLocked(pending.Text, pending.Images, CancellationToken.None);
-                    }
-                    else if (!_disposed && !_stopRequested && _queue.Count > 0)
-                    {
-                        var pending = _queue[0];
-                        _queue.RemoveAt(0);
-                        queueAdvanced = true;
-                        StartTurnLocked(pending.Text, pending.Images, CancellationToken.None);
-                    }
-                    else if (!_disposed && !_stopRequested && _subagentNotifications.Count > 0)
-                    {
-                        var combined = string.Join("\n\n", _subagentNotifications);
-                        _subagentNotifications.Clear();
-                        StartTurnLocked(combined, images: null, CancellationToken.None);
-                    }
+                    // 插话可能恰好在模型终态检查之后或终态回调期间抵达；不能静默遗留到下次人工发送。
+                    if (!_disposed && !_stopRequested)
+                        queueAdvanced = TryStartNextPendingTurnLocked();
                 }
                 cts.Dispose();
             }
             if (queueAdvanced) EmitQueueChanged();
         }
+    }
+
+    /// <summary>在持锁条件下按优先级推进下一条待执行请求（插话 &gt; 排队 &gt; 子代理后台通知）。</summary>
+    private bool TryStartNextPendingTurnLocked()
+    {
+        if (_steerQueue.Count > 0)
+        {
+            var pending = _steerQueue[0];
+            _steerQueue.RemoveAt(0);
+            StartTurnLocked(pending.Text, pending.Images, CancellationToken.None);
+            return true;
+        }
+        if (_queue.Count > 0)
+        {
+            var pending = _queue[0];
+            _queue.RemoveAt(0);
+            StartTurnLocked(pending.Text, pending.Images, CancellationToken.None);
+            return true;
+        }
+        if (_subagentNotifications.Count > 0)
+        {
+            var combined = string.Join("\n\n", _subagentNotifications);
+            _subagentNotifications.Clear();
+            StartTurnLocked(combined, images: null, CancellationToken.None);
+        }
+        return false;
     }
 
     // 原始消息已在产生时逐条持久化；这里只追加会话选择的差量。

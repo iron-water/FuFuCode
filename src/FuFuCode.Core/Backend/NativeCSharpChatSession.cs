@@ -42,8 +42,10 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
     private TaskCompletionSource<bool> _steerSignal = CreateSteerSignal();
     private CancellationTokenSource _backgroundToolsCts = new();
     private readonly List<BackgroundCommandInfo> _backgroundCommands = [];
+    private readonly Dictionary<Guid, Task> _detachedTasks = [];
+    private readonly List<CancellationTokenSource> _retiredBackgroundCts = [];
     private readonly List<string> _pendingContextNotes = [];
-    private string? _stablePrompt;
+    private volatile string? _stablePrompt;
     private readonly Dictionary<string, string?> _contextSections = new(StringComparer.Ordinal);
     /// <summary>差量注记是否武装。恢复会话的首轮关闭一次，避免把已有段落当成新增重发。</summary>
     private bool _contextNotesArmed = true;

@@ -31,4 +31,6 @@ public sealed record LoopOptions
     public KernelParameters Parameters { get; init; } = new();
     public KernelBudget Budget { get; init; } = new();
     public Func<KernelEvent, long>? RecordEvent { get; init; }
+    /// <summary>同步引擎实时历史列表追加的可选锁对象，避免并发读取快照（GetState）读到扩容半写状态。</summary>
+    public object? HistorySync { get; init; }
 }
