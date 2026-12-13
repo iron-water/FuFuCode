@@ -334,7 +334,13 @@ public sealed class GraphNativeExecutor(
         if (sessionInUse?.Invoke(session.Session.Id) == true) throw new IOException("执行会话已被另一个宿主打开。");
         var chat = (NativeCSharpChatSession)session.Chat;
         await ConfigureSession!(chat).ConfigureAwait(false);
-        if (request.RetryCheckpoint is { } id) await chat.WorkspaceTimeline!.History.RestoreAsync(id, token).ConfigureAwait(false);
+        if (request.RetryCheckpoint is { } id)
+        {
+            var timeline = chat.WorkspaceTimeline ?? throw new NotSupportedException("当前会话没有工作区时间线。");
+            if (timeline.CheckpointHistory is not { } checkpoints)
+                throw new NotSupportedException(timeline.UnavailableReason ?? "当前工作区未启用检查点。");
+            await checkpoints.RestoreAsync(id, token).ConfigureAwait(false);
+        }
         using var approvals = attachApproval is null ? null : await attachApproval(session.Chat).ConfigureAwait(false);
         return await RunInProcessNativeAsync(session, prompt, model, progress, token).ConfigureAwait(false);
     }

@@ -19,14 +19,17 @@ if ($pin.commit -cnotmatch '^[0-9a-f]{40}$') { throw 'Pin a full commit in vendo
 $origin = git -C $checkout remote get-url origin
 if ($LASTEXITCODE -or (($origin -replace '^git@github.com:', 'https://github.com/') -replace '(\.git)?/$|\.git$','') -ne ($pin.repository -replace '\.git$','')) { throw 'Wrong upstream checkout.' }
 $base = Join-Path $root 'vendor/FuFuReFS'
-$entries = @(git -C $checkout ls-tree -r $pin.commit -- .gitattributes LICENSE README.md src/FuFuReFS)
+$entries = @(git -C $checkout ls-tree -r $pin.commit -- .gitattributes LICENSE README.md src/FuFuReFS src/FuFuReFS.Store)
 if ($LASTEXITCODE -or !$entries.Count) { throw 'Pinned source revision unavailable.' }
 $files = @{}
 foreach ($e in $entries) {
-    if ($e -cnotmatch '^100644 blob ([0-9a-f]{40})\t(\.gitattributes|LICENSE|README\.md|src/FuFuReFS/[A-Za-z0-9.]+\.(cs|csproj))$') { throw "Unexpected upstream entry: $e" }
+    if ($e -cnotmatch '^100644 blob ([0-9a-f]{40})\t(\.gitattributes|LICENSE|README\.md|src/FuFuReFS/[A-Za-z0-9.]+\.(cs|csproj)|src/FuFuReFS\.Store/[A-Za-z0-9.]+\.(cs|csproj))$') { throw "Unexpected upstream entry: $e" }
     $files[$Matches[2]] = $Matches[1]
 }
 if (!$files.ContainsKey('src/FuFuReFS/FuFuReFS.csproj') -or !$files.ContainsKey('LICENSE') -or !$files.ContainsKey('README.md')) { throw 'Incomplete upstream tree.' }
+# The checkpoint store is optional until the pinned revision carries it; when present its project file is mandatory.
+$storeFiles = @($files.Keys | Where-Object { $_.StartsWith('src/FuFuReFS.Store/', [StringComparison]::Ordinal) })
+if ($storeFiles.Count -and !$files.ContainsKey('src/FuFuReFS.Store/FuFuReFS.Store.csproj')) { throw 'Incomplete FuFuReFS.Store tree.' }
 # Never delete local changes or silently keep files removed upstream.
 if (Test-Path -LiteralPath $base) {
     foreach ($f in Get-ChildItem -LiteralPath $base -File -Recurse -Force | Where-Object { $_.FullName -notmatch '[/\\](bin|obj)[/\\]' }) {
@@ -38,7 +41,9 @@ if (!$VerifyOnly) {
     $tmp = [IO.Directory]::CreateDirectory((Join-Path $root 'tmp')).FullName
     $zip = Join-Path $tmp ('fufurefs-import-' + [guid]::NewGuid().ToString('N') + '.zip')
     try {
-        git -C $checkout archive --format=zip --output=$zip $pin.commit -- .gitattributes LICENSE README.md src/FuFuReFS
+        $archivePaths = @('.gitattributes', 'LICENSE', 'README.md', 'src/FuFuReFS')
+        if ($storeFiles.Count) { $archivePaths += 'src/FuFuReFS.Store' }
+        git -C $checkout archive --format=zip "--output=$zip" $pin.commit -- $archivePaths
         if ($LASTEXITCODE) { throw 'Could not archive pinned sources.' }
         $archive = [IO.Compression.ZipFile]::OpenRead($zip)
         try {

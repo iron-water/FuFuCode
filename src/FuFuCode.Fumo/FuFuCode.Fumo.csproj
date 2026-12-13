@@ -10,12 +10,17 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>FuFuCode.Core</RootNamespace>
+    <FuFuReFSCheckout Condition="'$(FuFuReFSCheckout)' == ''">$(MSBuildThisFileDirectory)../../vendor/FuFuReFS</FuFuReFSCheckout>
+    <HasSnapshotStore Condition="Exists('$(FuFuReFSCheckout)/src/FuFuReFS.Store/FuFuReFS.Store.csproj')">true</HasSnapshotStore>
+    <DefineConstants Condition="'$(HasSnapshotStore)' == 'true'">$(DefineConstants);FUFUREFS_STORE</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../FuFuCode.Fumo.Kernel/FuFuCode.Fumo.Kernel.csproj" />
     <ProjectReference Include="../FuFuCode.Fumo.Protocols/FuFuCode.Fumo.Protocols.csproj" />
     <ProjectReference Include="../FuFuCode.Fumo.Scripting/FuFuCode.Fumo.Scripting.csproj" />
-    <ProjectReference Include="../../vendor/FuFuReFS/src/FuFuReFS/FuFuReFS.csproj" />
+    <ProjectReference Include="$(FuFuReFSCheckout)/src/FuFuReFS/FuFuReFS.csproj" />
+    <ProjectReference Condition="'$(HasSnapshotStore)' == 'true'" Include="$(FuFuReFSCheckout)/src/FuFuReFS.Store/FuFuReFS.Store.csproj" />
+    <Compile Condition="'$(HasSnapshotStore)' != 'true'" Remove="Workspace/RefsCheckpointHistory.cs;Workspace/GitWorkspaceBackend.cs" />
     <None Include="../../vendor/FuFuReFS/LICENSE" Link="licenses/FuFuReFS-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

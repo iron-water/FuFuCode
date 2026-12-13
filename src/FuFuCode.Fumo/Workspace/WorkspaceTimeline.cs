@@ -2,10 +2,11 @@ using System.Text.Json;
 
 namespace FuFuCode.Core.Backend;
 
-/// <summary>在真正派发与返回之间拍照，包括命令写盘后失败或被取消的情况；工作区不支持影子检查点时诚实降级。</summary>
+/// <summary>在真正派发与返回之间拍照，包括命令写盘后失败或被取消的情况；工作区不支持检查点时诚实降级。</summary>
 public sealed class WorkspaceTimeline : IWorkspaceTimeline
 {
-    private readonly ShadowGitHistory? _history;
+    private readonly IWorkspaceHistory? _history;
+    private readonly ShadowGitHistory? _shadow;
     private readonly KernelEventLog _log;
     private readonly bool _perRound;
     private readonly Action<string>? _onRound;
@@ -14,19 +15,35 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
     private int _unavailableLogged;
 
     public WorkspaceTimeline(ShadowGitHistory history, KernelEventLog log, bool perRound = false, Action<string>? onRound = null)
-        : this(history ?? throw new ArgumentNullException(nameof(history)), log, perRound, onRound, unavailableReason: null) { }
+        : this(history ?? throw new ArgumentNullException(nameof(history)), history, log, perRound, onRound,
+            ShadowGitHistory.BackendName, unavailableReason: null) { }
 
-    private WorkspaceTimeline(ShadowGitHistory? history, KernelEventLog log, bool perRound, Action<string>? onRound, string? unavailableReason)
+    /// <summary>
+    /// 任意检查点后端的时间线。<paramref name="shadow"/> 只在影子 Git 可用时非空，供分叉等 Git 专属能力使用；
+    /// refs / dual 模式通过 <see cref="CheckpointHistory"/> 拍照、还原与 diff。
+    /// 用工厂而不是重载构造函数，避免 <c>new WorkspaceTimeline(new(root, data), log)</c> 的 target-typed new 产生歧义。
+    /// </summary>
+    public static WorkspaceTimeline ForBackend(IWorkspaceHistory history, ShadowGitHistory? shadow, KernelEventLog log,
+        bool perRound = false, Action<string>? onRound = null, string backend = ShadowGitHistory.BackendName) =>
+        new(history ?? throw new ArgumentNullException(nameof(history)), shadow, log, perRound, onRound, backend,
+            unavailableReason: null);
+
+    private WorkspaceTimeline(IWorkspaceHistory? history, ShadowGitHistory? shadow, KernelEventLog log,
+        bool perRound, Action<string>? onRound, string backend, string? unavailableReason)
     {
         _history = history;
+        _shadow = shadow;
         _log = log ?? throw new ArgumentNullException(nameof(log));
         _perRound = perRound;
         _onRound = onRound;
+        Backend = backend;
         _unavailableReason = unavailableReason;
     }
 
-    public static WorkspaceTimeline Unavailable(KernelEventLog log, string reason, bool perRound = false, Action<string>? onRound = null) =>
-        new(null, log, perRound, onRound, string.IsNullOrWhiteSpace(reason) ? "当前工作区未启用影子检查点。" : reason);
+    public static WorkspaceTimeline Unavailable(KernelEventLog log, string reason, bool perRound = false,
+        Action<string>? onRound = null, string backend = ShadowGitHistory.BackendName) =>
+        new(null, null, log, perRound, onRound, backend,
+            string.IsNullOrWhiteSpace(reason) ? "当前工作区未启用检查点。" : reason);
 
     public const string ToolName = CapabilityNames.Workspace;
     public const string RecallToolName = CapabilityNames.Recall;
@@ -66,8 +83,12 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
 
     public bool IsAvailable => _history is not null && Volatile.Read(ref _unavailableReason) is null;
     public string? UnavailableReason => Volatile.Read(ref _unavailableReason);
-    public ShadowGitHistory History => _history ?? throw new NotSupportedException(UnavailableReason ?? "当前工作区未启用影子检查点。");
-    public ShadowGitHistory? TryGetHistory() => _history;
+    /// <summary>本次会话生效的检查点后端（shadow-git / refs / dual），仅供诊断与事件记录。</summary>
+    public string Backend { get; }
+    /// <summary>当前检查点后端；影子 Git 专属能力请用 <see cref="TryGetHistory"/>。</summary>
+    public IWorkspaceHistory? CheckpointHistory => _history;
+    public ShadowGitHistory History => _shadow ?? throw new NotSupportedException(UnavailableReason ?? "当前工作区未启用影子检查点。");
+    public ShadowGitHistory? TryGetHistory() => _shadow;
 
     private void MarkUnavailable(string reason)
     {
@@ -208,11 +229,17 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
 
     private string OwnedCheckpoint(string raw)
     {
-        string oid;
-        try { oid = WorkspaceGit.Oid(raw); }
-        catch (ArgumentException ex) { throw new ArgumentException($"检查点 ID '{raw}' 无效：{ex.Message}", ex); }
-        if (!_log.Read().Any(e => e.Checkpoint == oid)) throw new ArgumentException($"此检查点不属于本会话：'{raw}'。");
-        return oid;
+        string id;
+        if (_shadow is not null)
+        {
+            try { id = WorkspaceGit.Oid(raw); }
+            catch (ArgumentException ex) { throw new ArgumentException($"检查点 ID '{raw}' 无效：{ex.Message}", ex); }
+        }
+        // 分代存储的检查点标识不属于 Git 对象 ID；这里只做非空规范化，真正合法性由后端在还原时校验。
+        else if (!string.IsNullOrWhiteSpace(raw)) id = raw.Trim();
+        else throw new ArgumentException("检查点 ID 不能为空。");
+        if (!_log.Read().Any(e => e.Checkpoint == id)) throw new ArgumentException($"此检查点不属于本会话：'{raw}'。");
+        return id;
     }
 
     public IEnumerable<Capability> Tools()

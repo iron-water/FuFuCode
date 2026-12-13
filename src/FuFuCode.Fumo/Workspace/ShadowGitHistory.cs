@@ -7,6 +7,7 @@ namespace FuFuCode.Core.Backend;
 /// <summary>索引、引用和对象都在数据根。还原只处理影子 Git 已跟踪的路径，不使用 clean 或用户的索引。</summary>
 public sealed class ShadowGitHistory : IWorkspaceHistory
 {
+    public const string BackendName = "shadow-git";
     public string Root { get; }
     public string Repository { get; }
     public WorkspaceService Workspaces { get; }
@@ -27,6 +28,21 @@ public sealed class ShadowGitHistory : IWorkspaceHistory
         WorkspaceService? workspaces = null)
     {
         history = null;
+        if (!TryResolveConfiguredLimits(workspaceRoot, projectRoot, globalMode, hostOverrideMode,
+            out var limits, out unavailableReason))
+            return false;
+        return TryCreate(workspaceRoot, dataRoot, out history, out unavailableReason, workspaces, limits);
+    }
+
+    /// <summary>
+    /// 只解析检查点开关与体量上限，不创建任何存储：其他检查点后端（如 refs）共用同一套
+    /// 优先级与熔断约定，避免各后端对 auto/on/off 与上限各自解释。
+    /// </summary>
+    public static bool TryResolveConfiguredLimits(string workspaceRoot, string projectRoot,
+        string? globalMode, string? hostOverrideMode,
+        out ShadowCheckpointLimits limits, out string? unavailableReason)
+    {
+        limits = ShadowCheckpointLimits.DefaultFor(workspaceRoot);
         string? normalizedHost = null;
         if (!string.IsNullOrWhiteSpace(hostOverrideMode))
         {
@@ -78,10 +94,11 @@ public sealed class ShadowGitHistory : IWorkspaceHistory
         var defaultLimits = effectiveMode == FumoSettings.CheckpointsOn
             ? ShadowCheckpointLimits.Unlimited
             : ShadowCheckpointLimits.DefaultFor(workspaceRoot);
-        var limits = new ShadowCheckpointLimits(
+        limits = new ShadowCheckpointLimits(
             projectConfig.CheckpointMaxFiles ?? defaultLimits.MaxFiles,
             projectConfig.CheckpointMaxTotalBytes ?? defaultLimits.MaxTotalBytes);
-        return TryCreate(workspaceRoot, dataRoot, out history, out unavailableReason, workspaces, limits);
+        unavailableReason = null;
+        return true;
     }
 
     private static WorkspaceConfiguration LoadProjectConfiguration(string workspaceRoot, string projectRoot)

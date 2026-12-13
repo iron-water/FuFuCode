@@ -5,7 +5,7 @@ using System.Text.Json;
 
 namespace FuFuCode.Core.Backend;
 
-public sealed record WorkspaceDependency(string[] Lockfiles, string Install, string[] Share, string? VersionCmd = null);
+public sealed record WorkspaceDependency(string[] Lockfiles, string Install, string[] Share, string? VersionCmd = null, bool ReadOnly = false);
 public sealed record WorkspaceConfiguration(
     string? Provider = null,
     WorkspaceDependency[]? Dependencies = null,
@@ -59,6 +59,7 @@ internal static class WorkspaceDependencies
             foreach (var p in d.Lockfiles.Order(StringComparer.Ordinal)) { var bytes = await WorkspaceGit.Run(git, request.Repository, ["show", commit + ":" + p], ct); locks.Add(new { path = p, sha256 = Convert.ToHexString(SHA256.HashData(bytes)) }); }
             var version = string.IsNullOrWhiteSpace(d.VersionCmd) ? null : await Command(d.VersionCmd, request.ProjectPath, ct);
             var key = WorkspaceFiles.Hash(JsonSerializer.Serialize(new { locks, d.Install, share = d.Share.Order(StringComparer.Ordinal), d.VersionCmd, version }));
+            if (d.ReadOnly) key = WorkspaceFiles.Hash("readonly-v1:" + key);
             result.Add(new(key, d.Share));
         }
         return result.ToArray();
@@ -103,13 +104,32 @@ internal static class WorkspaceDependencies
                     if (build.Request.Trusted?.Invoke() != true) throw new UnauthorizedAccessException("来源项目的信任已撤销。");
                     await Command(spec.Install, work, ct);
                     foreach (var path in key.Share) CopyShare(work, cached, cached, path, pool, ct);
+#if FUFUREFS_STORE
+                    if (spec.ReadOnly && OperatingSystem.IsWindows())
+                        FuFuReFS.ReFS.SealDirectory(cached, Path.Combine(item, "seal.json"), ct);
+#endif
                     WorkspaceFiles.Save(meta, key);
                 }
                 catch { pool.Retire(item, pool.Dependencies); throw; }
                 finally { pool.Retire(scratch, pool.Staging); }
             }
             if (WorkspaceFiles.Read<WorkspaceDependencyKey>(meta).Hash != key.Hash) throw new IOException("依赖缓存短 ID 冲突。");
-            foreach (var path in key.Share) CopyShare(cached, tree, finalRoot, path, pool, ct);
+            foreach (var path in key.Share)
+            {
+#if FUFUREFS_STORE
+                if (spec.ReadOnly && OperatingSystem.IsWindows() && File.Exists(Path.Combine(item, "seal.json")))
+                {
+                    if (build.Request.Trusted?.Invoke() != true) throw new UnauthorizedAccessException("只读共享依赖需要可信项目。");
+                    var parent = Path.GetDirectoryName(Path.Combine(tree, path))!;
+                    WorkspaceFiles.NoLinks(parent);
+                    Directory.CreateDirectory(parent);
+                    var dependency = FuFuReFS.Store.SharedDependencies.ReadOnly(Path.GetFileName(path), Path.Combine(cached, path));
+                    FuFuReFS.Store.SharedDependencies.Declare(dependency).Mount(parent, dependency.Name, ct);
+                    continue;
+                }
+#endif
+                CopyShare(cached, tree, finalRoot, path, pool, ct);
+            }
             File.SetLastWriteTimeUtc(meta, DateTime.UtcNow);
         }
     }

@@ -49,12 +49,19 @@ public static class NativeSessionFactory
         host = host with { WorkspaceIdentity = identity };
         var log = new KernelEventLog();
         log.Bind(persistFilePath);
-        var timeline = ShadowGitHistory.TryCreateConfigured(
-                workspaceRoot, projectRoot, settings.DataRoot,
-                current.Fumo?.Checkpoints, host.CheckpointsMode,
-                out var shadowHistory, out var shadowReason, workspaces)
-            ? new WorkspaceTimeline(shadowHistory!, log, host.CheckpointPerRound, host.RoundCheckpoint)
-            : WorkspaceTimeline.Unavailable(log, shadowReason!, host.CheckpointPerRound, host.RoundCheckpoint);
+        // 新会话默认使用影子 Git。可通过 FUFUCODE_CHECKPOINT_BACKEND 或项目 .fumo/workspace.json
+        // 的 history 字段启用 refs / dual。已有会话优先保留原检查点格式。
+        var checkpoints = CheckpointBackends.Create(
+            workspaceRoot, projectRoot, settings.DataRoot,
+            current.Fumo?.Checkpoints, host.CheckpointsMode, workspaces,
+            report: detail => log.Append(new("history-compare", Detail: detail)), currentCheckpoint: log.CurrentCheckpoint);
+        if (checkpoints.Backend != CheckpointBackends.ShadowGit)
+            log.Append(new("history-backend", Detail: checkpoints.Backend));
+        if (checkpoints.Notice is { } historyNotice)
+            log.Append(new("history-backend", Detail: historyNotice));
+        var timeline = checkpoints.History is { } checkpointHistory
+            ? WorkspaceTimeline.ForBackend(checkpointHistory, checkpoints.Shadow, log, host.CheckpointPerRound, host.RoundCheckpoint, checkpoints.Backend)
+            : WorkspaceTimeline.Unavailable(log, checkpoints.UnavailableReason!, host.CheckpointPerRound, host.RoundCheckpoint, checkpoints.Backend);
         var parameters = KernelParameters.Load(projectRoot);
         var directoryGrants = host.ManagedWorkspace ? null : new Security.CommandDirectoryGrants();
         var prefixGrants = new Security.CommandPrefixGrants();

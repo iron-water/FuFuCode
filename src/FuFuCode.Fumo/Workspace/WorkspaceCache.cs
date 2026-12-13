@@ -65,12 +65,17 @@ internal static class WorkspaceCache
         var usedDependencies = records.SelectMany(r=>r.Dependencies).Select(d=>d.Hash[..10]).ToHashSet();
         var deps = Directory.GetDirectories(p.Dependencies).Where(d => File.Exists(Path.Combine(d, "entry.json"))).Select(d => new { Path = d, Stamp = File.GetLastWriteTimeUtc(Path.Combine(d, "entry.json")), Bytes = File.Exists(Path.Combine(d, "size")) ? long.Parse(File.ReadAllText(Path.Combine(d, "size"))) : SaveSize(d) }).OrderBy(d => d.Stamp).ToList();
         var db = deps.Sum(d => d.Bytes); var bb = bases.Sum(e => e.Bytes); long budget = p.BudgetBytes;
+        var retainedBases = bases.ToHashSet();
         foreach (var e in bases.Where(e => !active.Contains(e.Key)))
         {
             if (bb + db <= budget || bb < budget / 2) break; ct.ThrowIfCancellationRequested();
             foreach (var warm in Directory.EnumerateDirectories(p.Warm, e.Key[..10] + "-*")) Directory.Move(warm, Path.Combine(p.Staging, WorkspaceFiles.Id()));
             p.Retire(Path.Combine(p.Bases, e.Key[..10]), p.Bases); bb -= e.Bytes; await UnpinIfUnused(p, e.Git, e.Repository, e.Commit);
+            retainedBases.Remove(e);
         }
+        // Cached and prewarmed baselines may contain junctions even while no view is leased.
+        foreach (var hash in retainedBases.SelectMany(b => b.Dependencies))
+            if (File.Exists(Path.Combine(p.Dependencies, hash[..10], "seal.json"))) usedDependencies.Add(hash[..10]);
         foreach (var d in deps.Where(d=>!usedDependencies.Contains(Path.GetFileName(d.Path)))) { if (bb + db <= budget) break; p.Retire(d.Path, p.Dependencies); db -= d.Bytes; }
         static long SaveSize(string d) { long size = Size(d); File.WriteAllText(Path.Combine(d, "size"), size.ToString()); return size; }
     }
