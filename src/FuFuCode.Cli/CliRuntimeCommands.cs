@@ -19,7 +19,11 @@ internal static class CliRuntimeCommands
 
         if (arguments.Count == 0 || string.Equals(arguments[0], "status", StringComparison.OrdinalIgnoreCase))
         {
-            var requested = arguments.Count > 1 ? arguments[1] : null;
+            if (arguments.Count > 2)
+                throw new ArgumentException("Usage: fufucode runtime status [id]");
+            var requested = arguments.Count == 2 ? arguments[1] : null;
+            if (requested is not null && string.IsNullOrWhiteSpace(requested))
+                throw new ArgumentException("Usage: fufucode runtime status [id]");
             if (requested is not null)
             {
                 var status = ToolchainCatalog.Detect(layout, requested);
@@ -52,7 +56,7 @@ internal static class CliRuntimeCommands
             string? id = null;
             for (var index = 1; index < arguments.Count; index++)
             {
-                switch (arguments[index])
+                switch (arguments[index].ToLowerInvariant())
                 {
                     case "--from": from = Require(arguments, ref index); break;
                     case "--sha256": sha256 = Require(arguments, ref index); break;
@@ -73,21 +77,38 @@ internal static class CliRuntimeCommands
             var service = new RuntimePackageService(layout);
             var status = await service.InstallAsync(from, sha256, descriptor.Id, cancellationToken)
                 .ConfigureAwait(false);
-            output.WriteLine($"toolchain {descriptor.Id}: installed ({status.SizeBytes / (1024d * 1024d):N1} MB)");
-            output.WriteLine(status.Directory);
+            if (options.Json)
+            {
+                output.WriteLine(JsonSerializer.Serialize(new
+                {
+                    action = "install",
+                    id = descriptor.Id,
+                    installed = true,
+                    directory = status.Directory,
+                    sizeBytes = status.SizeBytes
+                }));
+            }
+            else
+            {
+                output.WriteLine($"toolchain {descriptor.Id}: installed ({status.SizeBytes / (1024d * 1024d):N1} MB)");
+                output.WriteLine(status.Directory);
+            }
             return 0;
         }
 
         if (string.Equals(arguments[0], "remove", StringComparison.OrdinalIgnoreCase))
         {
-            var id = arguments.Count > 1 ? arguments[1] : null;
-            if (string.IsNullOrWhiteSpace(id))
+            if (arguments.Count != 2 || string.IsNullOrWhiteSpace(arguments[1]))
                 throw new ArgumentException(
                     "Usage: fufucode runtime remove <node|bun|python|git-bash>");
+            var id = arguments[1];
             var descriptor = ToolchainCatalog.Find(id)
                 ?? throw new ArgumentException($"未知工具链 '{id}'。");
             new RuntimePackageService(layout).Remove(descriptor.Id);
-            output.WriteLine($"toolchain {descriptor.Id}: removed");
+            if (options.Json)
+                output.WriteLine(JsonSerializer.Serialize(new { action = "remove", id = descriptor.Id, removed = true }));
+            else
+                output.WriteLine($"toolchain {descriptor.Id}: removed");
             return 0;
         }
 

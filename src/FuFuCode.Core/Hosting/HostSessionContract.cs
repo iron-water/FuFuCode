@@ -53,7 +53,7 @@ public sealed record HostApprovalClosed(string ApprovalId, bool Approved, bool A
 public sealed record HostDialog(string DialogId, string Method, JsonElement Payload, DateTimeOffset ReceivedAt, TimeSpan Timeout,
     string? Target);
 
-public sealed record HostDialogClosed(string DialogId);
+public sealed record HostDialogClosed(string DialogId, bool Answered = false, bool Cancelled = false);
 
 /// <summary>历史：Pi 形态条目（原样的 <c>QueryEntries</c> 数据）、原生消息与会话文件路径（图片资产相对它存放）。</summary>
 public sealed record HostHistory(JsonElement Entries, IReadOnlyList<PureAgentMessage> Native, string? FilePath);

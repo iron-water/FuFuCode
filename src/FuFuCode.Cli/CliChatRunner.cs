@@ -102,6 +102,15 @@ public static class CliChatRunner
                 }
             }
         };
+        Action<HostDialogClosed> onRemoteDialogResolved = resolved =>
+        {
+            if (!resolved.Answered) return;
+            lock (gate)
+            {
+                externallyApprovedIds.Add("dialog:" + resolved.DialogId);
+                if (resolved.Cancelled) denied = true;
+            }
+        };
         Action<ExtensionUiRequest> onRequest = request => requests.Writer.TryWrite(request);
         Action<ExtensionUiRequest> onClosed = request =>
         {
@@ -119,7 +128,11 @@ public static class CliChatRunner
         }
         chat.Event += onEvent;
         if (handledSession is not null) handledSession.PromptHandled += Handled;
-        if (remoteChat is not null) remoteChat.ApprovalResolved += onRemoteApprovalResolved;
+        if (remoteChat is not null)
+        {
+            remoteChat.ApprovalResolved += onRemoteApprovalResolved;
+            remoteChat.DialogResolved += onRemoteDialogResolved;
+        }
         if (approval is not null)
         {
             approval.ExtensionUiRequestReceived += onRequest;
@@ -138,7 +151,9 @@ public static class CliChatRunner
             var error = failure.Task.IsCompleted ? (await failure.Task).Error : denied ? "An approval was rejected or cancelled." : null;
             var outcome = error is not null ? SessionOutcome.Failed : await settled.Task;
             var durationMs = stopwatch.ElapsedMilliseconds;
-            var result = new CliChatResult(outcome, answer.ToString() + string.Concat(streamingText.Values), error, wasHandled,
+            string fullText;
+            lock (gate) fullText = answer.ToString() + string.Concat(streamingText.Values);
+            var result = new CliChatResult(outcome, fullText, error, wasHandled,
                 failure.Task.IsCompleted ? (await failure.Task).ExitCode : null, toolCalls, durationMs, lastUsage, chat.CurrentModel);
             lock (gate)
             {
@@ -186,7 +201,11 @@ public static class CliChatRunner
             await responses; await send;
             chat.Event -= onEvent;
             if (handledSession is not null) handledSession.PromptHandled -= Handled;
-            if (remoteChat is not null) remoteChat.ApprovalResolved -= onRemoteApprovalResolved;
+            if (remoteChat is not null)
+            {
+                remoteChat.ApprovalResolved -= onRemoteApprovalResolved;
+                remoteChat.DialogResolved -= onRemoteDialogResolved;
+            }
             if (approval is not null)
             {
                 approval.ExtensionUiRequestReceived -= onRequest;
@@ -220,13 +239,16 @@ public static class CliChatRunner
                             "confirm" => PiExtensionUiResponse.Confirm(true),
                             "select" when CliApprovalCommands.Options(request).Length > 0 => PiExtensionUiResponse.WithValue(CliApprovalCommands.Options(request)[0]),
                             "input" or "editor" => PiExtensionUiResponse.WithValue(""),
-                            _ => PiExtensionUiResponse.Confirm(true)
+                            "ask_user" => PiExtensionUiResponse.Cancel(),
+                            _ => PiExtensionUiResponse.Cancel()
                         };
                         MarkResponse(request, autoResponse);
                         await approval.RespondToExtensionUiAsync(request, autoResponse, lifetime.Token);
                         if (!json)
                         {
-                            await diagnostics.WriteLineAsync($"[Auto-approved: {request.Method}] {request.Id}");
+                            await diagnostics.WriteLineAsync(request.Method == "ask_user"
+                                ? $"[Auto-cancelled interactive question: {request.Method}] {request.Id}"
+                                : $"[Auto-approved: {request.Method}] {request.Id}");
                             await diagnostics.FlushAsync();
                         }
                         continue;
@@ -240,9 +262,12 @@ public static class CliChatRunner
                     if (!json)
                     {
                         await diagnostics.WriteLineAsync($"[Pi extension: {request.Method}] {request.Id}: {request.Payload.GetRawText()}");
-                        await diagnostics.WriteLineAsync(SharedApprovalGate.AllowsSession(request)
-                            ? "approve list | approve accept <id> [session] | approve reject <id>; or reply y (once) / s (this session) / n."
-                            : "approve list | approve accept <id> [value] | approve reject <id>; or enter a direct reply.");
+                        if (request.Method == "ask_user")
+                            await diagnostics.WriteLineAsync(CliApprovalCommands.FormatAskUserPrompt(request));
+                        else
+                            await diagnostics.WriteLineAsync(SharedApprovalGate.AllowsSession(request)
+                                ? "approve list | approve accept <id> [session] | approve reject <id>; or reply y (once) / s (this session) / n."
+                                : "approve list | approve accept <id> [value] | approve reject <id>; or enter a direct reply.");
                         await diagnostics.FlushAsync();
                     }
                     using var read = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
@@ -284,11 +309,57 @@ public static class CliChatRunner
                             }
                             try
                             {
-                                if (line.TrimStart().StartsWith("approve ", StringComparison.Ordinal) ||
-                                    line.TrimStart().StartsWith("/approve ", StringComparison.Ordinal))
+                                if (line.TrimStart().StartsWith("approve ", StringComparison.OrdinalIgnoreCase) ||
+                                    line.TrimStart().StartsWith("/approve ", StringComparison.OrdinalIgnoreCase))
                                 {
                                     var args = CliCommandLine.Split(line.TrimStart().TrimStart('/')).Skip(1).ToArray();
                                     await CliApprovalCommands.ExecuteAsync(approval, args, json, output, lifetime.Token, MarkResponse);
+                                }
+                                else if (!json && request.Method == "ask_user" &&
+                                    !line.TrimStart().StartsWith('{') &&
+                                    !line.Trim().Equals("cancel", StringComparison.OrdinalIgnoreCase) &&
+                                    !line.Trim().Equals("/cancel", StringComparison.OrdinalIgnoreCase) &&
+                                    CliApprovalCommands.ParseAskUserQuestions(request) is { Count: > 1 } askQuestions &&
+                                    !line.Contains(';'))
+                                {
+                                    var answers = new List<object> { CliApprovalCommands.ResolveAskUserSingleAnswer(askQuestions[0], line) };
+                                    var cancelledPrompt = false;
+                                    for (var qi = 1; qi < askQuestions.Count; qi++)
+                                    {
+                                        string? nextLine;
+                                        try { nextLine = await input.ReadLineAsync(read.Token); }
+                                        catch (OperationCanceledException) when (!lifetime.IsCancellationRequested)
+                                        {
+                                            bool externallyHandled;
+                                            lock (gate) externallyHandled = externallyApprovedIds.Contains(request.Id);
+                                            if (externallyHandled) { cancelledPrompt = true; break; }
+                                            throw;
+                                        }
+                                        if (nextLine is null)
+                                        {
+                                            Fail("Approval needs stdin; EOF cancelled the request. Use -y / --yes to auto-approve in non-interactive/piped mode.");
+                                            MarkResponse(request, PiExtensionUiResponse.Cancel());
+                                            await approval.RespondToExtensionUiAsync(request, PiExtensionUiResponse.Cancel(), lifetime.Token);
+                                            return;
+                                        }
+                                        if (nextLine.Trim().Equals("cancel", StringComparison.OrdinalIgnoreCase) ||
+                                            nextLine.Trim().Equals("/cancel", StringComparison.OrdinalIgnoreCase))
+                                        {
+                                            var cancelResp = PiExtensionUiResponse.Cancel();
+                                            MarkResponse(request, cancelResp);
+                                            await approval.RespondToExtensionUiAsync(request, cancelResp, lifetime.Token);
+                                            cancelledPrompt = true;
+                                            break;
+                                        }
+                                        answers.Add(CliApprovalCommands.ResolveAskUserSingleAnswer(askQuestions[qi], nextLine));
+                                    }
+                                    if (!cancelledPrompt && approval.PendingExtensionUiRequests.Contains(request))
+                                    {
+                                        var response = PiExtensionUiResponse.WithValue(
+                                            JsonSerializer.Serialize(new { cancelled = false, answers }));
+                                        MarkResponse(request, response);
+                                        await approval.RespondToExtensionUiAsync(request, response, lifetime.Token);
+                                    }
                                 }
                                 else
                                 {
@@ -325,6 +396,7 @@ public static class CliChatRunner
         "select" when string.IsNullOrWhiteSpace(line) => PiExtensionUiResponse.Cancel(),
         "select" => CliApprovalCommands.Accept(request, line),
         "input" or "editor" => PiExtensionUiResponse.WithValue(line),
+        "ask_user" => string.IsNullOrWhiteSpace(line) ? PiExtensionUiResponse.Cancel() : CliApprovalCommands.BuildAskUserResponse(request, line),
         _ => PiExtensionUiResponse.Cancel()
     };
 
@@ -340,8 +412,15 @@ public static class CliChatRunner
         if (request.Method == "confirm" && root.TryGetProperty("confirmed", out var confirmed) &&
             confirmed.ValueKind is JsonValueKind.True or JsonValueKind.False)
             return PiExtensionUiResponse.Confirm(confirmed.GetBoolean());
-        if (root.TryGetProperty("value", out var value) && value.ValueKind == JsonValueKind.String)
-            return CliApprovalCommands.Accept(request, value.GetString());
+        if (root.TryGetProperty("value", out var value))
+        {
+            if (value.ValueKind == JsonValueKind.String)
+                return CliApprovalCommands.Accept(request, value.GetString());
+            if (value.ValueKind == JsonValueKind.Object && request.Method == "ask_user")
+                return CliApprovalCommands.Accept(request, value.GetRawText());
+        }
+        if (request.Method == "ask_user" && root.TryGetProperty("answers", out _))
+            return CliApprovalCommands.Accept(request, line);
         throw new ArgumentException("Reply requires confirmed or value (or cancel: true).");
     }
 }

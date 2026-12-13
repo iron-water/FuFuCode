@@ -33,7 +33,7 @@ internal static class CliBrowserRelayCommands
     {
         var args = options.Arguments;
         var layout = new AppDataLayout(options.AppDataRoot);
-        if (args.Count == 0 || args[0] is "help" or "--help" or "-h")
+        if (args.Count == 0 || (args.Count == 1 && args[0].ToLowerInvariant() is "help" or "--help" or "-h"))
         {
             await output.WriteLineAsync(Usage);
             return 0;
@@ -43,6 +43,8 @@ internal static class CliBrowserRelayCommands
         {
             case "native-host":
             {
+                if (args.Count > 1)
+                    throw new ArgumentException($"未知 native-host 参数：{args[1]}");
                 await using var host = new BrowserRelayNativeHost(layout, autoStartHost: true);
                 await host.RunAsync(cancellationToken);
                 return 0;
@@ -50,8 +52,12 @@ internal static class CliBrowserRelayCommands
             case "install" or "sync":
                 return await RunInstallOrSyncAsync(layout, args.Skip(1).ToArray(), options.Json, output);
             case "status":
+                if (args.Count > 1)
+                    throw new ArgumentException($"未知 status 参数：{args[1]}");
                 return await RunStatusAsync(layout, options.Json, output, cancellationToken);
             case "pair":
+                if (args.Count > 1)
+                    throw new ArgumentException($"未知 pair 参数：{args[1]}");
                 return await RunPairAsync(layout, options.Json, output, cancellationToken);
             case "devices":
                 return await RunDevicesAsync(layout, args.Skip(1).ToArray(), options.Json, output, cancellationToken);
@@ -75,13 +81,13 @@ internal static class CliBrowserRelayCommands
 
         for (var i = 0; i < args.Length; i++)
         {
-            switch (args[i])
+            switch (args[i].ToLowerInvariant())
             {
-                case "--id" or "--extension-id" or "--origin" when i + 1 < args.Length:
-                    ids.Add(args[++i]);
+                case "--id" or "--extension-id" or "--origin":
+                    ids.Add(RequireValue(args, ref i));
                     break;
-                case "--source" when i + 1 < args.Length:
-                    source = args[++i];
+                case "--source":
+                    source = RequireValue(args, ref i);
                     break;
                 case "--no-copy":
                     copy = false;
@@ -237,11 +243,14 @@ internal static class CliBrowserRelayCommands
     private static async Task<int> RunDevicesAsync(AppDataLayout layout, string[] args, bool json, TextWriter output, CancellationToken ct)
     {
         var remote = new RemoteHostClient(new RemoteSessionOptions(layout, "cli") { StartHost = false });
-        if (args.Length == 0 || args[0].Equals("list", StringComparison.OrdinalIgnoreCase))
+        if (args.Length == 0 || (args.Length == 1 && args[0].Equals("list", StringComparison.OrdinalIgnoreCase)))
         {
             IReadOnlyList<BrowserRelayDeviceRecord> list;
             try { list = await remote.BrowserRelayDevicesAsync(ct); }
-            catch { list = new BrowserRelayDeviceStore(layout).ListDevices(); }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                list = new BrowserRelayDeviceStore(layout).ListDevices();
+            }
             if (json)
             {
                 await output.WriteLineAsync(JsonSerializer.Serialize(new { devices = list }, new JsonSerializerOptions { WriteIndented = true }));
@@ -255,11 +264,14 @@ internal static class CliBrowserRelayCommands
             }
             return 0;
         }
-        if (args.Length >= 2 && args[0].Equals("revoke", StringComparison.OrdinalIgnoreCase))
+        if (args.Length == 2 && args[0].Equals("revoke", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(args[1]))
         {
             bool removed;
             try { removed = (await remote.BrowserRelayRevokeDeviceAsync(args[1], ct)).Ok; }
-            catch { removed = new BrowserRelayDeviceStore(layout).RevokeDevice(args[1]); }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                removed = new BrowserRelayDeviceStore(layout).RevokeDevice(args[1]);
+            }
             if (json)
                 await output.WriteLineAsync(JsonSerializer.Serialize(new { ok = removed, deviceId = args[1] }));
             else
@@ -286,22 +298,32 @@ internal static class CliBrowserRelayCommands
 
         for (var i = 0; i < args.Length; i++)
         {
-            switch (args[i])
+            switch (args[i].ToLowerInvariant())
             {
-                case "--bind" when i + 1 < args.Length:
-                    bindIp = IPAddress.Parse(args[++i]);
+                case "--bind":
+                {
+                    var rawBind = RequireValue(args, ref i);
+                    if (!IPAddress.TryParse(rawBind, out var parsedIp))
+                        throw new ArgumentException($"无效的绑定 IP 地址：{rawBind}");
+                    bindIp = parsedIp;
                     customEndpoint = true;
                     break;
-                case "--port" when i + 1 < args.Length && int.TryParse(args[++i], out var p):
+                }
+                case "--port":
+                {
+                    var rawPort = RequireValue(args, ref i);
+                    if (!int.TryParse(rawPort, out var p) || p is < 0 or > 65535)
+                        throw new ArgumentException($"无效的端口号：{rawPort}（范围 0-65535）。");
                     port = p;
                     customEndpoint = true;
                     break;
-                case "--pin" when i + 1 < args.Length:
-                    legacyPin = args[++i];
+                }
+                case "--pin":
+                    legacyPin = RequireValue(args, ref i);
                     standalone = true;
                     break;
-                case "--allowed-origin" when i + 1 < args.Length:
-                    origins.Add(args[++i]);
+                case "--allowed-origin":
+                    origins.Add(RequireValue(args, ref i));
                     standalone = true;
                     break;
                 case "--no-pair":
@@ -386,12 +408,14 @@ internal static class CliBrowserRelayCommands
         if (!await server.StartAsync(port, bindIp, fallbackRandomPort: port == 54321))
             throw new InvalidOperationException($"无法绑定监听 {bindIp}:{port}。");
 
+        var projectName = Path.GetFileName(Path.TrimEndingDirectorySeparator(options.ProjectPath));
+        if (string.IsNullOrWhiteSpace(projectName)) projectName = options.ProjectPath;
         var epPath = BrowserRelayEndpointRegistry.Register(layout, new BrowserRelayEndpoint(
             Environment.ProcessId,
             $"cli-{Environment.ProcessId}-{server.Port}",
             "cli",
             options.ProjectPath,
-            Path.GetFileName(options.ProjectPath),
+            projectName,
             options.SessionId,
             null,
             server.Port,
@@ -439,5 +463,12 @@ internal static class CliBrowserRelayCommands
         {
             BrowserRelayEndpointRegistry.Unregister(epPath);
         }
+    }
+
+    private static string RequireValue(string[] args, ref int index)
+    {
+        if (index + 1 >= args.Length)
+            throw new ArgumentException($"参数 {args[index]} 缺少值。");
+        return args[++index];
     }
 }

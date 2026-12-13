@@ -34,14 +34,18 @@ public static class Program
             var options = CliOptions.Parse(args);
             if (options.Help)
             {
-                await Console.Out.WriteLineAsync(options.Command switch { "graph" => CliGraphCommands.Usage, "browser-relay" => CliBrowserRelayCommands.Usage, "host" => CliHostCommands.Usage, "update" => CliUpdateCommands.Usage, _ => CliOptions.Usage });
+                await Console.Out.WriteLineAsync(UsageFor(options.Command));
                 return 0;
             }
-
-            if (options.Command == "chat" && options.Arguments.Count > 0 && !options.LiteralArguments &&
-                options.Arguments[0].StartsWith("--", StringComparison.Ordinal) &&
-                !options.Arguments.SequenceEqual(["--continue"]))
-                throw new ArgumentException("Invalid chat option or missing prompt.");
+            if (options.Command == "help")
+            {
+                if (options.Arguments.Count > 1)
+                    throw new ArgumentException("Usage: fufucode help [command].");
+                if (options.Arguments.Count == 1 && !CliOptions.IsKnownCommand(options.Arguments[0]))
+                    throw new ArgumentException($"Unknown command '{options.Arguments[0]}'. Run 'fufucode help'.");
+                await Console.Out.WriteLineAsync(UsageFor(options.Arguments.Count == 1 ? options.Arguments[0] : null));
+                return 0;
+            }
 
             string? pipedInput = null;
             if (Console.IsInputRedirected && options.Command is "" or "chat")
@@ -50,24 +54,20 @@ public static class Program
                 pipedInput = await ReadPipedStdinAsync(cancellation.Token, expectStdin);
             }
 
-            // `fufucode` 与 `fufucode chat` 都应接受管道输入；只判断无参数形式会漏掉显式 chat。
-            if (options.Command is "" or "chat" && options.Arguments.Count == 0 &&
-                !string.IsNullOrWhiteSpace(pipedInput))
-                return await ChatAsync(options with { Command = "chat" }, pipedInput, cancellation.Token);
+            if (options.Detach && options.Command is not ("" or "chat"))
+                throw new ArgumentException("--detach can only be used with a chat prompt.");
 
-            if (options.Command.Length == 0) return await RunReplAsync(options, cancellation.Token);
-            if (options.Command == "chat" && options.Arguments.Count == 0 && (options.SessionId is not null || options.Continue))
+            // `fufucode` 与 `fufucode chat` 无参数且无管道输入时统一进入交互式 REPL；有管道或参数则单轮执行。
+            if (options.Command is "" or "chat" && options.Arguments.Count == 0)
             {
                 if (!string.IsNullOrWhiteSpace(pipedInput))
-                    return await ChatAsync(options, pipedInput, cancellation.Token);
+                    return await ChatAsync(options with { Command = "chat" }, pipedInput, cancellation.Token);
+                if (options.Detach)
+                    throw new ArgumentException("--detach requires a prompt or piped input.");
                 return await RunReplAsync(options, cancellation.Token);
             }
-            if (options.Command == "chat" && !options.LiteralArguments && options.Arguments.SequenceEqual(["--continue"]))
-                return await RunReplAsync(options with { Continue = true }, cancellation.Token);
             if (options.Command == "chat" && options.Arguments.Count > 0)
             {
-                if (!options.LiteralArguments && options.Arguments[0].StartsWith("--", StringComparison.Ordinal))
-                    throw new ArgumentException("Invalid chat option or missing prompt.");
                 var prompt = string.Join(' ', options.Arguments);
                 if (!string.IsNullOrWhiteSpace(pipedInput))
                     prompt = $"{prompt}\n\n[Piped Input]:\n{pipedInput}";
@@ -89,11 +89,21 @@ public static class Program
         }
     }
 
+    private static string UsageFor(string? topic) => topic?.ToLowerInvariant() switch
+    {
+        "graph" => CliGraphCommands.Usage,
+        "browser-relay" => CliBrowserRelayCommands.Usage,
+        "host" => CliHostCommands.Usage,
+        "update" => CliUpdateCommands.Usage,
+        _ => CliOptions.Usage
+    };
+
     private static async Task<int> ExecuteCommandAsync(CliOptions options, RemoteAppSession? active,
         CancellationToken cancellationToken)
     {
         var layout = new AppDataLayout(options.AppDataRoot);
         var args = options.Arguments;
+        var sub = args.Count > 0 ? args[0].ToLowerInvariant() : "";
         switch (options.Command)
         {
             case "open": return OpenGui(options);
@@ -108,9 +118,9 @@ public static class Program
             case "ui":
                 // 无头预览始终使用 mock 会话；REPL 里也可以直接调用。
                 return await CliUiCommands.RunAsync(args, Console.Out, Console.Error, cancellationToken);
-            case "sessions" when args.SequenceEqual(["list"]): return ListSessions(options);
-            case "sessions" when (args.Count is 2 or 3) && args[0] == "show":
-                var showMode = args.Count == 3 ? args[2] : null;
+            case "sessions" when args.Count == 1 && sub == "list": return ListSessions(options);
+            case "sessions" when (args.Count is 2 or 3) && sub == "show":
+                var showMode = args.Count == 3 ? args[2].ToLowerInvariant() : null;
                 if (showMode is not null and not ("--live" or "--offline"))
                     throw new ArgumentException("Usage: sessions show <id> [--live|--offline].");
                 // REPL 查看当前活动会话时默认走实时状态；独立命令默认离线，避免抢租约。
@@ -132,7 +142,7 @@ public static class Program
                     await CliSessionCommands.ShowAsync(shown, options.Json, Console.Out);
                 }
                 return 0;
-            case "sessions" when args.Count == 3 && args[0] == "fork":
+            case "sessions" when args.Count == 3 && sub == "fork":
             {
                 var sourceId = args[1];
                 var entryId = args[2];
@@ -150,15 +160,15 @@ public static class Program
                     : $"Forked {forked.ParentSessionId} at {forked.ForkEntryId} -> {forked.Session.Id}");
                 return 0;
             }
-            case "sessions" when args.Count >= 2 && args[0] == "export":
+            case "sessions" when args.Count >= 2 && sub == "export":
                 var exportFormat = "md";
                 string? exportPath = null;
                 for (var index = 2; index < args.Count; index++)
                 {
-                    switch (args[index])
+                    switch (args[index].ToLowerInvariant())
                     {
                         case "--format" when index + 1 < args.Count:
-                            exportFormat = args[++index]; break;
+                            exportFormat = args[++index].ToLowerInvariant(); break;
                         case "-o" or "--output" when index + 1 < args.Count:
                             exportPath = args[++index]; break;
                         default:
@@ -168,7 +178,7 @@ public static class Program
                 }
                 return await CliSessionCommands.ExportAsync(layout, options.ProjectPath, args[1],
                     exportFormat, exportPath, options.Json, Console.Out, cancellationToken);
-            case "sessions" when args.Count == 3 && args[0] == "rename":
+            case "sessions" when args.Count == 3 && sub == "rename":
                 // 活动会话或宿主中已装载的会话经 FumoHost 改名，让各订阅端实时同步；未装载会话直接更新元数据，不拉起宿主。
                 if (active?.Session.Id == args[1])
                 {
@@ -200,20 +210,20 @@ public static class Program
                             options.Json, Console.Out);
                 }
                 return 0;
-            case "sessions" when args.Count == 2 && args[0] == "delete":
+            case "sessions" when args.Count == 2 && sub == "delete":
                 await CliSessionCommands.DeleteAsync(layout, options.ProjectPath, args[1], options.Json, Console.Out);
                 return 0;
-            case "sessions" when args.Count >= 1 && args[0] == "import-claude":
+            case "sessions" when args.Count >= 1 && sub == "import-claude":
                 return await ImportClaudeAsync(layout, options, args);
             case "settings":
                 await CliSettingsCommands.RunAsync(args, new AppSettingsStore(layout), Credentials(layout), options.Json, Console.Out, cancellationToken);
                 return 0;
-            case "models" when args.SequenceEqual(["list"]) || args.SequenceEqual(["thinking"]) ||
-                (args.Count == 2 && args[0] == "set") || (args.Count == 2 && args[0] == "thinking"):
-                if (args.Count == 2 && args[0] == "set" && string.IsNullOrWhiteSpace(args[1]))
+            case "models" when (args.Count == 1 && sub is "list" or "thinking") ||
+                (args.Count == 2 && sub is "set" or "thinking"):
+                if (args.Count == 2 && sub == "set" && string.IsNullOrWhiteSpace(args[1]))
                     throw new ArgumentException("Model name cannot be empty.");
-                if (args.SequenceEqual(["thinking"])) return await ThinkingCommandAsync(active, options, cancellationToken);
-                if (args.Count == 2 && args[0] == "thinking")
+                if (args.Count == 1 && sub == "thinking") return await ThinkingCommandAsync(active, options, cancellationToken);
+                if (args.Count == 2 && sub == "thinking")
                     return await SetThinkingCommandAsync(active, options, args[1], cancellationToken);
                 if (active is not null) return await ModelCommandAsync(active, options, cancellationToken);
                 await using (var session = await OpenSessionAsync(options, cancellationToken, allowNew: true))
@@ -311,7 +321,13 @@ public static class Program
         var report = ClaudeCodeSessionImport.Run(layout, metadata, importOptions);
         if (report.Entries.Count == 0)
         {
-            if (options.Json) await Console.Out.WriteLineAsync(JsonSerializer.Serialize(new { entries = Array.Empty<object>() }));
+            if (options.Json)
+            {
+                await Console.Out.WriteLineAsync(JsonSerializer.Serialize(new
+                {
+                    dryRun, imported = 0, skipped = 0, failed = 0, entries = Array.Empty<object>()
+                }));
+            }
             else await Console.Out.WriteLineAsync("No Claude Code transcripts found.");
             return 0;
         }
@@ -417,7 +433,7 @@ public static class Program
 
     private static async Task<int> ModelCommandAsync(RemoteAppSession session, CliOptions options, CancellationToken cancellationToken)
     {
-        if (options.Arguments[0] == "set")
+        if (options.Arguments[0].Equals("set", StringComparison.OrdinalIgnoreCase))
         {
             await CliSettingsCommands.SetModelAsync(session, new AppSettingsStore(new AppDataLayout(options.AppDataRoot)),
                 options.Arguments[1], options.Json, Console.Out, cancellationToken);
@@ -451,7 +467,15 @@ public static class Program
         if (options.Detach)
         {
             var delivery = session.Remote.State.Busy ? HostDelivery.FollowUp : HostDelivery.Immediate;
-            await session.Remote.SendAsync(prompt, delivery, cancellationToken: cancellationToken);
+            try
+            {
+                await session.Remote.SendAsync(prompt, delivery, cancellationToken: cancellationToken);
+            }
+            catch (HostRequestException ex) when (delivery == HostDelivery.Immediate && ex.Error == "busy")
+            {
+                delivery = HostDelivery.FollowUp;
+                await session.Remote.SendAsync(prompt, delivery, cancellationToken: cancellationToken);
+            }
             if (options.Json)
             {
                 await Console.Out.WriteLineAsync(JsonSerializer.Serialize(new
@@ -487,57 +511,115 @@ public static class Program
                 cancellationToken.ThrowIfCancellationRequested();
                 if (!options.Json) { await Console.Error.WriteAsync("> "); await Console.Error.FlushAsync(cancellationToken); }
                 var line = await input.ReadLineAsync(cancellationToken);
-                if (line is null || line is "/exit" or "/quit") break;
-                if (string.IsNullOrWhiteSpace(line)) continue;
-                var first = line.TrimStart().Split((char[]?)null, 2, StringSplitOptions.RemoveEmptyEntries)[0].TrimStart('/');
-                if (first is "sessions" or "models" or "settings" or "extensions" or "ext" or "diag" or "approve"
-                    or "changes" or "usage" or "help" or "open" or "status" or "commands" or "ui" or "host")
+                if (line is null) break;
+                var trimmed = line.Trim();
+                if (trimmed.Length == 0) continue;
+                if (trimmed.Equals("/exit", StringComparison.OrdinalIgnoreCase) ||
+                    trimmed.Equals("/quit", StringComparison.OrdinalIgnoreCase))
+                    break;
+                try
                 {
-                    if (first == "help") { await Console.Error.WriteLineAsync(CliOptions.Usage); continue; }
-                    var forkTokens = CliCommandLine.Split(line.TrimStart().TrimStart('/'));
-                    if (first == "sessions" && forkTokens.Length == 3 && forkTokens[1] == "fork")
+                    if (trimmed.StartsWith('/'))
                     {
-                        if (session is null) throw new ArgumentException("sessions fork needs the current session.");
-                        var forked = await session.Remote.ForkAsync(forkTokens[2], cancellationToken);
-                        var next = await OpenSessionAsync(options with { SessionId = forked.Session.Id, NewSession = false }, cancellationToken);
-                        await session.DisposeAsync();
-                        session = next;
-                        options = options with { SessionId = forked.Session.Id };
-                        await Console.Out.WriteLineAsync(options.Json
-                            ? JsonSerializer.Serialize(new { id = forked.Session.Id,
-                                parentSessionId = forked.ParentSessionId, forkEntryId = forked.ForkEntryId })
-                            : $"Forked {forked.ParentSessionId} at {forked.ForkEntryId} -> {forked.Session.Id}");
-                        continue;
+                        var body = trimmed[1..];
+                        var tokens = CliCommandLine.Split(body);
+                        if (tokens.Length == 0) continue;
+                        var first = tokens[0].ToLowerInvariant();
+                        if (first == "help")
+                        {
+                            if (tokens.Length > 2) throw new ArgumentException("Usage: /help [command].");
+                            if (tokens.Length == 2 && !CliOptions.IsKnownCommand(tokens[1]))
+                                throw new ArgumentException($"Unknown command '{tokens[1]}'. Run '/help'.");
+                            await Console.Error.WriteLineAsync(UsageFor(tokens.Length == 2 ? tokens[1] : null));
+                            continue;
+                        }
+                        if (first == "chat")
+                        {
+                            var chatPrompt = body.Length > 4 ? body[4..].TrimStart() : "";
+                            if (string.IsNullOrWhiteSpace(chatPrompt))
+                                throw new ArgumentException("chat needs a prompt.");
+                            line = chatPrompt;
+                        }
+                        else if (CliOptions.IsKnownCommand(first))
+                        {
+                            var parsed = CliOptions.Parse(tokens);
+                            var commandJson = parsed.Json || options.Json;
+                            if (first == "sessions" && parsed.Arguments.Count == 2 &&
+                                parsed.Arguments[0].Equals("fork", StringComparison.OrdinalIgnoreCase))
+                            {
+                                if (session is null) throw new ArgumentException("sessions fork needs the current session.");
+                                var forked = await session.Remote.ForkAsync(parsed.Arguments[1], cancellationToken);
+                                var forkedProject = !string.IsNullOrWhiteSpace(forked.Session.ProjectPath)
+                                    ? forked.Session.ProjectPath
+                                    : options.ProjectPath;
+                                var next = await OpenSessionAsync(options with
+                                {
+                                    ProjectPath = forkedProject,
+                                    SessionId = forked.Session.Id,
+                                    NewSession = false,
+                                    Continue = false
+                                }, cancellationToken);
+                                await session.DisposeAsync();
+                                session = next;
+                                options = options with
+                                {
+                                    ProjectPath = forkedProject,
+                                    SessionId = forked.Session.Id,
+                                    NewSession = false,
+                                    Continue = false
+                                };
+                                await Console.Out.WriteLineAsync(commandJson
+                                    ? JsonSerializer.Serialize(new { id = forked.Session.Id,
+                                        parentSessionId = forked.ParentSessionId, forkEntryId = forked.ForkEntryId })
+                                    : $"Forked {forked.ParentSessionId} at {forked.ForkEntryId} -> {forked.Session.Id}");
+                                continue;
+                            }
+                            var command = options with
+                            {
+                                Command = parsed.Command,
+                                Arguments = parsed.Arguments,
+                                Json = commandJson,
+                                Help = parsed.Help,
+                                LiteralArguments = parsed.LiteralArguments,
+                                ProjectPath = parsed.ProjectSpecified ? parsed.ProjectPath : options.ProjectPath,
+                                ProjectSpecified = parsed.ProjectSpecified || options.ProjectSpecified,
+                                SessionId = parsed.SessionId ?? session?.Session.Id ?? options.SessionId,
+                                AppDataRoot = parsed.AppDataRoot ?? options.AppDataRoot
+                            };
+                            var deletingCurrent = first == "sessions" && command.Arguments.Count == 2 &&
+                                command.Arguments[0].Equals("delete", StringComparison.OrdinalIgnoreCase) &&
+                                command.Arguments[1] == session?.Session.Id;
+                            if (deletingCurrent)
+                            {
+                                await session!.DisposeAsync(); session = null;
+                            }
+                            await ExecuteCommandAsync(command, session, cancellationToken);
+                            if (deletingCurrent)
+                            {
+                                options = options with { SessionId = null };
+                                session = await OpenSessionAsync(options, cancellationToken, allowNew: true);
+                                await ApplySessionOverridesAsync(session, options, cancellationToken);
+                            }
+                            continue;
+                        }
+                        else
+                        {
+                            throw new ArgumentException($"Unknown REPL command '/{tokens[0]}'. Run '/help' or use '/chat /{tokens[0]}' to send literally.");
+                        }
                     }
-                    var tokens = CliCommandLine.Split(line.TrimStart().TrimStart('/'));
-                    var command = options with { Command = tokens[0], Arguments = tokens.Skip(1).ToArray(), SessionId = session?.Session.Id ?? options.SessionId };
-                    var deletingCurrent = first == "sessions" && tokens.Length == 3 && tokens[1] == "delete" && tokens[2] == session?.Session.Id;
-                    if (deletingCurrent)
+                    if (session is null)
                     {
-                        await session!.DisposeAsync(); session = null;
-                    }
-                    await ExecuteCommandAsync(command, session, cancellationToken);
-                    if (deletingCurrent) options = options with { SessionId = null };
-                    if (deletingCurrent)
-                    {
-                        session = await OpenSessionAsync(options, cancellationToken,
-                            allowNew: deletingCurrent);
+                        session = await OpenSessionAsync(options, cancellationToken, allowNew: true);
                         await ApplySessionOverridesAsync(session, options, cancellationToken);
                     }
-                    continue;
+                    var result = await CliChatRunner.RunAsync(session.Chat, session.Chat,
+                        line, options.Json, Console.Out, input, cancellationToken, autoApprove: options.AutoApprove);
+                    if (ExitCode(result) != 0) return ExitCode(result);
                 }
-                if (session is null)
+                catch (Exception error) when (error is not OperationCanceledException)
                 {
-                    session = await OpenSessionAsync(options, cancellationToken, allowNew: true);
-                    await ApplySessionOverridesAsync(session, options, cancellationToken);
+                    await Console.Error.WriteLineAsync(Describe(error));
                 }
-                if (line.TrimStart().StartsWith("/chat ", StringComparison.Ordinal) ||
-                    line.TrimStart().StartsWith("/chat\t", StringComparison.Ordinal))
-                    line = line.TrimStart()[5..].TrimStart();
-                if (string.IsNullOrWhiteSpace(line)) throw new ArgumentException("chat needs a prompt.");
-                var result = await CliChatRunner.RunAsync(session.Chat, session.Chat,
-                    line, options.Json, Console.Out, input, cancellationToken, autoApprove: options.AutoApprove);
-                if (ExitCode(result) != 0) return ExitCode(result);
             }
             return 0;
         }
@@ -608,10 +690,8 @@ public static class Program
                 await session.Remote.SetModeAsync(normalized, cancellationToken);
         }
 
-        if (options.MaxIterations is { } maxIter && maxIter > 0)
-        {
-            await session.Remote.SetMaxIterationsAsync(maxIter, cancellationToken);
-        }
+        await session.Remote.SetMaxIterationsAsync(
+            options.MaxIterations is { } maxIter && maxIter > 0 ? maxIter : null, cancellationToken);
 
         if (!string.IsNullOrWhiteSpace(options.ThinkingLevel))
         {
@@ -623,9 +703,19 @@ public static class Program
 
     private static int OpenGui(CliOptions options)
     {
-        var targetPath = options.Arguments.Count > 0
-            ? Path.GetFullPath(options.Arguments[0])
-            : options.ProjectPath;
+        if (options.Arguments.Count > 1)
+            throw new ArgumentException("Usage: fufucode open [path] [--session ID] [--json].");
+        string targetPath;
+        if (options.Arguments.Count == 1)
+        {
+            if (string.IsNullOrWhiteSpace(options.Arguments[0]))
+                throw new ArgumentException("Target path cannot be empty.");
+            targetPath = Path.GetFullPath(options.Arguments[0]);
+        }
+        else
+        {
+            targetPath = options.ProjectPath;
+        }
         if (!Directory.Exists(targetPath) && !File.Exists(targetPath))
             throw new DirectoryNotFoundException($"Target path does not exist: {targetPath}");
 
@@ -641,8 +731,21 @@ public static class Program
             start.ArgumentList.Add("--session");
             start.ArgumentList.Add(options.SessionId);
         }
+        if (!string.IsNullOrWhiteSpace(options.AppDataRoot))
+        {
+            start.ArgumentList.Add("--data-root");
+            start.ArgumentList.Add(Path.GetFullPath(options.AppDataRoot));
+        }
         System.Diagnostics.Process.Start(start);
-        Console.Out.WriteLine($"Opened FuFuCode GUI for: {targetPath}");
+        Console.Out.WriteLine(options.Json
+            ? JsonSerializer.Serialize(new
+            {
+                opened = true,
+                project = targetPath,
+                sessionId = options.SessionId,
+                appDataRoot = string.IsNullOrWhiteSpace(options.AppDataRoot) ? null : Path.GetFullPath(options.AppDataRoot)
+            })
+            : $"Opened FuFuCode GUI for: {targetPath}");
         return 0;
     }
 
@@ -734,15 +837,16 @@ public static class Program
     /// <summary>启动早期读取 --app-data，用于注入用户安装的工具链目录。</summary>
     private static string? ReadAppDataArgument(string[] args)
     {
-        for (var index = 0; index + 1 < args.Length; index++)
+        for (var index = 0; index < args.Length; index++)
         {
-            if (args[index] is "--app-data" or "--data-root") return args[index + 1];
+            var arg = args[index];
+            if (arg == "--") break;
+            if (arg is "--app-data" or "--data-root" && index + 1 < args.Length) return args[index + 1];
+            if (arg.StartsWith("--app-data=", StringComparison.Ordinal)) return arg["--app-data=".Length..];
+            if (arg.StartsWith("--data-root=", StringComparison.Ordinal)) return arg["--data-root=".Length..];
         }
         return null;
     }
-
-    private static PersistentSessionManager CreateManager(CliOptions options) =>
-        new(new AppDataLayout(options.AppDataRoot));
 
     private static string? ReadString(JsonElement item, string name) =>
         item.ValueKind == JsonValueKind.Object && item.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
@@ -770,8 +874,15 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
     {
         "chat", "sessions", "models", "settings", "extensions", "ext", "diag", "approve",
         "changes", "usage", "ui", "open", "runtime",
-        "status", "commands", "graph", "browser-relay", "host", "update"
+        "status", "commands", "graph", "browser-relay", "host", "update", "help"
     };
+
+    private static readonly HashSet<string> ValidPermissionModes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "default", "manual", "plan", "auto", "full"
+    };
+
+    internal static bool IsKnownCommand(string command) => KnownCommands.Contains(command);
 
     public const string Usage = """
         FuFuCode command line
@@ -779,13 +890,14 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
         Usage:
           fufucode [prompt] [options]
           fufucode chat <prompt> [options]
+          fufucode help [command]
           fufucode status [--json]
           fufucode commands [--json]
-          fufucode open [path] [--session ID]
+          fufucode open [path] [--session ID] [--json]
           fufucode sessions list | show <id> [--live|--offline] | fork <id> <entryId> | export <id> [--format md|json] [-o <path>] | rename <id> <name> | delete <id> [options]
           fufucode sessions import-claude [--from <dir>]... [--all] [--dry-run] [--include-subagents] [--force] [options]
           fufucode approve [--session <id>] list | accept <id> [value] | reject <id> [--json]
-          fufucode models list | set <provider/modelId> | thinking [level] [options]
+          fufucode models list | set <model> | thinking [level] [options]
           fufucode settings get [key] | set <key> <value> [options]
           fufucode diag export [path] [options]
           fufucode runtime status [id] | install <id> --from <zip|url> [--sha256 HEX] | remove <id>
@@ -807,7 +919,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
           --new                                            Start a new conversation instead of resuming
           -c, --continue                                   Continue the most recent conversation
           -r, --resume [id]                                Resume conversation by ID (or recent if omitted)
-          -m, --model <provider/modelId>                   Temporarily override model for this run
+          -m, --model <model>                              Temporarily override model for this run
           -y, --yes, --auto-approve                        Auto-approve tool execution (non-interactive / script safe)
           -d, --detach                                     Submit turn to FumoHost and exit immediately while host runs in background
           --plan                                           Run in read-only planning mode
@@ -825,11 +937,12 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
           git diff | fufucode "explain this diff"
           cat error.log | fufucode -y "fix the error"
 
-        In the current chat/REPL process:
-          approve list | accept <id> [value] | reject <id>
-          sessions fork <entryId>
-        REPL commands may use /sessions, /models, /settings, /extensions, /diag, /approve,
-        /changes, /usage, /status, /commands, /open.
+        REPL Commands:
+          /sessions fork <entryId>
+          /approve list | accept <id> [value] | reject <id>
+          /sessions, /models, /settings, /extensions, /diag, /changes, /usage,
+          /status, /commands, /open, /ui, /host, /runtime, /update, /graph,
+          /browser-relay, /help, /exit, /quit
         """;
 
     public static CliOptions Parse(string[] args)
@@ -841,7 +954,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
         int? maxIterations = null; string? thinkingLevel = null;
         var newSession = false; var projectSpecified = false;
         string? checkpointsMode = null;
-        var positional = new List<string>();
+        var positional = new List<(string Token, bool AfterDash)>();
         void SetCheckpoints(string raw)
         {
             if (checkpointsMode is not null)
@@ -850,10 +963,46 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
                 throw new ArgumentException("Missing value for --checkpoints.");
             checkpointsMode = FumoSettings.NormalizeCheckpointsMode(raw);
         }
+        void SetPermissionMode(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw) || !ValidPermissionModes.Contains(raw.Trim()))
+                throw new ArgumentException($"Invalid permission mode '{raw}'; expected one of: default, manual, plan, auto, full.");
+            var normalized = raw.Trim().ToLowerInvariant();
+            if (permissionMode is not null && !string.Equals(permissionMode, normalized, StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("Conflicting --plan / --permission-mode options.");
+            permissionMode = normalized;
+        }
+        void SetMaxIterations(string raw)
+        {
+            if (!int.TryParse(raw, out var mi) || mi <= 0)
+                throw new ArgumentException($"Invalid --max-iterations value '{raw}'; must be a positive integer.");
+            maxIterations = mi;
+        }
         for (var index = 0; index < args.Length; index++)
         {
-            if (args[index] == "--") { literal = true; positional.AddRange(args.Skip(index + 1)); break; }
-            switch (args[index])
+            var arg = args[index];
+            if (arg == "--")
+            {
+                literal = true;
+                positional.AddRange(args.Skip(index + 1).Select(item => (item, true)));
+                break;
+            }
+            if (TryReadInlineOption(arg, out var optName, out var optValue))
+            {
+                switch (optName)
+                {
+                    case "--project": project = optValue; projectSpecified = true; continue;
+                    case "--session": session = optValue; continue;
+                    case "--resume": session = optValue; continue;
+                    case "-m" or "--model": modelOverride = optValue; continue;
+                    case "--permission-mode": SetPermissionMode(optValue); continue;
+                    case "--max-iterations" or "--max-turns": SetMaxIterations(optValue); continue;
+                    case "--thinking" or "--thinking-level": thinkingLevel = optValue; continue;
+                    case "--checkpoints": SetCheckpoints(optValue); continue;
+                    case "--app-data" or "--data-root": data = optValue; continue;
+                }
+            }
+            switch (arg)
             {
                 case "--json": json = true; break;
                 case "--help" or "-h": help = true; break;
@@ -873,13 +1022,11 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
                 case "-m" or "--model":
                     modelOverride = RequireValue(args, ref index); break;
                 case "--plan":
-                    permissionMode = "plan"; break;
+                    SetPermissionMode("plan"); break;
                 case "--permission-mode":
-                    permissionMode = RequireValue(args, ref index); break;
+                    SetPermissionMode(RequireValue(args, ref index)); break;
                 case "--max-iterations" or "--max-turns":
-                    if (int.TryParse(RequireValue(args, ref index), out var mi) && mi > 0)
-                        maxIterations = mi;
-                    break;
+                    SetMaxIterations(RequireValue(args, ref index)); break;
                 case "--thinking" or "--thinking-level":
                     thinkingLevel = RequireValue(args, ref index);
                     break;
@@ -889,10 +1036,8 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
                     SetCheckpoints(FumoSettings.CheckpointsOff); break;
                 case "--checkpoints":
                     SetCheckpoints(RequireValue(args, ref index)); break;
-                case string opt when opt.StartsWith("--checkpoints=", StringComparison.Ordinal):
-                    SetCheckpoints(opt["--checkpoints=".Length..]); break;
                 case "--app-data" or "--data-root": data = RequireValue(args, ref index); break;
-                default: positional.Add(args[index]); break;
+                default: positional.Add((arg, false)); break;
             }
         }
         string command;
@@ -902,15 +1047,28 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
             command = "";
             commandArgs = [];
         }
-        else if (KnownCommands.Contains(positional[0]))
+        else if (!positional[0].AfterDash && IsOptionLike(positional[0].Token))
         {
-            command = positional[0];
-            commandArgs = positional.Skip(1).ToArray();
+            throw new ArgumentException($"Unknown option '{positional[0].Token}'. Run 'fufucode --help' or use '--' before literal prompts.");
+        }
+        else if (!positional[0].AfterDash && KnownCommands.Contains(positional[0].Token))
+        {
+            command = positional[0].Token.ToLowerInvariant();
+            commandArgs = positional.Skip(1).Select(item => item.Token).ToArray();
+            if (command == "chat")
+            {
+                var badFlag = positional.Skip(1).FirstOrDefault(item => !item.AfterDash && IsOptionLike(item.Token));
+                if (badFlag.Token is { Length: > 0 })
+                    throw new ArgumentException($"Unknown chat option '{badFlag.Token}'. Use '--' before literal prompts starting with '-'.");
+            }
         }
         else
         {
+            var badFlag = positional.FirstOrDefault(item => !item.AfterDash && IsOptionLike(item.Token));
+            if (badFlag.Token is { Length: > 0 })
+                throw new ArgumentException($"Unknown option '{badFlag.Token}'. Use '--' before literal prompts starting with '-'.");
             command = "chat";
-            commandArgs = positional.ToArray();
+            commandArgs = positional.Select(item => item.Token).ToArray();
         }
         if (session is not null && (string.IsNullOrWhiteSpace(session) ||
             session.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not '.' and not '_' and not '-')))
@@ -919,10 +1077,34 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
             throw new ArgumentException("--new cannot be combined with --session/--resume.");
         if (newSession && continueLast)
             throw new ArgumentException("--new cannot be combined with --continue.");
+        if (continueLast && session is not null)
+            throw new ArgumentException("--continue/--resume cannot be combined with --session/--resume <id>.");
         return new CliOptions(command, commandArgs, json, help,
             Path.GetFullPath(project ?? Environment.CurrentDirectory), session, data, literal,
             autoApprove, modelOverride, permissionMode, continueLast, maxIterations, thinkingLevel,
             newSession, projectSpecified, checkpointsMode, detach);
+    }
+
+    private static bool IsOptionLike(string token) =>
+        token == "-" || token.StartsWith("--", StringComparison.Ordinal) ||
+        (token.Length > 1 && token[0] == '-' && (char.IsLetter(token[1]) || token[1] == '?'));
+
+    private static bool TryReadInlineOption(string arg, out string name, out string value)
+    {
+        var equals = arg.IndexOf('=');
+        if (equals > 1 && arg.StartsWith("--", StringComparison.Ordinal))
+        {
+            name = arg[..equals];
+            value = arg[(equals + 1)..];
+            if (value.Length == 0 && name is "--project" or "--session" or "--resume" or "--model" or "--permission-mode"
+                or "--max-iterations" or "--max-turns" or "--thinking" or "--thinking-level" or "--checkpoints"
+                or "--app-data" or "--data-root")
+                throw new ArgumentException($"Missing value for {name}.");
+            return true;
+        }
+        name = "";
+        value = "";
+        return false;
     }
 
     private static string RequireValue(string[] args, ref int index) =>

@@ -187,6 +187,10 @@ public sealed class RemoteHostClient(RemoteSessionOptions options)
             if (!proc.HasExited)
                 await proc.WaitForExitAsync(limit.Token).ConfigureAwait(false);
         }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            // 等待 15 秒超时后再检查端点文件；不可将内部超时当作取消。
+        }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Win32Exception)
         {
             // 普通权限客户端等待高权限 FumoHost 退出时，WaitForExitAsync 可能因跨完整性拒绝访问抛出 Win32Exception；
@@ -199,7 +203,14 @@ public sealed class RemoteHostClient(RemoteSessionOptions options)
             if (current is null || current.Pid != pid ||
                 (!string.IsNullOrEmpty(previousEpoch) && !string.Equals(current.Epoch, previousEpoch, StringComparison.Ordinal)))
                 return;
-            await Task.Delay(80, limit.Token).ConfigureAwait(false);
+            try { await Task.Delay(80, limit.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { break; }
         }
+        ct.ThrowIfCancellationRequested();
+        var leftover = HostEndpointFile.Read(layout);
+        if (leftover is null || leftover.Pid != pid ||
+            (!string.IsNullOrEmpty(previousEpoch) && !string.Equals(leftover.Epoch, previousEpoch, StringComparison.Ordinal)))
+            return;
+        throw new TimeoutException($"等待 FumoHost（PID={pid}）退出超时（15 秒）。");
     }
 }

@@ -336,6 +336,30 @@ public sealed class DesktopMetadataStore
         return new ProjectRecord(reader.GetString(0), reader.GetString(1));
     }
 
+    /// <summary>
+    /// 判断指定项目（或沿 <c>source_id</c> 追溯的根项目）是否归属目标工程路径。
+    /// 与 <see cref="ListSessions"/> 保持一致：父工程下挂的子工作区会话同样可被父工程路径查询、导出或删除。
+    /// </summary>
+    public bool BelongsToProject(string projectId, string projectPath)
+    {
+        var targetKey = AppDataLayout.PathKey(AppDataLayout.NormalizeProjectPath(projectPath));
+        using var connection = Open();
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        var currentId = projectId;
+        while (!string.IsNullOrEmpty(currentId) && visited.Add(currentId))
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT path_key, source_id FROM projects WHERE id=$id";
+            command.Parameters.AddWithValue("$id", currentId);
+            using var reader = command.ExecuteReader();
+            if (!reader.Read()) return false;
+            if (!reader.IsDBNull(0) && string.Equals(reader.GetString(0), targetKey, StringComparison.Ordinal))
+                return true;
+            currentId = reader.IsDBNull(1) ? null : reader.GetString(1);
+        }
+        return false;
+    }
+
     public IReadOnlyList<ProjectRecord> ListProjects()
     {
         using var connection = Open();

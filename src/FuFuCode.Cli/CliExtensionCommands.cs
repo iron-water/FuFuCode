@@ -20,6 +20,8 @@ internal static class CliExtensionCommands
 
         if (arguments.Count == 0 || string.Equals(arguments[0], "status", StringComparison.OrdinalIgnoreCase))
         {
+            if (arguments.Count > 1)
+                throw new ArgumentException("Usage: fufucode extensions [status] | enable <id> | disable <id> | reset <id>");
             var rows = catalog.All.Select(package => new
             {
                 package.Id,
@@ -46,9 +48,9 @@ internal static class CliExtensionCommands
         var verb = arguments[0].ToLowerInvariant();
         if (verb is "enable" or "disable" or "reset")
         {
-            var id = arguments.Count > 1 ? arguments[1] : null;
-            if (string.IsNullOrWhiteSpace(id))
+            if (arguments.Count != 2 || string.IsNullOrWhiteSpace(arguments[1]))
                 throw new ArgumentException($"Usage: fufucode extensions {verb} <id>");
+            var id = arguments[1];
             var package = catalog.Find(id) ?? throw new ArgumentException($"Unknown extension '{id}'.");
 
             bool enabledNow;
@@ -82,7 +84,9 @@ internal static class CliExtensionCommands
                 enabledNow = state.IsEnabled(package.Manifest);
             }
 
-            await output.WriteLineAsync($"extension {package.Id}: {(enabledNow ? "on" : "off")}");
+            await output.WriteLineAsync(options.Json
+                ? JsonSerializer.Serialize(new { id = package.Id, action = verb, enabled = enabledNow, hostUpdated })
+                : $"extension {package.Id}: {(enabledNow ? "on" : "off")}");
             return 0;
         }
 

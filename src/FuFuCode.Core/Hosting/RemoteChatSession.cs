@@ -101,6 +101,7 @@ public sealed class RemoteChatSession : IChatSession, IQueuedChatSession, IChatA
     public event Action<HostSnapshot>? Resynced;
     public event Action<HostSent>? SentObserved;
     public event Action<HostApprovalClosed>? ApprovalResolved;
+    public event Action<HostDialogClosed>? DialogResolved;
     public event Action<HostToolCallRequest>? ToolCallRequested;
     public event Action<HostCheckpointNotice>? CheckpointObserved;
 
@@ -230,6 +231,7 @@ public sealed class RemoteChatSession : IChatSession, IQueuedChatSession, IChatA
                 break;
 
             case RemoteUpdate.DialogClosed d:
+                DialogResolved?.Invoke(d.Value);
                 CloseDialog(d.Value.DialogId);
                 break;
 

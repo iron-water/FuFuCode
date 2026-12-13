@@ -10,9 +10,7 @@ public static class CliSessionCommands
     public static void RequireProject(DesktopMetadataStore metadata, string projectPath, string id)
     {
         var session = metadata.GetSession(id);
-        var project = metadata.GetProject(session.ProjectId);
-        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        if (!AppDataLayout.NormalizeProjectPath(projectPath).Equals(AppDataLayout.NormalizeProjectPath(project.Path), comparison))
+        if (!metadata.BelongsToProject(session.ProjectId, projectPath))
             throw new InvalidOperationException("Session belongs to another project.");
     }
 

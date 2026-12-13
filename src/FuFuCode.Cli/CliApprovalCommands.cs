@@ -13,7 +13,8 @@ public static class CliApprovalCommands
         bool json, TextWriter output, CancellationToken cancellationToken = default,
         Action<ExtensionUiRequest, PiExtensionUiResponse>? beforeRespond = null)
     {
-        if (args.SequenceEqual(["list"]))
+        var verb = args.Count > 0 ? args[0].ToLowerInvariant() : "";
+        if (args.Count == 1 && verb == "list")
         {
             var requests = session.PendingExtensionUiRequests;
             if (json) await output.WriteLineAsync(JsonSerializer.Serialize(requests.Select(r => new
@@ -23,14 +24,19 @@ public static class CliApprovalCommands
             await output.FlushAsync(cancellationToken);
             return;
         }
-        if (args.Count < 2 || args[0] is not ("accept" or "reject") ||
-            (args[0] == "reject" && args.Count != 2) || args.Count > 3)
+        if (args.Count < 2 || verb is not ("accept" or "reject") ||
+            (verb == "reject" && args.Count != 2) || args.Count > 3)
             throw new ArgumentException("Usage: approve list | accept <id> [value] | reject <id>.");
         // Preserve the exact Core-issued token including generation, method and payload.
-        var token = session.PendingExtensionUiRequests.FirstOrDefault(r =>
-            r.Id == args[1] || r.Id == "approval:" + args[1] || r.Id == "dialog:" + args[1]) ??
+        var matches = session.PendingExtensionUiRequests.Where(r =>
+            r.Id == args[1] || r.Id == "approval:" + args[1] || r.Id == "dialog:" + args[1] ||
+            r.Id.EndsWith(":" + args[1], StringComparison.Ordinal)).ToArray();
+        if (matches.Length == 0)
             throw new InvalidOperationException("Approval request is absent or expired.");
-        var accept = args[0] == "accept";
+        if (matches.Length > 1)
+            throw new ArgumentException($"Approval ID '{args[1]}' matches multiple pending requests; pass the full ID.");
+        var token = matches[0];
+        var accept = verb == "accept";
         var response = !accept ? token.Method == "confirm" ? PiExtensionUiResponse.Confirm(false) : PiExtensionUiResponse.Cancel()
             : Accept(token, args.Count == 3 ? args[2] : null);
         beforeRespond?.Invoke(token, response);
@@ -50,9 +56,10 @@ public static class CliApprovalCommands
         ArgumentNullException.ThrowIfNull(args);
         ArgumentNullException.ThrowIfNull(output);
 
-        var isList = args.SequenceEqual(["list"]);
+        var verb = args.Count > 0 ? args[0].ToLowerInvariant() : "";
+        var isList = args.Count == 1 && verb == "list";
         var isDecide = !isList && args.Count is 2 or 3 &&
-                       (args[0] == "accept" || (args[0] == "reject" && args.Count == 2));
+                       (verb == "accept" || (verb == "reject" && args.Count == 2));
         if (!isList && !isDecide)
             throw new ArgumentException("Usage: approve [--session <id>] list | accept <id> [value] | reject <id>.");
 
@@ -119,7 +126,7 @@ public static class CliApprovalCommands
             return;
         }
 
-        var accept = args[0] == "accept";
+        var accept = verb == "accept";
         var targetId = args[1];
         var value = args.Count == 3 ? args[2] : null;
 
@@ -201,8 +208,161 @@ public static class CliApprovalCommands
             case "input" or "editor":
                 if (value is null) throw new ArgumentException("input/editor requires a value (use \"\" for empty).");
                 return PiExtensionUiResponse.WithValue(value);
-            default: throw new ArgumentException("Unsupported approval method.");
+            case "ask_user":
+                if (value is null) throw new ArgumentException("ask_user requires JSON answers or option value(s).");
+                return BuildAskUserResponse(token, value);
+            default: throw new ArgumentException($"Unsupported approval method '{token.Method}'.");
         }
+    }
+
+    internal sealed record AskUserOptionSpec(string Label, string? Description, bool Recommended);
+    internal sealed record AskUserQuestionSpec(string Id, string? Header, string Question, bool MultiSelect, bool AllowCustom,
+        IReadOnlyList<AskUserOptionSpec> Options);
+
+    internal static IReadOnlyList<AskUserQuestionSpec> ParseAskUserQuestions(ExtensionUiRequest token)
+    {
+        if (token.Payload.ValueKind != JsonValueKind.Object ||
+            !token.Payload.TryGetProperty("questions", out var questionsProp) ||
+            questionsProp.ValueKind != JsonValueKind.Array)
+            return [];
+        var list = new List<AskUserQuestionSpec>();
+        var idx = 1;
+        foreach (var q in questionsProp.EnumerateArray())
+        {
+            if (q.ValueKind != JsonValueKind.Object) continue;
+            var id = q.TryGetProperty("id", out var idProp) && idProp.ValueKind == JsonValueKind.String
+                ? idProp.GetString() : null;
+            if (string.IsNullOrWhiteSpace(id)) id = $"q{idx}";
+            var header = q.TryGetProperty("header", out var hProp) && hProp.ValueKind == JsonValueKind.String ? hProp.GetString() : null;
+            var question = q.TryGetProperty("question", out var qProp) && qProp.ValueKind == JsonValueKind.String ? qProp.GetString() ?? "" : "";
+            var multi = q.TryGetProperty("multiSelect", out var mProp) && mProp.ValueKind == JsonValueKind.True;
+            var allowCustom = !q.TryGetProperty("allowCustom", out var aProp) || aProp.ValueKind != JsonValueKind.False;
+            var options = new List<AskUserOptionSpec>();
+            if (q.TryGetProperty("options", out var oProp) && oProp.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var opt in oProp.EnumerateArray())
+                {
+                    if (opt.ValueKind != JsonValueKind.Object) continue;
+                    var label = opt.TryGetProperty("label", out var lProp) && lProp.ValueKind == JsonValueKind.String ? lProp.GetString() : null;
+                    if (string.IsNullOrWhiteSpace(label)) continue;
+                    var desc = opt.TryGetProperty("description", out var dProp) && dProp.ValueKind == JsonValueKind.String ? dProp.GetString() : null;
+                    var rec = opt.TryGetProperty("recommended", out var rProp) && rProp.ValueKind == JsonValueKind.True;
+                    options.Add(new AskUserOptionSpec(label, desc, rec));
+                }
+            }
+            list.Add(new AskUserQuestionSpec(id, header, question, multi, allowCustom, options));
+            idx++;
+        }
+        return list;
+    }
+
+    internal static string FormatAskUserPrompt(ExtensionUiRequest token)
+    {
+        var questions = ParseAskUserQuestions(token);
+        if (questions.Count == 0) return "ask_user: enter response JSON or text (empty/cancel to cancel).";
+        var sb = new StringBuilder();
+        var title = token.Payload.ValueKind == JsonValueKind.Object &&
+            token.Payload.TryGetProperty("title", out var tProp) && tProp.ValueKind == JsonValueKind.String
+            ? tProp.GetString() : null;
+        if (!string.IsNullOrWhiteSpace(title)) sb.AppendLine(title);
+        for (var qIndex = 0; qIndex < questions.Count; qIndex++)
+        {
+            var q = questions[qIndex];
+            var prefix = string.IsNullOrWhiteSpace(q.Header) ? $"Q{qIndex + 1}" : $"Q{qIndex + 1} [{q.Header}]";
+            sb.AppendLine($"{prefix}: {q.Question}");
+            for (var oIndex = 0; oIndex < q.Options.Count; oIndex++)
+            {
+                var opt = q.Options[oIndex];
+                var rec = opt.Recommended ? " (recommended)" : "";
+                var desc = string.IsNullOrWhiteSpace(opt.Description) ? "" : $" - {opt.Description}";
+                sb.AppendLine($"  {oIndex + 1}) {opt.Label}{rec}{desc}");
+            }
+            if (q.AllowCustom) sb.AppendLine("  (or enter custom text)");
+        }
+        sb.Append(questions.Count == 1
+            ? "Reply with option number/label, custom text, or 'cancel':"
+            : "Reply with answers separated by ';' or JSON object, or 'cancel':");
+        return sb.ToString();
+    }
+
+    internal static object ResolveAskUserSingleAnswer(AskUserQuestionSpec question, string raw)
+    {
+        var trimmed = raw.Trim();
+        var selected = new List<string>();
+        string? custom = null;
+        if (question.Options.Count > 0)
+        {
+            var parts = question.MultiSelect
+                ? trimmed.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+                : [trimmed];
+            var allMatched = parts.Length > 0;
+            foreach (var part in parts)
+            {
+                if (int.TryParse(part, out var num) && num >= 1 && num <= question.Options.Count)
+                {
+                    var label = question.Options[num - 1].Label;
+                    if (!selected.Contains(label, StringComparer.Ordinal)) selected.Add(label);
+                }
+                else
+                {
+                    var exact = question.Options.FirstOrDefault(o => string.Equals(o.Label, part, StringComparison.OrdinalIgnoreCase));
+                    if (exact is not null)
+                    {
+                        if (!selected.Contains(exact.Label, StringComparer.Ordinal)) selected.Add(exact.Label);
+                    }
+                    else
+                    {
+                        allMatched = false;
+                        break;
+                    }
+                }
+            }
+            if (!allMatched)
+            {
+                selected.Clear();
+                if (!question.AllowCustom)
+                    throw new ArgumentException($"Question '{question.Id}' requires one of its listed options ({string.Join(", ", question.Options.Select(o => o.Label))}).");
+                custom = raw;
+            }
+        }
+        else
+        {
+            custom = raw;
+        }
+        return new { questionId = question.Id, selected = selected.ToArray(), customText = custom };
+    }
+
+    internal static PiExtensionUiResponse BuildAskUserResponse(ExtensionUiRequest token, string rawValue)
+    {
+        var trimmed = rawValue.Trim();
+        if (trimmed.Equals("cancel", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("/cancel", StringComparison.OrdinalIgnoreCase))
+            return PiExtensionUiResponse.Cancel();
+        if (trimmed.StartsWith('{'))
+        {
+            using var doc = JsonDocument.Parse(trimmed);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+                throw new ArgumentException("ask_user JSON response must be an object.");
+            if (root.TryGetProperty("cancelled", out var c) && c.ValueKind == JsonValueKind.True)
+                return PiExtensionUiResponse.Cancel();
+            if (!root.TryGetProperty("answers", out var answers) || answers.ValueKind != JsonValueKind.Array)
+                throw new ArgumentException("ask_user JSON response requires an 'answers' array or 'cancelled: true'.");
+            return PiExtensionUiResponse.WithValue(trimmed);
+        }
+        var questions = ParseAskUserQuestions(token);
+        if (questions.Count == 0)
+            return string.IsNullOrWhiteSpace(rawValue) ? PiExtensionUiResponse.Cancel() : PiExtensionUiResponse.WithValue(rawValue);
+        if (questions.Count == 1)
+        {
+            var ans = ResolveAskUserSingleAnswer(questions[0], rawValue);
+            return PiExtensionUiResponse.WithValue(JsonSerializer.Serialize(new { cancelled = false, answers = new[] { ans } }));
+        }
+        var segments = rawValue.Split(';', StringSplitOptions.TrimEntries);
+        if (segments.Length != questions.Count)
+            throw new ArgumentException($"ask_user has {questions.Count} questions; pass JSON or {questions.Count} answers separated by ';'.");
+        var resolved = questions.Select((q, i) => ResolveAskUserSingleAnswer(q, segments[i])).ToArray();
+        return PiExtensionUiResponse.WithValue(JsonSerializer.Serialize(new { cancelled = false, answers = resolved }));
     }
 
     internal static string[] Options(ExtensionUiRequest token) => token.Payload.ValueKind == JsonValueKind.Object &&

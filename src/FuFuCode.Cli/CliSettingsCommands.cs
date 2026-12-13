@@ -38,18 +38,19 @@ public static class CliSettingsCommands
         ArgumentNullException.ThrowIfNull(credentials);
         ArgumentNullException.ThrowIfNull(output);
         cancellationToken.ThrowIfCancellationRequested();
-        if (arguments.Count is 1 or 2 && arguments[0] == "get")
+        var verb = arguments.Count > 0 ? arguments[0].ToLowerInvariant() : "";
+        if (arguments.Count is 1 or 2 && verb == "get")
         {
-            var values = await ReadAsync(settings, arguments.Count == 2 ? arguments[1] : null,
-                credentials, cancellationToken);
+            var requestedKey = arguments.Count == 2 ? CanonicalKey(arguments[1]) : null;
+            var values = await ReadAsync(settings, requestedKey, credentials, cancellationToken);
             if (json) await output.WriteLineAsync(JsonSerializer.Serialize(values, JsonOptions));
             else foreach (var pair in values)
                 await output.WriteLineAsync($"{pair.Key}={Format(pair.Value)}");
             return;
         }
-        if (arguments.Count == 3 && arguments[0] == "set")
+        if (arguments.Count == 3 && verb == "set")
         {
-            var key = arguments[1];
+            var key = CanonicalKey(arguments[1]);
             var value = arguments[2];
             if (key == CredentialKey)
             {
@@ -138,7 +139,8 @@ public static class CliSettingsCommands
             {
                 SettingKeys.Model, SettingKeys.ThinkingLevel, SettingKeys.Theme,
                 SettingKeys.ProxyUrl, SettingKeys.Endpoint,
-                SettingKeys.FumoCheckpoints, FumoShellKey, FumoShellProfileKey, FumoCommandTimeoutKey, FumoNativeWebSearchKey,
+                SettingKeys.FumoCheckpoints, FumoShellKey, FumoShellProfileKey,
+                FumoCommandTimeoutKey, FumoAllowCommandTimeoutOverrideKey, FumoNativeWebSearchKey,
                 CredentialStatusKey
             }.Concat(SecurityPolicyKeys.AllKeys).ToArray()
             : new[] { key };
@@ -218,9 +220,40 @@ public static class CliSettingsCommands
             ?? throw new ArgumentException($"未知命令解释器：{raw}。");
     }
 
+    private static readonly Dictionary<string, string> CanonicalKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        [SettingKeys.Model] = SettingKeys.Model,
+        [SettingKeys.ThinkingLevel] = SettingKeys.ThinkingLevel,
+        [SettingKeys.Theme] = SettingKeys.Theme,
+        [SettingKeys.ProxyUrl] = SettingKeys.ProxyUrl,
+        [SettingKeys.Endpoint] = SettingKeys.Endpoint,
+        [SettingKeys.FumoCheckpoints] = SettingKeys.FumoCheckpoints,
+        [FumoShellKey] = FumoShellKey,
+        [FumoShellProfileKey] = FumoShellProfileKey,
+        [FumoCommandTimeoutKey] = FumoCommandTimeoutKey,
+        [FumoAllowCommandTimeoutOverrideKey] = FumoAllowCommandTimeoutOverrideKey,
+        [FumoNativeWebSearchKey] = FumoNativeWebSearchKey,
+        [CredentialStatusKey] = CredentialStatusKey,
+        [CredentialKey] = CredentialKey,
+        [SecurityResetKey] = SecurityResetKey,
+        [ClearAlwaysAllowKey] = ClearAlwaysAllowKey,
+    };
+
+    private static string CanonicalKey(string raw)
+    {
+        var trimmed = raw.Trim();
+        if (CanonicalKeys.TryGetValue(trimmed, out var canonical)) return canonical;
+        foreach (var policyKey in SecurityPolicyKeys.AllKeys)
+            if (string.Equals(policyKey, trimmed, StringComparison.OrdinalIgnoreCase))
+                return policyKey;
+        return trimmed;
+    }
+
     private static string? ValidateModel(string? value)
     {
-        if (value is not null) SessionModelPreference.Parse(value);
+        if (value is null) return null;
+        if (string.IsNullOrWhiteSpace(value) || value.Any(char.IsWhiteSpace))
+            throw new ArgumentException("selectedModel cannot be empty or contain whitespace.");
         return value;
     }
 
@@ -231,15 +264,50 @@ public static class CliSettingsCommands
         {
             using var document = JsonDocument.Parse(value);
             var root = document.RootElement;
-            // 可选 api：openai-completions / openai-responses / anthropic-messages（缺省为 Chat Completions）。
-            var hasApi = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("api", out _);
-            if (root.ValueKind != JsonValueKind.Object || root.EnumerateObject().Count() != (hasApi ? 5 : 4))
-                throw new ArgumentException("endpoint requires providerName, baseUrl, modelId and apiKeyEnvironmentVariable (api optional).");
-            string Field(string name) => root.TryGetProperty(name, out var field) && field.ValueKind == JsonValueKind.String
+            if (root.ValueKind != JsonValueKind.Object)
+                throw new ArgumentException("endpoint requires providerName, baseUrl, modelId and apiKeyEnvironmentVariable (optional api, models).");
+
+            foreach (var prop in root.EnumerateObject())
+            {
+                if (prop.Name is not ("providerName" or "baseUrl" or "modelId" or "apiKeyEnvironmentVariable"
+                    or "api" or "models" or "effectiveApi" or "availableModels"))
+                    throw new ArgumentException($"Unknown endpoint property '{prop.Name}'.");
+            }
+
+            string RequiredField(string name) => root.TryGetProperty(name, out var field) && field.ValueKind == JsonValueKind.String
                 && !string.IsNullOrWhiteSpace(field.GetString()) ? field.GetString()! :
                 throw new ArgumentException("endpoint requires providerName, baseUrl, modelId and apiKeyEnvironmentVariable.");
-            return new CompatibleEndpoint(Field("providerName"), Field("baseUrl"), Field("modelId"), Field("apiKeyEnvironmentVariable"),
-                Api: hasApi ? Field("api") : null);
+
+            string? api = null;
+            if (root.TryGetProperty("api", out var apiField) && apiField.ValueKind != JsonValueKind.Null)
+            {
+                if (apiField.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(apiField.GetString()))
+                    throw new ArgumentException("endpoint.api must be a non-empty string or null.");
+                api = apiField.GetString();
+            }
+
+            string[]? models = null;
+            if (root.TryGetProperty("models", out var modelsField) && modelsField.ValueKind != JsonValueKind.Null)
+            {
+                if (modelsField.ValueKind != JsonValueKind.Array)
+                    throw new ArgumentException("endpoint.models must be an array of non-empty strings or null.");
+                var parsedModels = new List<string>();
+                foreach (var item in modelsField.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(item.GetString()))
+                        throw new ArgumentException("endpoint.models must contain only non-empty strings.");
+                    parsedModels.Add(item.GetString()!);
+                }
+                models = parsedModels.ToArray();
+            }
+
+            return new CompatibleEndpoint(
+                RequiredField("providerName"),
+                RequiredField("baseUrl"),
+                RequiredField("modelId"),
+                RequiredField("apiKeyEnvironmentVariable"),
+                Models: models,
+                Api: api);
         }
         catch (JsonException) { throw new ArgumentException("endpoint must be a valid JSON object or null."); }
     }

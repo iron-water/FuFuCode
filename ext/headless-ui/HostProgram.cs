@@ -30,12 +30,46 @@ internal static class HostProgram
         var local = AppContext.BaseDirectory;
         if (File.Exists(Path.Combine(local, "FuFuCode.App.dll"))) return null;
         if (Environment.GetEnvironmentVariable(AppDirectoryVariable) is { Length: > 0 } configured)
-            return Path.GetFullPath(configured);
+        {
+            var resolved = ResolveVersionedPayload(Path.GetFullPath(configured));
+            if (resolved is not null) return resolved;
+        }
         var installed = Path.GetFullPath(Path.Combine(local, "..", "..", "app"));
-        if (File.Exists(Path.Combine(installed, "FuFuCode.App.dll"))) return installed;
+        if (ResolveVersionedPayload(installed) is { } installedPayload) return installedPayload;
         Console.Error.WriteLine("Desktop App was not found. Set " + AppDirectoryVariable + " to the App directory.");
         Environment.Exit(4);
         return null;
+    }
+
+    private static string? ResolveVersionedPayload(string directory)
+    {
+        if (!Directory.Exists(directory)) return null;
+        var currentFile = Path.Combine(directory, "current.txt");
+        if (File.Exists(currentFile))
+        {
+            try
+            {
+                var raw = File.ReadAllText(currentFile).Trim();
+                if (!string.IsNullOrWhiteSpace(raw))
+                {
+                    var normalized = raw.Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar);
+                    if (!Path.IsPathRooted(normalized))
+                    {
+                        var full = Path.GetFullPath(Path.Combine(directory, normalized));
+                        if (normalized.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) && File.Exists(full))
+                            return Path.GetDirectoryName(full);
+                        if (File.Exists(Path.Combine(full, "FuFuCode.App.dll")))
+                            return full;
+                        var underVersions = Path.GetFullPath(Path.Combine(directory, "versions", normalized));
+                        if (File.Exists(Path.Combine(underVersions, "FuFuCode.App.dll")))
+                            return underVersions;
+                    }
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+        return File.Exists(Path.Combine(directory, "FuFuCode.App.dll")) ? directory : null;
     }
 
     private static void AttachAppDirectory(string directory)

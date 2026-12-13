@@ -63,13 +63,14 @@ internal static class CliGraphCommands
     internal static async Task<int> RunAsync(CliOptions cli, TextWriter output, CancellationToken token, TextReader? input = null)
     {
         var args = cli.Arguments.ToList();
-        if (args.Count == 0 || args is ["help"])
+        if (args.Count == 0 || (args.Count == 1 && args[0].ToLowerInvariant() is "help" or "--help" or "-h"))
         {
             await output.WriteLineAsync(Usage);
             return 0;
         }
 
-        var command = args[0];
+        var command = args[0].ToLowerInvariant();
+        args[0] = command;
         var validationFile = args.IndexOf("--validation");
         ValidationCheck[]? checks = null;
         if (validationFile >= 0)
@@ -83,15 +84,24 @@ internal static class CliGraphCommands
             args.RemoveRange(validationFile, 2);
         }
 
+        if (command == "trust")
+        {
+            if (args.Count != 2 || args[1].ToLowerInvariant() is not ("trusted" or "untrusted"))
+                throw new ArgumentException(Usage);
+            var trustLayout = new AppDataLayout(cli.AppDataRoot);
+            var trustPath = AppDataLayout.NormalizeProjectPath(cli.ProjectPath);
+            var trustManager = new PersistentSessionManager(trustLayout);
+            trustManager.SetProjectTrustDecision(trustPath,
+                args[1].Equals("trusted", StringComparison.OrdinalIgnoreCase) ? ProjectTrustDecision.Trust : ProjectTrustDecision.DoNotTrust);
+            await WriteAsync(output, trustManager.GetProjectTrustStatus(trustPath));
+            return 0;
+        }
+
+        ValidateCommandShape(args, checks is not null);
+
         var layout = new AppDataLayout(cli.AppDataRoot);
         var path = AppDataLayout.NormalizeProjectPath(cli.ProjectPath);
         var manager = new PersistentSessionManager(layout);
-        if (args is ["trust", "trusted" or "untrusted"])
-        {
-            manager.SetProjectTrustDecision(path, args[1] == "trusted" ? ProjectTrustDecision.Trust : ProjectTrustDecision.DoNotTrust);
-            await WriteAsync(output, manager.GetProjectTrustStatus(path));
-            return 0;
-        }
 
         using var runtime = new GraphProjectRuntime(
             layout,
@@ -227,19 +237,19 @@ internal static class CliGraphCommands
                     draft.RecipientId ?? "", draft.HumanRecipient, draft.Kind, draft.Text, draft.TicketId, draft.ModuleId,
                     draft.Revision ?? graph.ReadSnapshot().Revision)
                 {
-                    Communication = Enum.Parse<GraphCommunicationKind>(draft.Communication ?? "Notify", ignoreCase: true),
+                    Communication = ParseStrictEnum<GraphCommunicationKind>(draft.Communication ?? "Notify", "communication"),
                     Address = draft.Address, HumanDecision = draft.HumanDecision, CompletionTicketId = draft.CompletionTicketId,
                     References = draft.References, Purpose = draft.Purpose
                 });
                 await WriteAsync(output, sent.Messages.Last());
                 return 0;
             case ["reference", var kind, var id]:
-                await WriteAsync(output, graph.ReadMessageReference(new(Enum.Parse<GraphReferenceKind>(kind, ignoreCase: true), id)));
+                await WriteAsync(output, graph.ReadMessageReference(new(ParseStrictEnum<GraphReferenceKind>(kind, "kind"), id)));
                 return 0;
             case ["resolve-request", var file]:
                 var reply = await ReadAsync<RequestResolution>(file, token);
                 var resolved = graph.ResolveOrganizationRequestWithReferences("cli-resolve-" + (reply.CommandId ?? Guid.NewGuid().ToString("N")),
-                    reply.MessageId, Enum.Parse<GraphRequestStatus>(reply.Status, ignoreCase: true), reply.Reason, reply.References);
+                    reply.MessageId, ParseStrictEnum<GraphRequestStatus>(reply.Status, "status"), reply.Reason, reply.References);
                 await WriteAsync(output, resolved.Messages.Single(message => message.Id == reply.MessageId));
                 return 0;
             case ["cancel-request", var message, var reason]:
@@ -270,11 +280,69 @@ internal static class CliGraphCommands
         return 0;
     }
 
+    private static void ValidateCommandShape(IReadOnlyList<string> args, bool hasChecks)
+    {
+        switch (args)
+        {
+            case ["init", _]:
+            case ["input", _]:
+            case ["scan"]:
+            case ["status"]:
+            case ["organization"]:
+            case ["metrics"]:
+            case ["requests"] or ["requests", _]:
+            case ["assign-request", _]:
+            case ["reviews"] or ["reviews", _]:
+            case ["gates"] or ["gates", _]:
+            case ["reorganize", _]:
+            case ["goal-evidence", _]:
+            case ["verification-reviews"] or ["verification-reviews", _]:
+            case ["verify-goal", _, _]:
+            case ["options"] or ["options", _]:
+            case ["ticket", _]:
+            case ["advance"]:
+            case ["run", _] or ["run", _, _] or ["run", _, _, _]:
+            case ["accept", _, _]:
+            case ["send", _]:
+            case ["resolve-request", _]:
+            case ["cancel-request", _, _]:
+            case ["veto", _, _]:
+            case ["lift-veto", _, _]:
+            case ["reconcile", _, _]:
+            case ["mcp"]:
+                return;
+            case ["status", var rev] when long.TryParse(rev, out var value) && value >= 0:
+                return;
+            case ["deliver"] when hasChecks:
+                return;
+            case ["reference", var kind, _]:
+                ParseStrictEnum<GraphReferenceKind>(kind, "kind");
+                return;
+            default:
+                throw new ArgumentException(Usage);
+        }
+    }
+
+    private static TEnum ParseStrictEnum<TEnum>(string raw, string fieldName) where TEnum : struct, Enum
+    {
+        if (string.IsNullOrWhiteSpace(raw) || long.TryParse(raw.Trim(), out _) ||
+            !Enum.TryParse<TEnum>(raw.Trim(), ignoreCase: true, out var parsed) || !Enum.IsDefined(parsed))
+            throw new ArgumentException($"Invalid {fieldName} value '{raw}'; expected one of: {string.Join(", ", Enum.GetNames<TEnum>())}.");
+        return parsed;
+    }
+
     private static async Task<T> ReadAsync<T>(string path, CancellationToken token)
     {
-        await using var stream = File.OpenRead(path);
-        return await JsonSerializer.DeserializeAsync<T>(stream, Json, token) ??
-            throw new ArgumentException($"Expected a JSON value in {path}.");
+        try
+        {
+            await using var stream = File.OpenRead(path);
+            return await JsonSerializer.DeserializeAsync<T>(stream, Json, token) ??
+                throw new ArgumentException($"Expected a JSON value in {path}.");
+        }
+        catch (JsonException ex)
+        {
+            throw new ArgumentException($"Invalid JSON in {path}: {ex.Message}", ex);
+        }
     }
 
     private static Task WriteAsync<T>(TextWriter output, T value) =>

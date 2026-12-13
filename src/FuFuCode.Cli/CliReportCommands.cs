@@ -11,10 +11,27 @@ public static class CliReportCommands
     public static async Task<int> ChangesAsync(CliOptions options, TextWriter output, CancellationToken cancellationToken = default)
     {
         var args = options.Arguments;
+        var sub = args.Count > 0 ? args[0].ToLowerInvariant() : "";
+        if (sub == "diff") return await DiffAsync(options, output, cancellationToken);
         var scope = "workspace";
-        if (args.Count >= 2 && args[0] == "diff") return await DiffAsync(options, output, cancellationToken);
-        if (args.Count == 3 && args[0] == "list" && args[1] == "--scope") scope = args[2];
-        else if (!args.SequenceEqual(["list"])) throw new ArgumentException("Usage: changes list [--scope workspace|session].");
+        if (sub != "list")
+            throw new ArgumentException("Usage: changes list [--scope workspace|session] | changes diff <path> [--context N].");
+        for (var i = 1; i < args.Count; i++)
+        {
+            if (args[i].Equals("--scope", StringComparison.OrdinalIgnoreCase))
+            {
+                if (i + 1 >= args.Count) throw new ArgumentException("changes list --scope requires workspace or session.");
+                scope = args[++i].ToLowerInvariant();
+            }
+            else if (args[i].StartsWith("--scope=", StringComparison.OrdinalIgnoreCase))
+            {
+                scope = args[i]["--scope=".Length..].ToLowerInvariant();
+            }
+            else
+            {
+                throw new ArgumentException("Usage: changes list [--scope workspace|session].");
+            }
+        }
         if (scope is not ("workspace" or "session")) throw new ArgumentException("Unknown changes scope.");
         string? sessionId = null; var partial = false;
         ChangeRangeReport report;
@@ -45,14 +62,15 @@ public static class CliReportCommands
     {
         var args = options.Arguments;
         var context = DiffQuery.DefaultContextLines;
-        if (args.Count < 2 || args[0] != "diff") throw new ArgumentException("Usage: changes diff <path> [--context N].");
+        if (args.Count < 2 || !args[0].Equals("diff", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(args[1]))
+            throw new ArgumentException("Usage: changes diff <path> [--context N].");
         var path = args[1];
         for (var i = 2; i < args.Count; i++)
         {
-            if (args[i] == "--context")
+            if (args[i].Equals("--context", StringComparison.OrdinalIgnoreCase))
             {
-                if (i + 1 >= args.Count || !int.TryParse(args[i + 1], out context))
-                    throw new ArgumentException("changes diff --context needs a number of lines.");
+                if (i + 1 >= args.Count || !int.TryParse(args[i + 1], out context) || context < 0)
+                    throw new ArgumentException("changes diff --context needs a non-negative integer.");
                 i++;
             }
             else throw new ArgumentException($"Unknown changes diff option: {args[i]}.");
@@ -82,7 +100,8 @@ public static class CliReportCommands
 
     public static async Task<int> UsageAsync(CliOptions options, TextWriter output)
     {
-        if (!options.Arguments.SequenceEqual(["show"])) throw new ArgumentException("Usage: usage show [--session ID].");
+        if (options.Arguments.Count != 1 || !options.Arguments[0].Equals("show", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Usage: usage show [--session ID].");
         var source = ReadOnlySessionReport.Load(new AppDataLayout(options.AppDataRoot), options.ProjectPath, options.SessionId);
         var usage = SessionUsageQuery.QueryHistory(source.History);
         if (options.Json) await output.WriteLineAsync(JsonSerializer.Serialize(new { schemaVersion = 1, scope = "recorded-session-all-branches",

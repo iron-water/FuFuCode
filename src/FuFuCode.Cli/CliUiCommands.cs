@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using FuFuCode.Core;
 using FuFuCode.Core.Extensions;
 
 namespace FuFuCode.Cli;
@@ -148,12 +149,12 @@ public static class CliUiCommands
             "Headless UI is unavailable: no installed extension provides `fufucode ui`. Supply --ui-host PATH to use a build.");
     }
 
-    /// <summary>安装版宿主只带自身程序：告诉它 App 目录，并沿用本进程的 .NET 运行时根。</summary>
+    /// <summary>安装版宿主只带自身程序：告诉它 App 目录（支持 current.txt 热更新指针），并沿用本进程的 .NET 运行时根。</summary>
     private static void ConfigureHostEnvironment(ProcessStartInfo start)
     {
         if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable(AppDirectoryVariable)) &&
-            TryResolveApp() is { } app)
-            start.Environment[AppDirectoryVariable] = Path.GetDirectoryName(app);
+            TryResolveAppPayloadDirectory() is { } appDir)
+            start.Environment[AppDirectoryVariable] = appDir;
         if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DOTNET_ROOT")))
         {
             var runtime = new DirectoryInfo(System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory());
@@ -165,13 +166,64 @@ public static class CliUiCommands
     internal static string ResolveApp() =>
         TryResolveApp() ?? throw new FileNotFoundException("Desktop App was not found.");
 
+    internal static string? TryResolveAppPayloadDirectory()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            var resolved = ResolveVersionedAppDirectory(Path.Combine(dir.FullName, "app"));
+            if (resolved is not null) return resolved;
+        }
+        return TryResolveApp() is { } app ? ResolveVersionedAppDirectory(Path.GetDirectoryName(app)!) ?? Path.GetDirectoryName(app) : null;
+    }
+
+    internal static string? ResolveVersionedAppDirectory(string appDir)
+    {
+        if (string.IsNullOrWhiteSpace(appDir) || !Directory.Exists(appDir)) return null;
+        var currentFile = Path.Combine(appDir, "current.txt");
+        if (File.Exists(currentFile))
+        {
+            try
+            {
+                var raw = File.ReadAllText(currentFile).Trim();
+                if (!string.IsNullOrWhiteSpace(raw))
+                {
+                    var normalized = raw.Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar);
+                    if (!Path.IsPathRooted(normalized))
+                    {
+                        var combined = Path.GetFullPath(Path.Combine(appDir, normalized));
+                        if (AppDataLayout.IsUnderDirectory(combined, appDir))
+                        {
+                            if (normalized.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) && File.Exists(combined))
+                                return Path.GetDirectoryName(combined);
+                            if (File.Exists(Path.Combine(combined, "FuFuCode.App.dll")))
+                                return combined;
+                            var underVersions = Path.GetFullPath(Path.Combine(appDir, "versions", normalized));
+                            if (AppDataLayout.IsUnderDirectory(underVersions, appDir) &&
+                                File.Exists(Path.Combine(underVersions, "FuFuCode.App.dll")))
+                                return underVersions;
+                        }
+                    }
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+        return File.Exists(Path.Combine(appDir, "FuFuCode.App.dll")) ? Path.GetFullPath(appDir) : null;
+    }
+
     private static string? TryResolveApp()
     {
         var name = OperatingSystem.IsWindows() ? "FuFuCode.App.exe" : "FuFuCode.App";
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
         {
-            var path = Path.Combine(dir.FullName, "app", name);
+            var appDir = Path.Combine(dir.FullName, "app");
+            var path = Path.Combine(appDir, name);
             if (File.Exists(path)) return path;
+            if (ResolveVersionedAppDirectory(appDir) is { } payloadDir)
+            {
+                var versionedExe = Path.Combine(payloadDir, name);
+                if (File.Exists(versionedExe)) return versionedExe;
+            }
         }
         var binary = new DirectoryInfo(AppContext.BaseDirectory);
         // --artifacts-path builds place sibling projects under <artifacts>/bin/<Project>/<config>/.

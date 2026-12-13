@@ -106,18 +106,20 @@ public static class ChangeRangeQuery
         var writes = new Dictionary<string, List<string>>(PathComparer); var excluded = 0;
         foreach (var tool in succeeded)
         {
-            if (tool.Name is not ("write" or "edit") ||
-                tool.Args is not { ValueKind: JsonValueKind.Object } args ||
-                !args.TryGetProperty("path", out var path) || path.ValueKind != JsonValueKind.String) continue;
-            try
+            if (tool.Name is not ("write" or "edit" or "write_file" or "edit_file") ||
+                tool.Args is not { ValueKind: JsonValueKind.Object } args) continue;
+            foreach (var rawPath in ExtractWritePaths(args))
             {
-                var full = Path.GetFullPath(path.GetString()!, project);
-                if (!AppDataLayout.IsUnderDirectory(full, project)) { excluded++; continue; }
-                var relative = Path.GetRelativePath(project, full).Replace('\\', '/');
-                if (!writes.TryGetValue(relative, out var ids)) writes[relative] = ids = [];
-                ids.Add(tool.Id);
+                try
+                {
+                    var full = Path.GetFullPath(rawPath, project);
+                    if (!AppDataLayout.IsUnderDirectory(full, project)) { excluded++; continue; }
+                    var relative = Path.GetRelativePath(project, full).Replace('\\', '/');
+                    if (!writes.TryGetValue(relative, out var ids)) writes[relative] = ids = [];
+                    ids.Add(tool.Id);
+                }
+                catch (Exception error) when (error is ArgumentException or NotSupportedException) { excluded++; }
             }
-            catch (Exception error) when (error is ArgumentException or NotSupportedException) { excluded++; }
         }
         var workspace = await WorkspaceAsync(project, cancellationToken);
         var changes = workspace.Files.ToDictionary(f => Path.GetFullPath(Path.Combine(workspace.Root, f.Path)), PathComparer);
@@ -134,6 +136,23 @@ public static class ChangeRangeQuery
     }
 
     private static readonly StringComparer PathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
+    private static IEnumerable<string> ExtractWritePaths(JsonElement args)
+    {
+        if (args.TryGetProperty("path", out var path) && path.ValueKind == JsonValueKind.String &&
+            path.GetString() is { Length: > 0 } singlePath)
+            yield return singlePath;
+        if (args.TryGetProperty("files", out var files) && files.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in files.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.Object &&
+                    item.TryGetProperty("path", out var itemPath) && itemPath.ValueKind == JsonValueKind.String &&
+                    itemPath.GetString() is { Length: > 0 } nestedPath)
+                    yield return nestedPath;
+            }
+        }
+    }
 
     /// <summary>Line count of an untracked text file; null when it cannot be read cleanly.</summary>
     private static int? CountLines(string file)

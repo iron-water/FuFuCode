@@ -7,7 +7,7 @@ public static class SessionDeletion
     {
         var session = metadata.GetSession(sessionId);
         var project = metadata.GetProject(session.ProjectId);
-        if (!AppDataLayout.PathKey(AppDataLayout.NormalizeProjectPath(projectPath)).Equals(AppDataLayout.PathKey(project.Path)))
+        if (!metadata.BelongsToProject(project.Id, projectPath))
             throw new InvalidOperationException("Session belongs to another project.");
         var projectDirectory = layout.ProjectSessionsDirectory(project.Id);
         // 会话目录必须与打开会话时的租约目录一致，否则删除正在使用的会话不会被租约阻止。

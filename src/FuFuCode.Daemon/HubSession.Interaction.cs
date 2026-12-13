@@ -285,7 +285,8 @@ internal sealed partial class HubSession
         {
             if (!_dialogs.Remove(args.DialogId, out var pending)) throw new InvalidOperationException("交互请求不存在或已失效。");
             request = pending.Request;
-            Emit(HostProtocol.Frames.DialogClosed, HostProtocol.ToElement(new HostDialogClosed(args.DialogId)));
+            Emit(HostProtocol.Frames.DialogClosed, HostProtocol.ToElement(new HostDialogClosed(
+                args.DialogId, Answered: true, Cancelled: args.Kind == PiExtensionUiResponseKind.Cancelled)));
         }
         await _ui!.RespondToExtensionUiAsync(request, args.ToResponse(), cancellationToken).ConfigureAwait(false);
     }

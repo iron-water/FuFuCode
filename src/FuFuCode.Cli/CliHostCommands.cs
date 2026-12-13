@@ -18,8 +18,8 @@ internal static class CliHostCommands
           fufucode host start [--json]
           fufucode host stop [--force] [--json]
           fufucode host restart [--force] [--json]
-          fufucode host log [--lines <n>]
-          fufucode host autostart status | enable | disable [--exe <path>] [--json]
+          fufucode host log [--lines <n>] [--json]
+          fufucode host autostart status | enable [--exe <path>] | disable [--json]
         """;
 
     public static async Task<int> RunAsync(CliOptions options, TextWriter output, CancellationToken cancellationToken)
@@ -31,12 +31,18 @@ internal static class CliHostCommands
 
         return args[0].ToLowerInvariant() switch
         {
-            "help" or "--help" or "-h" => await HelpAsync(output),
-            "status" => await StatusAsync(layout, options.Json, output, cancellationToken),
-            "start" => await StartAsync(layout, options.Json, output, cancellationToken),
+            "help" or "--help" or "-h" => args.Count == 1
+                ? await HelpAsync(output)
+                : throw new ArgumentException($"未知 host 参数：{args[1]}"),
+            "status" => args.Count == 1
+                ? await StatusAsync(layout, options.Json, output, cancellationToken)
+                : throw new ArgumentException($"未知 host status 参数：{args[1]}"),
+            "start" => args.Count == 1
+                ? await StartAsync(layout, options.Json, output, cancellationToken)
+                : throw new ArgumentException($"未知 host start 参数：{args[1]}"),
             "stop" => await StopAsync(layout, args.Skip(1).ToArray(), options.Json, output, cancellationToken),
             "restart" => await RestartAsync(layout, args.Skip(1).ToArray(), options.Json, output, cancellationToken),
-            "log" => await LogAsync(layout, args.Skip(1).ToArray(), output),
+            "log" => await LogAsync(layout, args.Skip(1).ToArray(), options.Json, output),
             "autostart" => await AutostartAsync(layout, args.Skip(1).ToArray(), options.Json, output),
             _ => throw new ArgumentException($"未知的 host 子命令：{args[0]}\n\n{Usage}"),
         };
@@ -222,6 +228,10 @@ internal static class CliHostCommands
             if (!proc.HasExited)
                 await proc.WaitForExitAsync(wait.Token);
         }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            // 15 秒等待超时后仍再确认一次端点文件；不能把内部超时伪装成 Ctrl+C (exit 130)。
+        }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Win32Exception)
         {
             // 普通权限客户端等待高权限宿主退出时可能抛出 Win32Exception，回退轮询端点文件。
@@ -230,21 +240,37 @@ internal static class CliHostCommands
         {
             var current = HostEndpointFile.Read(layout);
             if (current is null || current.Pid != pid || !string.Equals(current.Epoch, epoch, StringComparison.Ordinal))
-                break;
-            await Task.Delay(80, wait.Token);
+                return new("stopped", pid);
+            try { await Task.Delay(80, wait.Token); }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { break; }
         }
-        return new("stopped", pid);
+        ct.ThrowIfCancellationRequested();
+        var remaining = HostEndpointFile.Read(layout);
+        if (remaining is null || remaining.Pid != pid || !string.Equals(remaining.Epoch, epoch, StringComparison.Ordinal))
+            return new("stopped", pid);
+        throw new TimeoutException($"等待 FumoHost（PID={pid}）退出超时（15 秒）。");
     }
 
-    private static async Task<int> LogAsync(AppDataLayout layout, string[] args, TextWriter output)
+    private static async Task<int> LogAsync(AppDataLayout layout, string[] args, bool json, TextWriter output)
     {
         var count = 50;
         for (var i = 0; i < args.Length; i++)
         {
-            if (args[i] is "--lines" or "-n" && i + 1 < args.Length && int.TryParse(args[i + 1], out var n) && n > 0)
+            if (args[i].Equals("--lines", StringComparison.OrdinalIgnoreCase) || args[i].Equals("-n", StringComparison.OrdinalIgnoreCase))
             {
+                if (i + 1 >= args.Length) throw new ArgumentException($"{args[i]} 缺少行数。");
+                if (!int.TryParse(args[i + 1], out var n) || n <= 0)
+                    throw new ArgumentException($"{args[i]} 需要正整数，收到：{args[i + 1]}");
                 count = n;
                 i++;
+            }
+            else if (args[i].StartsWith("--lines=", StringComparison.OrdinalIgnoreCase) ||
+                     args[i].StartsWith("-n=", StringComparison.OrdinalIgnoreCase))
+            {
+                var raw = args[i][(args[i].IndexOf('=') + 1)..];
+                if (!int.TryParse(raw, out var n) || n <= 0)
+                    throw new ArgumentException($"行数需要正整数，收到：{raw}");
+                count = n;
             }
             else
             {
@@ -254,24 +280,48 @@ internal static class CliHostCommands
         var path = LogPathOf(layout);
         if (!File.Exists(path))
         {
-            await output.WriteLineAsync($"日志文件不存在：{path}");
+            if (json) await output.WriteLineAsync(JsonSerializer.Serialize(new { path, exists = false, lines = Array.Empty<string>() }, PrettyJson));
+            else await output.WriteLineAsync($"日志文件不存在：{path}");
             return 0;
         }
-        var lines = await File.ReadAllLinesAsync(path);
-        var start = Math.Max(0, lines.Length - count);
-        for (var i = start; i < lines.Length; i++)
-            await output.WriteLineAsync(lines[i]);
+        var allLines = new List<string>();
+        using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        using (var reader = new StreamReader(stream))
+        {
+            while (await reader.ReadLineAsync() is { } line) allLines.Add(line);
+        }
+        var start = Math.Max(0, allLines.Count - count);
+        var slice = allLines.Skip(start).ToArray();
+        if (json)
+        {
+            await output.WriteLineAsync(JsonSerializer.Serialize(new { path, exists = true, totalLines = allLines.Count, lines = slice }, PrettyJson));
+            return 0;
+        }
+        foreach (var line in slice) await output.WriteLineAsync(line);
         return 0;
     }
 
     private static async Task<int> AutostartAsync(AppDataLayout layout, string[] args, bool json, TextWriter output)
     {
         var sub = args.Length == 0 ? "status" : args[0].ToLowerInvariant();
+        if (sub is not ("status" or "enable" or "disable"))
+            throw new ArgumentException("用法：fufucode host autostart status | enable [--exe <path>] | disable [--json]");
         string? exeOverride = null;
         for (var i = 1; i < args.Length; i++)
         {
-            if (args[i] == "--exe" && i + 1 < args.Length) exeOverride = args[++i];
-            else throw new ArgumentException($"未知 autostart 参数：{args[i]}");
+            if (sub == "enable" && args[i].Equals("--exe", StringComparison.OrdinalIgnoreCase))
+            {
+                if (i + 1 >= args.Length || string.IsNullOrWhiteSpace(args[i + 1]))
+                    throw new ArgumentException("--exe 缺少路径。");
+                exeOverride = args[++i];
+            }
+            else if (sub == "enable" && args[i].StartsWith("--exe=", StringComparison.OrdinalIgnoreCase))
+            {
+                var raw = args[i]["--exe=".Length..];
+                if (string.IsNullOrWhiteSpace(raw)) throw new ArgumentException("--exe 缺少路径。");
+                exeOverride = raw;
+            }
+            else throw new ArgumentException($"未知 autostart {sub} 参数：{args[i]}");
         }
 
         HostAutostartStatus status = sub switch

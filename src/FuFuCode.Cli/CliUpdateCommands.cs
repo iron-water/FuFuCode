@@ -325,19 +325,27 @@ public static class CliUpdateCommands
             await output.WriteLineAsync("  提示：运行中的桌面端未被中断；重启桌面端或在设置页点击「重启使用新版」即切入新版。");
     }
 
-    private static IProgress<UpdateProgressInfo>? CreateProgress(bool json, TextWriter output)
+    private static IProgress<UpdateProgressInfo>? CreateProgress(bool json, TextWriter output) =>
+        json ? null : new SyncTextProgress(output);
+
+    /// <summary>同步锁定的控制台进度写入器，避免 System.Progress 在 ThreadPool 回调并发写入 TextWriter。</summary>
+    private sealed class SyncTextProgress(TextWriter output) : IProgress<UpdateProgressInfo>
     {
-        if (json) return null;
-        var lastPct = -10;
-        return new Progress<UpdateProgressInfo>(info =>
+        private readonly object _gate = new();
+        private int _lastPct = -10;
+
+        public void Report(UpdateProgressInfo info)
         {
-            var bucket = (int)info.Percentage;
-            if (bucket >= lastPct + 10 || bucket >= 100)
+            lock (_gate)
             {
-                lastPct = bucket;
-                output.Write($"\r  {info.StatusText}   ");
+                var bucket = (int)info.Percentage;
+                if (bucket >= _lastPct + 10 || bucket >= 100)
+                {
+                    _lastPct = bucket;
+                    output.Write($"\r  {info.StatusText}   ");
+                }
             }
-        });
+        }
     }
 
     private static UpdateArgs Parse(IReadOnlyList<string> args)

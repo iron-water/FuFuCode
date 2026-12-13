@@ -33,14 +33,29 @@ public static class ReadOnlySessionReport
             if (schema > DesktopMetadataStore.SchemaVersion)
                 throw new InvalidOperationException($"Metadata schema {schema} is newer than this app.");
         }
-        // schema 2/3 还没有 backend_id；旧库按 Pi 读取，保持最小只读 schema 兼容。
-        var hasBackendColumn = HasColumn(connection, "backend_id");
+        // schema 2/3 还没有 backend_id，schema 4 还没有 source_id；按最小只读 schema 兼容。
+        var hasBackendColumn = HasColumn(connection, "sessions", "backend_id");
+        var hasSourceIdColumn = HasColumn(connection, "projects", "source_id");
         using var query = connection.CreateCommand();
-        query.CommandText = $"""
-            SELECT s.id, s.project_id, s.file_path{(hasBackendColumn ? ", s.backend_id" : "")}
-            FROM sessions AS s JOIN projects AS p ON p.id=s.project_id
-            WHERE p.path_key=$key
-            """ + (sessionId is null ? " ORDER BY s.last_opened_utc DESC, s.id LIMIT 1" : " AND s.id=$id LIMIT 1");
+        var projectFilter = hasSourceIdColumn
+            ? """
+              WITH RECURSIVE matching_projects(id) AS (
+                  SELECT id FROM projects WHERE path_key=$key
+                  UNION
+                  SELECT p.id FROM projects AS p JOIN matching_projects AS m ON p.source_id=m.id
+              )
+              SELECT s.id, s.project_id, s.file_path
+              """ + (hasBackendColumn ? ", s.backend_id" : "") + """
+
+              FROM sessions AS s
+              WHERE s.project_id IN (SELECT id FROM matching_projects)
+              """
+            : $"""
+              SELECT s.id, s.project_id, s.file_path{(hasBackendColumn ? ", s.backend_id" : "")}
+              FROM sessions AS s JOIN projects AS p ON p.id=s.project_id
+              WHERE p.path_key=$key
+              """;
+        query.CommandText = projectFilter + (sessionId is null ? " ORDER BY s.last_opened_utc DESC, s.id LIMIT 1" : " AND s.id=$id LIMIT 1");
         query.Parameters.AddWithValue("$key", AppDataLayout.PathKey(project));
         if (sessionId is not null) query.Parameters.AddWithValue("$id", sessionId);
         using var reader = query.ExecuteReader();
@@ -92,10 +107,10 @@ public static class ReadOnlySessionReport
         }
     }
 
-    private static bool HasColumn(SqliteConnection connection, string column)
+    private static bool HasColumn(SqliteConnection connection, string table, string column)
     {
         using var command = connection.CreateCommand();
-        command.CommandText = "PRAGMA table_info(sessions)";
+        command.CommandText = $"PRAGMA table_info({table})";
         using var reader = command.ExecuteReader();
         while (reader.Read())
             if (!reader.IsDBNull(1) && reader.GetString(1).Equals(column, StringComparison.OrdinalIgnoreCase))

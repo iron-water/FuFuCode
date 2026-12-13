@@ -11,14 +11,15 @@
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>
+#include <wchar.h>
 
 /* 返回 exe 所在目录（即安装根目录，因为本 exe 放根目录）。 */
-static int get_install_dir(char* out, size_t outSize) {
-    DWORD len = GetModuleFileNameA(NULL, out, (DWORD)outSize);
-    if (len == 0 || len >= outSize) return 0;
-    char* p = strrchr(out, '\\');
+static int get_install_dir(wchar_t* out, size_t outChars) {
+    DWORD len = GetModuleFileNameW(NULL, out, (DWORD)outChars);
+    if (len == 0 || len >= outChars) return 0;
+    wchar_t* p = wcsrchr(out, L'\\');
     if (!p) return 0;
-    *p = '\0';
+    *p = L'\0';
     return 1;
 }
 
@@ -28,18 +29,18 @@ static int get_install_dir(char* out, size_t outSize) {
  * 正式包不带该文件，这里不设置任何环境变量，行为与历史一致。
  * 显式设置了 FUFUCODE_DATA_ROOT 的用户优先，不被覆盖。
  */
-static void apply_package_data_root(const char* installDir) {
-    char marker[MAX_PATH];
-    if (snprintf(marker, sizeof(marker), "%s\\data-root.txt", installDir) <= 0) return;
-    FILE* file = fopen(marker, "rb");
+static void apply_package_data_root(const wchar_t* installDir) {
+    wchar_t marker[MAX_PATH];
+    if (swprintf(marker, MAX_PATH, L"%ls\\data-root.txt", installDir) <= 0) return;
+    FILE* file = _wfopen(marker, L"rb");
     if (!file) return;
 
-    char value[MAX_PATH];
+    char value[MAX_PATH * 3];
     size_t read = fread(value, 1, sizeof(value) - 1, file);
     fclose(file);
     value[read] = '\0';
 
-    /* 去掉 BOM、首尾空白与换行。 */
+    /* 去掉 UTF-8 BOM、首尾空白与换行。 */
     char* start = value;
     if ((unsigned char)start[0] == 0xEF && (unsigned char)start[1] == 0xBB && (unsigned char)start[2] == 0xBF) start += 3;
     while (*start == ' ' || *start == '\t' || *start == '\r' || *start == '\n') start++;
@@ -48,43 +49,48 @@ static void apply_package_data_root(const char* installDir) {
     *end = '\0';
     if (*start == '\0') return;
 
-    char current[MAX_PATH];
-    DWORD currentLen = GetEnvironmentVariableA("FUFUCODE_DATA_ROOT", current, (DWORD)sizeof(current));
+    wchar_t wideStart[MAX_PATH];
+    int wideLen = MultiByteToWideChar(CP_UTF8, 0, start, -1, wideStart, MAX_PATH);
+    if (wideLen <= 0) return;
+
+    wchar_t current[MAX_PATH];
+    DWORD currentLen = GetEnvironmentVariableW(L"FUFUCODE_DATA_ROOT", current, MAX_PATH);
     if (currentLen > 0) return;
 
     /* 允许相对名字：相对于 %LOCALAPPDATA%。 */
-    char expanded[MAX_PATH];
-    if (start[1] != ':' && start[0] != '\\') {
-        char localAppData[MAX_PATH];
-        DWORD n = GetEnvironmentVariableA("LOCALAPPDATA", localAppData, (DWORD)sizeof(localAppData));
-        if (n == 0 || n >= sizeof(localAppData)) return;
-        if (snprintf(expanded, sizeof(expanded), "%s\\%s", localAppData, start) <= 0) return;
+    wchar_t expanded[MAX_PATH];
+    if (wideStart[1] != L':' && wideStart[0] != L'\\') {
+        wchar_t localAppData[MAX_PATH];
+        DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH);
+        if (n == 0 || n >= MAX_PATH) return;
+        if (swprintf(expanded, MAX_PATH, L"%ls\\%ls", localAppData, wideStart) <= 0) return;
     } else {
-        if (snprintf(expanded, sizeof(expanded), "%s", start) <= 0) return;
+        if (swprintf(expanded, MAX_PATH, L"%ls", wideStart) <= 0) return;
     }
-    SetEnvironmentVariableA("FUFUCODE_DATA_ROOT", expanded);
+    SetEnvironmentVariableW(L"FUFUCODE_DATA_ROOT", expanded);
 }
 
-/* 从完整命令行里剥掉 argv[0]，只留参数尾巴。 */
-static const char* cmdline_tail(const char* cmd) {
-    if (!cmd) return "";
-    /* argv[0] 可能带引号也可能不带；跳过第一个 token。 */
-    if (*cmd == '"') {
-        const char* e = strchr(cmd + 1, '"');
-        if (!e) return "";
+/* 从完整宽字符命令行里剥掉 argv[0]，只留参数尾巴。 */
+static const wchar_t* cmdline_tail(const wchar_t* cmd) {
+    if (!cmd) return L"";
+    if (*cmd == L'"') {
+        const wchar_t* e = wcschr(cmd + 1, L'"');
+        if (!e) return L"";
         cmd = e + 1;
     } else {
-        while (*cmd && *cmd != ' ') cmd++;
+        while (*cmd && *cmd != L' ' && *cmd != L'\t') cmd++;
     }
-    while (*cmd == ' ') cmd++;
+    while (*cmd == L' ' || *cmd == L'\t') cmd++;
     return cmd;
 }
 
-static int run_target(const char* targetPath, const char* args, int wantConsole) {
-    char cmdLine[32768];
-    int n = snprintf(cmdLine, sizeof(cmdLine), "\"%s\" %s", targetPath, args);
-    if (n <= 0 || (size_t)n >= sizeof(cmdLine)) {
-        fprintf(stderr, "fufucode: command line too long\n");
+static int run_target(const wchar_t* targetPath, const wchar_t* args, int wantConsole) {
+    wchar_t cmdLine[32768];
+    int n = *args
+        ? swprintf(cmdLine, sizeof(cmdLine) / sizeof(cmdLine[0]), L"\"%ls\" %ls", targetPath, args)
+        : swprintf(cmdLine, sizeof(cmdLine) / sizeof(cmdLine[0]), L"\"%ls\"", targetPath);
+    if (n <= 0 || (size_t)n >= (sizeof(cmdLine) / sizeof(cmdLine[0]))) {
+        fwprintf(stderr, L"fufucode: command line too long\n");
         return 1;
     }
 
@@ -93,7 +99,7 @@ static int run_target(const char* targetPath, const char* args, int wantConsole)
         AttachConsole(ATTACH_PARENT_PROCESS);
     }
 
-    STARTUPINFOA si;
+    STARTUPINFOW si;
     PROCESS_INFORMATION pi;
     ZeroMemory(&si, sizeof(si));
     si.cb = sizeof(si);
@@ -104,14 +110,14 @@ static int run_target(const char* targetPath, const char* args, int wantConsole)
     si.hStdError  = GetStdHandle(STD_ERROR_HANDLE);
     ZeroMemory(&pi, sizeof(pi));
 
-    if (!CreateProcessA(targetPath, cmdLine, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi)) {
+    if (!CreateProcessW(targetPath, cmdLine, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi)) {
         DWORD err = GetLastError();
         if (wantConsole) {
-            fprintf(stderr, "fufucode: failed to launch '%s' (error %lu)\n", targetPath, err);
+            fwprintf(stderr, L"fufucode: failed to launch '%ls' (error %lu)\n", targetPath, err);
         } else {
-            char msg[1024];
-            snprintf(msg, sizeof(msg), "Failed to launch:\n%s\n\nError %lu", targetPath, err);
-            MessageBoxA(NULL, msg, "FuFuCode", MB_ICONERROR | MB_OK);
+            wchar_t msg[1024];
+            swprintf(msg, sizeof(msg) / sizeof(msg[0]), L"Failed to launch:\n%ls\n\nError %lu", targetPath, err);
+            MessageBoxW(NULL, msg, L"FuFuCode", MB_ICONERROR | MB_OK);
         }
         return (int)err;
     }
@@ -125,26 +131,26 @@ static int run_target(const char* targetPath, const char* args, int wantConsole)
 }
 
 int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nShow) {
-    (void)hInst; (void)hPrev; (void)nShow;
+    (void)hInst; (void)hPrev; (void)lpCmdLine; (void)nShow;
 
-    char installDir[MAX_PATH];
-    if (!get_install_dir(installDir, sizeof(installDir))) {
-        MessageBoxA(NULL, "Cannot resolve install directory.", "FuFuCode", MB_ICONERROR);
+    wchar_t installDir[MAX_PATH];
+    if (!get_install_dir(installDir, MAX_PATH)) {
+        MessageBoxW(NULL, L"Cannot resolve install directory.", L"FuFuCode", MB_ICONERROR);
         return 1;
     }
 
     apply_package_data_root(installDir);
 
-    const char* args = cmdline_tail(GetCommandLineA());
+    const wchar_t* args = cmdline_tail(GetCommandLineW());
 
-    /* 判 GUI：无参、或第一个参数是 --selftest 都走 App.exe（GUI 子系统无 console）。 */
-    int gui = (*args == '\0')
-              || strncmp(args, "--selftest", 10) == 0;
+    /* 判 GUI：无参、或第一个参数严格等于 --selftest 都走 App.exe（GUI 子系统无 console）。 */
+    int gui = (*args == L'\0') ||
+              (wcsncmp(args, L"--selftest", 10) == 0 && (args[10] == L'\0' || args[10] == L' ' || args[10] == L'\t'));
 
-    char target[MAX_PATH];
-    const char* subdir = gui ? "app" : "cli";
-    const char* exe = gui ? "FuFuCode.App.exe" : "FuFuCode.Cli.exe";
-    if (snprintf(target, sizeof(target), "%s\\%s\\%s", installDir, subdir, exe) < 0) {
+    wchar_t target[MAX_PATH];
+    const wchar_t* subdir = gui ? L"app" : L"cli";
+    const wchar_t* exe = gui ? L"FuFuCode.App.exe" : L"FuFuCode.Cli.exe";
+    if (swprintf(target, MAX_PATH, L"%ls\\%ls\\%ls", installDir, subdir, exe) < 0) {
         return 1;
     }
     return run_target(target, args, /*wantConsole=*/!gui);
