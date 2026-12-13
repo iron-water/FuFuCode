@@ -132,7 +132,9 @@ internal sealed partial class HubSession
                 Session.Chat is NativeCSharpChatSession nativeWithTimeline &&
                 nativeWithTimeline.WorkspaceTimeline is { } timeline)
             {
-                await timeline.History.RestoreAsync(restoreCheckpointId, cancellationToken).ConfigureAwait(false);
+                if (timeline.CheckpointHistory is not { } checkpoints)
+                    throw new NotSupportedException(timeline.UnavailableReason ?? "当前工作区未启用检查点。");
+                await checkpoints.RestoreAsync(restoreCheckpointId, cancellationToken).ConfigureAwait(false);
             }
             var changed = false;
             var isNative = Session.Session.Backend == BackendId.NativeCSharp;

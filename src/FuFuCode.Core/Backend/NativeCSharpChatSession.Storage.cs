@@ -98,9 +98,9 @@ public sealed partial class NativeCSharpChatSession
     {
         if (Activity != SessionActivity.Idle) throw new InvalidOperationException("运行中不能还原工作区。");
         var entries = KernelEvents.Read().TakeWhile(e => e.Sequence <= through).ToArray();
-        if (entries.LastOrDefault() is not { Checkpoint: { } id } last || last.Sequence != through || WorkspaceTimeline?.TryGetHistory() is not { } shadow)
+        if (entries.LastOrDefault() is not { Checkpoint: { } id } last || last.Sequence != through || WorkspaceTimeline?.CheckpointHistory is not { } history)
             throw new InvalidOperationException("该事件没有可还原的工作区检查点。");
-        await shadow.RestoreAsync(id, ct).ConfigureAwait(false);
+        await history.RestoreAsync(id, ct).ConfigureAwait(false);
         KernelEvents.Append(new("replayed", Detail: through.ToString()) { Checkpoint = id });
         return new ContextRenderer().Render(entries);
     }

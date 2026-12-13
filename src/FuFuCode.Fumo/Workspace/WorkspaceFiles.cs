@@ -2,6 +2,9 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using FuFuReFS;
+#if FUFUREFS_STORE
+using FuFuReFS.Store;
+#endif
 
 namespace FuFuCode.Core.Backend;
 
@@ -47,12 +50,19 @@ internal static class WorkspaceFiles
     // Do not follow or chmod link targets (including external junctions) during reclamation.
     internal static void DeleteTree(string path) => ReFS.DeleteDirectory(path);
 
-    // The host owns staging and rotation policy; the library owns how the bytes and links are copied.
     internal static bool Clone(string source, string target, WorkspacePool pool, CancellationToken ct,
-        LinkMapping? links = null, bool physical = false) => ReFS.CloneDirectory(source, target, new()
+        LinkMapping? links = null, bool physical = false)
+    {
+        var options = new CloneOptions
         {
             Mode = physical || !pool.Support.Supported ? CloneMode.PhysicalCopy : CloneMode.Auto,
             SmallFileBytes = pool.Options.SmallFileBytes,
             Links = links
-        }, ct).ReferenceLimitFallbacks != 0;
+        };
+#if FUFUREFS_STORE
+        return WorkspaceCloner.Auto.CloneAsync(source, target, options, ct).GetAwaiter().GetResult().Saturated;
+#else
+        return ReFS.CloneDirectory(source, target, options, ct).ReferenceLimitFallbacks != 0;
+#endif
+    }
 }

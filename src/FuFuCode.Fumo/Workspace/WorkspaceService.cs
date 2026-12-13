@@ -15,7 +15,15 @@ public interface IWorkspaceForkProvider
     Task RemoveAsync(WorkspacePool pool, WorkspaceRecord record, CancellationToken ct);
 }
 public sealed record WorkspaceRecord(WorkspaceIdentity Identity, string Host, string Provider, string Repository, string SourceGit,
-    WorkspaceMaterialization Materialization, WorkspaceDependencyKey[] Dependencies, bool Ready);
+    WorkspaceMaterialization Materialization, WorkspaceDependencyKey[] Dependencies, bool Ready)
+{
+    public string? HistoryStoreKey { get; init; }
+}
+
+public interface ICheckpointForkHistory
+{
+    Task<IWorkspaceView> ForkAsync(WorkspaceRequest request, string checkpoint, CancellationToken ct);
+}
 public sealed record WorkspaceOwner(string TaskId, DateTimeOffset CreatedUtc, int? ProcessId = null);
 
 public sealed partial class WorkspaceService
@@ -91,7 +99,8 @@ public sealed partial class WorkspaceService
         var deps = await WorkspaceDependencies.Resolve(cfg, request, git, commit, ct);
         using var lease = await Pool.Enter(ct);
         var view = Path.Combine(Pool.Views, WorkspaceFiles.Id());
-        if (File.Exists(Metadata(view)) || Directory.Exists(view) || Directory.Exists(ShadowGitHistory.RepositoryPath(view, Pool.DataRoot))) throw new IOException("视图 ID 冲突。");
+        if (File.Exists(Metadata(view)) || Directory.Exists(view) || Directory.Exists(ShadowGitHistory.RepositoryPath(view, Pool.DataRoot)) ||
+            Directory.Exists(CheckpointBackends.StorePathFor(view, Pool.DataRoot))) throw new IOException("视图 ID 冲突。");
         var identity = new WorkspaceIdentity(WorkspaceFiles.Full(request.ProjectPath), request.ProjectId, commit, request.TaskId, view);
         var record = new WorkspaceRecord(identity, request.Host, p.Name, WorkspaceFiles.Full(request.Repository), git, new(Path.Combine(view, ".git")), deps, false);
         WorkspaceFiles.Save(Metadata(view), record);
@@ -114,6 +123,7 @@ public sealed partial class WorkspaceService
     }
     internal Task<GitCandidate> Publish(WorkspaceRecord r, CancellationToken ct)
     {
+        if (r.HistoryStoreKey != null) throw new NotSupportedException("分代会话没有 Git 候选补丁。请通过分代分支发布。");
         _ = Lookup(r.Identity.ViewRoot); WorkspaceFiles.NoLinks(r.Materialization.GitDirectory);
         return WorkspaceGit.Candidate(r.Materialization.GitDirectory, r.Identity.ViewRoot, r.Identity.BaseCommit!, r.Dependencies.SelectMany(d => d.Share).ToArray(), Path.Combine(Pool.Root, WorkspaceFiles.Id() + ".index"), ct, userConfig: r.Provider == "git");
     }
@@ -128,9 +138,14 @@ public sealed partial class WorkspaceService
             var dependents = Directory.GetFiles(Pool.Views, "*.json").Where(f => WorkspaceFiles.ShortId(Path.GetFileNameWithoutExtension(f)) && f != Metadata(view)).Select(WorkspaceFiles.Read<WorkspaceRecord>);
             if (dependents.Any(child => WorkspaceFiles.Within(child.SourceGit, view) || WorkspaceFiles.Comparer.Equals(child.SourceGit, ShadowGitHistory.RepositoryPath(view, Pool.DataRoot)))) throw new IOException("其他视图仍引用此 Chat 分叉。");
         }
+#if FUFUREFS_STORE
+        if (r.HistoryStoreKey != null) await RefsCheckpointHistory.RemoveForkAsync(Pool, r);
+        else
+#endif
         if (Directory.Exists(view)) await Driver(r.Provider).RemoveAsync(Pool, r, default);
         var shadow = ShadowGitHistory.RepositoryPath(view, Pool.DataRoot);
         if (Directory.Exists(shadow)) Pool.RetireShadow(shadow);
+        // Retain versioned data for recovery. Cleanup of closed histories is a separate, explicit retention operation.
         File.Delete(OwnerFile(view)); File.Delete(Metadata(view));
     }
     // A caller must have reconciled a *complete* authoritative project snapshot under its host lease.

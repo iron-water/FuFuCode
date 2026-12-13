@@ -60,6 +60,9 @@ public sealed partial class WorkspaceService
         var before = ShadowGitHistory.RepositoryPath(oldView, Pool.DataRoot); var after = ShadowGitHistory.RepositoryPath(dest, Pool.DataRoot);
         WorkspaceFiles.NoLinks(before); WorkspaceFiles.NoLinks(after);
         if (Directory.Exists(before)) Directory.Move(before, after);
+#if FUFUREFS_STORE
+        RefsCheckpointHistory.MoveStore(oldView, dest, Pool.DataRoot);
+#endif
         if (Directory.Exists(after))
         {
             await WorkspaceGit.Run(after, dest, ["config", "core.worktree", dest], ct);
