@@ -347,6 +347,31 @@ internal static class ImageAttachmentTests
         await Reject<InvalidDataException>(() => files.ReadAttachmentAsync("images/fake.jpg", ct));
         await File.WriteAllBytesAsync(Path.Combine(dir, "short.jpg"), [0xff, 0xd8, 0xff, 0xd9], ct);
         await Reject<InvalidDataException>(() => files.ReadAttachmentAsync("images/short.jpg", ct));
+
+        // OEM JPEGs (e.g. vivo SmartShot / Motion Photos) and PNGs with trailing metadata after EOI/IEND
+        // must attach cleanly and have trailing bytes trimmed before sending to vision models.
+        var oemTrailer = System.Text.Encoding.UTF8.GetBytes("vivo{\"com.vivo.smartshot.screenshot.scene\":\"MainActivity\"}cameralbum!");
+        var oemJpegBytes = jpeg.Concat(oemTrailer).ToArray();
+        var oemJpegPath = Path.Combine(dir, "oem_smartshot.jpg");
+        await File.WriteAllBytesAsync(oemJpegPath, oemJpegBytes, ct);
+        var oemJpeg = await files.ReadExternalAttachmentAsync(oemJpegPath, ct);
+        Check(oemJpeg is { MimeType: "image/jpeg", ImageWidth: 1, ImageHeight: 1 } && oemJpeg.Preview is not null,
+            "JPEG with OEM trailing metadata after EOI attaches and decodes preview");
+        var oemJpegPrompt = await files.PrepareAsync("", [oemJpeg], ct);
+        Check(oemJpegPrompt.Images.Count == 1 &&
+              Convert.FromBase64String(oemJpegPrompt.Images[0].Data).SequenceEqual(jpeg),
+            "PrepareAsync strips trailing metadata past JPEG EOI before sending to model");
+
+        var trailingPngBytes = png.Concat("extra-meta"u8.ToArray()).ToArray();
+        var trailingPngPath = Path.Combine(dir, "trailing_meta.png");
+        await File.WriteAllBytesAsync(trailingPngPath, trailingPngBytes, ct);
+        var trailingPng = await files.ReadExternalAttachmentAsync(trailingPngPath, ct);
+        Check(trailingPng is { MimeType: "image/png", ImageWidth: 1, ImageHeight: 1 } && trailingPng.Preview is not null,
+            "PNG with trailing metadata after IEND attaches and decodes preview");
+        var trailingPngPrompt = await files.PrepareAsync("", [trailingPng], ct);
+        Check(trailingPngPrompt.Images.Count == 1 &&
+              Convert.FromBase64String(trailingPngPrompt.Images[0].Data).SequenceEqual(png),
+            "PrepareAsync strips trailing metadata past PNG IEND before sending to model");
         await Reject<UnauthorizedAccessException>(() => files.ReadAttachmentAsync("../outside.png", ct));
         await Reject<ArgumentException>(() => files.ReadAttachmentAsync(path, ct));
         await Reject<InvalidOperationException>(() => files.PrepareAsync("", [screen, screen, screen, screen, screen], ct));

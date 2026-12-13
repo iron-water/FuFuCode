@@ -45,6 +45,14 @@ internal static class ModelImage
                 ?? throw new InvalidDataException($"{path} 无法转换为 PNG 图片。");
             wireMime = "image/png";
         }
+        else if (wireMime == "image/jpeg" && TryGetJpegEnd(wireBytes, out var jpegEnd) && jpegEnd < wireBytes.Length)
+        {
+            wireBytes = wireBytes[..jpegEnd];
+        }
+        else if (wireMime == "image/png" && TryGetPngEnd(wireBytes, out var pngEnd) && pngEnd < wireBytes.Length)
+        {
+            wireBytes = wireBytes[..pngEnd];
+        }
         var needsDownscale = wireBytes.Length > MaxModelImageBytes ||
             (TryInspect(wireBytes, wireMime, out var w, out var h, out _, out _) &&
              (w > MaxModelImageDimension || h > MaxModelImageDimension));
@@ -198,8 +206,11 @@ internal static class ModelImage
         _ => false
     };
 
-    private static bool IsPng(ReadOnlySpan<byte> data)
+    private static bool IsPng(ReadOnlySpan<byte> data) => TryGetPngEnd(data, out _);
+
+    private static bool TryGetPngEnd(ReadOnlySpan<byte> data, out int endOffset)
     {
+        endOffset = 0;
         ReadOnlySpan<byte> signature = [137, 80, 78, 71, 13, 10, 26, 10];
         if (!data.StartsWith(signature) || data.Length < 33 ||
             BinaryPrimitives.ReadInt32BigEndian(data[8..]) != 13 || !data[12..16].SequenceEqual("IHDR"u8) ||
@@ -207,22 +218,31 @@ internal static class ModelImage
             return false;
 
         var hasImageData = false;
-        var chunks = data[33..];
-        while (chunks.Length >= 12)
+        var offset = 33;
+        while (data.Length - offset >= 12)
         {
+            var chunks = data[offset..];
             var length = BinaryPrimitives.ReadInt32BigEndian(chunks);
             if (length < 0 || length > chunks.Length - 12) return false;
             var type = chunks[4..8];
-            if (type.SequenceEqual("IEND"u8)) return hasImageData && length == 0 && chunks.Length == 12;
+            if (type.SequenceEqual("IEND"u8))
+            {
+                if (!hasImageData || length != 0) return false;
+                endOffset = offset + 12;
+                return true;
+            }
             if (type.SequenceEqual("IHDR"u8)) return false;
             if (type.SequenceEqual("IDAT"u8) && length != 0) hasImageData = true;
-            chunks = chunks[(length + 12)..];
+            offset += length + 12;
         }
         return false;
     }
 
-    private static bool IsJpeg(ReadOnlySpan<byte> data)
+    private static bool IsJpeg(ReadOnlySpan<byte> data) => TryGetJpegEnd(data, out _);
+
+    private static bool TryGetJpegEnd(ReadOnlySpan<byte> data, out int endOffset)
     {
+        endOffset = 0;
         if (data.Length < 4 || data[0] != 0xff || data[1] != 0xd8) return false;
         var hasFrame = false;
         var hasScan = false;
@@ -232,7 +252,14 @@ internal static class ModelImage
             while (offset < data.Length && data[offset] == 0xff) offset++;
             if (offset == data.Length) return false;
             var marker = data[offset++];
-            if (marker == 0xd9) return hasScan && offset == data.Length;
+            // Real-world OEM JPEGs (vivo SmartShot, Motion Photos, MPF/camera trailers) frequently
+            // append metadata after a complete EOI (FF D9); accept them once SOI + SOF + SOS + EOI validate.
+            if (marker == 0xd9)
+            {
+                if (!hasScan) return false;
+                endOffset = offset;
+                return true;
+            }
             if (marker is 0 or 0xd8 or >= 0xd0 and <= 0xd7 || data.Length - offset < 2) return false;
             if (marker == 0x01) continue;
             var length = BinaryPrimitives.ReadUInt16BigEndian(data[offset..]);
