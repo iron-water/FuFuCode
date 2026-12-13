@@ -14,13 +14,14 @@ public static class CliSettingsCommands
     public const string FumoShellKey = "fumo.shell";
     public const string FumoShellProfileKey = "fumo.shell-profile";
     public const string FumoCommandTimeoutKey = "fumo.command-timeout";
+    public const string FumoAllowCommandTimeoutOverrideKey = "fumo.allow-command-timeout-override";
     public const string FumoNativeWebSearchKey = "fumo.native-web-search";
     public const string SecurityResetKey = "security.reset";
     public const string ClearAlwaysAllowKey = "security.clear-always-allow";
 
     public const string SupportedKeys =
         "selectedModel, thinkingLevel, theme, proxyUrl, endpoint, endpointCredential, " +
-        "fumo.checkpoints, fumo.shell, fumo.shell-profile, fumo.command-timeout, fumo.native-web-search, " +
+        "fumo.checkpoints, fumo.shell, fumo.shell-profile, fumo.command-timeout, fumo.allow-command-timeout-override, fumo.native-web-search, " +
         "fumo.write-isolation, fumo.disable-isolation-in-full, fumo.writable-roots, fumo.model-grants, " +
         "fumo.subagents.*, security.enabled, security.high-risk-command, security.injection-protection, " +
         "security.sensitive-data, security.audit, security.remote-http, security.local-http; " +
@@ -171,6 +172,7 @@ public static class CliSettingsCommands
         FumoShellKey => (settings.Fumo ?? new FumoSettings()).Shell ?? "auto",
         FumoShellProfileKey => (settings.Fumo ?? new FumoSettings()).LoadShellProfile,
         FumoCommandTimeoutKey => (settings.Fumo ?? new FumoSettings()).CommandTimeoutSeconds,
+        FumoAllowCommandTimeoutOverrideKey => (settings.Fumo ?? new FumoSettings()).AllowCommandTimeoutOverride,
         FumoNativeWebSearchKey => (settings.Fumo ?? new FumoSettings()).NativeWebSearch,
         _ => throw new ArgumentException("Unsupported setting key. Supported: " + SupportedKeys)
     };
@@ -178,7 +180,7 @@ public static class CliSettingsCommands
     private static void ValidateWritableKey(string key)
     {
         if (key is not (SettingKeys.Model or SettingKeys.ThinkingLevel or SettingKeys.Theme or SettingKeys.ProxyUrl or SettingKeys.Endpoint
-            or SettingKeys.FumoCheckpoints or FumoShellKey or FumoShellProfileKey or FumoCommandTimeoutKey or FumoNativeWebSearchKey))
+            or SettingKeys.FumoCheckpoints or FumoShellKey or FumoShellProfileKey or FumoCommandTimeoutKey or FumoAllowCommandTimeoutOverrideKey or FumoNativeWebSearchKey))
             throw new ArgumentException("Unsupported or read-only setting key. Supported: " + SupportedKeys);
     }
 
@@ -196,6 +198,7 @@ public static class CliSettingsCommands
             FumoShellKey => UpdateFumo(current, f => f with { Shell = ParseShell(optional) }),
             FumoShellProfileKey => UpdateFumo(current, f => f with { LoadShellProfile = SecurityPolicyKeys.ParseBool(value, key) }),
             FumoCommandTimeoutKey => UpdateFumo(current, f => f with { CommandTimeoutSeconds = SecurityPolicyKeys.ParseOptionalPositiveInt(value, key, FumoSettings.MaxCommandTimeoutSeconds) ?? new FumoSettings().CommandTimeoutSeconds }),
+            FumoAllowCommandTimeoutOverrideKey => UpdateFumo(current, f => f with { AllowCommandTimeoutOverride = SecurityPolicyKeys.ParseBool(value, key) }),
             FumoNativeWebSearchKey => UpdateFumo(current, f => f with { NativeWebSearch = SecurityPolicyKeys.ParseBool(value, key) }),
             _ => throw new ArgumentException("Unsupported setting key.")
         };

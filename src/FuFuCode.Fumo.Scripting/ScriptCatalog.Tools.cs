@@ -11,7 +11,7 @@ public sealed partial class ScriptCatalog
     public static PureToolDefinition Definition { get; } = new(
         ToolName,
         "管理并调用动态脚本工具（JSON/JS/Lua/C#）：scaffold 生成模板与类型注解；test 沙箱试跑；mount 验证并挂载（默认 session，落盘需授权）；unmount 撤回覆盖；call 在本代直接按名执行。",
-        """{"type":"object","required":["action"],"properties":{"action":{"type":"string","enum":["scaffold","test","mount","unmount","call"]},"language":{"type":"string","enum":["json","js","lua","csharp"]},"tool":{"type":"object"},"sample":{"type":"object"},"scope":{"type":"string","enum":["session","project","global"]},"name":{"type":"string"},"arguments":{"type":"object"}}}""");
+        """{"type":"object","required":["action"],"properties":{"action":{"type":"string","enum":["scaffold","test","mount","unmount","call"],"description":"要执行的操作：scaffold 生成模板；test 试跑；mount 挂载；unmount 卸载；call 直接调用"},"language":{"type": "string","enum":["json","js","lua","csharp"],"description":"[仅 scaffold] 脚本语言，默认 js"},"tool":{"type":"object","description":"[test / mount] 脚本工具定义对象（含 name/description/parameters/language/source 等字段）"},"sample":{"type":"object","description":"[test / scaffold] 试跑样例输入参数对象"},"scope":{"type":"string","enum":["session","project","global"],"description":"[mount / unmount] 挂载作用域，默认 session（project/global 需对应保存授权）"},"name":{"type":"string","description":"[unmount / call] 目标脚本工具名称"},"arguments":{"type":"object","description":"[call] 传递给脚本工具的参数对象"}}}""");
 
     /// <summary>仅 <c>scaffold</c> 严格只读，可在 Plan 模式执行且不触发检查点。</summary>
     public static bool IsReadOnlyCall(PureToolCall call)

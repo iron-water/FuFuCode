@@ -176,7 +176,7 @@ internal static class StreamingLoopTests
             checks.Equal(3, client.StreamingCalls, "显式预算允许预算内模型请求并在预算边界收束");
             checks.Equal(3, result.ToolResults.Count, "显式预算内每轮工具请求均实际执行");
             checks.Check(result.Truncated, "显式预算耗尽标记为 Truncated");
-            checks.Check(result.Error?.Contains("预算") == true, "预算耗尽返回可解释原因");
+            checks.Check(result.Error?.Contains("已达最大轮次限制（3/3 轮）") == true, "预算耗尽返回可解释原因");
             checks.Check(!result.Response.Text!.Contains("未执行"), "预算耗尽不伪造最后一轮禁工具提示");
             checks.Equal(PureAgentRole.Assistant, history[^1].Role, "历史末条为预算终态 Assistant 消息");
         }

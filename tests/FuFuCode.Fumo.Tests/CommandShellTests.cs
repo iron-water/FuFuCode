@@ -62,10 +62,14 @@ internal static class CommandShellTests
         var layout = new AppDataLayout(Path.Combine(workspace, "data"));
         var store = new AppSettingsStore(layout);
         checks.Check(store.Current.Fumo is null, "旧设置没有 fumo 字段时按默认处理");
-        checks.Check(new FumoSettings().NativeWebSearch, "FUMO 默认允许模型原生联网搜索");
+        checks.Check(new FumoSettings().NativeWebSearch && new FumoSettings().AllowCommandTimeoutOverride,
+            "FUMO 默认允许模型原生联网搜索且默认向模型开放 run_command.timeout_seconds");
         store.Update(current => current with { Fumo = new FumoSettings(CommandShells.Cmd, true, 42, NativeWebSearch: false) });
         var reloaded = new AppSettingsStore(layout).Current.Fumo;
         checks.Equal(new FumoSettings(CommandShells.Cmd, true, 42, NativeWebSearch: false), reloaded, "FUMO 高级设置（含原生联网搜索）写盘后可原样读回");
+        var legacyFumo = JsonSerializer.Deserialize<FumoSettings>("""{"CommandTimeoutSeconds":120}""");
+        checks.Check(legacyFumo is { CommandTimeoutSeconds: 120, AllowCommandTimeoutOverride: true, NativeWebSearch: true },
+            "缺少新开关字段的旧 FumoSettings JSON 反序列化仍默认开放 AllowCommandTimeoutOverride 与 NativeWebSearch");
         checks.Throws<ArgumentException>(() => store.Update(current => current with { Fumo = new FumoSettings(CommandTimeoutSeconds: 0) }),
             "命令超时必须在 1–3600 秒内");
         checks.Throws<ArgumentException>(() => store.Update(current => current with { Fumo = new FumoSettings(Shell: "cmd & calc") }),
@@ -152,7 +156,26 @@ internal static class CommandShellTests
         checks.Check(!bad.Success && bad.Content.Contains("不支持的 shell"), "run_command 的 shell 参数不认识时如实报错");
 
         var schema = ProductionToolDispatcher.GetBuiltinToolDefinitions().Single(d => d.Name == "run_command").ParametersJsonSchema;
-        checks.Check(schema.Contains("\"shell\"", StringComparison.Ordinal), "run_command 声明可选 shell 参数");
+        checks.Check(schema.Contains("\"shell\"", StringComparison.Ordinal) &&
+                     schema.Contains("普通命令请直接省略", StringComparison.Ordinal),
+            "run_command 声明可选 shell 参数并在 timeout_seconds 上明确引导常规命令省略");
+
+        var lockedDispatcher = new ProductionToolDispatcher(workspace)
+        {
+            FumoSettingsProvider = () => new FumoSettings(CommandTimeoutSeconds: 30, AllowCommandTimeoutOverride: false)
+        };
+        var lockedRunCmdDesc = lockedDispatcher.DescribeTool("run_command");
+        checks.Check(lockedRunCmdDesc is not null &&
+                     !lockedRunCmdDesc.Definition.ParametersJsonSchema.Contains("\"timeout_seconds\"", StringComparison.Ordinal),
+            "AllowCommandTimeoutOverride=false 时从 run_command Schema 隐藏 timeout_seconds");
+        var blockedOverride = await lockedDispatcher.DispatchAsync(new PureToolCall("t3", "run_command",
+            JsonSerializer.Serialize(new { command = "echo x", timeout_seconds = 5 })));
+        checks.Check(!blockedOverride.Success && blockedOverride.Content.Contains("timeout_seconds", StringComparison.Ordinal),
+            "AllowCommandTimeoutOverride=false 时拒绝传入 timeout_seconds");
+        var overMax = await dispatcher.DispatchAsync(new PureToolCall("t4", "run_command",
+            JsonSerializer.Serialize(new { command = "echo x", timeout_seconds = FumoSettings.MaxCommandTimeoutSeconds + 1 })));
+        checks.Check(!overMax.Success && overMax.Content.Contains("1–3600", StringComparison.Ordinal),
+            "run_command 拒绝超过 3600 秒的 timeout_seconds 而非静默截断");
     }
 
     private static void PromptGuidance(Checks checks)

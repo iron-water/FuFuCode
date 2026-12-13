@@ -22,8 +22,8 @@ public static class KernelCapability
 
     public static PureToolDefinition Definition { get; } = new(
         ToolName,
-        "查看或调整内核状态：inspect 查代/前缀/缓存/授权/脚本；context 查窗口容量与剩余 token；configure 按授权改 timeout/skip_writes_after_failure/compaction_threshold/renderer；tighten_approval 收紧审批（不可放宽）。",
-        """{"type":"object","required":["action"],"properties":{"action":{"type":"string","enum":["inspect","context","configure","tighten_approval"]},"setting":{"type":"string","enum":["timeout","skip_writes_after_failure","compaction_threshold","renderer"]},"id":{"type":"string"},"value":{},"level":{"type":"string","enum":["Automatic","Rules","Human"]}}}""");
+        "查看或调整内核状态：inspect 查代/前缀/缓存/授权/脚本；context 查窗口容量与剩余 token；configure 按授权改 timeout/skip_writes_after_failure/compaction_threshold/renderer（非必要保持默认）；tighten_approval 收紧审批（不可放宽）。",
+        """{"type":"object","required":["action"],"properties":{"action":{"type":"string","enum":["inspect","context","configure","tighten_approval"],"description":"要执行的操作：inspect 查状态；context 查上下文预算；configure 按策略修改设置；tighten_approval 收紧审批"},"setting":{"type":"string","enum":["timeout","skip_writes_after_failure","compaction_threshold","renderer"],"description":"[仅 configure] 要修改的设置项：timeout / skip_writes_after_failure / compaction_threshold / renderer（均需在安全策略的“模型授权”中开放）"},"id":{"type":"string","description":"[仅 configure 且 setting=timeout] 目标在途工具调用 ID"},"value":{"description":"[仅 configure] 目标配置值（timeout 为 1–3600 秒整数；skip_writes_after_failure 为布尔值；compaction_threshold 为 (0, 1] 小数；renderer 为 default/provided）"},"level":{"type":"string","enum":["Automatic","Rules","Human"],"description":"[仅 tighten_approval] 收紧后的目标审批档位（只能严于当前档位）"}}}""");
 
     public static bool IsReadOnlyCall(PureToolCall call)
     {

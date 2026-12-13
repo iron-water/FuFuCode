@@ -17,7 +17,9 @@ public sealed record FumoSettings(
     // 项目约定（AGENTS.md / CLAUDE.md / GEMINI.md 及祖先链）注入系统提示的总字符预算；项目 .fumo/kernel.json 可覆盖。
     int ProjectDocMaxChars = FumoSettings.DefaultProjectDocMaxChars,
     // RULES.md 恒定生效规则正文的总字符预算；项目 .fumo/kernel.json 可覆盖。
-    int RulesMaxChars = FumoSettings.DefaultRulesMaxChars)
+    int RulesMaxChars = FumoSettings.DefaultRulesMaxChars,
+    // 允许模型在 run_command 中显式传入 timeout_seconds 覆写单次命令超时；关闭后从工具 schema 移除并在运行时拒绝。
+    bool AllowCommandTimeoutOverride = true)
 {
     public const int DefaultCommandTimeoutSeconds = 300;
     public const int MaxCommandTimeoutSeconds = 3600;

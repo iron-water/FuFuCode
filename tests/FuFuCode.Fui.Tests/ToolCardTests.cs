@@ -657,6 +657,23 @@ internal static class ToolCardTests
         Eq(ToolCallStatus.Cancelled, stoppedCard.Status, "stopped subagent maps to Cancelled");
         Eq("已停止", stoppedCard.StatusLabel, "stopped subagent displays 已停止 label");
 
+        const string incompleteNote = """
+            <subagent_notification jobId="job-inc" agent="default" workspace="shared_rw" turn="1" status="incomplete">
+            [子代理 default · shared_rw]
+            jobId: job-inc
+            status: incomplete
+            note: 已达最大轮次限制（18/18 轮），结果可能不完整。
+            tools: 10 · 5000 ms
+
+            Partial output.
+            </subagent_notification>
+            """;
+        Check(SubagentNotificationParser.TrySplit(incompleteNote, out var incSegments) && incSegments.Count == 1,
+            "parses status=incomplete subagent_notification");
+        var incCard = ToolCallProjection.Project(incSegments[0].Tool!);
+        Check(incCard.Stats.Contains("未完整"),
+            "status=incomplete subagent notification renders 未完整 badge");
+
         Eq("tool", replayedLines[2].Kind, "background_command_completed becomes tool card");
         var bgCard = ToolCallProjection.Project(replayedLines[2].Tool!);
         Eq(ToolCardKind.BackgroundCommand, bgCard.Kind, "background command classifies as BackgroundCommand");

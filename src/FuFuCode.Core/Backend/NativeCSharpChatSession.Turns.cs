@@ -211,7 +211,7 @@ public sealed partial class NativeCSharpChatSession
         var inlineLimit = _subagents?.InlineResultChars ?? SubagentPolicy.DefaultInlineResultChars;
         if (body.Length > inlineLimit)
             body = body[..inlineLimit] + $"\n… [通知输出已截断，用 action=\"read_result\" jobId=\"{notification.JobId}\" 续读]";
-        var status = notification.Stopped ? "stopped" : notification.Success ? "completed" : "failed";
+        var status = notification.Stopped ? "stopped" : !notification.Success ? "failed" : notification.Truncated ? "incomplete" : "completed";
         var note = $"<subagent_notification jobId=\"{EscapeXmlAttr(notification.JobId)}\" agent=\"{EscapeXmlAttr(notification.Agent)}\" workspace=\"{EscapeXmlAttr(notification.Workspace)}\" turn=\"{notification.Turn}\" status=\"{status}\">\n{body}\n</subagent_notification>";
 
         BackgroundCommandInfo[] snapshot;
@@ -235,7 +235,7 @@ public sealed partial class NativeCSharpChatSession
         var label = string.IsNullOrWhiteSpace(notification.Description)
             ? notification.Agent
             : $"{notification.Agent} · {notification.Description}";
-        var stateText = notification.Stopped ? "停止" : notification.Success ? "完成" : "失败";
+        var stateText = notification.Stopped ? "停止" : !notification.Success ? "失败" : notification.Truncated ? "截断" : "完成";
         NotifyBackgroundCommandsChanged(snapshot, $"▸ {label} [后台已{stateText}]");
     }
 

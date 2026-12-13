@@ -45,17 +45,18 @@ public sealed partial class ProductionToolDispatcher
             {
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string" },
-                    "content": { "type": "string" },
-                    "append": { "type": "boolean" },
+                    "path": { "type": "string", "description": "[单文件模式必填] 要写入或追加的相对或绝对文件路径" },
+                    "content": { "type": "string", "description": "[单文件模式必填] 完整文件内容（append=true 时为追加正文）" },
+                    "append": { "type": "boolean", "description": "[单文件模式可选] true 表示追加到文件末尾而非整篇覆盖，默认 false" },
                     "files": {
                         "type": "array",
+                        "description": "[批量模式] 一次写入多个文件（与顶层 path/content 二选一）",
                         "items": {
                             "type": "object",
                             "properties": {
-                                "path": { "type": "string" },
-                                "content": { "type": "string" },
-                                "append": { "type": "boolean" }
+                                "path": { "type": "string", "description": "要写入或追加的文件路径" },
+                                "content": { "type": "string", "description": "文件内容（或 append=true 时的追加正文）" },
+                                "append": { "type": "boolean", "description": "可选：true 追加到末尾，默认 false 覆盖" }
                             },
                             "required": ["path", "content"]
                         }

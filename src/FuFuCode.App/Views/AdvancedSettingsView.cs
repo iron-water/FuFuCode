@@ -20,6 +20,7 @@ public sealed class AdvancedSettingsView : UserControl
     private bool _syncing;
     private readonly ComboBox _shell = new() { MinWidth = 220 };
     private readonly ToggleSwitch _profile = new() { OnContent = "", OffContent = "" };
+    private readonly ToggleSwitch _allowCommandTimeoutOverride = new() { OnContent = "", OffContent = "" };
     private readonly ToggleSwitch _nativeWebSearch = new() { OnContent = "", OffContent = "" };
     private readonly ComboBox _checkpoints = new() { MinWidth = 140 };
     private readonly NumericUpDown _timeout = new()
@@ -43,6 +44,7 @@ public sealed class AdvancedSettingsView : UserControl
         AutomationProperties.SetAutomationId(_shell, "advanced-fumo-shell");
         AutomationProperties.SetAutomationId(_profile, "advanced-fumo-shell-profile");
         AutomationProperties.SetAutomationId(_timeout, "advanced-fumo-command-timeout");
+        AutomationProperties.SetAutomationId(_allowCommandTimeoutOverride, "advanced-fumo-allow-command-timeout-override");
         AutomationProperties.SetAutomationId(_nativeWebSearch, "advanced-fumo-native-web-search");
         AutomationProperties.SetAutomationId(_checkpoints, "advanced-fumo-checkpoints");
         AutomationProperties.SetAutomationId(_projectDocMax, "advanced-fumo-project-doc-max");
@@ -60,6 +62,10 @@ public sealed class AdvancedSettingsView : UserControl
         _timeout.ValueChanged += (_, args) =>
         {
             if (!_syncing && args.NewValue is { } value) _model?.SetCommandTimeout((int)value);
+        };
+        _allowCommandTimeoutOverride.IsCheckedChanged += (_, _) =>
+        {
+            if (!_syncing) _model?.SetAllowCommandTimeoutOverride(_allowCommandTimeoutOverride.IsChecked == true);
         };
         _nativeWebSearch.IsCheckedChanged += (_, _) =>
         {
@@ -93,6 +99,7 @@ public sealed class AdvancedSettingsView : UserControl
             shellRow,
             SettingsLayout.ToggleRow("加载 shell 配置文件", null, _profile, "Code"),
             SettingsLayout.Row("命令默认超时（秒）", null, _timeout, "History"),
+            SettingsLayout.ToggleRow("允许模型覆写命令超时", null, _allowCommandTimeoutOverride, "Settings"),
             SettingsLayout.ToggleRow("模型原生联网搜索", null, _nativeWebSearch, "Globe"),
             SettingsLayout.Row("影子 Git 检查点", null, _checkpoints, "Folder"),
             SettingsLayout.Row("项目约定字符预算", null, _projectDocMax, "Document"),
@@ -129,6 +136,7 @@ public sealed class AdvancedSettingsView : UserControl
             var current = _model.Current;
             _profile.IsChecked = current.LoadShellProfile;
             _timeout.Value = current.CommandTimeoutSeconds;
+            _allowCommandTimeoutOverride.IsChecked = current.AllowCommandTimeoutOverride;
             _projectDocMax.Value = current.ProjectDocMaxChars;
             _rulesMax.Value = current.RulesMaxChars;
             _nativeWebSearch.IsChecked = current.NativeWebSearch;
@@ -288,6 +296,12 @@ public sealed class AdvancedSettingsView : UserControl
             PolicyToggle("允许上下文复用 (Fork)", sub.AllowFork, (x, v) => x with { Subagents = x.Subagents with { AllowFork = v } }, "advanced-subagents-allow-fork"),
             PolicyToggle("允许临时定制", sub.AllowAdHoc, (x, v) => x with { Subagents = x.Subagents with { AllowAdHoc = v } }, "advanced-subagents-allow-adhoc"),
             PolicyToggle("允许覆盖模型", sub.AllowModelOverride, (x, v) => x with { Subagents = x.Subagents with { AllowModelOverride = v } }, "advanced-subagents-allow-model"),
+            PolicyToggle("允许覆写最大轮次", sub.AllowMaxTurnsOverride, (x, v) => x with { Subagents = x.Subagents with { AllowMaxTurnsOverride = v } }, "advanced-subagents-allow-max-turns"),
+            PolicyToggle("允许覆写执行超时", sub.AllowTimeoutOverride, (x, v) => x with { Subagents = x.Subagents with { AllowTimeoutOverride = v } }, "advanced-subagents-allow-timeout"),
+            PolicyToggle("允许覆写嵌套深度", sub.AllowMaxDepthOverride, (x, v) => x with { Subagents = x.Subagents with { AllowMaxDepthOverride = v } }, "advanced-subagents-allow-max-depth"),
+            PolicyToggle("允许覆写审批强度", sub.AllowApprovalOverride, (x, v) => x with { Subagents = x.Subagents with { AllowApprovalOverride = v } }, "advanced-subagents-allow-approval"),
+            PolicyToggle("允许指定结构化输出", sub.AllowStructuredOutput, (x, v) => x with { Subagents = x.Subagents with { AllowStructuredOutput = v } }, "advanced-subagents-allow-structured-output"),
+            PolicyToggle("允许转交结果引用", sub.AllowContextRefs, (x, v) => x with { Subagents = x.Subagents with { AllowContextRefs = v } }, "advanced-subagents-allow-context-refs"),
             OptionalTextRow("默认子代理模型", sub.DefaultModel, "留空跟随主模型", "advanced-subagents-default-model",
                 raw => _model.SavePolicy(x => x with { Subagents = x.Subagents with { DefaultModel = SecurityPolicyKeys.ParseOptionalString(raw) } })),
             SettingsLayout.Row("默认推理强度", null, effortBox),

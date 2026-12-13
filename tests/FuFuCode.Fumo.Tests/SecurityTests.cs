@@ -344,6 +344,12 @@ internal static class SecurityTests
             keyed = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SubagentsAllowMcp, "false");
             keyed = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SubagentsAllowScripts, "false");
             keyed = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SubagentsAllowExtensions, "false");
+            keyed = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SubagentsAllowMaxTurnsOverride, "false");
+            keyed = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SubagentsAllowTimeoutOverride, "false");
+            keyed = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SubagentsAllowMaxDepthOverride, "false");
+            keyed = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SubagentsAllowApprovalOverride, "false");
+            keyed = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SubagentsAllowStructuredOutput, "false");
+            keyed = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SubagentsAllowContextRefs, "false");
             keyed = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SubagentsDefaultEffort, "low");
             keyed = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SubagentsInlineResultChars, "4096");
             keyed = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SubagentsMaxRetainedJobs, "128");
@@ -354,11 +360,23 @@ internal static class SecurityTests
                   Equals(SecurityPolicyKeys.Read(keyed, SecurityPolicyKeys.SubagentsEffects), "read,write,network") &&
                   keyed.Subagents.AllowedModels.SequenceEqual(["deepseek-*", "claude-haiku-*"]) &&
                   !keyed.Subagents.AllowSkills && !keyed.Subagents.AllowMcp && !keyed.Subagents.AllowScripts && !keyed.Subagents.AllowExtensions &&
+                  !keyed.Subagents.AllowMaxTurnsOverride && !keyed.Subagents.AllowTimeoutOverride &&
+                  !keyed.Subagents.AllowMaxDepthOverride && !keyed.Subagents.AllowApprovalOverride &&
+                  !keyed.Subagents.AllowStructuredOutput && !keyed.Subagents.AllowContextRefs &&
                   keyed.Subagents.DefaultEffort == "low" &&
                   keyed.Subagents.InlineResultChars == 4096 &&
                   keyed.Subagents.MaxRetainedJobs == 128 &&
                   keyed.RemoteHttpAction == SecurityAction.Deny,
                 "shared security policy keys apply cleanly including all subagent capability policies and thresholds");
+            var partialSubJson = """{"Enabled":true}""";
+            var deserializedPartialSub = JsonSerializer.Deserialize<SubagentPolicy>(partialSubJson)!;
+            checks.Check(deserializedPartialSub.AllowMaxTurnsOverride &&
+                         deserializedPartialSub.AllowTimeoutOverride &&
+                         deserializedPartialSub.AllowMaxDepthOverride &&
+                         deserializedPartialSub.AllowApprovalOverride &&
+                         deserializedPartialSub.AllowStructuredOutput &&
+                         deserializedPartialSub.AllowContextRefs,
+                "missing override toggle keys in legacy SubagentPolicy JSON deserialize as open (true)");
             var clearedModels = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SubagentsAllowedModels, "null");
             var resetEffects = SecurityPolicyKeys.Apply(clearedModels, SecurityPolicyKeys.SubagentsEffects, "all");
             resetEffects = SecurityPolicyKeys.Apply(resetEffects, SecurityPolicyKeys.SubagentsDefaultEffort, "null");

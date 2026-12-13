@@ -25,8 +25,8 @@ public sealed record AgentDefinition(
 }
 
 /// <summary>
-/// 轻量子代理预设注册表：内置 explore（shared_rw，不限制工具）与 general（shared_rw，不限制工具），
-/// 并从项目/用户级 .fumo / .agents / .claude 目录发现 Markdown 预设（项目覆盖用户覆盖内置）。
+/// 轻量子代理预设注册表：内置统一 default（shared_rw，全工具，不区分 explore/general），
+/// 兼容 explore/general 别名（未放同名 .md 时透明映射到 default），并从项目/用户级 .fumo / .agents / .claude 目录发现 Markdown 预设。
 /// </summary>
 public sealed class AgentRegistry
 {
@@ -43,11 +43,20 @@ public sealed class AgentRegistry
     public IReadOnlyList<AgentDefinition> All =>
         _agents.Values.OrderBy(agent => agent.Name, StringComparer.OrdinalIgnoreCase).ToArray();
 
-    public bool TryGet(string name, out AgentDefinition agent) => _agents.TryGetValue(name, out agent!);
+    public bool TryGet(string name, out AgentDefinition agent)
+    {
+        if (_agents.TryGetValue(name, out agent!))
+            return true;
+        // 兼容历史调用中沿用的 explore / general 名称，除非已被用户自定义 .md 同名覆盖。
+        if (string.Equals(name, "explore", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(name, "general", StringComparison.OrdinalIgnoreCase))
+            return _agents.TryGetValue("default", out agent!);
+        return false;
+    }
 
-    /// <summary>默认探索预设（不限制工具）。</summary>
+    /// <summary>默认统一子代理预设（shared_rw，不限制工具）。</summary>
     public AgentDefinition Default =>
-        _agents.TryGetValue("explore", out var explore) ? explore : All[0];
+        _agents.TryGetValue("default", out var def) ? def : All[0];
 
     public static AgentRegistry Discover(string? workspaceRoot, string? userHome = null)
     {
@@ -124,22 +133,12 @@ public sealed class AgentRegistry
     private static IEnumerable<AgentDefinition> Builtins()
     {
         yield return new AgentDefinition(
-            "explore",
-            "深度探索代理：不限制工具，完整继承主会话全部文件、检索、命令、recall、MCP、技能与扩展能力。",
+            "default",
+            "默认全工具子代理（shared_rw）：继承主会话全部文件、检索、run_command、recall、MCP、技能与扩展能力。",
             Array.Empty<string>(),
-            "你是探索子代理，拥有与主会话相同的完整工具集（文件读写与检索、run_command、recall、MCP、技能与扩展等）。" +
-            "根据需要灵活选用最直接有效的工具收集一手事实与文件:行号证据；除非任务明确要求写入产出或辅助脚本，否则不要修改无关仓库文件。",
-            Workspace: SubagentWorkspace.SharedRw)
-        {
-            UnrestrictedTools = true,
-        };
-
-        yield return new AgentDefinition(
-            "general",
-            "通用工作代理：不限制工具，默认直写工作区（可传 workspace=\"worktree\" 隔离产出补丁）。",
-            Array.Empty<string>(),
-            "你是聚焦子任务的工作代理，拥有与主会话相同的完整工具集。只处理交给你的目标范围：先核对相关代码，再做最小必要改动；" +
-            "完成后简洁汇报改动文件、定向校验结果与未验证项。",
+            "你是独立上下文的全工具子代理，完整继承主会话可用工具（文件读写与检索、run_command、recall、MCP、技能与扩展等）。" +
+            "先用最直接的工具核对一手代码与文件:行号证据，再执行目标工作或只读排查；严格控制在交办范围内，仅做针对本任务文件的秒级定向校验（全仓构建与全量测试交回主代理汇合后统一执行），" +
+            "完成后简洁汇报已确认结论、改动文件、校验结果与未验证项。",
             Workspace: SubagentWorkspace.SharedRw)
         {
             UnrestrictedTools = true,
@@ -293,12 +292,10 @@ public sealed class AgentRegistry
         if (!policy.Enabled) return string.Empty;
 
         var builder = new StringBuilder();
-        builder.AppendLine("# 可用子代理（subagent 内核元工具）");
-        builder.AppendLine("用于轻量并行减负：多路独立探索/审查或互不重叠的切片任务用 `tasks[]` 搭配顶层共享 `context` 一次并行派发，避免重复输出背景。");
-        if (policy.AllowBackground)
-            builder.AppendLine("需要边做其他事边跑长任务时传 `background: true`（立即返回 `jobId`，完成后自动推送 `<subagent_notification>` 唤醒，不要轮询或 sleep；按需用 `status`/`wait`/`stop` 管理）。");
-        builder.AppendLine("对已完成或运行中的子代理可用 `action: \"send\"` + `jobId` 多轮追问（空闲时复用完整历史续聊，运行中则插队纠偏）。");
-        builder.AppendLine("不要把阻塞你下一步的紧耦合/单文件小任务甩给子代理干等；探索任务与内置预设默认不限制工具（`shared_rw`）；并行修改须分配互不重叠的文件归属，Plan 模式或仅需只读隔离时传 `workspace: \"shared_ro\"`；子任务不做全仓构建/全量测试，由主代理汇合后统一跑一次。");
+        builder.AppendLine("# 可用子代理（subagent）");
+        builder.AppendLine("适用于互不阻塞的多路调研、不重叠文件分片修改或后台长任务：多任务用 `tasks[]` 搭配顶层共享 `context` 一次派发；紧耦合的单文件小操作直接由当前会话处理即可，无需委派。");
+        builder.AppendLine("默认即用 `default` 预设（`shared_rw` 共享工作区 + 全工具含 `run_command`）；并行写入时须分配互不重叠的文件；仅需只读或零文件隔离时显式传 `workspace: \"shared_ro\"` 或 `\"none\"`。");
+        builder.AppendLine("高级参数（`maxTurns`、`timeoutSeconds`、`maxDepth`、`systemPrompt`、`tools`、`model`、`effort` 等）优先使用预设默认值：尤其是 `maxTurns`/`timeoutSeconds`/`maxDepth` 极难准确估算，非任务必要请直接省略，避免过早截断或中止；子任务只做秒级定向校验，全仓构建/测试由主代理汇合后统一执行。");
         if (policy.AllowModelOverride && (!string.IsNullOrWhiteSpace(policy.DefaultModel) || !string.IsNullOrWhiteSpace(policy.DefaultEffort) || policy.AllowedModels.Count > 0))
         {
             var parts = new List<string>(3);
@@ -311,7 +308,7 @@ public sealed class AgentRegistry
             builder.Append("模型策略：").Append(string.Join("；", parts))
                 .AppendLine("（`fork: true` 恒继承父模型与推理档以命中前缀缓存）。");
         }
-        builder.AppendLine("可选预设（也可省略 `agent` 按策略参数临时定制）：");
+        builder.AppendLine("可用预设（一般直接传 `prompt` 即可，如需切换角色再指定 `agent`）：");
         foreach (var agent in All)
         {
             builder.Append("- `").Append(agent.Name).Append("` [").Append(agent.Workspace.ToWireName()).Append(']');

@@ -115,10 +115,20 @@ public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICap
     public CapabilityDescriptor? DescribeTool(string name) =>
         Registry.Value.TryGetValue(name, out var item) ? BindDescriptor(item.Descriptor) : null;
 
-    private CapabilityDescriptor BindDescriptor(CapabilityDescriptor descriptor) =>
-        descriptor.Name == "run_command" && FumoSettingsProvider is { } provider
-            ? descriptor with { DefaultTimeout = call => ResolveDefaultCommandTimeout(call, provider()) }
-            : descriptor;
+    private CapabilityDescriptor BindDescriptor(CapabilityDescriptor descriptor)
+    {
+        if (descriptor.Name != "run_command") return descriptor;
+        var provider = FumoSettingsProvider;
+        var current = provider is not null ? provider() : Shell.FumoRuntimeSettings.Current;
+        var definition = current?.AllowCommandTimeoutOverride == false
+            ? RunCommandDefinitionWithoutTimeout
+            : RunCommandDefinitionWithTimeout;
+        return descriptor with
+        {
+            Definition = definition,
+            DefaultTimeout = call => ResolveDefaultCommandTimeout(call, provider?.Invoke()),
+        };
+    }
 
     private sealed record Primitive(CapabilityDescriptor Descriptor,
         Func<ProductionToolDispatcher, PureToolCall, CancellationToken, Task<PureToolResult>> Execute);

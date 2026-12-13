@@ -72,7 +72,7 @@ internal static class Case10ShutdownTests
             checks.Check(runtime.IsActive, "runtime reports active before dispose");
             checks.Check(runtime.BuildPromptSection().Contains("可用子代理"), "prompt section present before dispose");
             var listBefore = await runtime.DispatchAsync(new PureToolCall("l1", "subagent", "{\"action\":\"list\"}"));
-            checks.Check(listBefore.Success && listBefore.Content.Contains("explore"), "runtime lists agents before dispose");
+            checks.Check(listBefore.Success && listBefore.Content.Contains("default"), "runtime lists agents before dispose");
 
             await runtime.DisposeAsync();
             checks.Check(!runtime.IsActive, "runtime reports inactive after dispose");

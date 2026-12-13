@@ -22,7 +22,8 @@ public sealed record NativeSubagentNotification(
     bool Stopped,
     int Turn,
     string CardContent,
-    string? Description = null);
+    string? Description = null,
+    bool Truncated = false);
 
 /// <summary>宿主用于展示与单作业控制（取消 / 恢复续跑）的子代理线程快照。</summary>
 public sealed record NativeSubagentJobSnapshot(
@@ -93,10 +94,10 @@ public static class NativeSubagentContract
     public const string ToolName = "subagent";
 
     private const string ResultReaderProperties = """
-            "jobId": { "type": "string", "description": "交付卡或后台启动返回的任务 ID（用于 send/status/wait/stop/read_result），不是文件路径" },
-            "section": { "type": "string", "enum": ["report", "patch", "commands", "files", "trace"], "description": "默认 report；commands 为实际捕获的命令输出，不代表验收" },
-            "offset": { "type": "integer", "minimum": 0, "description": "续读上一页给出的 nextOffset；默认 0" },
-            "limit": { "type": "integer", "minimum": 1, "maximum": 32000, "description": "单页字符数，默认 16000，上限 32000" }
+            "jobId": { "type": "string", "description": "[send/status/wait/stop/read_result] 交付卡或后台启动返回的任务 ID，不是文件路径" },
+            "section": { "type": "string", "enum": ["report", "patch", "commands", "files", "trace"], "description": "[仅 read_result] 读取分段，默认 report；commands 为实际捕获的命令输出，不代表验收" },
+            "offset": { "type": "integer", "minimum": 0, "description": "[仅 read_result] 续读上一页给出的 nextOffset；默认 0" },
+            "limit": { "type": "integer", "minimum": 1, "maximum": 32000, "description": "[仅 read_result] 单页字符数，默认 16000，上限 32000" }
         """;
 
     /// <summary>仅授权只读转交结果的最小 Schema（给携带 contextRefs 但未开嵌套的子代理）。</summary>
@@ -105,7 +106,7 @@ public static class NativeSubagentContract
         "只读父代理明确转交的子代理结果；不能派发或追问子代理。",
         $$"""
         { "type": "object", "required": ["action", "jobId"], "properties": {
-            "action": { "type": "string", "enum": ["read_result"] },
+            "action": { "type": "string", "enum": ["read_result"], "description": "仅支持 read_result，用于分页读取前序子代理结果" },
             {{ResultReaderProperties}}
         } }
         """);
@@ -116,21 +117,23 @@ public static class NativeSubagentContract
     public static PureToolDefinition BuildDefinition(SubagentPolicy policy)
     {
         ArgumentNullException.ThrowIfNull(policy);
-        var taskProps = BuildTaskProperties(policy, includeSharedContext: false);
+        var topTaskProps = BuildTaskProperties(policy, includeSharedContext: false);
+        var batchTaskProps = BuildTaskProperties(policy, includeSharedContext: true);
         var topProps = new StringBuilder();
         var actionEnum = policy.AllowBackground
             ? "\"run\", \"send\", \"status\", \"wait\", \"stop\", \"list\", \"read_result\""
             : "\"run\", \"send\", \"list\", \"read_result\"";
         var actionDesc = policy.AllowBackground
-            ? "默认 run；send 按 jobId 多轮追问（空闲续聊，运行中插队纠偏）；status 查状态；wait 等待完成；stop 停止后台任务；list 列出预设；read_result 分页续读"
-            : "默认 run；send 按 jobId 对已完成子代理多轮追问；list 列出预设；read_result 分页续读超长结果/补丁/命令实录";
+            ? "操作类型，默认 run；run 派发子代理（需提供 prompt 或 tasks）；send 按 jobId 追问/纠偏；status 查运行状态；wait 等待后台任务；stop 停止后台任务；list 列出预设；read_result 分页续读"
+            : "操作类型，默认 run；run 派发子代理（需提供 prompt 或 tasks）；send 按 jobId 追问已完成任务；list 列出预设；read_result 分页续读";
         topProps.AppendLine($$"""    "action": { "type": "string", "enum": [{{actionEnum}}], "description": "{{actionDesc}}" },""");
-        topProps.AppendLine("""    "context": { "type": "string", "description": "已知线索/契约/文件路径；使用 tasks[] 批跑时在顶层写一次即可全员共享，不要在每项重复" },""");
+        topProps.AppendLine("""    "context": { "type": "string", "description": "[run/tasks/send] 已知线索、契约与文件路径；用 tasks[] 批跑时写在顶层即可全员共享，不必在每项重复" },""");
         if (policy.AllowBackground)
         {
-            topProps.AppendLine("""    "background": { "type": "boolean", "description": "true 后台异步启动并立即返回 jobId，完成后自动推送 <subagent_notification>（无需轮询或 sleep）；支持 run / tasks[] / send" },""");
-            topProps.AppendLine("""    "jobIds": { "type": "array", "items": { "type": "string" }, "description": "可选：status / wait / stop 指定多个 jobId；省略 jobId 与 jobIds 时作用于全部运行中/近期任务" },""");
-            topProps.AppendLine("""    "waitAny": { "type": "boolean", "description": "仅 wait：true 表示任一目标完成即返回；默认 false 等全部完成" },""");
+            topProps.AppendLine("""    "background": { "type": "boolean", "description": "[run/tasks/send] true 后台异步执行并立即返回 jobId，完成后自动发送完成通知；默认 false 同步等待" },""");
+            topProps.AppendLine("""    "jobIds": { "type": "array", "items": { "type": "string" }, "description": "[status/wait/stop] 指定多个 jobId；省略 jobId 与 jobIds 时作用于全部目标" },""");
+            topProps.AppendLine("""    "waitAny": { "type": "boolean", "description": "[仅 wait] true 表示任一目标完成即返回；默认 false 等待全部完成" },""");
+            topProps.AppendLine("""    "waitTimeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 3600, "description": "[仅 wait] 可选等待窗口秒数（1–3600）；超时仅返回当前进展，绝不取消正在运行的子代理；省略则等待直到完成" },""");
         }
         var batchEnabled = policy.MaxBatchSize is null or > 1;
         if (batchEnabled)
@@ -140,18 +143,18 @@ public static class NativeSubagentContract
                 "tasks": {
                   "type": "array",
                   "minItems": 1,
-            {{maxItemsLine}}      "description": "同回合一次并行派发多个独立子任务（共享顶层 context）；background=true 时全部异步启动并立即返回 jobIds，否则完成后保序汇总返回",
+            {{maxItemsLine}}      "description": "[仅 action=run] 一次并发派发多个独立子任务（共享顶层 context）；每项仅 prompt 必填，其余参数优先用预设默认即可",
                   "items": {
                     "type": "object",
                     "required": ["prompt"],
                     "properties": {
-            {{Indent(taskProps, 10)}}
+            {{Indent(batchTaskProps, 10)}}
                     }
                   }
                 },
             """);
         }
-        topProps.AppendLine(Indent(taskProps, 4) + ",");
+        topProps.AppendLine(Indent(topTaskProps, 4) + ",");
         topProps.AppendLine(ResultReaderProperties);
 
         var workspacesDesc = string.Join("/", policy.AllowedWorkspaces.WireNames());
@@ -166,9 +169,9 @@ public static class NativeSubagentContract
 
         return new PureToolDefinition(
             ToolName,
-            $"派发轻量隔离上下文子代理（内核元工具，支持同回合真并行{(batchEnabled ? "、tasks[] 批跑共享 context" : "")}" +
-            $"{(policy.AllowBackground ? "、background=true 异步推送唤醒" : "")}及 send 多轮追问）。" +
-            $"工作区可选 {workspacesDesc}；省略 prompt 与 tasks 时列出预设；正常结果全文直出，超长时用 read_result 分页续读。",
+            $"派发独立上下文子代理并发探索、分片修改或执行后台任务（支持单任务{(batchEnabled ? "、tasks[] 并发批跑" : "")}" +
+            $"{(policy.AllowBackground ? "、background=true 异步通知" : "")}及 send 多轮追问）。" +
+            $"默认使用 default 预设（shared_rw + 全工具，含 run_command），可选工作区：{workspacesDesc}；高级参数优先保持预设默认，常规任务只传 prompt 即可。超长结果用 read_result 分页查看。",
             schema);
     }
 
@@ -176,46 +179,53 @@ public static class NativeSubagentContract
     {
         var lines = new List<string>
         {
-            """ "description": { "type": "string", "description": "3–8 词简短任务标题（用于进度与状态栏展示）" }""",
-            """ "name": { "type": "string", "description": "可选可读标识（小写字母/数字/-/_，≤32）" }""",
-            """ "agent": { "type": "string", "description": "可选预设名（如 explore/general 或 .fumo/agents/*.md）；explore/general 与未声明 tools 的预设均不限制工具，省略时默认按 explore（shared_rw）执行" }""",
-            """ "prompt": { "type": "string", "description": "自包含任务说明（或 send 追问/纠偏消息）" }""",
+            """ "description": { "type": "string", "description": "[run/tasks] 3–8 词简短任务标题，用于进度与状态栏展示" }""",
+            """ "name": { "type": "string", "description": "[run/tasks] 可选可读标识（小写字母/数字/-/_，≤32）；省略用默认即可" }""",
+            """ "agent": { "type": "string", "description": "[run/tasks] 可选预设名（默认 default，兼容 explore/general，或 .md 预设）；内置预设已开放全工具与 shared_rw，建议用预设，无需手动指定" }""",
+            """ "prompt": { "type": "string", "description": "[run/tasks/send 必填] 自包含的任务指令或追问/纠偏消息" }""",
         };
         if (includeSharedContext)
-            lines.Add(""" "context": { "type": "string", "description": "可选任务私有补充线索" }""");
+            lines.Add(""" "context": { "type": "string", "description": "[仅 tasks[] 单项] 可选任务私有补充线索，会追加在顶层共享 context 之后" }""");
 
         var wsNames = policy.AllowedWorkspaces.WireNames();
         if (wsNames.Count > 0)
         {
             var enumJson = string.Join(", ", wsNames.Select(n => $"\"{n}\""));
-            lines.Add($$""" "workspace": { "type": "string", "enum": [{{enumJson}}], "description": "none=纯推理零文件工具；shared_ro=共享只读（Plan 模式或显式只要只读隔离时传）；shared_rw=共享直写（默认，不限制工具；并发修改同范围须分配不重叠文件）；worktree=临时隔离副本产出补丁（用完即弃，send 续聊自动还原累计补丁）" }""");
+            lines.Add($$""" "workspace": { "type": "string", "enum": [{{enumJson}}], "description": "[run/tasks] 工作区模式（常规任务用默认即可）：shared_rw=共享直写与全工具（默认；并发修改须分配互不重叠文件）；shared_ro=共享只读（Plan 模式或显式只要只读隔离时传）；none=纯推理零文件工具；worktree=临时隔离副本产出补丁" }""");
         }
         if (policy.AllowedWorkspaces.HasFlag(SubagentWorkspaceFlags.Worktree))
         {
-            lines.Add(""" "apply": { "type": "boolean", "description": "仅 worktree：为 true 时先 git apply --check 再干净合回父工作区（失败不脏树）" }""");
-            lines.Add(""" "baseRef": { "type": "string", "description": "仅 worktree：转交前序候选 jobId，校验补丁 SHA-256 后从其原始 baseHead 开临时副本复测" }""");
+            lines.Add(""" "apply": { "type": "boolean", "description": "[run/tasks/send 且 workspace=worktree] true 时先 git apply --check 再干净合回父工作区（失败不脏树），默认 false" }""");
+            lines.Add(""" "baseRef": { "type": "string", "description": "[run/tasks 且 workspace=worktree] 转交前序候选 jobId，校验补丁 SHA-256 后从其 baseHead 开临时副本复测" }""");
         }
         if (policy.AllowFork)
-            lines.Add(""" "fork": { "type": "boolean", "description": "true 完整复用父会话前缀（锁父模型与推理档以命中前缀缓存）；false/省略空白启动" }""");
+            lines.Add(""" "fork": { "type": "boolean", "description": "[run/tasks] true 完整复用父会话前缀（锁父模型与推理档以命中前缀缓存）；默认 false 轻装启动" }""");
         if (policy.AllowAdHoc)
         {
-            lines.Add(""" "systemPrompt": { "type": "string", "description": "可选临时角色系统提示词（覆盖预设正文；fork 时作为尾部任务角色说明）" }""");
-            lines.Add(""" "tools": { "type": "array", "items": { "type": "string" }, "description": "可选工具白名单（按描述符效应与父权限实时求交集，只缩不扩）" }""");
-            lines.Add(""" "excludeTools": { "type": "array", "items": { "type": "string" }, "description": "可选工具黑名单" }""");
+            lines.Add(""" "systemPrompt": { "type": "string", "description": "[run/tasks 预设覆盖] 可选临时角色系统提示词；常规任务用预设即可，无需手动填写" }""");
+            lines.Add(""" "tools": { "type": "array", "items": { "type": "string" }, "description": "[run/tasks 预设覆盖] 可选工具白名单（按描述符效应与父权限求交，只缩不扩）；默认已开放全工具，无需手动指定" }""");
+            lines.Add(""" "excludeTools": { "type": "array", "items": { "type": "string" }, "description": "[run/tasks 预设覆盖] 可选工具黑名单；默认无需指定" }""");
         }
         if (policy.AllowModelOverride)
         {
-            lines.Add(""" "model": { "type": "string", "description": "可选模型 id（fork 时忽略；若不在允许列表内直接报错不替换）" }""");
-            lines.Add(""" "effort": { "type": "string", "enum": ["off", "low", "medium", "high", "xhigh", "max"], "description": "可选推理强度（fork 时忽略）" }""");
+            lines.Add(""" "model": { "type": "string", "description": "[run/tasks 预设覆盖] 可选模型 ID（fork 时忽略；不在允许列表直接报错）；常规任务用默认/预设模型即可，无需手动指定" }""");
+            lines.Add(""" "effort": { "type": "string", "enum": ["off", "low", "medium", "high", "xhigh", "max"], "description": "[run/tasks 预设覆盖] 可选推理强度（fork 时忽略）；常规任务用默认即可" }""");
         }
-        lines.Add(""" "maxTurns": { "type": "integer", "minimum": 1, "description": "可选最大模型轮次预算（受用户策略封顶）" }""");
-        lines.Add(""" "timeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 3600, "description": "可选超时秒数（wait 时为等待超时，不取消运行中任务）" }""");
-        if (policy.MaxDepth is null or > 0)
-            lines.Add(""" "maxDepth": { "type": "integer", "minimum": 0, "description": "可选剩余嵌套深度上限（只能低于或等于当前剩余深度）" }""");
-        lines.Add(""" "approvalLevel": { "type": "string", "enum": ["Automatic", "Rules", "Human"], "description": "可选审批收紧档（只能比父会话更严，不能放宽）" }""");
-        lines.Add(""" "outputSchema": { "description": "可选 JSON Schema（对象或 JSON 字符串）；用于校验最终输出" }""");
-        lines.Add(""" "schemaMode": { "type": "string", "enum": ["permissive", "strict"], "description": "默认 permissive（校验不符时保留原文并警告）；strict 直接判失败" }""");
-        lines.Add(""" "contextRefs": { "type": "array", "items": { "type": "string" }, "description": "明确转交给本次子代理的只读 jobId 列表，按需拉取不复制历史" }""");
+        if (policy.AllowMaxTurnsOverride)
+            lines.Add(""" "maxTurns": { "type": "integer", "minimum": 1, "description": "[run/tasks/send，极难准确估算，非任务必要通通别改/请省略] 可选最大模型轮次预算；错估极易提前截断导致任务失败，默认无限制" }""");
+        if (policy.AllowTimeoutOverride)
+            lines.Add(""" "timeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 3600, "description": "[run/tasks/send，极难准确估算，非任务必要通通别改/请省略] 可选执行硬超时秒数（1–3600，超时即强行中止子代理；wait 等待请使用 waitTimeoutSeconds）" }""");
+        if (policy.AllowMaxDepthOverride && policy.MaxDepth is null or > 0)
+            lines.Add(""" "maxDepth": { "type": "integer", "minimum": 0, "description": "[run/tasks，极难准确估算，非任务必要通通别改/请省略] 可选剩余嵌套深度上限（只能低于或等于当前剩余深度）；保持默认即可" }""");
+        if (policy.AllowApprovalOverride)
+            lines.Add(""" "approvalLevel": { "type": "string", "enum": ["Automatic", "Rules", "Human"], "description": "[run/tasks 预设覆盖] 可选审批收紧档（只能比父会话更严，非必要保持默认）" }""");
+        if (policy.AllowStructuredOutput)
+        {
+            lines.Add(""" "outputSchema": { "description": "[run/tasks 预设覆盖] 可选 JSON Schema（对象或 JSON 字符串）；仅在明确要求结构化 JSON 产出时使用" }""");
+            lines.Add(""" "schemaMode": { "type": "string", "enum": ["permissive", "strict"], "description": "[run/tasks 配合 outputSchema] 默认 permissive（校验不符时保留原文并警告）；strict 直接判失败" }""");
+        }
+        if (policy.AllowContextRefs)
+            lines.Add(""" "contextRefs": { "type": "array", "items": { "type": "string" }, "description": "[run/tasks] 明确转交给本次子代理的只读 jobId 列表，按需拉取不复制历史，无需时省略" }""");
         return string.Join(",\n", lines.Select(l => l.TrimStart()));
     }
 

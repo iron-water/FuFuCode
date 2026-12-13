@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using FuFuCode.App.Abstractions;
 using FuFuCode.Core;
@@ -732,6 +733,161 @@ internal static class Case07FactoryChainTests
                 checks.Equal(0, leakEvents.Length, "parent KernelEventLog stays free of orphan child HostExecutionAudit events");
             }
         }
+
+        // 6) 所有工具参数描述完整、6 项开放策略开关与 wait/timeout 分离及后台截断 status="incomplete" 实测。
+        {
+            static void AssertAllPropsHaveDescriptions(JsonElement obj, string toolName, string path, Checks c)
+            {
+                if (obj.TryGetProperty("properties", out var props) && props.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (var prop in props.EnumerateObject())
+                    {
+                        var propPath = $"{path}.{prop.Name}";
+                        c.Check(prop.Value.TryGetProperty("description", out var desc) &&
+                                desc.ValueKind == JsonValueKind.String &&
+                                !string.IsNullOrWhiteSpace(desc.GetString()),
+                            $"tool {toolName} parameter {propPath} has non-empty description");
+                        AssertAllPropsHaveDescriptions(prop.Value, toolName, propPath, c);
+                    }
+                }
+                if (obj.TryGetProperty("items", out var items) && items.ValueKind == JsonValueKind.Object)
+                    AssertAllPropsHaveDescriptions(items, toolName, path + "[]", c);
+            }
+
+            var allDefs = ProductionToolDispatcher.GetBuiltinToolDefinitions()
+                .Concat([
+                    KernelCapability.Definition,
+                    ScriptCatalog.Definition,
+                    WorkspaceTimeline.WorkspaceDefinition,
+                    WorkspaceTimeline.RecallDefinition,
+                    SkillRegistry.Definition,
+                    McpGatewayDispatcher.Definition,
+                    NativeSubagentContract.DefaultDefinition,
+                    NativeSubagentContract.ResultReader,
+                ]);
+            foreach (var def in allDefs)
+            {
+                using var schemaDoc = JsonDocument.Parse(def.ParametersJsonSchema);
+                AssertAllPropsHaveDescriptions(schemaDoc.RootElement, def.Name, "$", checks);
+            }
+
+            var defaultSchema = NativeSubagentContract.DefaultDefinition.ParametersJsonSchema;
+            checks.Check(defaultSchema.Contains("waitTimeoutSeconds", StringComparison.Ordinal) &&
+                         defaultSchema.Contains("非任务必要通通别改", StringComparison.Ordinal) &&
+                         defaultSchema.Contains("\"tasks\"", StringComparison.Ordinal),
+                "subagent default schema exposes waitTimeoutSeconds, guidance on hard-to-estimate params, and tasks[].context");
+            using (var subDoc = JsonDocument.Parse(defaultSchema))
+            {
+                var batchTaskProps = subDoc.RootElement
+                    .GetProperty("properties").GetProperty("tasks")
+                    .GetProperty("items").GetProperty("properties");
+                checks.Check(batchTaskProps.TryGetProperty("context", out _),
+                    "subagent tasks[] schema aligns with ParseTask by exposing per-task context");
+            }
+
+            // 6 项新增开关为 false 时从 Schema 隐藏并在运行时拒绝。
+            var lockedPolicy = SubagentPolicy.Default with
+            {
+                AllowMaxTurnsOverride = false,
+                AllowTimeoutOverride = false,
+                AllowMaxDepthOverride = false,
+                AllowApprovalOverride = false,
+                AllowStructuredOutput = false,
+                AllowContextRefs = false,
+            };
+            var lockedSchema = NativeSubagentContract.BuildDefinition(lockedPolicy).ParametersJsonSchema;
+            checks.Check(!lockedSchema.Contains("\"maxTurns\"", StringComparison.Ordinal) &&
+                         !lockedSchema.Contains("\"timeoutSeconds\"", StringComparison.Ordinal) &&
+                         !lockedSchema.Contains("\"maxDepth\"", StringComparison.Ordinal) &&
+                         !lockedSchema.Contains("\"approvalLevel\"", StringComparison.Ordinal) &&
+                         !lockedSchema.Contains("\"outputSchema\"", StringComparison.Ordinal) &&
+                         !lockedSchema.Contains("\"schemaMode\"", StringComparison.Ordinal) &&
+                         !lockedSchema.Contains("\"contextRefs\"", StringComparison.Ordinal) &&
+                         lockedSchema.Contains("\"waitTimeoutSeconds\"", StringComparison.Ordinal),
+                "disabling override flags hides override fields while retaining waitTimeoutSeconds");
+
+            await using var lockedRt = new SubagentRuntime(
+                new FixedTextClient("ok"), new RecordingDispatcher(), "m", workDir, workDir,
+                policyProvider: () => lockedPolicy, userHome: Path.Combine(root, "locked-home"));
+
+            checks.Check(!(await lockedRt.DispatchAsync(new PureToolCall("lo1", "subagent", """{"prompt":"x","maxTurns":2}"""))).Success,
+                "AllowMaxTurnsOverride=false rejects maxTurns");
+            checks.Check(!(await lockedRt.DispatchAsync(new PureToolCall("lo2", "subagent", """{"prompt":"x","timeoutSeconds":5}"""))).Success,
+                "AllowTimeoutOverride=false rejects execution timeoutSeconds");
+            checks.Check(!(await lockedRt.DispatchAsync(new PureToolCall("lo3", "subagent", """{"prompt":"x","maxDepth":0}"""))).Success,
+                "AllowMaxDepthOverride=false rejects maxDepth");
+            checks.Check(!(await lockedRt.DispatchAsync(new PureToolCall("lo4", "subagent", """{"prompt":"x","approvalLevel":"Human"}"""))).Success,
+                "AllowApprovalOverride=false rejects approvalLevel");
+            checks.Check(!(await lockedRt.DispatchAsync(new PureToolCall("lo5", "subagent", """{"prompt":"x","outputSchema":{"type":"object"}}"""))).Success,
+                "AllowStructuredOutput=false rejects outputSchema");
+            checks.Check(!(await lockedRt.DispatchAsync(new PureToolCall("lo6", "subagent", """{"prompt":"x","contextRefs":["job1"]}"""))).Success,
+                "AllowContextRefs=false rejects contextRefs");
+
+            // wait 严校验且不因 AllowTimeoutOverride=false 被禁止；不静默 Clamp 超范围值。
+            checks.Check((await lockedRt.DispatchAsync(new PureToolCall("lw1", "subagent", """{"action":"wait","waitTimeoutSeconds":1}"""))).Success,
+                "wait with waitTimeoutSeconds still works even when AllowTimeoutOverride=false");
+            checks.Check(!(await lockedRt.DispatchAsync(new PureToolCall("lw2", "subagent", """{"action":"wait","waitTimeoutSeconds":4000}"""))).Success,
+                "wait rejects out-of-range waitTimeoutSeconds instead of silently clamping");
+            checks.Check(!(await lockedRt.DispatchAsync(new PureToolCall("lw3", "subagent", """{"action":"wait","waitTimeoutSeconds":5,"timeoutSeconds":5}"""))).Success,
+                "wait rejects passing both waitTimeoutSeconds and legacy timeoutSeconds");
+
+            // 后台子代理达到轮次截断时：<subagent_notification ... status="incomplete"> 且记录准确 TruncationReason。
+            var truncDataRoot = Path.Combine(root, "bg-trunc-data");
+            var truncSession = (NativeCSharpChatSession)NativeSessionFactory.Create(
+                new AppSettingsStore(new AppDataLayout(truncDataRoot)), "bg-trunc", workDir,
+                skills: SkillRegistry.DiscoverLive(workDir, truncDataRoot),
+                mcp: McpManager.Create([]),
+                host: new("chat", workDir));
+            await using (truncSession)
+            {
+                var wokenNoteTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var wokenSettled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var truncLoopClient = new TruncatedWakeupModel(wokenNoteTcs);
+                await truncSession.ReplaceModelClientAsync(truncLoopClient, "m", null, false);
+                truncSession.Event += (_, e) =>
+                {
+                    if (e is SessionEvent.TurnSettled) wokenSettled.TrySetResult();
+                };
+                var truncRt = (SubagentRuntime)typeof(NativeCSharpChatSession)
+                    .GetField("_subagents", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(truncSession)!;
+                var truncNotification = new TaskCompletionSource<NativeSubagentNotification>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var origHandler = truncRt.OnBackgroundCompleted;
+                truncRt.OnBackgroundCompleted = n =>
+                {
+                    truncNotification.TrySetResult(n);
+                    origHandler?.Invoke(n);
+                };
+                var launchTrunc = await truncRt.DispatchAsync(new PureToolCall("bg-tr", "subagent",
+                    """{"prompt":"hit-turn-cap","maxTurns":1,"background":true}"""));
+                checks.Check(launchTrunc.Success, "truncated background subagent launches");
+                var notified = await truncNotification.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                checks.Check(notified.Success && notified.Truncated &&
+                             notified.CardContent.Contains("status: incomplete", StringComparison.Ordinal) &&
+                             notified.CardContent.Contains("1/1 轮", StringComparison.Ordinal),
+                    "truncated background notification sets Truncated=true, status=incomplete, and exact turn count");
+
+                var deliveredXml = await wokenNoteTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                await wokenSettled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                checks.Check(deliveredXml.Contains("status=\"incomplete\"", StringComparison.Ordinal) &&
+                             deliveredXml.Contains("1/1 轮", StringComparison.Ordinal),
+                    "HandleSubagentBackgroundCompleted emits status=\"incomplete\" XML attribute when Truncated=true");
+            }
+        }
+    }
+
+    private sealed class TruncatedWakeupModel(TaskCompletionSource<string> wokenNote) : IPureModelClient
+    {
+        public Task<PureModelResponse> GenerateAsync(PureModelRequest request, CancellationToken cancellationToken = default)
+        {
+            var last = request.Messages[^1].Content;
+            if (last.Contains("<subagent_notification", StringComparison.Ordinal))
+            {
+                wokenNote.TrySetResult(last);
+                return Task.FromResult(PureModelResponse.FromText("已收到不完整通知"));
+            }
+            return Task.FromResult(PureModelResponse.FromToolCalls(
+                [new PureToolCall("tr1", "read_file", "{\"path\":\"missing-or-any.txt\"}")]));
+        }
     }
 
     private sealed class GatedReadResultModel(TaskCompletionSource entered, TaskCompletionSource release) : IPureModelClient
@@ -804,7 +960,7 @@ internal static class Case07FactoryChainTests
         public async Task<PureModelResponse> GenerateAsync(PureModelRequest request, CancellationToken cancellationToken = default)
         {
             var sys = request.Messages.FirstOrDefault(m => m.Role == PureAgentRole.System)?.Content ?? "";
-            if (sys.Contains("你是探索子代理"))
+            if (sys.Contains("你是独立上下文的全工具子代理"))
             {
                 var lastUser = request.Messages.Last(m => m.Role == PureAgentRole.User).Content;
                 if (lastUser.Contains("继续你之前未完成的任务"))
@@ -891,7 +1047,7 @@ internal static class Case07FactoryChainTests
         {
             var last = request.Messages[^1];
             var sys = request.Messages.FirstOrDefault(m => m.Role == PureAgentRole.System)?.Content ?? "";
-            if (sys.Contains("你是探索子代理"))
+            if (sys.Contains("你是独立上下文的全工具子代理"))
             {
                 await bgGate.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
                 return PureModelResponse.FromText("bg-finding-42");

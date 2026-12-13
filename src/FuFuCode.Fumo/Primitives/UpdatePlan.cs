@@ -23,16 +23,17 @@ public sealed partial class ProductionToolDispatcher
                 "properties": {
                     "steps": {
                         "type": "array",
+                        "description": "完整的有序计划步骤列表；每调用一次即整体替换当前计划",
                         "items": {
                             "type": "object",
                             "properties": {
-                                "title": { "type": "string" },
-                                "status": { "type": "string", "enum": ["pending", "in_progress", "completed"] }
+                                "title": { "type": "string", "description": "简短步骤描述" },
+                                "status": { "type": "string", "enum": ["pending", "in_progress", "completed"], "description": "步骤状态：pending 待办 / in_progress 进行中（最多一项）/ completed 已完成" }
                             },
                             "required": ["title", "status"]
                         }
                     },
-                    "notes": { "type": "string" }
+                    "notes": { "type": "string", "description": "可选补充备注或关键风险说明" }
                 },
                 "required": ["steps"]
             }

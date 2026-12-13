@@ -281,7 +281,7 @@ internal static class NativeChatSessionStreamingTests
         checks.Check(capture.RawEvents.OfType<SessionEvent.ToolCallStatusChanged>()
             .All(s => s.Status == ToolCallStatus.Failed), "无调度器明确 Failed，不伪造 Running");
         checks.Check(capture.AssistantFinishedMessages.Count >= 1, "预算终态至少有一条完整助手消息");
-        checks.Check(capture.AssistantTextDeltas.Any(text => text.Contains("外部任务轮次预算已耗尽")),
+        checks.Check(capture.AssistantTextDeltas.Any(text => text.Contains("已达最大轮次限制（2/2 轮）")),
             "显式预算终态提示通过会话事件回放");
     }
 

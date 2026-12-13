@@ -73,6 +73,7 @@ public sealed record SubagentResult(
     public string? ApplyError { get; init; }
     public int Turn { get; init; } = 1;
     public bool Stopped { get; init; }
+    public string? TruncationReason { get; init; }
     internal string? EvidencePatch { get; init; }
     internal bool ParentWorkspaceDirty { get; init; }
     internal IReadOnlyList<PureAgentMessage>? History { get; init; }
@@ -347,14 +348,19 @@ public sealed class SubagentRunner : IDisposable
         if (apply && config.Workspace != SubagentWorkspace.Worktree)
             return Failure(runJobId, config.DisplayName, config.Workspace, "apply=true 仅支持 workspace='worktree'。", thread.Description) with { Turn = turn };
 
+        if (maxTurnsOverride is not null && !policy.AllowMaxTurnsOverride)
+            return Failure(runJobId, config.DisplayName, config.Workspace, "当前策略禁止在追问时覆写 maxTurns。", thread.Description) with { Turn = turn };
         var maxTurns = maxTurnsOverride ?? config.MaxTurns;
         if (maxTurns is <= 0)
             return Failure(runJobId, config.DisplayName, config.Workspace, "maxTurns 必须是大于 0 的整数。", thread.Description) with { Turn = turn };
         if (policy.MaxTurnsCeiling is { } turnsCap)
             maxTurns = maxTurns is { } mt ? Math.Min(mt, turnsCap) : turnsCap;
 
+        if (timeoutOverride is not null && !policy.AllowTimeoutOverride)
+            return Failure(runJobId, config.DisplayName, config.Workspace, "当前策略禁止在追问时覆写 timeoutSeconds 执行超时。", thread.Description) with { Turn = turn };
         var timeoutSeconds = timeoutOverride ?? config.TimeoutSeconds;
-        if (timeoutSeconds is { } ts) timeoutSeconds = Math.Clamp(ts, 1, 3600);
+        if (timeoutSeconds is < 1 or > 3600)
+            return Failure(runJobId, config.DisplayName, config.Workspace, "timeoutSeconds 必须是 1–3600 的整数。", thread.Description) with { Turn = turn };
         if (policy.TimeoutCeilingSeconds is { } timeCap)
             timeoutSeconds = timeoutSeconds is { } cur ? Math.Min(cur, timeCap) : timeCap;
 
@@ -402,7 +408,7 @@ public sealed class SubagentRunner : IDisposable
                 ct.ThrowIfCancellationRequested();
                 Report(runJobId, result.DisplayName ?? result.AgentName,
                     !result.Success ? "failed" : result.Truncated ? "truncated" : "completed",
-                    result.Error ?? thread.Description, thread.Description);
+                    result.Error ?? result.TruncationReason ?? thread.Description, thread.Description);
                 span.Tag("ok", result.Success);
                 return result with { Turn = turn, DurationMs = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds };
             }
@@ -457,7 +463,7 @@ public sealed class SubagentRunner : IDisposable
             cancellationToken.ThrowIfCancellationRequested();
             Report(runJobId, result.DisplayName ?? result.AgentName,
                 !result.Success ? "failed" : result.Truncated ? "truncated" : "completed",
-                result.Error ?? spec.Description, spec.Description);
+                result.Error ?? result.TruncationReason ?? spec.Description, spec.Description);
             span.Tag("ok", result.Success);
             span.Tag("workspace", result.Workspace.ToWireName());
             span.Tag("toolCalls", result.ToolCalls);
@@ -514,10 +520,7 @@ public sealed class SubagentRunner : IDisposable
         }
         else if (!policy.AllowAdHoc)
         {
-            preset = spec.Workspace is SubagentWorkspace.SharedRw or SubagentWorkspace.Worktree &&
-                     registry.TryGet("general", out var gen)
-                ? gen
-                : registry.Default;
+            preset = registry.Default;
         }
 
         if (preset is not null && !policy.AllowAdHoc &&
@@ -555,6 +558,9 @@ public sealed class SubagentRunner : IDisposable
         var effectiveApproval = parentLevel;
         if (spec.ApprovalLevel is { } requestedApproval)
         {
+            if (!policy.AllowApprovalOverride)
+                return Failure(runJobId, preset?.Name ?? label, workspace,
+                    "当前策略禁止调用时覆写 approvalLevel。", spec.Description);
             if (requestedApproval < parentLevel)
                 return Failure(runJobId, preset?.Name ?? label, workspace,
                     $"子代理审批强度 ({requestedApproval}) 不能宽松于父会话 ({parentLevel})。", spec.Description);
@@ -567,6 +573,9 @@ public sealed class SubagentRunner : IDisposable
         int? childMaxDepth = effectiveMaxDepth;
         if (spec.MaxDepth is { } requestedRemaining)
         {
+            if (!policy.AllowMaxDepthOverride)
+                return Failure(runJobId, preset?.Name ?? label, workspace,
+                    "当前策略禁止调用时覆写 maxDepth。", spec.Description);
             if (requestedRemaining < 0)
                 return Failure(runJobId, preset?.Name ?? label, workspace,
                     "maxDepth 不能小于 0。", spec.Description);
@@ -608,17 +617,27 @@ public sealed class SubagentRunner : IDisposable
             resolvedEffort = string.Equals(rawEffort, "off", StringComparison.OrdinalIgnoreCase) ? null : rawEffort;
         }
 
+        if (spec.MaxTurns is not null && !policy.AllowMaxTurnsOverride)
+            return Failure(runJobId, preset?.Name ?? label, workspace,
+                "当前策略禁止调用时覆写 maxTurns（请省略以使用预设或全局策略默认）。", spec.Description);
         var maxTurns = spec.MaxTurns ?? preset?.MaxTurns;
         if (maxTurns is <= 0)
             return Failure(runJobId, preset?.Name ?? label, workspace, "maxTurns 必须是大于 0 的整数。", spec.Description);
         if (policy.MaxTurnsCeiling is { } turnsCap)
             maxTurns = maxTurns is { } mt ? Math.Min(mt, turnsCap) : turnsCap;
 
+        if (spec.TimeoutSeconds is not null && !policy.AllowTimeoutOverride)
+            return Failure(runJobId, preset?.Name ?? label, workspace,
+                "当前策略禁止调用时覆写 timeoutSeconds 执行超时（wait 等待请使用 waitTimeoutSeconds）。", spec.Description);
         var timeoutSeconds = spec.TimeoutSeconds ?? preset?.TimeoutSeconds;
-        if (timeoutSeconds is { } ts) timeoutSeconds = Math.Clamp(ts, 1, 3600);
+        if (timeoutSeconds is < 1 or > 3600)
+            return Failure(runJobId, preset?.Name ?? label, workspace, "timeoutSeconds 必须是 1–3600 的整数。", spec.Description);
         if (policy.TimeoutCeilingSeconds is { } timeCap)
             timeoutSeconds = timeoutSeconds is { } cur ? Math.Min(cur, timeCap) : timeCap;
 
+        if ((spec.OutputSchema is not null || spec.SchemaMode is not null) && !policy.AllowStructuredOutput)
+            return Failure(runJobId, preset?.Name ?? label, workspace,
+                "当前策略禁止调用时指定 outputSchema/schemaMode。", spec.Description);
         var outputSchema = FirstNonEmpty(spec.OutputSchema, preset?.OutputSchema);
         var schemaMode = spec.SchemaMode ?? preset?.SchemaMode ?? SubagentSchemaMode.Permissive;
         var baseAgentName = preset?.Name ?? (spec.Workspace is null
@@ -627,7 +646,7 @@ public sealed class SubagentRunner : IDisposable
             {
                 SubagentWorkspace.None => "reason",
                 SubagentWorkspace.SharedRo => "readonly",
-                _ => "general",
+                _ => registry.Default.Name,
             });
         var displayName = NormalizeSlug(spec.Name) ?? baseAgentName;
         var rolePrompt = FirstNonEmpty(spec.SystemPrompt, preset?.SystemPrompt) ?? DefaultRolePrompt(workspace);
@@ -1027,6 +1046,7 @@ public sealed class SubagentRunner : IDisposable
                             Turn = turnNumber,
                             History = savedHistory,
                             ThreadConfig = threadConfig,
+                            TruncationReason = result.Truncated ? result.Error : null,
                         };
                     }
                     // OMP permissive 原则：校验失败不丢弃整次运行，保留原始输出并附 warning。
@@ -1056,6 +1076,7 @@ public sealed class SubagentRunner : IDisposable
                 Turn = turnNumber,
                 History = savedHistory,
                 ThreadConfig = threadConfig,
+                TruncationReason = result.Truncated ? result.Error : null,
             };
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && timeoutSpan is not null)

@@ -34,12 +34,12 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
     public static PureToolDefinition WorkspaceDefinition { get; } = new(
         ToolName,
         "查看或还原工作区检查点：diff 比较 from/to 两个检查点；restore 按 id 还原。" + ShadowGitHistory.RestoreNotice,
-        """{"type":"object","required":["action"],"properties":{"action":{"type":"string","enum":["diff","restore"]},"from":{"type":"string"},"to":{"type":"string"},"id":{"type":"string"}}}""");
+        """{"type":"object","required":["action"],"properties":{"action":{"type":"string","enum":["diff","restore"],"description":"要执行的操作：diff 比较两个检查点；restore 还原到指定检查点"},"from":{"type":"string","description":"[仅 diff] 起始检查点 ID"},"to":{"type":"string","description":"[仅 diff] 结束检查点 ID"},"id":{"type":"string","description":"[仅 restore] 要还原到的目标检查点 ID"}}}""");
 
     public static PureToolDefinition RecallDefinition { get; } = new(
         RecallToolName,
         "按事件序号闭区间取回原文；长结果用 offset、limit 分页。",
-        """{"type":"object","required":["from","to"],"properties":{"from":{"type":"integer"},"to":{"type":"integer"},"offset":{"type":"integer"},"limit":{"type":"integer"}}}""");
+        """{"type":"object","required":["from","to"],"properties":{"from":{"type":"integer","description":"起始事件序号（1 起，闭区间）"},"to":{"type":"integer","description":"结束事件序号（闭区间）"},"offset":{"type":"integer","description":"可选字符偏移（用于超长区间的分页续读），默认 0"},"limit":{"type":"integer","description":"可选单页最大字符数（1–32000，默认 16000）"}}}""");
 
     /// <summary>仅 <c>workspace(action="diff")</c> 只读；<c>restore</c> 或无效参数均视为变更。</summary>
     public static bool IsReadOnlyWorkspaceCall(PureToolCall call) => HasWorkspaceAction(call, "diff");

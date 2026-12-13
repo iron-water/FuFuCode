@@ -106,6 +106,9 @@ public sealed partial class AdvancedSettingsViewModel : ObservableObject
     public void SetCommandTimeout(int seconds) =>
         Save(current => current with { CommandTimeoutSeconds = Math.Clamp(seconds, 1, FumoSettings.MaxCommandTimeoutSeconds) });
 
+    public void SetAllowCommandTimeoutOverride(bool value) =>
+        Save(current => current with { AllowCommandTimeoutOverride = value });
+
     public void SetNativeWebSearch(bool value) => Save(current => current with { NativeWebSearch = value });
 
     public void SetProjectDocMaxChars(int chars) =>

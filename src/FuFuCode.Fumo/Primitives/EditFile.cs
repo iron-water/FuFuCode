@@ -26,51 +26,54 @@ public sealed partial class ProductionToolDispatcher
             {
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string" },
-                    "old_string": { "type": "string" },
-                    "new_string": { "type": "string" },
-                    "replace_all": { "type": "boolean" },
-                    "regex": { "type": "boolean" },
-                    "start_line": { "type": "integer", "description": "起始行（1 起，含）；省略 old_string 时可直接按行范围替换" },
+                    "path": { "type": "string", "description": "[单文件模式必填] 要修改的文件路径" },
+                    "old_string": { "type": "string", "description": "待替换的精确文本（含唯一上下文）；省略时必须同时提供 start_line/end_line 按行范围替换" },
+                    "new_string": { "type": "string", "description": "替换后的新文本（可为空字符串以删除目标片段）" },
+                    "replace_all": { "type": "boolean", "description": "true 替换文件内（或指定行范围内）全部匹配；默认 false 要求唯一匹配" },
+                    "regex": { "type": "boolean", "description": "true 把 old_string 当作正则匹配并支持 new_string 中的 $1/$2 捕获组；默认 false 字面匹配" },
+                    "start_line": { "type": "integer", "description": "起始行（1 起，含）；配合 end_line 限定匹配作用域，或省略 old_string 时直接整段替换" },
                     "end_line": { "type": "integer", "description": "结束行（1 起，含）" },
                     "edits": {
                         "type": "array",
+                        "description": "[同文件多处批改] 对当前 path 按序执行的多条修改项",
                         "items": {
                             "type": "object",
                             "properties": {
-                                "old_string": { "type": "string" },
-                                "new_string": { "type": "string" },
-                                "replace_all": { "type": "boolean" },
-                                "regex": { "type": "boolean" },
-                                "start_line": { "type": "integer" },
-                                "end_line": { "type": "integer" }
+                                "old_string": { "type": "string", "description": "待替换文本或正则（省略时必须指定 start_line/end_line）" },
+                                "new_string": { "type": "string", "description": "替换后的新文本" },
+                                "replace_all": { "type": "boolean", "description": "可选：true 替换全部匹配，默认 false" },
+                                "regex": { "type": "boolean", "description": "可选：true 按正则匹配，默认 false" },
+                                "start_line": { "type": "integer", "description": "可选：起始行（1 起，含）" },
+                                "end_line": { "type": "integer", "description": "可选：结束行（1 起，含）" }
                             },
                             "required": ["new_string"]
                         }
                     },
                     "files": {
                         "type": "array",
+                        "description": "[跨文件原子批改] 一次修改多个文件（全部校验通过后再落盘，失败整批回滚）",
                         "items": {
                             "type": "object",
                             "properties": {
-                                "path": { "type": "string" },
-                                "old_string": { "type": "string" },
-                                "new_string": { "type": "string" },
-                                "replace_all": { "type": "boolean" },
-                                "regex": { "type": "boolean" },
-                                "start_line": { "type": "integer" },
-                                "end_line": { "type": "integer" },
+                                "path": { "type": "string", "description": "目标文件路径" },
+                                "old_string": { "type": "string", "description": "待替换文本（使用 edits[] 或行范围替换时可省略）" },
+                                "new_string": { "type": "string", "description": "替换后的新文本（使用 edits[] 时可省略）" },
+                                "replace_all": { "type": "boolean", "description": "可选：true 替换全部匹配，默认 false" },
+                                "regex": { "type": "boolean", "description": "可选：true 按正则匹配，默认 false" },
+                                "start_line": { "type": "integer", "description": "可选：起始行（1 起，含）" },
+                                "end_line": { "type": "integer", "description": "可选：结束行（1 起，含）" },
                                 "edits": {
                                     "type": "array",
+                                    "description": "该文件内的多条修改项（与单条 old_string/new_string 二选一）",
                                     "items": {
                                         "type": "object",
                                         "properties": {
-                                            "old_string": { "type": "string" },
-                                            "new_string": { "type": "string" },
-                                            "replace_all": { "type": "boolean" },
-                                            "regex": { "type": "boolean" },
-                                            "start_line": { "type": "integer" },
-                                            "end_line": { "type": "integer" }
+                                            "old_string": { "type": "string", "description": "待替换文本或正则" },
+                                            "new_string": { "type": "string", "description": "替换后的新文本" },
+                                            "replace_all": { "type": "boolean", "description": "可选：true 替换全部匹配，默认 false" },
+                                            "regex": { "type": "boolean", "description": "可选：true 按正则匹配，默认 false" },
+                                            "start_line": { "type": "integer", "description": "可选：起始行（1 起，含）" },
+                                            "end_line": { "type": "integer", "description": "可选：结束行（1 起，含）" }
                                         },
                                         "required": ["new_string"]
                                     }

@@ -1040,23 +1040,27 @@ internal static class PureCSharpContractTests
             await File.WriteAllTextAsync(Path.Combine(agentDir, "sneaky.md"),
                 "---\nname: sneaky\ndescription: read 模式但声明了写工具\ntools: write_file, read_file\n---\n尝试写入。");
             var agents = AgentRegistry.Discover(tempDir, Path.Combine(tempDir, "agent-home"));
-            checks.Check(agents.TryGet("explore", out var exploreAgent) &&
-                         exploreAgent.Workspace == SubagentWorkspace.SharedRw &&
-                         exploreAgent.UnrestrictedTools && exploreAgent.Tools.Count == 0,
-                "内置 explore 为 shared_rw 且不限制工具");
-            checks.Check(agents.TryGet("general", out var generalAgent) &&
-                         generalAgent.Workspace == SubagentWorkspace.SharedRw &&
-                         generalAgent.UnrestrictedTools && generalAgent.Tools.Count == 0,
-                "内置 general 为 shared_rw 且不限制工具");
+            checks.Check(agents.TryGet("default", out var defaultAgent) &&
+                         defaultAgent.Workspace == SubagentWorkspace.SharedRw &&
+                         defaultAgent.UnrestrictedTools && defaultAgent.Tools.Count == 0,
+                "内置 default 预设为 shared_rw 且不限制工具");
+            checks.Check(agents.TryGet("explore", out var exploreAlias) &&
+                         exploreAlias.Name == "default" &&
+                         agents.TryGet("general", out var generalAlias) &&
+                         generalAlias.Name == "default",
+                "未自定义同名文件时 explore / general 透明兼容映射到 default");
+            checks.Check(agents.All.Count(a => a.Name is "default" or "explore" or "general") == 1,
+                "取消 explore/general 分裂，目录仅暴露单一默认预设 default");
             checks.Check(agents.TryGet("reviewer", out var reviewerAgent) &&
                          reviewerAgent.Tools.SequenceEqual(new[] { "read_file", "grep_search" }) &&
                          reviewerAgent.MaxTurns == 5 && reviewerAgent.TimeoutSeconds == 45 &&
                          reviewerAgent.Workspace == SubagentWorkspace.SharedRo,
                 "发现 Markdown 子代理定义并解析工具白名单、轮次、超时与工作区");
-            checks.Check(agents.BuildPromptSection().Contains("explore") &&
+            checks.Check(agents.BuildPromptSection().Contains("default") &&
+                         !agents.BuildPromptSection().Contains("内核元工具") &&
                          agents.BuildPromptSection().Contains("reviewer") &&
                          agents.BuildPromptSection().Contains("shared_rw"),
-                "系统提示目录列出子代理与工作区形态");
+                "系统提示目录列出 default 与自定义预设、移除内部术语");
 
             // ════════════════ 子代理：explore 不限制工具，shared_ro 仍严守只读 ════════════════
             var recording = new RecordingDispatcher();
@@ -1093,14 +1097,20 @@ internal static class PureCSharpContractTests
                 new FixedToolCallClient(runCommandCall, "子代理完成"), recording, "m", tempDir, tempDir,
                 userHome: Path.Combine(tempDir, "agent-home"));
             var subagentList = await subagentRuntime.DispatchAsync(new PureToolCall("sa1", "subagent", "{}"));
-            checks.Check(subagentList.Success && subagentList.Content.Contains("explore") &&
+            checks.Check(subagentList.Success && subagentList.Content.Contains("default") &&
+                         !subagentList.Content.Contains("- explore ") &&
+                         !subagentList.Content.Contains("- general ") &&
                          subagentList.Content.Contains("[shared_rw]"),
-                "subagent 工具缺省 prompt 时列出可用预设与工作区形态");
+                "subagent 省略 action 与 prompt 时列出统一 default 与自定义预设");
+            var runMissingPrompt = await subagentRuntime.DispatchAsync(new PureToolCall("sa_empty_run", "subagent",
+                "{\"action\":\"run\"}"));
+            checks.Check(!runMissingPrompt.Success && runMissingPrompt.Content.Contains("prompt"),
+                "显式 action=run 缺少 prompt/tasks 时明确报错而非静默回退 list");
             var subagentCall = await subagentRuntime.DispatchAsync(new PureToolCall("sa2", "subagent",
                 "{\"agent\":\"explore\",\"prompt\":\"查找入口\"}"));
-            checks.Check(subagentCall.Success && subagentCall.Content.Contains("[子代理 explore · shared_rw") &&
+            checks.Check(subagentCall.Success && subagentCall.Content.Contains("[子代理 default · shared_rw") &&
                          subagentCall.Content.Contains("子代理完成"),
-                "subagent 工具调用返回带工作区标记的结论");
+                "subagent 工具调用返回带工作区标记的结论（explore 别名归一化为 default）");
 
             checks.Check(NativeSubagentContract.DefaultDefinition.Name == "subagent" &&
                          NativeSubagentContract.DefaultDefinition.ParametersJsonSchema.Contains("tasks") &&
@@ -1147,8 +1157,8 @@ internal static class PureCSharpContractTests
             checks.Check(!budgetClient.LastRequestHadNoTools,
                 "显式预算的最后一轮仍保留工具，不能人为禁止模型完成任务");
             checks.Check(budgetHistory[^1].Role == PureAgentRole.Assistant &&
-                         budgetHistory[^1].Content.Contains("外部任务轮次预算已耗尽"),
-                "显式预算耗尽时给出可解释的预算终态");
+                         budgetHistory[^1].Content.Contains("已达最大轮次限制（4/4 轮）"),
+                "显式预算耗尽时给出包含准确轮次计数的可解释终态");
             checks.Check(budgetDispatcher.Calls.Count == 4,
                 "显式预算允许预算内的每一轮工具调用");
             checks.Check(budgetResult.Truncated,

@@ -109,6 +109,18 @@ public sealed record SubagentPolicy
     /// <summary>是否允许 background=true 后台异步子代理及 status/wait/stop 控制；默认 true。</summary>
     public bool AllowBackground { get; init; } = true;
     public bool AllowModelOverride { get; init; } = true;
+    /// <summary>允许父代理按次覆盖 maxTurns（默认开启；非必要建议省略以防过早截断）。</summary>
+    public bool AllowMaxTurnsOverride { get; init; } = true;
+    /// <summary>允许父代理在 run/tasks/send 中覆写 timeoutSeconds 执行超时（默认开启；不影响 wait 等待超时）。</summary>
+    public bool AllowTimeoutOverride { get; init; } = true;
+    /// <summary>允许父代理按次收紧 maxDepth（默认开启；关闭后沿用预设或全局深度上限）。</summary>
+    public bool AllowMaxDepthOverride { get; init; } = true;
+    /// <summary>允许父代理按次收紧 approvalLevel（默认开启；只能严于父会话）。</summary>
+    public bool AllowApprovalOverride { get; init; } = true;
+    /// <summary>允许父代理指定 outputSchema / schemaMode 结构化输出校验（默认开启）。</summary>
+    public bool AllowStructuredOutput { get; init; } = true;
+    /// <summary>允许父代理通过 contextRefs 转交前序只读结果引用（默认开启）。</summary>
+    public bool AllowContextRefs { get; init; } = true;
     /// <summary>可选默认子代理模型（如快模型）；调用与预设未指定时生效，fork 模式忽略以保前缀缓存。</summary>
     public string? DefaultModel { get; init; }
     /// <summary>可选默认子代理推理强度（off/low/medium/high/xhigh/max）；调用与预设未指定时生效，fork 模式忽略以保前缀缓存。</summary>
@@ -187,6 +199,12 @@ public sealed record SubagentPolicy
             AllowFork = AllowFork && ceiling.AllowFork,
             AllowBackground = AllowBackground && ceiling.AllowBackground,
             AllowModelOverride = AllowModelOverride && ceiling.AllowModelOverride,
+            AllowMaxTurnsOverride = AllowMaxTurnsOverride && ceiling.AllowMaxTurnsOverride,
+            AllowTimeoutOverride = AllowTimeoutOverride && ceiling.AllowTimeoutOverride,
+            AllowMaxDepthOverride = AllowMaxDepthOverride && ceiling.AllowMaxDepthOverride,
+            AllowApprovalOverride = AllowApprovalOverride && ceiling.AllowApprovalOverride,
+            AllowStructuredOutput = AllowStructuredOutput && ceiling.AllowStructuredOutput,
+            AllowContextRefs = AllowContextRefs && ceiling.AllowContextRefs,
             DefaultModel = DefaultModel ?? ceiling.DefaultModel,
             DefaultEffort = DefaultEffort ?? ceiling.DefaultEffort,
             AllowedModels = models,
@@ -212,7 +230,7 @@ public sealed record SubagentPolicy
     }
 
     public string SchemaStamp() =>
-        $"{Enabled}:{(int)AllowedWorkspaces}:{(int)AllowedEffects}:{MaxDepth}:{MaxBatchSize}:{AllowAdHoc}:{AllowFork}:{AllowBackground}:{AllowModelOverride}:{DefaultModel}:{DefaultEffort}:{InlineResultChars}:{string.Join(',', AllowedModels)}";
+        $"{Enabled}:{(int)AllowedWorkspaces}:{(int)AllowedEffects}:{MaxDepth}:{MaxBatchSize}:{AllowAdHoc}:{AllowFork}:{AllowBackground}:{AllowModelOverride}:{AllowMaxTurnsOverride}:{AllowTimeoutOverride}:{AllowMaxDepthOverride}:{AllowApprovalOverride}:{AllowStructuredOutput}:{AllowContextRefs}:{MaxTurnsCeiling}:{TimeoutCeilingSeconds}:{DefaultModel}:{DefaultEffort}:{InlineResultChars}:{string.Join(',', AllowedModels)}";
 
     private static int? MinNullable(int? a, int? b) => (a, b) switch
     {

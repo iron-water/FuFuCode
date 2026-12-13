@@ -931,6 +931,12 @@ internal static class SettingsTests
                 FuFuCode.Core.Security.SecurityPolicyKeys.SubagentsAllowMcp,
                 FuFuCode.Core.Security.SecurityPolicyKeys.SubagentsAllowScripts,
                 FuFuCode.Core.Security.SecurityPolicyKeys.SubagentsAllowExtensions,
+                FuFuCode.Core.Security.SecurityPolicyKeys.SubagentsAllowMaxTurnsOverride,
+                FuFuCode.Core.Security.SecurityPolicyKeys.SubagentsAllowTimeoutOverride,
+                FuFuCode.Core.Security.SecurityPolicyKeys.SubagentsAllowMaxDepthOverride,
+                FuFuCode.Core.Security.SecurityPolicyKeys.SubagentsAllowApprovalOverride,
+                FuFuCode.Core.Security.SecurityPolicyKeys.SubagentsAllowStructuredOutput,
+                FuFuCode.Core.Security.SecurityPolicyKeys.SubagentsAllowContextRefs,
                 FuFuCode.Core.Security.SecurityPolicyKeys.SubagentsDefaultEffort,
                 FuFuCode.Core.Security.SecurityPolicyKeys.SubagentsInlineResultChars,
                 FuFuCode.Core.Security.SecurityPolicyKeys.SubagentsMaxRetainedJobs,
@@ -939,6 +945,14 @@ internal static class SettingsTests
                 Require(FuiSecuritySettingsCatalog.Find(subKey) is not null,
                     $"FUI security settings catalog exposes {subKey}");
             }
+            Require(FuiFumoSettingsCatalog.Find("fumo.allow-command-timeout-override") is not null,
+                "FUI FUMO catalog exposes fumo.allow-command-timeout-override");
+            Type(ui, "/settings set fumo.allow-command-timeout-override false");
+            Key(ui, ConsoleKey.Enter, ctrl: true);
+            Eq(false, new FuFuCode.Core.AppSettingsStore(new FuFuCode.Core.AppDataLayout(root.FullName)).Current.Fumo?.AllowCommandTimeoutOverride,
+                "FUI /settings set persists fumo.allow-command-timeout-override to global settings.json");
+            Type(ui, "/settings set fumo.allow-command-timeout-override true");
+            Key(ui, ConsoleKey.Enter, ctrl: true);
             Type(ui, "/settings set fumo.subagents.effects read,write");
             Key(ui, ConsoleKey.Enter, ctrl: true);
             Type(ui, "/settings set fumo.subagents.allowed-models deepseek-*,gpt-*");

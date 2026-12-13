@@ -23,6 +23,12 @@ public static class SecurityPolicyKeys
     public const string SubagentsAllowFork = "fumo.subagents.allow-fork";
     public const string SubagentsAllowAdHoc = "fumo.subagents.allow-ad-hoc";
     public const string SubagentsAllowModelOverride = "fumo.subagents.allow-model-override";
+    public const string SubagentsAllowMaxTurnsOverride = "fumo.subagents.allow-max-turns-override";
+    public const string SubagentsAllowTimeoutOverride = "fumo.subagents.allow-timeout-override";
+    public const string SubagentsAllowMaxDepthOverride = "fumo.subagents.allow-max-depth-override";
+    public const string SubagentsAllowApprovalOverride = "fumo.subagents.allow-approval-override";
+    public const string SubagentsAllowStructuredOutput = "fumo.subagents.allow-structured-output";
+    public const string SubagentsAllowContextRefs = "fumo.subagents.allow-context-refs";
     public const string SubagentsDefaultModel = "fumo.subagents.default-model";
     public const string SubagentsDefaultEffort = "fumo.subagents.default-effort";
     public const string SubagentsAllowedModels = "fumo.subagents.allowed-models";
@@ -48,7 +54,9 @@ public static class SecurityPolicyKeys
         WriteIsolation, DisableIsolationInFull, WritableRoots, ModelGrants,
         SubagentsEnabled, SubagentsWorkspaces, SubagentsEffects, SubagentsMaxConcurrency, SubagentsMaxDepth,
         SubagentsMaxBatchSize, SubagentsAllowBackground, SubagentsAllowFork, SubagentsAllowAdHoc,
-        SubagentsAllowModelOverride, SubagentsDefaultModel, SubagentsDefaultEffort, SubagentsAllowedModels,
+        SubagentsAllowModelOverride, SubagentsAllowMaxTurnsOverride, SubagentsAllowTimeoutOverride,
+        SubagentsAllowMaxDepthOverride, SubagentsAllowApprovalOverride, SubagentsAllowStructuredOutput, SubagentsAllowContextRefs,
+        SubagentsDefaultModel, SubagentsDefaultEffort, SubagentsAllowedModels,
         SubagentsAllowSkills, SubagentsAllowMcp, SubagentsAllowScripts, SubagentsAllowExtensions,
         SubagentsMaxTurns, SubagentsTimeout, SubagentsInlineResultChars, SubagentsMaxRetainedJobs,
         SecurityEnabled, SecurityHighRiskCommand, SecurityInjectionProtection,
@@ -75,6 +83,12 @@ public static class SecurityPolicyKeys
         SubagentsAllowFork => s.Subagents.AllowFork,
         SubagentsAllowAdHoc => s.Subagents.AllowAdHoc,
         SubagentsAllowModelOverride => s.Subagents.AllowModelOverride,
+        SubagentsAllowMaxTurnsOverride => s.Subagents.AllowMaxTurnsOverride,
+        SubagentsAllowTimeoutOverride => s.Subagents.AllowTimeoutOverride,
+        SubagentsAllowMaxDepthOverride => s.Subagents.AllowMaxDepthOverride,
+        SubagentsAllowApprovalOverride => s.Subagents.AllowApprovalOverride,
+        SubagentsAllowStructuredOutput => s.Subagents.AllowStructuredOutput,
+        SubagentsAllowContextRefs => s.Subagents.AllowContextRefs,
         SubagentsDefaultModel => s.Subagents.DefaultModel,
         SubagentsDefaultEffort => s.Subagents.DefaultEffort,
         SubagentsAllowedModels => s.Subagents.AllowedModels,
@@ -112,6 +126,12 @@ public static class SecurityPolicyKeys
         SubagentsAllowFork => s with { Subagents = s.Subagents with { AllowFork = ParseBool(rawValue, key) } },
         SubagentsAllowAdHoc => s with { Subagents = s.Subagents with { AllowAdHoc = ParseBool(rawValue, key) } },
         SubagentsAllowModelOverride => s with { Subagents = s.Subagents with { AllowModelOverride = ParseBool(rawValue, key) } },
+        SubagentsAllowMaxTurnsOverride => s with { Subagents = s.Subagents with { AllowMaxTurnsOverride = ParseBool(rawValue, key) } },
+        SubagentsAllowTimeoutOverride => s with { Subagents = s.Subagents with { AllowTimeoutOverride = ParseBool(rawValue, key) } },
+        SubagentsAllowMaxDepthOverride => s with { Subagents = s.Subagents with { AllowMaxDepthOverride = ParseBool(rawValue, key) } },
+        SubagentsAllowApprovalOverride => s with { Subagents = s.Subagents with { AllowApprovalOverride = ParseBool(rawValue, key) } },
+        SubagentsAllowStructuredOutput => s with { Subagents = s.Subagents with { AllowStructuredOutput = ParseBool(rawValue, key) } },
+        SubagentsAllowContextRefs => s with { Subagents = s.Subagents with { AllowContextRefs = ParseBool(rawValue, key) } },
         SubagentsDefaultModel => s with { Subagents = s.Subagents with { DefaultModel = ParseOptionalString(rawValue) } },
         SubagentsDefaultEffort => s with { Subagents = s.Subagents with { DefaultEffort = ParseOptionalEffort(rawValue, key) } },
         SubagentsAllowedModels => s with { Subagents = s.Subagents with { AllowedModels = ParseAllowedModels(rawValue) } },

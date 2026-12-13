@@ -38,6 +38,8 @@ internal static class FuiFumoSettingsCatalog
             ["fumo.load-shell-profile"] = "fumo.shell-profile",
             ["fumoCommandTimeout"] = "fumo.command-timeout",
             ["fumo.timeout"] = "fumo.command-timeout",
+            ["fumoAllowCommandTimeoutOverride"] = "fumo.allow-command-timeout-override",
+            ["allowCommandTimeoutOverride"] = "fumo.allow-command-timeout-override",
             ["fumoNativeWebSearch"] = "fumo.native-web-search",
             ["fumo.web-search"] = "fumo.native-web-search"
         };
@@ -211,6 +213,15 @@ internal static class FuiFumoSettingsCatalog
                 },
                 s => $"{s.CommandTimeoutSeconds}s",
                 InputHint: $"输入 1..{FumoSettings.MaxCommandTimeoutSeconds} 秒，Enter 保存 · Esc 取消"),
+            new(
+                "fumo.allow-command-timeout-override",
+                "允许模型覆写命令超时",
+                FuiSettingKind.Toggle,
+                [new("true", "开"), new("false", "关")],
+                "是否向主代理/子代理开放 run_command.timeout_seconds 参数（默认开；关闭后隐藏该参数，一律使用命令默认超时）。",
+                s => s.AllowCommandTimeoutOverride ? "true" : "false",
+                (s, v) => s with { AllowCommandTimeoutOverride = ParseBool(v, "fumo.allow-command-timeout-override") },
+                s => s.AllowCommandTimeoutOverride ? "开" : "关"),
             new(
                 "fumo.native-web-search",
                 "模型原生联网搜索",

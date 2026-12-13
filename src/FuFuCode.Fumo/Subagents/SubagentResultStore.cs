@@ -107,7 +107,7 @@ internal sealed class SubagentRecord
         if (!string.IsNullOrWhiteSpace(result.ResolvedModel))
             header.Append("model: ").AppendLine(result.ResolvedModel);
         if (result.Truncated)
-            header.AppendLine("note: 达到轮次预算上限，结论可能不完整。");
+            header.Append("note: ").Append(string.IsNullOrWhiteSpace(result.TruncationReason) ? "达到轮次或 Token 预算上限" : result.TruncationReason).AppendLine("，结果可能不完整。");
         if (result.SchemaWarning is { Length: > 0 } warn)
             header.Append("schemaWarning: ").AppendLine(warn);
         if (result.ParentWorkspaceDirty && result.Workspace == SubagentWorkspace.Worktree)

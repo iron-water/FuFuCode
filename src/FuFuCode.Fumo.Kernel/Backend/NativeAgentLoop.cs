@@ -90,16 +90,21 @@ public sealed class NativeAgentLoop
             cancellationToken.ThrowIfCancellationRequested();
             using var iterationSpan = PerfTracer.Step("agent.iteration", "n", PerfTracer.Invariant(iterations));
 
-            if ((_maxIterations is { } budget && iterations > budget) || options.Budget.Tokens is { } limit && tokens >= limit)
+            var hitTurnBudget = _maxIterations is { } budget && iterations > budget;
+            var hitTokenBudget = options.Budget.Tokens is { } limit && tokens >= limit;
+            if (hitTurnBudget || hitTokenBudget)
             {
-                var budgetText = $"[外部任务轮次预算已耗尽（轮次或 token）。当前执行在工具调用后停止，" +
-                                 "结果可能未完成；请检查已完成的工具结果后继续。]";
+                var completedTurns = Math.Max(0, iterations - 1);
+                var causeReason = hitTurnBudget
+                    ? $"已达最大轮次限制（{completedTurns}/{_maxIterations!.Value} 轮）"
+                    : $"已达 Token 预算上限（{tokens}/{options.Budget.Tokens!.Value}）";
+                var budgetText = $"[{causeReason}。当前执行在工具调用后停止，结果可能未完成；请检查已完成结果后继续。]";
                 var budgetResponse = PureModelResponse.FromText(budgetText);
                 var budgetMsg = new PureAgentMessage(PureAgentRole.Assistant, budgetText);
                 AppendHistory(budgetMsg);
                 options.OnMessageAppended?.Invoke(budgetMsg);
                 return new PureAgentTurnResult(PureAgentTurnStatus.Completed, budgetResponse, allToolResults,
-                    "外部任务轮次预算已耗尽", lastUsage, Truncated: true);
+                    causeReason, lastUsage, Truncated: true);
             }
 
             // 交互主会话不注入人为的预算提示，也不在最后一轮禁用工具。

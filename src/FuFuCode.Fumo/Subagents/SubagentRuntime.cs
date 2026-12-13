@@ -515,13 +515,15 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
             return new(call.Id, okCount > 0, sb.ToString().TrimEnd());
         }
 
-        // 单任务模式；省略 prompt 时列出可用预设。
+        // 单任务模式；显式 action="run" 缺 prompt/tasks 时直接报错，未传 action 时兼容列出预设。
         var prompt = ReadString(root, "prompt");
         if (string.IsNullOrWhiteSpace(prompt))
         {
-            return root.TryGetProperty("contextRefs", out _) || root.TryGetProperty("baseRef", out _)
-                ? new(call.Id, false, "转交结果引用时需要任务 prompt。")
-                : Listing(call, runner);
+            if (root.TryGetProperty("contextRefs", out _) || root.TryGetProperty("baseRef", out _))
+                return new(call.Id, false, "转交结果引用时需要任务 prompt。");
+            if (string.Equals(action, "run", StringComparison.Ordinal))
+                return new(call.Id, false, "action='run' 缺少必需参数 'prompt' 或 'tasks'（查看可用预设请使用 action='list'）。");
+            return Listing(call, runner);
         }
 
         var (singleSpec, singleGrant, singleErr) = ParseTask(root, sharedContext: null, runner, inherited);
@@ -1023,7 +1025,8 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
                         wasStopped,
                         result.Turn,
                         card.Content,
-                        thread.Description));
+                        thread.Description,
+                        Truncated: result.Truncated));
                 }
                 catch { /* 通知订阅者异常不应击穿后台任务收束。 */ }
             }
@@ -1089,10 +1092,16 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
         if (err is not null) return new(call.Id, false, err);
         var (waitAny, anyErr) = ReadOptionalBool(root, "waitAny");
         if (anyErr is not null) return new(call.Id, false, anyErr);
-        var (timeoutSeconds, timeErr) = ReadOptionalInt(root, "timeoutSeconds");
+        var (waitTimeoutSeconds, wtErr) = ReadOptionalInt(root, "waitTimeoutSeconds");
+        if (wtErr is not null) return new(call.Id, false, wtErr);
+        var (legacyTimeoutSeconds, timeErr) = ReadOptionalInt(root, "timeoutSeconds");
         if (timeErr is not null) return new(call.Id, false, timeErr);
-        if (timeoutSeconds is <= 0)
-            return new(call.Id, false, "timeoutSeconds 必须是大于 0 的整数。");
+        if (waitTimeoutSeconds is not null && legacyTimeoutSeconds is not null)
+            return new(call.Id, false, "wait 请使用 waitTimeoutSeconds，不要同时传 timeoutSeconds。");
+        var timeoutSeconds = waitTimeoutSeconds ?? legacyTimeoutSeconds;
+        if (timeoutSeconds is < 1 or > 3600)
+            return new(call.Id, false,
+                waitTimeoutSeconds is not null ? "waitTimeoutSeconds 必须是 1–3600 的整数。" : "timeoutSeconds 必须是 1–3600 的整数。");
 
         List<SubagentThread> targets;
         if (ids is { Count: > 0 })
@@ -1129,7 +1138,7 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
                     : Task.WhenAll(entered.Select(e => e.Task));
 
                 using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                if (timeoutSeconds is { } sec) waitCts.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(sec, 1, 3600)));
+                if (timeoutSeconds is { } sec) waitCts.CancelAfter(TimeSpan.FromSeconds(sec));
                 try
                 {
                     await composite.WaitAsync(waitCts.Token).ConfigureAwait(false);
@@ -1336,6 +1345,11 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
             (false, false) => $"{sharedContext!.TrimEnd()}\n\n{localContext!.TrimStart()}",
         };
 
+        if (elem.TryGetProperty("contextRefs", out var refsElem) &&
+            refsElem.ValueKind != JsonValueKind.Null &&
+            !runner.CurrentPolicy.AllowContextRefs)
+            return (null, null, "当前策略禁止通过 contextRefs 转交子代理结果引用。");
+
         SubagentGrant? grant;
         try
         {
@@ -1370,7 +1384,7 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
     }
 
     private static PureToolResult Listing(PureToolCall call, SubagentRunner runner) =>
-        new(call.Id, true, "可用子代理预设（也可省略 agent 按策略参数临时定制）：\n" +
+        new(call.Id, true, "可用子代理预设（默认即用 default，优先使用预设）：\n" +
             string.Join("\n", runner.Agents.Select(a =>
                 $"- {a.Name} [{a.Workspace.ToWireName()}]{(a.Locked ? " (locked)" : "")}: {a.Description}")));
 

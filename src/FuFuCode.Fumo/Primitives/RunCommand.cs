@@ -21,28 +21,38 @@ public sealed partial class ProductionToolDispatcher
     private const int CommandHeadMaxLines = 40;
     private const int CommandTailMaxLines = 120;
 
-    private static readonly Primitive RunCommand = new(new(new("run_command",
+    private static readonly PureToolDefinition RunCommandDefinitionWithTimeout = BuildRunCommandDefinition(allowTimeoutOverride: true);
+    private static readonly PureToolDefinition RunCommandDefinitionWithoutTimeout = BuildRunCommandDefinition(allowTimeoutOverride: false);
+
+    private static PureToolDefinition BuildRunCommandDefinition(bool allowTimeoutOverride)
+    {
+        var timeoutProperty = allowTimeoutOverride
+            ? ",\n                    \"timeout_seconds\": { \"type\": \"integer\", \"description\": \"单次命令超时秒数（1–3600）；普通命令请直接省略（使用设置默认值），仅在刻意做快速失败探测或超长构建/测试时显式覆写\" }"
+            : "";
+        return new PureToolDefinition("run_command",
             "执行构建、测试等 shell 命令，返回退出码和输出头尾（优先保留尾部错误与摘要）。超时终止进程树并保留已捕获的部分输出。读写优先用文件工具。用 description 说明命令意图供人类审批与审计。",
-            """
+            $$"""
             {
                 "type": "object",
                 "properties": {
-                    "escalate": { "type": "boolean", "description": "明确请求在写入隔离之外执行，须经当前审批服务。" },
-                    "justification": { "type": "string", "description": "配合 escalate 使用：说明为何必须在写入隔离之外执行" },
+                    "escalate": { "type": "boolean", "description": "明确请求在写入隔离之外执行，须经当前审批服务；仅在隔离阻断合理命令时才传" },
+                    "justification": { "type": "string", "description": "[配合 escalate] 说明为何必须在写入隔离之外执行" },
                     "prefix_rule": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "配合 escalate 使用：建议人类按本会话复用的简单命令词元前缀（如 [\"git\", \"pull\"]）；须与 command 开头一致，复合命令与嵌套解释器不会复用"
+                        "description": "[配合 escalate] 建议人类按本会话复用的简单命令词元前缀（如 [\"git\", \"pull\"]）；须与 command 开头一致，复合命令与嵌套解释器不会复用"
                     },
                     "command": { "type": "string", "description": "要执行的命令；默认已在当前工作区根目录运行，无需前缀 cd（仅在需更换目录时用 cwd）" },
                     "description": { "type": "string", "description": "用自然语言说明这条命令做什么（例如“运行离线回归测试”），人类审批与审计时展示；不要重复命令原文" },
                     "cwd": { "type": "string", "description": "起始目录，相对路径按工作区解析；工作区外的目录需用户授权" },
-                    "shell": { "type": "string", "enum": ["pwsh", "powershell", "cmd", "git-bash", "sh", "bash"], "description": "省略时用系统提示中的默认 shell；只在需要其他语法时指定" },
-                    "timeout_seconds": { "type": "integer", "description": "1–3600，省略时用设置中的默认值" }
+                    "shell": { "type": "string", "enum": ["pwsh", "powershell", "cmd", "git-bash", "sh", "bash"], "description": "省略时用系统提示中的默认 shell；只在需要其他语法时指定" }{{timeoutProperty}}
                 },
                 "required": ["command"]
             }
-            """), ToolEffect.Execute, Detachable: true)
+            """);
+    }
+
+    private static readonly Primitive RunCommand = new(new(RunCommandDefinitionWithTimeout, ToolEffect.Execute, Detachable: true)
         {
             MaxResultChars = RunCommandMaxResultChars,
             DefaultTimeout = static call => ResolveDefaultCommandTimeout(call, null),
@@ -74,15 +84,20 @@ public sealed partial class ProductionToolDispatcher
         if (root.TryGetProperty("timeout_seconds", out var timeoutElem) &&
             timeoutElem.ValueKind != JsonValueKind.Null)
         {
+            if (!fumo.AllowCommandTimeoutOverride)
+            {
+                error = "当前 FUMO 设置未开放 run_command.timeout_seconds 参数，请省略以使用设置默认值。";
+                return false;
+            }
             if (timeoutElem.ValueKind != JsonValueKind.Number ||
                 !timeoutElem.TryGetInt32(out var requestedTimeout) ||
-                requestedTimeout < 1)
+                requestedTimeout < 1 ||
+                requestedTimeout > FumoSettings.MaxCommandTimeoutSeconds)
             {
                 error = $"参数 'timeout_seconds' 必须是 1–{FumoSettings.MaxCommandTimeoutSeconds} 的整数。";
                 return false;
             }
-            // 上限 3600 秒：完整构建/测试套件可能远超 10 分钟，600 秒的硬顶会误杀正常任务。
-            timeoutSeconds = Math.Clamp(requestedTimeout, 1, FumoSettings.MaxCommandTimeoutSeconds);
+            timeoutSeconds = requestedTimeout;
         }
         return true;
     }
