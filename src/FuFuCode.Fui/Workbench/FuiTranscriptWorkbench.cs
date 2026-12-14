@@ -83,7 +83,7 @@ internal static partial class FuiTranscriptWorkbench
         for (var i = 0; i < lines.Count; i++)
         {
             if (Kind(lines[i].Kind) is not { } kind) continue;
-            var text = TerminalText.Clean(lines[i].Text).Trim();
+            var text = TerminalText.Clean(FumoEventProjection.FullLineText(lines[i])).Trim();
             if (text.Length == 0) continue;
             var code = kind == FuiTranscriptKind.Assistant ? ExtractCodeBlocks(text) : [];
             var urls = ExtractUrls(text);
@@ -143,7 +143,7 @@ internal static partial class FuiTranscriptWorkbench
         for (var i = 0; i < lines.Count; i++)
         {
             if (!string.Equals(lines[i].Kind, "tool", StringComparison.Ordinal)) continue;
-            var text = TerminalText.Clean(lines[i].Text).Trim();
+            var text = TerminalText.Clean(FumoEventProjection.FullLineText(lines[i])).Trim();
             if (text.Length == 0) continue;
             Add($"copy:tool:{i}", $"工具结果 {++toolNumber} · {ToolSummary(text)}", text);
         }
@@ -349,7 +349,7 @@ internal static partial class FuiTranscriptWorkbench
                 continue;
             }
             var source = sources[i];
-            var text = TerminalText.Clean(lines[i].Text).Trim();
+            var text = TerminalText.Clean(FumoEventProjection.FullLineText(lines[i])).Trim();
             if (text.Length == 0) continue;
             if (source is { Length: > 0 } && current is not null && current.Kind == kind && current.SourceId == source)
             {

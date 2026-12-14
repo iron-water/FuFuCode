@@ -362,8 +362,12 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
     private async Task<object> SubscribeAsync(HostRequest request, CancellationToken cancellationToken)
     {
         var args = Args<HostSubscribeArgs>(request);
-        var session = await runtime.Hub.SubscribeAsync(args, this, result => TryDeliver(Message(request.Id, result)),
-            cancellationToken).ConfigureAwait(false);
+        var session = await runtime.Hub.SubscribeAsync(args, this, result =>
+        {
+            var payload = Message(request.Id, result);
+            if (payload.Length >= 512 * 1024) runtime.Hub.NoteLargePayloadBytes(payload.Length);
+            return TryDeliver(payload);
+        }, cancellationToken).ConfigureAwait(false);
         _subscriptions[args.SessionId] = session;
         // 订阅与断开赛跑：断开的清理已经跑过，就由这里撤销刚加上的订阅。
         if (_closed && _subscriptions.TryRemove(args.SessionId, out var late)) late.Unsubscribe(this);
@@ -378,12 +382,8 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
 
     private static T Args<T>(HostRequest request) => HostProtocol.Read<T>(request.Args);
 
-    private static byte[] Message(long id, object? result) => HostProtocol.Serialize(new HostMessage(HostMessage.Response)
-    {
-        Id = id,
-        Ok = true,
-        Result = result is null ? null : HostProtocol.ToElement(result),
-    });
+    private static byte[] Message(long id, object? result) =>
+        HostProtocol.SerializeResponse(id, ok: true, result);
 
     private void Reply(long id, object? result)
     {
@@ -392,7 +392,7 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
 
     private void Fail(long id, string error)
     {
-        var message = HostProtocol.Serialize(new HostMessage(HostMessage.Response) { Id = id, Ok = false, Error = error });
+        var message = HostProtocol.SerializeResponse(id, ok: false, null, error);
         if (!TryDeliver(message)) Lagged();
     }
 }

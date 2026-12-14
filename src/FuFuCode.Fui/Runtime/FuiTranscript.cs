@@ -41,7 +41,7 @@ internal static class FuiTranscript
                     ct.ThrowIfCancellationRequested();
                     var role = line.Kind switch { "user" => "用户", "assistant" => "助手", "thinking" => "思考", "tool" => "工具", _ => "消息" };
                     await output.WriteLineAsync($"## {role}\n");
-                    await output.WriteLineAsync(line.Text.AsMemory(), ct);
+                    await output.WriteLineAsync(FumoEventProjection.FullLineText(line).AsMemory(), ct);
                     await output.WriteLineAsync();
                 }
             }

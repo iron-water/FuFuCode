@@ -4,6 +4,7 @@ using System.Threading.Channels;
 using FuFuCode.App.Abstractions;
 using FuFuCode.Core;
 using FuFuCode.Core.Backend;
+using FuFuCode.Core.Hosting;
 using FuFuCode.Fui;
 
 namespace FuFuCode.Fui.Tests;
@@ -781,6 +782,34 @@ internal static class ToolCardTests
         var resized = layout.Arrange(view with { Scroll = int.MaxValue }, 64, 30);
         var resizedText = string.Join('\n', resized.Rows.Select(r => r.Text));
         Check(resizedText.Contains("第 0 节", StringComparison.Ordinal), "terminal resize rebuilds trimmed cold blocks on demand");
+
+        // 3. 大输出工具历史投影：TuiLine.Text 不重复拷贝多 KB 输出，而 ToolCallSnapshot/FullLineText/计划提取/转录检索保持无损。
+        var bigPlanOutput = "[计划已更新]\n[>] 1. 核心验证步骤 (in_progress)\n" + new string('Z', 16_384) + "\nTAIL_MARKER";
+        var nativeHistory = new PureAgentMessage[]
+        {
+            new(PureAgentRole.Assistant, "", ToolCalls: [new PureToolCall("plan-1", "update_plan", """{"steps":["核心验证步骤"]}""")])
+            {
+                EntryId = "e1"
+            },
+            new(PureAgentRole.Tool, bigPlanOutput, ToolCallId: "plan-1")
+            {
+                EntryId = "e2"
+            }
+        };
+        var hostHistory = new HostHistory(HostHistoryHelper.EmptyEntries, nativeHistory, null);
+        var projected = FumoEventProjection.ReadHistoryWithSources(hostHistory);
+        Eq(1, projected.Lines.Count, "paired native tool call and result collapse into one tool line");
+        var toolLine = projected.Lines[0];
+        Check(toolLine.Text.Length < 1024, $"TuiLine.Text must stay compact instead of duplicating 16KB output (got {toolLine.Text.Length})");
+        Check(ReferenceEquals(toolLine.Tool?.Output, bigPlanOutput), "ToolCallSnapshot shares exact output string reference");
+        Check(FumoEventProjection.FullLineText(toolLine).Contains("TAIL_MARKER", StringComparison.Ordinal),
+            "FullLineText preserves complete tool output for export and search");
+        var plan = FuiPlanProjection.FromLines(projected.Lines);
+        Check(plan.HasItems && plan.Items[0].Title == "核心验证步骤",
+            "FuiPlanSnapshot reads full plan output from ToolCallSnapshot");
+        var catalog = FuiTranscriptWorkbench.Build(projected.Lines, projected.Sources);
+        Check(catalog.Entries.Count == 1 && catalog.Entries[0].Text.Contains("TAIL_MARKER", StringComparison.Ordinal),
+            "FuiTranscriptWorkbench indexes complete tool output");
     }
 
     private static ToolCardView Project(string name, string arguments, ToolCallStatus? status,

@@ -1,4 +1,6 @@
 using System.Buffers;
+using System.Diagnostics;
+using System.Runtime;
 
 namespace FuFuCode.Core;
 
@@ -21,6 +23,9 @@ public enum MemoryPressureLevel
 
 /// <summary>空闲期 LOH 碎片压缩策略（阈值与最小冷却时间）。</summary>
 public readonly record struct LohCompactionPolicy(long FragmentationThresholdBytes, TimeSpan Cooldown);
+
+/// <summary>单次大快照或大历史装载并释放临时对象后的空闲归还策略（触发门槛、防抖延迟与冷却时间）。</summary>
+public readonly record struct BurstReclaimPolicy(long TriggerBytes, TimeSpan Delay, TimeSpan Cooldown);
 
 /// <summary>宿主机静态规格与当前动态内存负载的轻量快照。</summary>
 public readonly record struct AdaptiveResourceSnapshot(
@@ -231,6 +236,25 @@ public static class AdaptiveResourceProfile
         };
     }
 
+    /// <summary>
+    /// 单次大快照/大历史装载并释放临时对象后的空闲归还策略：
+    /// 仅在完全空闲且经过防抖延迟后执行一次 Gen2+LOH 压缩归还操作系统，
+    /// 活跃回合绝不触发，高配低载抬高触发门槛与冷却时间避免无谓 GC 扰动。
+    /// </summary>
+    public static BurstReclaimPolicy PostBurstReclaimPolicy() =>
+        PostBurstReclaimPolicy(AdaptiveResourceSnapshot.Capture());
+
+    public static BurstReclaimPolicy PostBurstReclaimPolicy(AdaptiveResourceSnapshot snapshot) =>
+        (snapshot.HardwareTier, snapshot.MemoryPressure) switch
+        {
+            (_, MemoryPressureLevel.High) => new(1 * MiB, TimeSpan.FromMilliseconds(1200), TimeSpan.FromSeconds(15)),
+            (HardwarePerformanceTier.Constrained, _) => new(1 * MiB, TimeSpan.FromMilliseconds(1500), TimeSpan.FromSeconds(20)),
+            (_, MemoryPressureLevel.Elevated) => new(2 * MiB, TimeSpan.FromMilliseconds(1800), TimeSpan.FromSeconds(25)),
+            (HardwarePerformanceTier.Workstation, _) => new(4 * MiB, TimeSpan.FromMilliseconds(2500), TimeSpan.FromSeconds(45)),
+            (HardwarePerformanceTier.High, _) => new(3 * MiB, TimeSpan.FromMilliseconds(2000), TimeSpan.FromSeconds(30)),
+            _ => new(2 * MiB, TimeSpan.FromMilliseconds(1800), TimeSpan.FromSeconds(25)),
+        };
+
     /// <summary>按静态物理内存与当前内存压力自适应的 Skia GPU 资源缓存上限。</summary>
     public static long SkiaGpuCacheBytes(AdaptiveResourceSnapshot snapshot, bool reducedMemory)
     {
@@ -271,4 +295,98 @@ public static class AdaptiveResourceProfile
         };
         return reducedMemory ? Math.Max(3, adjusted / 2) : adjusted;
     }
+}
+
+/// <summary>
+/// 跨端共享的空闲期内存归还协调器：
+/// 合并短时间内的多次大快照/大历史突发分配，在完全空闲且超过防抖延迟与冷却时间后，
+/// 执行一次真正会压缩 LOH 并向操作系统归还空段的 Gen2 回收；活跃期绝不触发。
+/// </summary>
+public sealed class AdaptiveIdleReclaimer : IDisposable
+{
+    private readonly Func<bool> _isBusy;
+    private readonly Func<int> _liveSessionCount;
+    private readonly Func<AdaptiveResourceSnapshot> _captureSnapshot;
+    private readonly Action _compactAction;
+    private long _pendingBurstBytes;
+    private long _lastCompactTimestamp;
+    private int _scheduled;
+    private int _disposed;
+
+    public AdaptiveIdleReclaimer(
+        Func<bool> isBusy,
+        Func<int>? liveSessionCount = null,
+        Func<AdaptiveResourceSnapshot>? captureSnapshot = null,
+        Action? compactAction = null)
+    {
+        _isBusy = isBusy ?? throw new ArgumentNullException(nameof(isBusy));
+        _liveSessionCount = liveSessionCount ?? (() => 1);
+        _captureSnapshot = captureSnapshot ?? AdaptiveResourceSnapshot.Capture;
+        _compactAction = compactAction ?? DefaultCompactLoh;
+    }
+
+    /// <summary>记录一次已释放的大块突发负载（如历史快照发送/接收），达到档位门槛后安排一次空闲归还。</summary>
+    public void NoteBurstBytes(long bytes)
+    {
+        if (bytes <= 0 || Volatile.Read(ref _disposed) != 0) return;
+        var total = Interlocked.Add(ref _pendingBurstBytes, bytes);
+        var policy = AdaptiveResourceProfile.PostBurstReclaimPolicy(_captureSnapshot());
+        if (total < policy.TriggerBytes) return;
+        ScheduleDelayedCheck(policy.Delay);
+    }
+
+    /// <summary>
+    /// 在已知非忙期（例如会话卸载或回合结束）立即检查 LOH 碎片或已累积的大突发负载；
+    /// 若仍在冷却期或有活跃工作则直接返回，不产生任何停顿。
+    /// </summary>
+    public bool TryReclaimIfIdle()
+    {
+        if (Volatile.Read(ref _disposed) != 0 || _isBusy()) return false;
+
+        var snapshot = _captureSnapshot();
+        var burstPolicy = AdaptiveResourceProfile.PostBurstReclaimPolicy(snapshot);
+        var pendingBurst = Volatile.Read(ref _pendingBurstBytes);
+        var hasBurst = pendingBurst >= burstPolicy.TriggerBytes;
+
+        var lohPolicy = AdaptiveResourceProfile.HostLohCompactionPolicy(snapshot, _liveSessionCount());
+        var hasFragmentation = false;
+        if (!hasBurst)
+        {
+            var generations = GC.GetGCMemoryInfo().GenerationInfo;
+            hasFragmentation = generations.Length > 3 &&
+                generations[3].FragmentationAfterBytes >= lohPolicy.FragmentationThresholdBytes;
+        }
+        if (!hasBurst && !hasFragmentation) return false;
+
+        var cooldown = hasBurst ? burstPolicy.Cooldown : lohPolicy.Cooldown;
+        var now = Stopwatch.GetTimestamp();
+        var last = Volatile.Read(ref _lastCompactTimestamp);
+        if (last != 0 && Stopwatch.GetElapsedTime(last, now) < cooldown) return false;
+        if (Interlocked.CompareExchange(ref _lastCompactTimestamp, now, last) != last) return false;
+
+        Interlocked.Exchange(ref _pendingBurstBytes, 0);
+        _compactAction();
+        return true;
+    }
+
+    private void ScheduleDelayedCheck(TimeSpan delay)
+    {
+        if (Interlocked.CompareExchange(ref _scheduled, 1, 0) != 0) return;
+        _ = Task.Delay(delay).ContinueWith(_ =>
+        {
+            Volatile.Write(ref _scheduled, 0);
+            if (Volatile.Read(ref _disposed) != 0) return;
+            TryReclaimIfIdle();
+        }, TaskScheduler.Default);
+    }
+
+    private static void DefaultCompactLoh()
+    {
+        // CoreCLR 仅在 blocking:true 的完全 Gen2 回收中执行 LargeObjectHeapCompactionMode.CompactOnce
+        // 并把空段归还操作系统；本方法只在已确认零活跃回合的防抖空闲窗内调用。
+        GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+    }
+
+    public void Dispose() => Volatile.Write(ref _disposed, 1);
 }

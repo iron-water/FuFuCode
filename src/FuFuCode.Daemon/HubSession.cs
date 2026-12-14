@@ -448,11 +448,14 @@ internal sealed partial class HubSession : IAsyncDisposable
 
     private async Task<HostHistory> ReadHistoryAsync(CancellationToken cancellationToken)
     {
+        // 原生 FUMO 会话的完整历史即 Native 消息列表，客户端直接零 JSON 还原 SessionHistory，
+        // 不再在宿主侧序列化并在 WS 线上传输一份等价的 Pi entries 冗余副本（省去整包 LOH 与一半带宽）。
+        if (Session.Chat is NativeCSharpChatSession native)
+            return new(HostHistoryHelper.EmptyEntries, native.GetHistoryMessages(), Session.Session.FilePath);
         var entries = await Session.Coordinator.QueryEntriesAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
         if (!entries.Success || entries.Data is not { } data)
             throw new InvalidOperationException(entries.Error ?? "会话没有返回历史。");
-        var native = (Session.Chat as NativeCSharpChatSession)?.GetHistoryMessages() ?? [];
-        return new(data.Clone(), native, Session.Session.FilePath);
+        return new(data.Clone(), [], Session.Session.FilePath);
     }
 
     private static IReadOnlyList<HostQueueItem> QueueItems(SessionEvent.QueueChanged? queue) =>

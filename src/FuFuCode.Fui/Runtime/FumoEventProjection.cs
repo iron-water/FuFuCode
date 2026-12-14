@@ -107,12 +107,8 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
         ReadHistoryWithSources(history, nativeHistory, sessionFilePath).Lines;
 
     /// <summary>宿主给的历史（<see cref="HostHistory"/>）转成可投影的条目树。</summary>
-    public static SessionHistory ToSessionHistory(HostHistory history)
-    {
-        var tree = new SessionHistory();
-        tree.ApplyEntriesResponse(history.Entries, replace: true);
-        return tree;
-    }
+    public static SessionHistory ToSessionHistory(HostHistory history) =>
+        HostHistoryHelper.ToSessionHistory(history);
 
     public static (IReadOnlyList<TuiLine> Lines, IReadOnlyList<string?> Sources) ReadHistoryWithSources(HostHistory history) =>
         ReadHistoryWithSources(ToSessionHistory(history), history.Native, history.FilePath);
@@ -251,12 +247,7 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
                     case PiThinkingBlock thinking: Add(new("thinking", thinking.Thinking), entry.Id); break;
                     case PiToolCallBlock tool:
                     {
-                        // 历史回放里没有参数的工具调用会带一个 JSON null（PiToolCallBlock.Arguments 非空但
-                        // ValueKind=Null）。GetRawText() 会得到字面量 "null"，那既不是工具参数也会让下游把
-                        // 它当成非对象根；这里统一收敛成空串，表示"没有参数"。
-                        var arguments = tool.Arguments is { ValueKind: not JsonValueKind.Null } argumentsElement
-                            ? argumentsElement.GetRawText()
-                            : "";
+                        var arguments = tool.RawArgumentsJson;
                         ToolCallSnapshot snapshot;
                         string toolText;
                         if (!string.IsNullOrEmpty(tool.Id) &&
@@ -271,7 +262,7 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
                         else
                         {
                             snapshot = new ToolCallSnapshot(tool.Name, arguments, ToolCallStatus.Completed);
-                            toolText = $"{tool.Name} {arguments}".TrimEnd();
+                            toolText = $"{tool.Name} {TruncatePreview(arguments, MaxInlineToolArgsChars)}".TrimEnd();
                         }
                         Add(new("tool", toolText, snapshot), entry.Id);
                         break;
@@ -537,9 +528,46 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
         }
     }
 
-    private static string ToolText(string name, string args, ToolCallStatus state, string? output) =>
-        $"{name} [{state switch { ToolCallStatus.Running => "执行中", ToolCallStatus.Completed => "完成", ToolCallStatus.Failed => "失败", ToolCallStatus.Cancelled => "已取消", _ => "待执行" }}] {args}".TrimEnd() +
+    private const int MaxInlineToolArgsChars = 512;
+    private const int MaxInlineToolOutputChars = 256;
+
+    /// <summary>
+    /// 工具行已有 <see cref="ToolCallSnapshot"/> 保存完整参数与输出，渲染与检索均直接读取快照；
+    /// 这里的 <see cref="TuiLine.Text"/> 只保留有界摘要，避免为每条多 KB 工具输出再拼接一份重复大字符串。
+    /// </summary>
+    private static string ToolText(string name, string args, ToolCallStatus state, string? output)
+    {
+        var compactArgs = TruncatePreview(args, MaxInlineToolArgsChars);
+        var header = $"{name} [{StatusLabel(state)}] {compactArgs}".TrimEnd();
+        if (string.IsNullOrEmpty(output) || output.Length > MaxInlineToolOutputChars)
+            return header;
+        return header + "\n" + output;
+    }
+
+    internal static string FullLineText(TuiLine line) => line.Tool is { } tool
+        ? FormatFullToolText(tool.Name, tool.ArgumentsJson, tool.Status ?? ToolCallStatus.Pending, tool.Output ?? tool.StatusText)
+        : line.Text;
+
+    private static string FormatFullToolText(string name, string args, ToolCallStatus state, string? output) =>
+        $"{name} [{StatusLabel(state)}] {args}".TrimEnd() +
         (string.IsNullOrEmpty(output) ? "" : "\n" + output);
+
+    private static string StatusLabel(ToolCallStatus state) => state switch
+    {
+        ToolCallStatus.Running => "执行中",
+        ToolCallStatus.Completed => "完成",
+        ToolCallStatus.Failed => "失败",
+        ToolCallStatus.Cancelled => "已取消",
+        _ => "待执行"
+    };
+
+    private static string TruncatePreview(string? text, int maxChars)
+    {
+        if (string.IsNullOrEmpty(text) || text.Length <= maxChars) return text ?? "";
+        var cut = maxChars;
+        if (cut > 0 && char.IsHighSurrogate(text[cut - 1])) cut--;
+        return string.Concat(text.AsSpan(0, cut), "…");
+    }
 
     private static ToolCallSnapshot Snapshot(ToolDraft tool) =>
         new(tool.Name, tool.Arguments.ToString(), tool.Status, tool.StatusText, null, false, tool.DurationMs);

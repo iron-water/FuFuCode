@@ -26,7 +26,7 @@ public sealed class FumoHostClient : IAsyncDisposable
     private const int MaxMessageBytes = 256 * 1024 * 1024;
 
     private readonly ClientWebSocket _socket = new();
-    private sealed record Pending(string Op, TaskCompletionSource<(JsonElement Result, long Frames)> Reply);
+    private sealed record Pending(string Op, Type? ResultType, TaskCompletionSource<(object? Result, long Frames)> Reply);
 
     private readonly ConcurrentDictionary<long, Pending> _pending = new();
     private readonly Channel<HostFrame> _frames = Channel.CreateUnbounded<HostFrame>(new() { SingleWriter = true });
@@ -84,8 +84,15 @@ public sealed class FumoHostClient : IAsyncDisposable
             cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task<T> RequestAsync<T>(string op, object? args, CancellationToken cancellationToken = default) =>
-        HostProtocol.Read<T>(await RequestAsync(op, args, cancellationToken).ConfigureAwait(false));
+    public async Task<T> RequestAsync<T>(string op, object? args, CancellationToken cancellationToken = default)
+    {
+        var (result, _) = await RequestCoreAsync(op, args, typeof(T), cancellationToken).ConfigureAwait(false);
+        return result is T typed
+            ? typed
+            : result is JsonElement element
+                ? HostProtocol.Read<T>(element)
+                : throw new InvalidDataException($"缺少 {typeof(T).Name}。");
+    }
 
     public async Task<JsonElement> RequestAsync(string op, object? args, CancellationToken cancellationToken = default) =>
         (await RequestWithWatermarkAsync(op, args, cancellationToken).ConfigureAwait(false)).Result;
@@ -94,15 +101,21 @@ public sealed class FumoHostClient : IAsyncDisposable
     internal async Task<(JsonElement Result, long Frames)> RequestWithWatermarkAsync(string op, object? args,
         CancellationToken cancellationToken = default)
     {
+        var (result, frames) = await RequestCoreAsync(op, args, resultType: null, cancellationToken).ConfigureAwait(false);
+        return (result is JsonElement element ? element : default, frames);
+    }
+
+    private async Task<(object? Result, long Frames)> RequestCoreAsync(string op, object? args, Type? resultType,
+        CancellationToken cancellationToken)
+    {
         var id = Interlocked.Increment(ref _nextId);
-        var reply = new TaskCompletionSource<(JsonElement Result, long Frames)>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _pending[id] = new(op, reply);
+        var reply = new TaskCompletionSource<(object? Result, long Frames)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _pending[id] = new(op, resultType, reply);
         try
         {
             // 先登记再查关闭标记：读循环先置标记再清点挂起请求，两者之间不会漏掉。
             if (Volatile.Read(ref _closed)) throw new HostUnavailableException("与宿主的连接已断开。");
-            var request = new HostRequest(id, op, HostProtocol.ToElement(args ?? new { }));
-            var bytes = JsonSerializer.SerializeToUtf8Bytes(request, HostProtocol.Json);
+            var bytes = HostProtocol.SerializeRequest(id, op, args);
             await _sendGate.WaitAsync(cancellationToken).ConfigureAwait(false);
             try { await _socket.SendAsync(bytes, WebSocketMessageType.Text, true, cancellationToken).ConfigureAwait(false); }
             catch (Exception e) when (e is WebSocketException or ObjectDisposedException)
@@ -139,11 +152,10 @@ public sealed class FumoHostClient : IAsyncDisposable
                     buffer.Advance(result.Count);
                     if (buffer.WrittenCount > MaxMessageBytes) throw new InvalidDataException("宿主消息超过上限。");
                 } while (!result.EndOfMessage);
-                var message = JsonSerializer.Deserialize<HostMessage>(buffer.WrittenSpan, HostProtocol.Json)
-                              ?? throw new InvalidDataException("空的宿主消息。");
+                // 直接从 UTF-8 缓冲按目标类型单遍反序列化，大快照不再建 25-50 MB 中间 JsonDocument 也不污染 ArrayPool LOH。
+                DispatchSpan(buffer.WrittenSpan);
                 // 收到超大快照/富媒体帧后释放 LOH 缓冲，常规中小帧仍零分配复用。
                 buffer = AdaptiveResourceProfile.RetainOrResetReceiveBuffer(buffer, InitialReceiveBufferBytes);
-                Dispatch(message);
             }
         }
         catch (OperationCanceledException) when (_closing.IsCancellationRequested) { }
@@ -157,17 +169,99 @@ public sealed class FumoHostClient : IAsyncDisposable
         }
     }
 
-    private void Dispatch(HostMessage message)
+    private void DispatchSpan(ReadOnlySpan<byte> utf8)
     {
-        if (message.T == HostMessage.FrameKind && message.Frame is { } frame)
+        var reader = new Utf8JsonReader(utf8);
+        if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+            throw new InvalidDataException("空的宿主消息。");
+
+        string? kind = null;
+        long? id = null;
+        bool? ok = null;
+        string? error = null;
+        HostFrame? frame = null;
+        object? resultValue = null;
+        var hasResult = false;
+        Pending? matchedPending = null;
+
+        while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
+        {
+            if (reader.TokenType != JsonTokenType.PropertyName)
+                throw new InvalidDataException("宿主消息格式无效。");
+
+            if (reader.ValueTextEquals("t"u8))
+            {
+                if (!reader.Read()) throw new InvalidDataException("宿主消息不完整。");
+                kind = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
+            }
+            else if (reader.ValueTextEquals("id"u8))
+            {
+                if (!reader.Read()) throw new InvalidDataException("宿主消息不完整。");
+                if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt64(out var parsedId))
+                {
+                    id = parsedId;
+                    _pending.TryGetValue(parsedId, out matchedPending);
+                }
+            }
+            else if (reader.ValueTextEquals("ok"u8))
+            {
+                if (!reader.Read()) throw new InvalidDataException("宿主消息不完整。");
+                if (reader.TokenType is JsonTokenType.True or JsonTokenType.False) ok = reader.GetBoolean();
+            }
+            else if (reader.ValueTextEquals("error"u8))
+            {
+                if (!reader.Read()) throw new InvalidDataException("宿主消息不完整。");
+                error = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
+            }
+            else if (reader.ValueTextEquals("frame"u8))
+            {
+                if (!reader.Read()) throw new InvalidDataException("宿主消息不完整。");
+                frame = reader.TokenType == JsonTokenType.Null
+                    ? null
+                    : JsonSerializer.Deserialize<HostFrame>(ref reader, HostProtocol.Json);
+            }
+            else if (reader.ValueTextEquals("result"u8))
+            {
+                if (!reader.Read()) throw new InvalidDataException("宿主消息不完整。");
+                hasResult = true;
+                if (reader.TokenType == JsonTokenType.Null)
+                {
+                    resultValue = null;
+                }
+                else if (matchedPending?.ResultType is { } targetType)
+                {
+                    resultValue = JsonSerializer.Deserialize(ref reader, targetType, HostProtocol.Json);
+                }
+                else
+                {
+                    resultValue = JsonElement.ParseValue(ref reader);
+                }
+            }
+            else
+            {
+                reader.Skip();
+            }
+        }
+
+        if (kind == HostMessage.FrameKind && frame is not null)
         {
             Interlocked.Increment(ref _framesDispatched);
             _frames.Writer.TryWrite(frame);
             return;
         }
-        if (message.T != HostMessage.Response || message.Id is not { } id || !_pending.TryGetValue(id, out var pending)) return;
-        if (message.Ok == true) pending.Reply.TrySetResult((message.Result ?? default, Volatile.Read(ref _framesDispatched)));
-        else pending.Reply.TrySetException(new HostRequestException(pending.Op, message.Error ?? "宿主拒绝了请求。"));
+        if (kind != HostMessage.Response || id is not { } responseId) return;
+        var pending = matchedPending ?? (_pending.TryGetValue(responseId, out var late) ? late : null);
+        if (pending is null) return;
+        if (ok == true)
+        {
+            if (hasResult && pending.ResultType is { } lateType && resultValue is JsonElement elem)
+                resultValue = elem.Deserialize(lateType, HostProtocol.Json);
+            pending.Reply.TrySetResult((resultValue, Volatile.Read(ref _framesDispatched)));
+        }
+        else
+        {
+            pending.Reply.TrySetException(new HostRequestException(pending.Op, error ?? "宿主拒绝了请求。"));
+        }
     }
 
     private async Task CloseQuietlyAsync()

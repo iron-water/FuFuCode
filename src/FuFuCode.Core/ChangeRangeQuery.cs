@@ -87,38 +87,77 @@ public static class ChangeRangeQuery
         IReadOnlyList<PiToolCard>? liveTools = null, CancellationToken cancellationToken = default)
     {
         var project = AppDataLayout.NormalizeProjectPath(projectPath);
-        var calls = new Dictionary<string, (string Name, JsonElement? Args)>(StringComparer.Ordinal);
-        var succeeded = new List<(string Id, string Name, JsonElement? Args)>();
+        var calls = new Dictionary<string, (string Name, JsonElement? Args, string? ArgsJson)>(StringComparer.Ordinal);
+        var succeeded = new List<(string Id, string Name, JsonElement? Args, string? ArgsJson)>();
         foreach (var message in messages)
         {
             if (message.Role == "assistant")
-                foreach (var tool in message.Content.OfType<PiToolCallBlock>()) calls[tool.Id] = (tool.Name, tool.Arguments);
-            if (message.Role == "toolResult" && message.Raw.ValueKind == JsonValueKind.Object &&
-                message.Raw.TryGetProperty("toolCallId", out var id) && id.ValueKind == JsonValueKind.String &&
-                message.Raw.TryGetProperty("isError", out var error) && error.ValueKind == JsonValueKind.False &&
-                calls.TryGetValue(id.GetString()!, out var completed))
-                succeeded.Add((id.GetString()!, completed.Name, completed.Args));
+                foreach (var tool in message.Content.OfType<PiToolCallBlock>())
+                    calls[tool.Id] = (tool.Name, tool.Arguments, tool.ArgumentsJson);
+            if (message.Role == "toolResult")
+            {
+                var toolCallId = message.ToolCallId ??
+                    (message.Raw.ValueKind == JsonValueKind.Object &&
+                     message.Raw.TryGetProperty("toolCallId", out var idProp) && idProp.ValueKind == JsonValueKind.String
+                        ? idProp.GetString()
+                        : null);
+                var isError = message.IsError ??
+                    (message.Raw.ValueKind == JsonValueKind.Object &&
+                     message.Raw.TryGetProperty("isError", out var errProp) && errProp.ValueKind is JsonValueKind.True or JsonValueKind.False
+                        ? errProp.GetBoolean()
+                        : (bool?)null);
+                if (!string.IsNullOrEmpty(toolCallId) && isError == false &&
+                    calls.TryGetValue(toolCallId, out var completed))
+                    succeeded.Add((toolCallId, completed.Name, completed.Args, completed.ArgsJson));
+            }
         }
         foreach (var tool in liveTools ?? [])
         {
-            if (tool.IsFinal && tool.IsError == false) succeeded.Add((tool.ToolCallId, tool.ToolName, tool.Args));
+            if (tool.IsFinal && tool.IsError == false) succeeded.Add((tool.ToolCallId, tool.ToolName, tool.Args, null));
         }
         var writes = new Dictionary<string, List<string>>(PathComparer); var excluded = 0;
         foreach (var tool in succeeded)
         {
-            if (tool.Name is not ("write" or "edit" or "write_file" or "edit_file") ||
-                tool.Args is not { ValueKind: JsonValueKind.Object } args) continue;
-            foreach (var rawPath in ExtractWritePaths(args))
+            if (tool.Name is not ("write" or "edit" or "write_file" or "edit_file")) continue;
+            JsonDocument? parsedDoc = null;
+            try
             {
-                try
+                JsonElement args;
+                if (tool.Args is { ValueKind: JsonValueKind.Object } existingArgs)
                 {
-                    var full = Path.GetFullPath(rawPath, project);
-                    if (!AppDataLayout.IsUnderDirectory(full, project)) { excluded++; continue; }
-                    var relative = Path.GetRelativePath(project, full).Replace('\\', '/');
-                    if (!writes.TryGetValue(relative, out var ids)) writes[relative] = ids = [];
-                    ids.Add(tool.Id);
+                    args = existingArgs;
                 }
-                catch (Exception error) when (error is ArgumentException or NotSupportedException) { excluded++; }
+                else if (!string.IsNullOrWhiteSpace(tool.ArgsJson))
+                {
+                    try
+                    {
+                        parsedDoc = JsonDocument.Parse(tool.ArgsJson);
+                        if (parsedDoc.RootElement.ValueKind != JsonValueKind.Object) continue;
+                        args = parsedDoc.RootElement;
+                    }
+                    catch (JsonException) { continue; }
+                }
+                else
+                {
+                    continue;
+                }
+
+                foreach (var rawPath in ExtractWritePaths(args))
+                {
+                    try
+                    {
+                        var full = Path.GetFullPath(rawPath, project);
+                        if (!AppDataLayout.IsUnderDirectory(full, project)) { excluded++; continue; }
+                        var relative = Path.GetRelativePath(project, full).Replace('\\', '/');
+                        if (!writes.TryGetValue(relative, out var ids)) writes[relative] = ids = [];
+                        ids.Add(tool.Id);
+                    }
+                    catch (Exception error) when (error is ArgumentException or NotSupportedException) { excluded++; }
+                }
+            }
+            finally
+            {
+                parsedDoc?.Dispose();
             }
         }
         var workspace = await WorkspaceAsync(project, cancellationToken);

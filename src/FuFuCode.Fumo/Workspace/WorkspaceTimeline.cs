@@ -312,7 +312,11 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
                     return Task.FromResult(new PureToolResult(call.Id, false,
                         $"事件范围 {first}..{last} 无效；当前可用范围为 1..{totalEvents}。"));
                 var slice = _log.Read(first - 1).Take(last - first + 1).ToArray();
-                if (_log.HasPrunedEntries && slice.Any(e => e.Kind == "generation" && e.View is null))
+                if (_log.HasPrunedEntries && slice.Any(e =>
+                    (e.Kind == "generation" && e.View is null) ||
+                    (e.Kind is "result" or "executed" && e.Result is not null && e.Result.Content.Length == 0) ||
+                    (e.Kind is "result" or "dispatched" or "executed" or "interrupted" or "before" or "checkpoint" &&
+                     e.Call is not null && e.Call.ArgumentsJson.Length == 0)))
                     slice = _log.ReadFull(first - 1).Take(last - first + 1).ToArray();
                 var text = string.Join('\n', slice.Select(e => $"[{e.Sequence} {e.Kind}] " +
                     (e.Result?.Content ?? (e.Message is { } m ? JsonSerializer.Serialize(m) : JsonSerializer.Serialize(e)))));

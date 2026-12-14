@@ -29,6 +29,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     private readonly HashSet<string> _visibleApprovals = new(StringComparer.Ordinal);
     private readonly HashSet<string> _visibleDialogs = new(StringComparer.Ordinal);
     private readonly Task _pump;
+    private readonly AdaptiveIdleReclaimer _reclaimer;
     private IReadOnlyList<TuiLine> _history;
     private IReadOnlyList<string?> _historySources;
     private FumoEventProjection _projection;
@@ -56,8 +57,10 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         _historySources = projected.Sources;
         _projection = NewProjection(history);
         _background = snapshot.State.BackgroundCommands;
+        _reclaimer = new AdaptiveIdleReclaimer(() => _remote.State.Busy || Volatile.Read(ref _workerPending));
         lock (_gate) ApplySnapshotLocked(snapshot, announceHistory: false);
-        _remote.ReleaseSnapshotPayload();
+        var releasedBytes = _remote.ReleaseSnapshotPayloadBytes();
+        if (releasedBytes > 0) _reclaimer.NoteBurstBytes(releasedBytes);
         var reportedFailures = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (hostExtensions is not null)
         {
@@ -698,7 +701,8 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
             case RemoteUpdate.Notice n: Notice(n.Value.Kind == "error" ? "error" : "info", n.Value.Text); break;
             case RemoteUpdate.Resynced r:
                 ApplySnapshotLocked(r.Snapshot, announceHistory: true);
-                _remote.ReleaseSnapshotPayload();
+                var releasedBytes = _remote.ReleaseSnapshotPayloadBytes();
+                if (releasedBytes > 0) _reclaimer.NoteBurstBytes(releasedBytes);
                 break;
             case RemoteUpdate.Connection { Connected: false }:
                 _events.Writer.TryWrite(new TuiEvent.Status("与宿主的连接已断开，正在重连", _workerPending));
@@ -858,6 +862,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
             CloseInteractionsLocked();
         }
         _lifetime.Cancel();
+        _reclaimer.Dispose();
         try { await _pump.ConfigureAwait(false); }
         catch (OperationCanceledException) { }
         try { await _remote.DisposeAsync().ConfigureAwait(false); }

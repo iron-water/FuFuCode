@@ -290,8 +290,7 @@ public sealed partial class PersistentSessionManager
                 var savedMessages = chat.GetHistoryMessages();
                 if (savedMessages.Count > 0)
                 {
-                    history.ApplyEntries(NativeEntries.Build(savedMessages, stableIds: true),
-                        leaf: NativeEntries.Leaf(savedMessages, stableIds: true), replace: true);
+                    history.LoadNativeMessages(savedMessages, stableIds: true);
                     interrupted |= savedMessages[^1].Role == PureAgentRole.User;
                     if (interrupted) chat.MarkInterrupted();
                 }
@@ -466,8 +465,7 @@ public sealed class PersistentSession : IAsyncDisposable
 
         if (native.TrySyncFromDiskIfNewer(out var updated) && updated is not null)
         {
-            History.ApplyEntries(NativeEntries.Build(updated, stableIds: true),
-                leaf: NativeEntries.Leaf(updated, stableIds: true), replace: true);
+            History.LoadNativeMessages(updated, stableIds: true);
             Coordinator.RestoreHistory(History, updated.Count > 0 && updated[^1].Role == PureAgentRole.User);
             historyChanged = true;
         }
@@ -493,10 +491,17 @@ public sealed class PersistentSession : IAsyncDisposable
         {
             if (Coordinator.Snapshot.Activity != ActivityState.Idle)
                 throw new InvalidOperationException("Cannot refresh persisted history during a run.");
-            var result = await Coordinator.QueryEntriesAsync(null, cancellationToken);
-            if (!result.Success || result.Data is not { ValueKind: JsonValueKind.Object } data)
-                throw new RpcException($"get_entries failed: {result.Error}");
-            History.ApplyEntriesResponse(data, replace: true);
+            if (_chat is NativeCSharpChatSession native)
+            {
+                History.LoadNativeMessages(native.GetHistoryMessages(), stableIds: true);
+            }
+            else
+            {
+                var result = await Coordinator.QueryEntriesAsync(null, cancellationToken);
+                if (!result.Success || result.Data is not { ValueKind: JsonValueKind.Object } data)
+                    throw new RpcException($"get_entries failed: {result.Error}");
+                History.ApplyEntriesResponse(data, replace: true);
+            }
             RecordFileIfCreated();
             Coordinator.RestoreHistory(History, Coordinator.Snapshot.LastResult == TaskResult.Interrupted);
         }

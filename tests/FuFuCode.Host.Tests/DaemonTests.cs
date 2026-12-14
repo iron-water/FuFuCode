@@ -1843,17 +1843,45 @@ internal static class DaemonTests
             var filePath = reopened.Snapshot.History.FilePath;
             Assert(!string.IsNullOrWhiteSpace(filePath) &&
                    reopened.Snapshot.Timeline.Count > 0 &&
-                   reopened.Snapshot.History.Native.Count > 0,
-                "重连快照初始包含完整时间线与原生历史");
+                   reopened.Snapshot.History.Native.Count > 0 &&
+                   HostHistoryHelper.IsEmptyEntriesPayload(reopened.Snapshot.History.Entries),
+                "原生会话重连快照保留完整时间线与原生历史，不再在线路冗余传输等价 Pi entries");
 
-            reopened.ReleaseSnapshotPayload();
-            Assert(reopened.Snapshot.Timeline.Count == 0 &&
+            // 零 JSON 还原 SessionHistory，并直接复用原生消息的字符串引用，不重复复制大字符串。
+            var rebuiltHistory = HostHistoryHelper.ToSessionHistory(reopened.Snapshot.History);
+            Assert(rebuiltHistory.Entries.Count == reopened.Snapshot.History.Native.Count &&
+                   rebuiltHistory.CurrentBranchMessages.Count > 0,
+                "HostHistoryHelper.ToSessionHistory 可从原生消息零 JSON 还原条目树");
+            var firstNativeUser = reopened.Snapshot.History.Native.Last(m => m.Role == PureAgentRole.User && m.Content.Contains("hello release test", StringComparison.Ordinal));
+            var firstBranchUser = rebuiltHistory.CurrentBranchMessages.Last(m => m.Role == "user");
+            var firstBranchText = firstBranchUser.Content.OfType<PiTextBlock>().First().Text;
+            Assert(ReferenceEquals(firstNativeUser.Content, firstBranchText),
+                "SessionHistory.LoadNativeMessages 与原生消息共享字符串引用，零字符串拷贝");
+
+            var releasedBytes = reopened.ReleaseSnapshotPayloadBytes();
+            Assert(releasedBytes > 0 &&
+                   reopened.Snapshot.Timeline.Count == 0 &&
                    reopened.Snapshot.History.Native.Count == 0 &&
                    reopened.Snapshot.History.Entries.GetProperty("entries").GetArrayLength() == 0,
-                "ReleaseSnapshotPayload 清空时间线与历史大负载");
+                "ReleaseSnapshotPayload 清空时间线与历史大负载并汇报近似释放字节");
             Assert(string.Equals(reopened.Snapshot.History.FilePath, filePath, StringComparison.Ordinal) &&
                    reopened.Info.Id == remote.Id,
                 "ReleaseSnapshotPayload 保留会话文件路径与元数据");
+
+            // AdaptiveIdleReclaimer：忙碌期绝不触发，空闲期超过门槛触发一次，冷却期内不重复触发。
+            var busy = true;
+            var compactCount = 0;
+            using var reclaimer = new AdaptiveIdleReclaimer(
+                isBusy: () => busy,
+                liveSessionCount: () => 1,
+                captureSnapshot: () => high32High,
+                compactAction: () => compactCount++);
+            reclaimer.NoteBurstBytes(4 * MiB);
+            Assert(!reclaimer.TryReclaimIfIdle() && compactCount == 0, "活跃回合中绝不触发空闲 LOH 回收");
+            busy = false;
+            Assert(reclaimer.TryReclaimIfIdle() && compactCount == 1, "空闲后超过大突发门槛立即触发一次回收");
+            reclaimer.NoteBurstBytes(4 * MiB);
+            Assert(!reclaimer.TryReclaimIfIdle() && compactCount == 1, "冷却期内不重复触发回收");
         });
 
         await Case("elevation: HostWelcome, HostStatus and RemoteSession report host elevation accurately", async () =>

@@ -39,7 +39,9 @@ public static class MessageBlockMapper
 
         var blocks = message.Content.Select(block => MapBlock(block, message.StopReason))
             .Where(block => block is not null).Cast<MessageBlock>().ToArray();
-        var model = role == MessageRole.Assistant ? StringValue(message.Raw, "model") ?? currentModel : null;
+        var model = role == MessageRole.Assistant
+            ? message.Model ?? StringValue(message.Raw, "model") ?? currentModel
+            : null;
         return new ChatMessage(id, role.Value, model, blocks, MapUsage(message.Usage), true);
     }
 
@@ -48,7 +50,7 @@ public static class MessageBlockMapper
         PiTextBlock text => new TextBlock(text.Text),
         PiThinkingBlock thinking => new ThinkingBlock(thinking.Thinking),
         PiToolCallBlock tool => new ToolCallBlock(tool.Id, tool.Name,
-            tool.Arguments?.GetRawText() ?? "{}", MapToolStatus(stopReason), null, null, false),
+            tool.RawArgumentsJson is { Length: > 0 } rawArgs ? rawArgs : "{}", MapToolStatus(stopReason), null, null, false),
         PiToolCallDraftBlock draft => new ToolCallBlock(draft.Id, draft.Name, draft.ArgumentsText,
             MapToolStatus(stopReason), null, null, false),
         _ => null,
@@ -65,8 +67,9 @@ public static class MessageBlockMapper
     private static UsageInfo? MapUsage(PiUsage? usage)
     {
         if (usage is null) return null;
-        decimal? totalCost = null;
-        if (usage.Raw.ValueKind == JsonValueKind.Object &&
+        var totalCost = usage.TotalCost;
+        if (totalCost is null &&
+            usage.Raw.ValueKind == JsonValueKind.Object &&
             usage.Raw.TryGetProperty("cost", out var cost) && cost.ValueKind == JsonValueKind.Object &&
             cost.TryGetProperty("total", out var total) && total.ValueKind == JsonValueKind.Number &&
             total.TryGetDecimal(out var amount))

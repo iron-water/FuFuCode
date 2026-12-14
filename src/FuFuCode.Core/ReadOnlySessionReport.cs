@@ -96,8 +96,7 @@ public static class ReadOnlySessionReport
             if (native is null) return Empty(selectedId);
             var history = new SessionHistory();
             if (native.Messages.Count > 0)
-                history.ApplyEntries(NativeEntries.Build(native.Messages), NativeEntries.Leaf(native.Messages),
-                    replace: true);
+                history.LoadNativeMessages(native.Messages, stableIds: false);
             return new(selectedId, history, false, native.ModelId, native.ThinkingLevel, native.ExecutionMode);
         }
         catch (InvalidDataException) { throw; }

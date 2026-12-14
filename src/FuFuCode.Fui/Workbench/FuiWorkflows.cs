@@ -91,14 +91,19 @@ internal static class FuiPlanProjection
     {
         foreach (var line in lines.Reverse())
         {
-            if (line.Kind != "tool" || !line.Text.Contains("update_plan", StringComparison.OrdinalIgnoreCase)) continue;
-            var marker = line.Text.IndexOf("[计划已更新]", StringComparison.Ordinal);
+            if (line.Kind != "tool") continue;
+            var isPlanTool = (line.Tool?.Name is { Length: > 0 } toolName &&
+                              toolName.Contains("update_plan", StringComparison.OrdinalIgnoreCase)) ||
+                             line.Text.Contains("update_plan", StringComparison.OrdinalIgnoreCase);
+            if (!isPlanTool) continue;
+            var source = !string.IsNullOrEmpty(line.Tool?.Output) ? line.Tool.Output : line.Text;
+            var marker = source.IndexOf("[计划已更新]", StringComparison.Ordinal);
             if (marker >= 0)
             {
-                var parsed = FromSnippet(line.Text[marker..]);
+                var parsed = FromSnippet(source[marker..]);
                 if (parsed.HasItems) return parsed;
             }
-            var parsedFallback = FromSnippet(line.Text);
+            var parsedFallback = FromSnippet(source);
             if (parsedFallback.HasItems) return parsedFallback;
         }
         return FuiPlanSnapshot.Empty;

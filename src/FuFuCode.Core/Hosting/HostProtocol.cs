@@ -164,7 +164,55 @@ public static class HostProtocol
         return options;
     }
 
-    public static byte[] Serialize<T>(T value) => JsonSerializer.SerializeToUtf8Bytes(value, Json);
+    /// <summary>
+    /// 经由 <see cref="MemoryStream"/> 分块刷写序列化为 UTF-8 字节数组：
+    /// <see cref="Utf8JsonWriter"/> 仅使用固定小缓冲刷入流，避免大快照触发 <c>ArrayPool&lt;byte&gt;.Shared</c>
+    /// 在 LOH 长期缓存数十 MB 巨型数组。
+    /// </summary>
+    public static byte[] Serialize<T>(T value)
+    {
+        using var stream = new MemoryStream(capacity: 4096);
+        JsonSerializer.Serialize(stream, value, Json);
+        return stream.ToArray();
+    }
+
+    /// <summary>单遍直接序列化响应信封，消除 <see cref="ToElement{T}"/> 产生的全量中间 <see cref="JsonDocument"/> 与双重序列化。</summary>
+    public static byte[] SerializeResponse(long id, bool ok, object? result, string? error = null)
+    {
+        using var stream = new MemoryStream(capacity: 4096);
+        using (var writer = new Utf8JsonWriter(stream))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("t", HostMessage.Response);
+            writer.WriteNumber("id", id);
+            writer.WriteBoolean("ok", ok);
+            if (result is not null)
+            {
+                writer.WritePropertyName("result");
+                JsonSerializer.Serialize(writer, result, result.GetType(), Json);
+            }
+            if (error is not null) writer.WriteString("error", error);
+            writer.WriteEndObject();
+        }
+        return stream.ToArray();
+    }
+
+    /// <summary>单遍直接序列化请求信封，避免大附件请求先构中间 <see cref="JsonDocument"/>。</summary>
+    public static byte[] SerializeRequest(long id, string op, object? args)
+    {
+        using var stream = new MemoryStream(capacity: 1024);
+        using (var writer = new Utf8JsonWriter(stream))
+        {
+            writer.WriteStartObject();
+            writer.WriteNumber("id", id);
+            writer.WriteString("op", op);
+            writer.WritePropertyName("args");
+            var payload = args ?? new { };
+            JsonSerializer.Serialize(writer, payload, payload.GetType(), Json);
+            writer.WriteEndObject();
+        }
+        return stream.ToArray();
+    }
 
     public static JsonElement ToElement<T>(T value) => JsonSerializer.SerializeToElement(value, Json);
 

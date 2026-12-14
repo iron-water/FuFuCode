@@ -674,7 +674,10 @@ public sealed class RemoteSessionCoordinator : ISessionCoordinator
         try
         {
             var history = await _remote.HistoryAsync(cancellationToken).ConfigureAwait(false);
-            return new RpcResponse("host", "get_entries", true, history.Entries.Clone(), null);
+            var data = history.Native.Count > 0 && HostHistoryHelper.IsEmptyEntriesPayload(history.Entries)
+                ? NativeEntries.BuildEntriesResponse(history.Native, stableIds: true)
+                : history.Entries.Clone();
+            return new RpcResponse("host", "get_entries", true, data, null);
         }
         catch (Exception ex)
         {
@@ -894,10 +897,33 @@ public sealed record RemoteForkResult(RemoteAppSession Session, string ParentSes
 
 public static class HostHistoryHelper
 {
+    public static readonly JsonElement EmptyEntries = CreateEmptyEntries();
+
+    private static JsonElement CreateEmptyEntries()
+    {
+        using var doc = JsonDocument.Parse("{\"entries\":[],\"leafId\":null}");
+        return doc.RootElement.Clone();
+    }
+
+    public static bool IsEmptyEntriesPayload(JsonElement entries) =>
+        entries.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null ||
+        (entries.ValueKind == JsonValueKind.Object &&
+         entries.TryGetProperty("entries", out var array) &&
+         array.ValueKind == JsonValueKind.Array &&
+         array.GetArrayLength() == 0);
+
     public static SessionHistory ToSessionHistory(HostHistory history)
     {
         var tree = new SessionHistory();
-        tree.ApplyEntriesResponse(history.Entries, replace: true);
+        if (history.Native.Count > 0 && IsEmptyEntriesPayload(history.Entries))
+        {
+            tree.LoadNativeMessages(history.Native, stableIds: true);
+            return tree;
+        }
+        if (history.Entries.ValueKind == JsonValueKind.Object)
+            tree.ApplyEntriesResponse(history.Entries, replace: true);
+        else if (history.Native.Count > 0)
+            tree.LoadNativeMessages(history.Native, stableIds: true);
         return tree;
     }
 }

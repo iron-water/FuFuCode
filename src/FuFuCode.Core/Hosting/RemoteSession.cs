@@ -77,13 +77,8 @@ public sealed record RemoteSessionOptions(AppDataLayout Layout, string ClientKin
 /// </summary>
 public sealed class RemoteSession : IAsyncDisposable
 {
-    private static readonly JsonElement EmptyHistoryEntries = CreateEmptyHistoryEntries();
-
-    private static JsonElement CreateEmptyHistoryEntries()
-    {
-        using var doc = JsonDocument.Parse("{\"entries\":[]}");
-        return doc.RootElement.Clone();
-    }
+    /// <summary>释放快照中大负载后共享的空历史占位，避免重连释放时重复解析。</summary>
+    private static readonly JsonElement EmptyHistoryEntries = HostHistoryHelper.EmptyEntries;
 
     private readonly RemoteSessionOptions _options;
     private readonly IReadOnlyDictionary<string, string> _environment;
@@ -133,24 +128,52 @@ public sealed class RemoteSession : IAsyncDisposable
     /// 客户端完成初始投影或重同步投影后调用，释放快照中的全量时间线与历史负载（含 Raw JsonDocument），
     /// 仅保留元数据与 <see cref="HostHistory.FilePath"/>，防止长会话全量历史在内存中多份常驻。
     /// </summary>
-    public void ReleaseSnapshotPayload()
+    public void ReleaseSnapshotPayload() => _ = ReleaseSnapshotPayloadBytes();
+
+    /// <summary>释放快照中的全量时间线与历史负载，并返回释放的近似文本字节数，用于触发自适应空闲归还。</summary>
+    public long ReleaseSnapshotPayloadBytes()
     {
         lock (_gate)
         {
             var current = _snapshot;
             if (current.Timeline.Count == 0 &&
                 current.History.Native.Count == 0 &&
-                current.History.Entries.ValueKind == JsonValueKind.Object &&
-                current.History.Entries.TryGetProperty("entries", out var entriesProp) &&
-                entriesProp.ValueKind == JsonValueKind.Array &&
-                entriesProp.GetArrayLength() == 0)
-                return;
+                HostHistoryHelper.IsEmptyEntriesPayload(current.History.Entries))
+                return 0;
+            var estimated = EstimatePayloadBytes(current);
             _snapshot = current with
             {
                 Timeline = [],
                 History = new HostHistory(EmptyHistoryEntries, [], current.History.FilePath)
             };
+            return estimated;
         }
+    }
+
+    private static long EstimatePayloadBytes(HostSnapshot snapshot)
+    {
+        long chars = 0;
+        foreach (var msg in snapshot.History.Native)
+        {
+            chars += (msg.Content?.Length ?? 0) + (msg.ReasoningContent?.Length ?? 0);
+            if (msg.ToolCalls is { Count: > 0 } calls)
+                foreach (var call in calls) chars += call.ArgumentsJson.Length;
+        }
+        foreach (var item in snapshot.Timeline)
+        {
+            if (item.Message is not { } message) continue;
+            foreach (var block in message.Blocks)
+            {
+                chars += block switch
+                {
+                    FuFuCode.App.Abstractions.TextBlock t => t.Text.Length,
+                    FuFuCode.App.Abstractions.ThinkingBlock th => th.Text.Length,
+                    FuFuCode.App.Abstractions.ToolCallBlock tc => tc.InputJson.Length + (tc.Output?.Length ?? 0),
+                    _ => 0,
+                };
+            }
+        }
+        return chars * 2L;
     }
 
     public IReadOnlyList<HostApproval> Approvals { get { lock (_gate) return _approvals.Values.ToArray(); } }

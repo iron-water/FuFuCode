@@ -114,7 +114,18 @@ internal static class Case05HistoryIdentityTests
                     executed.Result is { Id: "c-big", Success: true, Content: "" },
             "executed 标记事件不重复落盘大参数与大输出");
         check.Check(resultEv.Call?.ArgumentsJson == hugeArgs && resultEv.Result?.Content == hugeOutput,
-            "result 事件完整保留参数与输出原文");
+            "result 事件在磁盘完整保留参数与输出原文");
+        var inMemResult = log.Read().Single(e => e.Kind == "result");
+        check.Check(inMemResult.Call is { Id: "c-big", Name: "demo_write", ArgumentsJson: "" } &&
+                    inMemResult.Result is { Id: "c-big", Success: true, Content: "" },
+            "文件日志的 result 事件在内存自动剪除与 tool message 重复的大参数/输出");
+        var recallWork = Directory.CreateDirectory(Path.Combine(temp, "recall-work")).FullName;
+        var recallTool = new WorkspaceTimeline(new(recallWork, Path.Combine(temp, "recall-data")), log)
+            .Tools().Single(t => t.Descriptor.Name == "recall");
+        var recalled = await recallTool.Execute(new("r-big", "recall",
+            JsonSerializer.Serialize(new { from = inMemResult.Sequence, to = inMemResult.Sequence })), default);
+        check.Check(recalled.Success && recalled.Content.Contains(hugeOutput[..256], StringComparison.Ordinal),
+            "recall 工具遇到内存已瘦身的 result 事件时自动经 ReadFull 无损读回磁盘原文");
         var facts = TerminalFacts.From(log.Read());
         check.Check(facts.Dispatched && facts.Completed.Contains("c-big") && facts.Unknown.Count == 0,
             "精简标记事件后 TerminalFacts 语义完全一致");

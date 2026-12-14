@@ -536,7 +536,10 @@ public sealed class NativeSessionCoordinator : ISessionCoordinator
         {
             TextBlock text => (PiContentBlock)new PiTextBlock(text.Text, default),
             ThinkingBlock thinking => new PiThinkingBlock(thinking.Text, default),
-            ToolCallBlock tool => new PiToolCallBlock(tool.ToolCallId, tool.ToolName, null, default),
+            ToolCallBlock tool => new PiToolCallBlock(tool.ToolCallId, tool.ToolName, null, default)
+            {
+                ArgumentsJson = tool.InputJson
+            },
             _ => new PiOtherBlock("unknown", default),
         }).ToArray(),
         null, null, null, default);

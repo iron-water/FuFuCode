@@ -1,5 +1,3 @@
-using System.Diagnostics;
-using System.Runtime;
 using FuFuCode.Core;
 using FuFuCode.Core.Backend;
 using FuFuCode.Core.Hosting;
@@ -10,13 +8,24 @@ namespace FuFuCode.Daemon;
 /// 宿主进程里全部活会话的唯一持有者。会话按需从磁盘装载；没有订阅者、没在跑、没被命令钉住，
 /// 且闲置超过宽限期才卸载。装载、订阅、替换（移动 / 分叉交接）与卸载都过同一把门，订阅不会落到正在卸载的会话上。
 /// </summary>
-internal sealed class SessionHub(HostServices services, TimeSpan idleGrace) : IAsyncDisposable
+internal sealed class SessionHub : IAsyncDisposable
 {
+    private readonly HostServices services;
+    private readonly TimeSpan idleGrace;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly Dictionary<string, HubSession> _live = new(StringComparer.Ordinal);
+    private readonly AdaptiveIdleReclaimer _reclaimer;
     private volatile string? _focusedSessionId;
-    private long _lastIdleCompactTimestamp;
     private bool _disposed;
+
+    public SessionHub(HostServices services, TimeSpan idleGrace)
+    {
+        this.services = services;
+        this.idleGrace = idleGrace;
+        _reclaimer = new AdaptiveIdleReclaimer(() => AnyBusy, LiveSessionCount);
+    }
+
+    internal void NoteLargePayloadBytes(long bytes) => _reclaimer.NoteBurstBytes(bytes);
 
     public PersistentSessionManager Manager => services.Manager;
     public string? FocusedSessionId => _focusedSessionId;
@@ -333,6 +342,15 @@ internal sealed class SessionHub(HostServices services, TimeSpan idleGrace) : IA
             resumed = await Task.Run(() => services.Manager.ResumeAsync(sessionId, cancellationToken), cancellationToken)
                 .ConfigureAwait(false);
         var session = Track(resumed);
+        if (resumed.Session.FilePath is { Length: > 0 } filePath && File.Exists(filePath))
+        {
+            try
+            {
+                var length = new FileInfo(filePath).Length;
+                if (length >= 512 * 1024) _reclaimer.NoteBurstBytes(length);
+            }
+            catch (IOException) { }
+        }
         ScheduleIdleCheck(session);
         return session;
     }
@@ -385,27 +403,10 @@ internal sealed class SessionHub(HostServices services, TimeSpan idleGrace) : IA
     }
 
     /// <summary>
-    /// 在非忙期（零活跃回合）按宿主机静态硬件档位、实时内存压力与活会话数自适应触发后台 LOH 碎片压缩：
-    /// 活跃回合绝不触发以保证零交互卡顿；高配低载抬高门槛与冷却，高压或空闲卸载后更积极归还碎片给系统。
+    /// 在非忙期（零活跃回合）按宿主机静态硬件档位、实时内存压力与活会话数自适应触发空闲 LOH/Gen2 归还：
+    /// 活跃回合绝不触发以保证零交互卡顿；高配低载抬高门槛与冷却，高压或大快照/卸载后更积极归还内存给系统。
     /// </summary>
-    private void MaybeCompactLohWhenIdle()
-    {
-        int liveCount;
-        lock (_live)
-        {
-            if (_live.Values.Any(s => s.Busy)) return;
-            liveCount = _live.Count;
-        }
-        var policy = AdaptiveResourceProfile.HostLohCompactionPolicy(liveCount);
-        var now = Stopwatch.GetTimestamp();
-        var last = Volatile.Read(ref _lastIdleCompactTimestamp);
-        if (last != 0 && Stopwatch.GetElapsedTime(last, now) < policy.Cooldown) return;
-        var generations = GC.GetGCMemoryInfo().GenerationInfo;
-        if (generations.Length <= 3 || generations[3].FragmentationAfterBytes < policy.FragmentationThresholdBytes) return;
-        if (Interlocked.CompareExchange(ref _lastIdleCompactTimestamp, now, last) != last) return;
-        GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
-        GC.Collect(2, GCCollectionMode.Forced, blocking: false, compacting: true);
-    }
+    private void MaybeCompactLohWhenIdle() => _reclaimer.TryReclaimIfIdle();
 
     public async ValueTask DisposeAsync()
     {
@@ -414,6 +415,7 @@ internal sealed class SessionHub(HostServices services, TimeSpan idleGrace) : IA
         {
             if (_disposed) return;
             _disposed = true;
+            _reclaimer.Dispose();
             HubSession[] sessions;
             lock (_live)
             {

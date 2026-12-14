@@ -179,10 +179,9 @@ internal static class FuiContextWorkbench
         {
             foreach (var (line, index) in tools)
             {
-                var text = TerminalText.Clean(line.Text);
                 var snapshot = line.Tool;
                 var summary = snapshot is null
-                    ? Summary(text)
+                    ? Summary(TerminalText.Clean(line.Text))
                     : $"{snapshot.Name} · {ToolStatus(snapshot.Status)}";
                 AddChoice(LinePrefix + index,
                     $"工具 · {summary}",

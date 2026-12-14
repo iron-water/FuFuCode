@@ -63,9 +63,9 @@ public sealed partial class KernelEventLog
     }
 
     /// <summary>
-    /// 文件持久化日志落盘后保留最新一代 View 与完整 message/result 在内存热路径；
-    /// 已被取代的旧代 View 与旧日志标记事件里的重复大参数/输出仅留磁盘，按需经 <see cref="ReadFull"/> 还原。
-    /// 纯内存日志（未绑定文件）始终完整保留。
+    /// 文件持久化日志落盘后保留最新一代 View 与完整 message 在内存热路径；
+    /// 已被取代的旧代 View、以及与 tool message 重复的大块 result/标记事件参数与输出仅留磁盘，
+    /// 按需经 <see cref="ReadFull"/> 还原。纯内存日志（未绑定文件）始终完整保留。
     /// </summary>
     private void AddToMemoryLocked(KernelEvent entry)
     {
@@ -94,7 +94,7 @@ public sealed partial class KernelEventLog
 
     private KernelEvent SlimMarkerForMemoryLocked(KernelEvent entry)
     {
-        if (entry.Kind is not ("dispatched" or "executed" or "interrupted" or "before" or "checkpoint"))
+        if (entry.Kind is not ("result" or "dispatched" or "executed" or "interrupted" or "before" or "checkpoint"))
             return entry;
 
         var call = entry.Call;
@@ -103,7 +103,7 @@ public sealed partial class KernelEventLog
             : call;
 
         var result = entry.Result;
-        var slimResult = entry.Kind == "executed" && result is not null &&
+        var slimResult = entry.Kind is "executed" or "result" && result is not null &&
             (result.Content.Length > 0 || result.Images is { Count: > 0 })
             ? new PureToolResult(result.Id, result.Success, "")
             {
@@ -371,11 +371,15 @@ public sealed partial class KernelEventLog
             if (!File.Exists(target)) { Directory.CreateDirectory(folder); File.Copy(path, target); }
             return image with { Base64Data = "", FilePath = leaf };
         });
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(stored, KernelEventJsonContext.Default.KernelEvent);
-        stream.Write(bytes);
-        stream.WriteByte((byte)'\n');
+        // 先流式序列化到独立 MemoryStream，避免大 generation 事件走 SerializeToUtf8Bytes 时向 ArrayPool<byte>.Shared 永久驻留 LOH 数组；
+        // 且序列化异常时不会产生半行落盘。
+        using var payload = new MemoryStream(1024);
+        JsonSerializer.Serialize(payload, stored, KernelEventJsonContext.Default.KernelEvent);
+        payload.WriteByte((byte)'\n');
+        var segment = payload.TryGetBuffer(out var buffer) ? buffer : new ArraySegment<byte>(payload.ToArray());
+        stream.Write(segment);
         stream.Flush(flushToDisk: true);
-        span.Tag("bytes", bytes.Length + 1);
+        span.Tag("bytes", segment.Count);
         _length = stream.Position;
     }
 

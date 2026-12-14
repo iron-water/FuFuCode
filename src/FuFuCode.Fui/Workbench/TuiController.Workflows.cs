@@ -42,9 +42,13 @@ internal sealed partial class TuiController
         if (dot >= 0) title = title[(dot + 2)..];
         for (var index = _lines.Count - 1; index >= 0; index--)
         {
-            if (_lines[index].Kind != "tool" || !_lines[index].Text.Contains("update_plan", StringComparison.OrdinalIgnoreCase))
-                continue;
-            if (title.Length != 0 && !_lines[index].Text.Contains(title, StringComparison.Ordinal)) continue;
+            var line = _lines[index];
+            if (line.Kind != "tool") continue;
+            var isPlanTool = (line.Tool?.Name is { Length: > 0 } toolName &&
+                              toolName.Contains("update_plan", StringComparison.OrdinalIgnoreCase)) ||
+                             line.Text.Contains("update_plan", StringComparison.OrdinalIgnoreCase);
+            if (!isPlanTool) continue;
+            if (title.Length != 0 && !FumoEventProjection.FullLineText(line).Contains(title, StringComparison.Ordinal)) continue;
             (_expandTools, _detailedTools) = (true, true);
             _scrollTarget = index;
             return;
