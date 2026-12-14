@@ -1882,6 +1882,7 @@ internal sealed partial class TuiController
 
     private void ActivateSidebarBodyAction(string action)
     {
+        if (HandleSessionsSidebarAction(action)) return;
         if (action == "rename") { _sidePanelFocused = false; _rightPanelFocused = false; HandleBareRename(fromMouse: true); return; }
         if (action == "stop") { Stop(); return; }
         if (action == "changes-refresh") { RefreshSidebarChanges(force: true); _status = "正在刷新 Git 变更…"; return; }

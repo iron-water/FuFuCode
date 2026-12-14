@@ -514,7 +514,12 @@ internal static class MouseTests
         // Idle boxed composer keeps a clean bottom border without Enter/Ctrl+Enter hint zones.
         Eq(0, frame.Mouse.ComposerBottomZones?.Length ?? 0, "idle composer bottom border has no Enter hint clutter");
 
-        // Sidebar body row click: info tab `权限：` opens /mode or runs mode action without crashing.
+        // Sidebar body row click: switch to info tab and verify `stats` row runs /stats without crashing.
+        var initialSidebarFrame = layout.Arrange(ui.View(), 120, 26);
+        var infoTabZone = initialSidebarFrame.Mouse!.SidebarTabZones!.First(z => z.Action == "info");
+        var infoTabClick = new MouseEvent(0, infoTabZone.Start, 0, false, MouseWheel.None, false, true);
+        ui.Mouse(infoTabClick, initialSidebarFrame.ViewportRows, initialSidebarFrame.MaxScroll, initialSidebarFrame.PickerRows,
+            MouseInput.HitTest(initialSidebarFrame.Mouse, infoTabClick));
         var sidebarFrame = layout.Arrange(ui.View(), 120, 26);
         Require(sidebarFrame.Mouse?.LeftSidebarBodyActions is { Count: > 0 },
             "left sidebar body publishes clickable row actions");

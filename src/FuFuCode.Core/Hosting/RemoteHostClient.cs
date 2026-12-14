@@ -139,6 +139,19 @@ public sealed class RemoteHostClient(RemoteSessionOptions options)
         RemoteSession.QueryAsync<HostSessionInfo>(Options, HostProtocol.Ops.Rename,
             new HostRenameArgs(sessionId, name, userSet), ct);
 
+    public Task<IReadOnlyList<SessionForkPoint>> ForkPointsAsync(string sessionId, CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<IReadOnlyList<SessionForkPoint>>(Options, HostProtocol.Ops.ForkPoints,
+            new HostSessionArgs(sessionId), ct);
+
+    public Task<HostForkResult> ForkSessionAsync(string sessionId, string entryId, CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<HostForkResult>(Options, HostProtocol.Ops.Fork,
+            new HostForkArgs(sessionId, entryId), ct);
+
+    public Task<HostMoved> MoveSessionAsync(string sessionId, string? targetProjectId, string? targetPath = null,
+        bool createDirectory = false, CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<HostMoved>(Options, HostProtocol.Ops.Move,
+            new HostMoveArgs(sessionId, targetProjectId, targetPath, createDirectory), ct);
+
     /// <summary>
     /// 优雅（或强制）停止当前数据根的 FumoHost 并立即以当前进程权限重新拉起新宿主；
     /// 正在连接的 RemoteSession 会通过断线重连自动接管新宿主并恢复会话。

@@ -561,8 +561,17 @@ internal static class NavigationPanelTests
         Require(frame.Rows[0].Text.Contains("│ FUI", StringComparison.Ordinal),
             "left sidebar divider renders a blank breathing space before chat header");
         Eq(-1, frame.CursorRow, "composer cursor hides while sidebar has focus");
-        Require(frame.Rows[0].Text.Contains("信息", StringComparison.Ordinal), "default sidebar tab is info");
+        Eq("sessions", ui.SidePanelId, "default sidebar tab is sessions");
+        Require(frame.Rows[0].Text.Contains("会话", StringComparison.Ordinal) &&
+                frame.Rows[0].Text.Contains("信息", StringComparison.Ordinal) &&
+                frame.Rows[0].Text.Contains("上下", StringComparison.Ordinal),
+            "default sidebar bar shows sessions/info/context");
         Require(frame.Rows[0].Text.Contains("FUI", StringComparison.Ordinal), "chat header renders to the right of sidebar");
+
+        // Switch via RightArrow -> info tab merges session summary with environment & health block.
+        ui.Key(new('\0', ConsoleKey.RightArrow, false, false, false), 20, 0);
+        Eq("info", ui.SidePanelId, "RightArrow moves sidebar from sessions to info tab");
+        frame = layout.Arrange(ui.View(), 120, 26);
         Require(frame.Rows.Any(r => r.Text.Contains("环境与健康", StringComparison.Ordinal)) &&
                 frame.Rows.Any(r => r.Text.Contains("终端：", StringComparison.Ordinal)) &&
                 frame.Rows.Any(r => r.Text.Contains("Shell：", StringComparison.Ordinal)) &&
@@ -573,13 +582,6 @@ internal static class NavigationPanelTests
                 !frame.Rows.Any(r => r.Text.Contains("队列：", StringComparison.Ordinal)),
             "info sidebar avoids duplicating context/agents rows that live in dedicated tabs");
 
-        // Switch tabs via keyboard right arrow -> plan tab renders real update_plan items.
-        ui.Key(new('\0', ConsoleKey.RightArrow, false, false, false), 20, 0);
-        Eq("plan", ui.SidePanelId, "RightArrow moves sidebar to plan tab");
-        frame = layout.Arrange(ui.View(), 120, 26);
-        Require(frame.Rows.Any(r => r.Text.Contains("实现左侧栏", StringComparison.Ordinal)),
-            "plan sidebar projects live FUMO update_plan items");
-
         // Esc returns focus to chat while keeping sidebar open; Ctrl+L refocuses; next Ctrl+L closes.
         ui.Key(new('\x1b', ConsoleKey.Escape, false, false, false), 20, 0);
         Require(ui.SidePanelOpen && !ui.SidePanelFocused, "Esc unfocuses sidebar without closing it");
@@ -588,7 +590,16 @@ internal static class NavigationPanelTests
         ui.Key(new('\u000c', ConsoleKey.L, false, false, true), 20, 0);
         Require(!ui.SidePanelOpen && !ui.SidePanelFocused, "Ctrl+L closes focused sidebar");
 
+        // /panel plan opens hidden-by-default plan tab and projects real update_plan items.
+        Type(ui, "/panel plan");
+        ui.Key(new('\r', ConsoleKey.Enter, false, false, true), 20, 0);
+        Eq("plan", ui.SidePanelId, "/panel plan opens plan tab");
+        frame = layout.Arrange(ui.View(), 120, 26);
+        Require(frame.Rows.Any(r => r.Text.Contains("实现左侧栏", StringComparison.Ordinal)),
+            "plan sidebar projects live FUMO update_plan items");
+
         // /panel commands: /panel agents, /panel zoom, /panel toggle
+        ui.Key(new('\x1b', ConsoleKey.Escape, false, false, false), 20, 0);
         Type(ui, "/panel agents");
         ui.Key(new('\r', ConsoleKey.Enter, false, false, true), 20, 0);
         Require(ui.SidePanelOpen && ui.SidePanelId == "agents", "/panel agents opens agents tab");
@@ -615,6 +626,7 @@ internal static class NavigationPanelTests
         var layout = new TerminalLayout();
 
         ui.Key(new('\u000c', ConsoleKey.L, false, false, true), 16, 0);
+        ui.Key(new('\0', ConsoleKey.RightArrow, false, false, false), 16, 0); // switch sessions -> info for scrollable overflow
         // Resize short so info panel has scrollable overflow (> 12 rows).
         var frame = layout.Arrange(ui.View(), 120, 12);
         ui.UpdateLayoutMetrics(120, frame.Mouse!.SidebarWidth, frame.Mouse.SidebarMaxScroll);
@@ -632,13 +644,13 @@ internal static class NavigationPanelTests
         Eq(1, ui.View().Scroll, "wheel over chat scrolls transcript by 1");
         Eq(1, ui.View().SidePanel!.Scroll, "wheel over chat does not move sidebar scroll");
 
-        // Clicking static sidebar tab switches directly to plan without reordering tabs.
-        var planZone = frame.Mouse.SidebarTabZones!.First(z => z.Action == "plan");
-        var clickPlan = new MouseEvent(0, planZone.Start, 0, false, MouseWheel.None, false, true);
-        var hitPlan = MouseInput.HitTest(frame.Mouse, clickPlan);
-        Eq(MouseHitKind.SidebarTab, hitPlan.Kind, "clicking sidebar tab hits SidebarTab");
-        ui.Mouse(clickPlan, frame.ViewportRows, frame.MaxScroll, frame.PickerRows, hitPlan);
-        Eq("plan", ui.SidePanelId, "clicking static plan tab switches active sidebar tab");
+        // Clicking static sidebar tab switches directly to context without reordering tabs.
+        var contextZone = frame.Mouse.SidebarTabZones!.First(z => z.Action == "context");
+        var clickContext = new MouseEvent(0, contextZone.Start, 0, false, MouseWheel.None, false, true);
+        var hitContext = MouseInput.HitTest(frame.Mouse, clickContext);
+        Eq(MouseHitKind.SidebarTab, hitContext.Kind, "clicking sidebar tab hits SidebarTab");
+        ui.Mouse(clickContext, frame.ViewportRows, frame.MaxScroll, frame.PickerRows, hitContext);
+        Eq("context", ui.SidePanelId, "clicking static context tab switches active sidebar tab");
 
         // Clicking inside chat area returns focus to chat.
         var clickChat = new MouseEvent(0, frame.Mouse.ChatOffsetX + 5, 3, false, MouseWheel.None, false, true);
@@ -866,7 +878,7 @@ internal static class NavigationPanelTests
 
             var reloaded = FuiSettingsStore.Load(root).Current;
             Require(reloaded.SidePanelOpen, "SidePanelOpen persisted");
-            Eq("plan", reloaded.SidePanelId, "SidePanelId persisted");
+            Eq("info", reloaded.SidePanelId, "SidePanelId persisted");
             Require(reloaded.SidePanelRatio > FuiSidePanelCatalog.DefaultRatio, "SidePanelRatio persisted");
         }
         finally

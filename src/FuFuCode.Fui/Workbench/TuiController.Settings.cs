@@ -969,6 +969,21 @@ internal sealed partial class TuiController
             Dirty = true;
             return true;
         }
+        if (_pickerAction == "side-panel-tabs")
+        {
+            var nextTabs = FuiSidePanelCatalog.ToggleVisibleTab(_settings, key);
+            if (ReferenceEquals(nextTabs, _settings))
+            {
+                _status = "侧栏至少需保留 1 个可见页签";
+                Dirty = true;
+                return true;
+            }
+            ApplySettings(nextTabs, null);
+            _picker?.ReplaceChoices(SidePanelTabChoices());
+            _status = "已更新侧栏可见页签";
+            Dirty = true;
+            return true;
+        }
         if (key.StartsWith(RenderExtPrefix, StringComparison.Ordinal))
         {
             ToggleRenderExtension(key[RenderExtPrefix.Length..], reopenCategory: _settingsCategory);
@@ -1209,6 +1224,26 @@ internal sealed partial class TuiController
         OpenPicker("status-segments", "设置 · 状态分段", StatusSegmentChoices(),
             options: new FuiPickerOptions(Detail: choice => choice.Detail, PreserveOrder: true,
                 Footer: "Space / 点击复选框开关分段 · Esc 返回"));
+
+    private FuiChoice[] SidePanelTabChoices() =>
+        FuiSidePanelCatalog.All.Select(tab =>
+        {
+            var enabled = _settings.SidePanelTabs.Contains(tab.Id, StringComparer.OrdinalIgnoreCase);
+            var defaultTag = FuiSidePanelCatalog.DefaultVisibleTabIds.Contains(tab.Id, StringComparer.OrdinalIgnoreCase)
+                ? "默认显示"
+                : "扩展页签（默认隐藏）";
+            return new FuiChoice(tab.Id, $"{(enabled ? "✓" : "·")} {tab.Icon} {tab.Title}",
+                $"{(enabled ? "已加入侧栏" : "已隐藏")} · {defaultTag} · 命令 /panel {tab.Id}")
+            {
+                Control = new FuiChoiceControl(FuiChoiceControlKind.Checkbox, BoolValue: enabled,
+                    ValueLabel: tab.Title, SettingKey: tab.Id)
+            };
+        }).ToArray();
+
+    private void OpenSidePanelTabs() =>
+        OpenPicker("side-panel-tabs", "设置 · 侧栏可见页签", SidePanelTabChoices(),
+            options: new FuiPickerOptions(Detail: choice => choice.Detail, PreserveOrder: true,
+                Footer: "Space / Enter / 点击复选框勾选要显示的侧栏页签 · Esc 返回"));
 
     private void OpenTheme()
     {
@@ -1498,7 +1533,8 @@ internal sealed partial class TuiController
         switch (definition.Kind)
         {
             case FuiSettingKind.MultiSelect:
-                OpenStatusSegments();
+                if (definition.Key == "side-panel-tabs") OpenSidePanelTabs();
+                else OpenStatusSegments();
                 return;
             case FuiSettingKind.KeyBinding when definition.KeyAction is { } action:
                 BeginKeyCapture(action);

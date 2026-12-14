@@ -80,22 +80,22 @@ internal static class FeedbackWaveTests
 
         // Static-order bright tabs: verify coordinates DO NOT move when switching tabs, and inactive tabs are NOT Ink.Quiet.
         var zonesBefore = frame.Mouse.SidebarTabZones!.ToDictionary(z => z.Action, z => (z.Start, z.End));
-        Require(zonesBefore.ContainsKey("info") && zonesBefore.ContainsKey("plan") && zonesBefore.ContainsKey("changes"),
-            "all tabs are present in static bar");
-        Require(zonesBefore["info"].Start < zonesBefore["plan"].Start &&
-                zonesBefore["plan"].Start < zonesBefore["changes"].Start,
+        Require(zonesBefore.ContainsKey("sessions") && zonesBefore.ContainsKey("info") && zonesBefore.ContainsKey("context"),
+            "default 3 tabs are present in static bar");
+        Require(zonesBefore["sessions"].Start < zonesBefore["info"].Start &&
+                zonesBefore["info"].Start < zonesBefore["context"].Start,
             "tabs stay in fixed catalog order");
         var tabRowSpans = frame.Rows[0].Spans!;
-        Require(tabRowSpans.Any(s => s.Text.Contains("计划", StringComparison.Ordinal) && s.Ink != Ink.Quiet),
+        Require(tabRowSpans.Any(s => s.Text.Contains("上下", StringComparison.Ordinal) && s.Ink != Ink.Quiet),
             "inactive sidebar tabs are bright and readable, not Ink.Quiet");
 
-        var planClick = new MouseEvent(0, zonesBefore["plan"].Start, 0, false, MouseWheel.None, false, true);
-        ui.Mouse(planClick, frame.ViewportRows, frame.MaxScroll, frame.PickerRows, MouseInput.HitTest(frame.Mouse, planClick));
-        Eq("plan", ui.SidePanelId, "clicking plan tab activates plan");
+        var contextClick = new MouseEvent(0, zonesBefore["context"].Start, 0, false, MouseWheel.None, false, true);
+        ui.Mouse(contextClick, frame.ViewportRows, frame.MaxScroll, frame.PickerRows, MouseInput.HitTest(frame.Mouse, contextClick));
+        Eq("context", ui.SidePanelId, "clicking context tab activates context");
         var frameAfterTab = layout.Arrange(ui.View(), 140, 26);
         var zonesAfter = frameAfterTab.Mouse!.SidebarTabZones!.ToDictionary(z => z.Action, z => (z.Start, z.End));
-        Eq(zonesBefore["info"], zonesAfter["info"], "info tab X coordinates never jump after clicking plan");
-        Eq(zonesBefore["plan"], zonesAfter["plan"], "plan tab X coordinates never jump after clicking plan");
+        Eq(zonesBefore["info"], zonesAfter["info"], "info tab X coordinates never jump after clicking context");
+        Eq(zonesBefore["context"], zonesAfter["context"], "context tab X coordinates never jump after clicking context");
 
         // Dragging the left divider resizes panel l width live and persists on release!
         var ratioBefore = ui.SidePanelRatio;
@@ -144,7 +144,7 @@ internal static class FeedbackWaveTests
         ui.Mouse(confirmClick, previewFrame.ViewportRows, previewFrame.MaxScroll, previewFrame.PickerRows, confirmHit);
         Require(ui.View().Scroll > 0, "second click on same preview item jumps transcript to that turn");
         Eq(false, ui.SidePanelTimelinePreview, "second click restores original sidebar panel");
-        Eq("plan", ui.SidePanelId, "restored panel keeps previously active tab");
+        Eq("context", ui.SidePanelId, "restored panel keeps previously active tab");
 
         // Click top toggle icon to collapse, then click again to restore!
         var toggleZone = tickFrame.Mouse.LeftTimelineToggle!.Value;

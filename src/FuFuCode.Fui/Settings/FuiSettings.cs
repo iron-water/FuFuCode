@@ -112,13 +112,15 @@ internal sealed record FuiSettings
     public bool ShowWelcome { get; init; } = true;
     public string EnterScheme { get; init; } = FuiEnterProfiles.IdleNewlineId;
     public bool SidePanelOpen { get; init; }
-    public string SidePanelId { get; init; } = "info";
+    public string SidePanelId { get; init; } = "sessions";
     public double SidePanelRatio { get; init; } = FuiSidePanelCatalog.DefaultRatio;
     public bool SidePanelTimeline { get; init; } = true;
     public bool RightPanelOpen { get; init; }
-    public string RightPanelId { get; init; } = "plan";
+    public string RightPanelId { get; init; } = "context";
     public double RightPanelRatio { get; init; } = FuiSidePanelCatalog.DefaultRightRatio;
     public bool RightPanelTimeline { get; init; } = true;
+    public IReadOnlyList<string> SidePanelTabs { get; init; } = FuiSidePanelCatalog.DefaultVisibleTabIds;
+    public string SessionOpenMode { get; init; } = "terminal-tab";
     private string _autoTitleMode = "first";
     public string AutoTitleMode { get => _autoTitleMode; init => _autoTitleMode = value; }
     // Legacy bool compatibility: true => "first", false => "off".
@@ -374,6 +376,29 @@ internal sealed class FuiSettingsStore
             statusTools.AddRange(FuiToolStatusCatalog.DefaultPinnedIds);
         }
 
+        var sidePanelTabs = new List<string>();
+        if (root.TryGetProperty("sidePanelTabs", out var sideTabsNode))
+        {
+            if (sideTabsNode.ValueKind != JsonValueKind.Array)
+                throw new InvalidDataException("sidePanelTabs 必须是数组。");
+            foreach (var item in sideTabsNode.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.String)
+                    throw new InvalidDataException("sidePanelTabs 只能包含字符串。");
+                var id = item.GetString()!;
+                if (FuiSidePanelCatalog.Find(id) is not { } desc) continue;
+                if (!sidePanelTabs.Contains(desc.Id, StringComparer.Ordinal)) sidePanelTabs.Add(desc.Id);
+            }
+            if (sidePanelTabs.Count == 0)
+                sidePanelTabs.AddRange(FuiSidePanelCatalog.DefaultVisibleTabIds);
+        }
+        else
+        {
+            sidePanelTabs.AddRange(FuiSidePanelCatalog.DefaultVisibleTabIds);
+        }
+        var sessionOpenMode = ReadString(root, "sessionOpenMode", "terminal-tab");
+        RequireOneOf(sessionOpenMode, "sessionOpenMode", FuiSettingCatalog.SessionOpenModeValues);
+
         var keybindings = new Dictionary<string, string>(StringComparer.Ordinal);
         if (root.TryGetProperty("keybindings", out var keyNode))
         {
@@ -457,13 +482,15 @@ internal sealed class FuiSettingsStore
             ShowWelcome = ReadBool(root, "showWelcome", true),
             EnterScheme = enterScheme,
             SidePanelOpen = ReadBool(root, "sidePanelOpen", false),
-            SidePanelId = FuiSidePanelCatalog.NormalizeId(ReadString(root, "sidePanelId", "info")),
+            SidePanelId = FuiSidePanelCatalog.NormalizeId(ReadString(root, "sidePanelId", "sessions")),
             SidePanelRatio = ReadDouble(root, "sidePanelRatio", FuiSidePanelCatalog.DefaultRatio),
             SidePanelTimeline = ReadBool(root, "sidePanelTimeline", true),
             RightPanelOpen = ReadBool(root, "rightPanelOpen", false),
-            RightPanelId = FuiSidePanelCatalog.NormalizeId(ReadString(root, "rightPanelId", "plan")),
+            RightPanelId = FuiSidePanelCatalog.NormalizeId(ReadString(root, "rightPanelId", "context")),
             RightPanelRatio = ReadDouble(root, "rightPanelRatio", FuiSidePanelCatalog.DefaultRightRatio),
             RightPanelTimeline = ReadBool(root, "rightPanelTimeline", true),
+            SidePanelTabs = sidePanelTabs,
+            SessionOpenMode = sessionOpenMode,
             AutoTitleMode = autoTitleMode,
             AutoTitleInterval = autoTitleInterval,
             TitleModel = ReadString(root, "titleModel", ""),
@@ -491,7 +518,7 @@ internal sealed class FuiSettingsStore
         "largePasteLines", "maxDraftRows", "emojiAutocomplete", "vimMode", "composerShape",
         "showWelcome", "enterScheme", "sidePanelOpen", "sidePanelId", "sidePanelRatio",
         "sidePanelTimeline", "rightPanelOpen", "rightPanelId", "rightPanelRatio",
-        "rightPanelTimeline", "autoTitle", "autoTitleMode", "autoTitleInterval", "titleModel", "exitWhileRunning", "mathSyntax", "inlineMathMode",
+        "rightPanelTimeline", "sidePanelTabs", "sessionOpenMode", "autoTitle", "autoTitleMode", "autoTitleInterval", "titleModel", "exitWhileRunning", "mathSyntax", "inlineMathMode",
         "mathColorMode", "mathScale", "mathBrightness", "tikzRenderer", "graphicsMode",
         "markdownTypographer", "markdownNumberedHeadings", "markdownCodeLineNumbers", "keybindings"
     };
@@ -535,6 +562,8 @@ internal sealed class FuiSettingsStore
             throw new ArgumentException($"无效自动命名模式：{settings.AutoTitleMode}。");
         if (!FuiSettingCatalog.ExitWhileRunningValues.Contains(settings.ExitWhileRunning, StringComparer.Ordinal))
             throw new ArgumentException($"无效退出策略：{settings.ExitWhileRunning}。");
+        if (!FuiSettingCatalog.SessionOpenModeValues.Contains(settings.SessionOpenMode, StringComparer.Ordinal))
+            throw new ArgumentException($"无效会话打开方式：{settings.SessionOpenMode}。");
         if (!FuiAudioPlayer.TryNormalizeId(settings.SoundOnComplete, out var normComplete))
             throw new ArgumentException($"无效完成提示音：{settings.SoundOnComplete}。");
         if (!FuiAudioPlayer.TryNormalizeId(settings.SoundOnAttention, out var normAttention))
@@ -556,6 +585,14 @@ internal sealed class FuiSettingsStore
             if (FuiToolStatusCatalog.Find(id) is not { } def) throw new ArgumentException($"未知状态栏工具：{id}。");
             if (!tools.Contains(def.Id, StringComparer.Ordinal)) tools.Add(def.Id);
         }
+        var sideTabs = new List<string>();
+        foreach (var id in settings.SidePanelTabs)
+        {
+            if (FuiSidePanelCatalog.Find(id) is not { } desc) throw new ArgumentException($"未知侧栏页签：{id}。");
+            if (!sideTabs.Contains(desc.Id, StringComparer.Ordinal)) sideTabs.Add(desc.Id);
+        }
+        if (sideTabs.Count == 0)
+            sideTabs.AddRange(FuiSidePanelCatalog.DefaultVisibleTabIds);
         if (!FuiKeyBindingCatalog.TryNormalizeBindings(settings.Keybindings, out var keys, out var keyError))
             throw new ArgumentException(keyError);
         return settings with
@@ -574,6 +611,8 @@ internal sealed class FuiSettingsStore
             RightPanelId = FuiSidePanelCatalog.NormalizeId(settings.RightPanelId),
             RightPanelRatio = Math.Clamp(double.IsFinite(settings.RightPanelRatio) ? settings.RightPanelRatio : FuiSidePanelCatalog.DefaultRightRatio,
                 FuiSidePanelCatalog.MinRatio, FuiSidePanelCatalog.MaxRatio),
+            SidePanelTabs = sideTabs,
+            SessionOpenMode = settings.SessionOpenMode,
             AutoTitleMode = normalizedAutoTitleMode,
             AutoTitleInterval = Math.Clamp(settings.AutoTitleInterval, 1, 20),
             TitleModel = (settings.TitleModel ?? "").Trim(),
@@ -633,6 +672,10 @@ internal sealed class FuiSettingsStore
             writer.WriteString("rightPanelId", settings.RightPanelId);
             writer.WriteNumber("rightPanelRatio", Math.Round(settings.RightPanelRatio, 3));
             writer.WriteBoolean("rightPanelTimeline", settings.RightPanelTimeline);
+            writer.WriteStartArray("sidePanelTabs");
+            foreach (var tab in settings.SidePanelTabs) writer.WriteStringValue(tab);
+            writer.WriteEndArray();
+            writer.WriteString("sessionOpenMode", settings.SessionOpenMode);
             writer.WriteBoolean("autoTitle", settings.AutoTitle);
             writer.WriteString("autoTitleMode", settings.AutoTitleMode);
             writer.WriteNumber("autoTitleInterval", settings.AutoTitleInterval);

@@ -94,6 +94,11 @@ internal sealed partial class TuiController
             if (ctrl && key.Key == ConsoleKey.C) { ClosePicker(); return true; }
             if (key.Key == ConsoleKey.Escape)
             {
+                if (_pickerAction == "side-panel-tabs")
+                {
+                    OpenSettings(categoryId: "reading", selectedValue: "side-panel-tabs");
+                    return true;
+                }
                 if (_pickerAction is { Length: > 0 } soundAct && soundAct.StartsWith("sound-pick:", StringComparison.Ordinal))
                 {
                     var keyName = soundAct["sound-pick:".Length..];
@@ -204,7 +209,7 @@ internal sealed partial class TuiController
             {
                 ToggleToolsHubBadge(currentTool.Value);
             }
-            else if (_pickerAction is "settings" or "status-segments" or "extension-detail" &&
+            else if (_pickerAction is "settings" or "status-segments" or "side-panel-tabs" or "extension-detail" &&
                      _picker.Current is { Control: not null } controlled &&
                      ((key.Key is ConsoleKey.LeftArrow or ConsoleKey.RightArrow &&
                        (_picker.View.Query.Length == 0 || key.Modifiers.HasFlag(ConsoleModifiers.Shift))) ||
@@ -410,6 +415,16 @@ internal sealed partial class TuiController
                 ApplySettings(FuiStatusSegmentCatalog.Toggle(_settings, choice.Value), null);
                 OpenStatusSegments();
                 return;
+            case "side-panel-tabs":
+            {
+                var nextTabs = FuiSidePanelCatalog.ToggleVisibleTab(_settings, choice.Value);
+                if (ReferenceEquals(nextTabs, _settings))
+                    _status = "侧栏至少需保留 1 个可见页签";
+                else
+                    ApplySettings(nextTabs, null);
+                OpenSidePanelTabs();
+                return;
+            }
             case "theme":
                 SetSetting("theme", choice.Value, announce: true);
                 return;
@@ -499,6 +514,21 @@ internal sealed partial class TuiController
             case "preview": RunPreview(choice.Value); return;
             case "tree":
                 RunTreeSwitch(choice.Value);
+                return;
+            case "session-fork":
+                AcceptSessionForkChoice(choice.Value);
+                return;
+            case "session-project":
+                AcceptSessionProjectChoice(choice.Value);
+                return;
+            case "session-section":
+                AcceptSessionSectionChoice(choice.Value);
+                return;
+            case "project-menu":
+                AcceptProjectMenuChoice(choice.Value);
+                return;
+            case "project-section":
+                AcceptProjectSectionChoice(choice.Value);
                 return;
             case "resume-all":
                 if (FuiCommands.Get("resume") is { } resumeCmd)

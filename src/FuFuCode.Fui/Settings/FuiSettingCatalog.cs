@@ -64,6 +64,7 @@ internal static class FuiSettingCatalog
     internal static readonly string[] PlanDockValues = ["compact", "expanded", "hide"];
     internal static readonly string[] WheelLinesValues = ["0", "1", "2", "3", "4", "5", "6"];
     internal static readonly string[] SidePanelTabValues = FuiSidePanelCatalog.All.Select(t => t.Id).ToArray();
+    internal static readonly string[] SessionOpenModeValues = ["terminal-tab", "fui-tab", "switch"];
     internal static readonly string[] EnterSchemeValues = FuiEnterProfiles.Ids;
     internal static readonly string[] MathSyntaxValues = ["latex", "typst"];
     internal static readonly string[] InlineMathModeValues = ["auto", "sixel", "unicode"];
@@ -100,6 +101,7 @@ internal static class FuiSettingCatalog
         new("reading", "📖", "阅读与侧栏",
             "思考块、工具卡片展开、紧凑卡片、待办底栏与左右双侧栏默认布局",
             ["show-thinking", "expand-tools", "compact-cards", "plan-dock", "timeline-page-size",
+             "side-panel-tabs", "session-open-mode",
              "left-panel-open", "left-panel-tab", "left-panel-ratio", "left-panel-timeline",
              "right-panel-open", "right-panel-tab", "right-panel-ratio", "right-panel-timeline"]),
         new("editing", "✎", "编辑与输入",
@@ -256,7 +258,11 @@ internal static class FuiSettingCatalog
             ["title-interval"] = "auto-title-interval",
             ["titleInterval"] = "auto-title-interval",
             ["exitWhileRunning"] = "exit-while-running",
-            ["exit-policy"] = "exit-while-running"
+            ["exit-policy"] = "exit-while-running",
+            ["sidePanelTabs"] = "side-panel-tabs",
+            ["panel-tabs"] = "side-panel-tabs",
+            ["sessionOpenMode"] = "session-open-mode",
+            ["session-open"] = "session-open-mode"
         };
 
     internal static string AutoTitleModeLabel(string mode, int interval = 1) => mode switch
@@ -291,6 +297,9 @@ internal static class FuiSettingCatalog
     internal static string GroupValue(FuiSettings settings, FuiSettingDefinition definition) =>
         definition.Kind switch
         {
+            FuiSettingKind.MultiSelect when definition.Key == "side-panel-tabs" => string.Join(" · ",
+                FuiSidePanelCatalog.All.Where(item => settings.SidePanelTabs.Contains(item.Id, StringComparer.OrdinalIgnoreCase))
+                    .Select(item => item.Title)),
             FuiSettingKind.MultiSelect => string.Join(" · ",
                 FuiStatusSegmentCatalog.All.Where(item => settings.StatusSegments.Contains(item.Id, StringComparer.Ordinal))
                     .Select(item => item.Label)),
@@ -337,8 +346,10 @@ internal static class FuiSettingCatalog
         "composer-shape" => "输入区外框：OMP 风格圆角框、状态带、强调轨或极简无框。",
         "enter-scheme" => "选择 Enter 发送或 Enter 换行方案；Alt+Enter 与 Ctrl+J 始终换行。",
         "show-welcome" => "空会话时显示 FUI/FUMO 欢迎标识与可点击快捷提示。",
+        "side-panel-tabs" => "选择侧栏顶栏显示的页签（默认只显示 会话 / 信息 / 上下文；计划 / 代理 / 作业 / 变更 可按需勾选加入）。",
+        "session-open-mode" => "在「会话」侧栏二次点击打开会话时的默认行为：terminal-tab（新开 Windows Terminal/WezTerm/tmux 标签页并跳转，默认）、fui-tab（FUI 内置标签页）或 switch（当前窗口直接切换）。",
         "left-panel-open" => "左侧栏默认打开状态（快捷键 Ctrl+Alt+L）。",
-        "left-panel-tab" => "左侧栏默认显示的页签（信息/计划/变更/上下文/工具/大纲/链接/代理）。",
+        "left-panel-tab" => "左侧栏默认显示的页签（会话/信息/上下文/计划/代理/作业/变更）。",
         "left-panel-ratio" => "左侧栏宽度比例（0.15–0.55 或输入如 28%；支持直接输入或拖动分割线）。",
         "left-panel-timeline" => "左侧栏内贴近对话区的会话刻度条开关。",
         "right-panel-open" => "右侧栏默认打开状态（快捷键 Ctrl+Alt+R）。",
@@ -363,6 +374,8 @@ internal static class FuiSettingCatalog
     internal static IReadOnlyList<FuiSettingOption> OptionsFor(FuiSettingDefinition definition)
     {
         if (definition.Kind != FuiSettingKind.MultiSelect) return definition.Options;
+        if (definition.Key == "side-panel-tabs")
+            return FuiSidePanelCatalog.All.Select(item => new FuiSettingOption(item.Id, item.Title)).ToArray();
         return FuiStatusSegmentCatalog.All.Select(item => new FuiSettingOption(item.Id, item.Label)).ToArray();
     }
 
@@ -464,6 +477,17 @@ internal static class FuiSettingCatalog
                 settings => settings.MaxDraftRows.ToString(CultureInfo.InvariantCulture),
                 (settings, value) => settings with { MaxDraftRows = ParseIntRange(value, 2, 16, "输入框最大行数") },
                 InputHint: "输入整数 2–16（默认 6 行）"),
+            new("side-panel-tabs", "侧栏", "侧栏可见页签", FuiSettingKind.MultiSelect,
+                FuiSidePanelCatalog.All.Select(t => new FuiSettingOption(t.Id, t.Title)).ToArray(),
+                false, settings => string.Join(',', settings.SidePanelTabs),
+                (settings, value) => FuiSidePanelCatalog.ToggleVisibleTab(settings, value)),
+            new("session-open-mode", "侧栏", "会话打开方式", FuiSettingKind.Choice,
+                Options(SessionOpenModeValues,
+                    ("terminal-tab", "新终端标签页"),
+                    ("fui-tab", "FUI 内置标签页"),
+                    ("switch", "当前窗口切换")),
+                false, settings => settings.SessionOpenMode,
+                (settings, value) => settings with { SessionOpenMode = NormalizeOption(value, SessionOpenModeValues, "会话打开方式") }),
             new("left-panel-open", "侧栏", "左侧栏默认打开", FuiSettingKind.Toggle,
                 Options(["false", "true"], ("false", "关闭"), ("true", "打开")),
                 false, settings => settings.SidePanelOpen ? "true" : "false",

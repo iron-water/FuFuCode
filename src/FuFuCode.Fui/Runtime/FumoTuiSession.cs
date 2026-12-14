@@ -16,7 +16,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     IFuiPlanSession, IFuiSessionInspector, IFuiStatusProvider, IFuiRuntimeCatalogManagement, IFuiProviderSession,
     IFuiBusyPromptSession, IFuiBusyAttachmentSession, IFuiQueueControlSession, IFuiContextNoteSession,
     IFuiSessionSyncSession, IFuiDialogSession, IFuiExtensionSession, IFuiSubagentControlSession,
-    IFuiAppSettingsSession, IFuiTabSession, IFuiHostControlSession
+    IFuiAppSettingsSession, IFuiTabSession, IFuiHostControlSession, IFuiSessionDirectorySession
 {
     private static readonly string NativeBackend = BackendCapabilities.StorageId(BackendId.NativeCSharp);
 

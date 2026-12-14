@@ -107,16 +107,83 @@ public static class SessionOrganizationBridge
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
+        PlaceSession(store, sessionId, projectId, sectionId: null);
+    }
+
+    /// <summary>
+    /// 与桌面端 <c>SessionOrganization.PlaceSession</c> 完全一致的会话归属写入：
+    /// 支持挂靠项目、直属分区或清为无项目/无分区。若原配置 JSON 损坏，保留原配置不动。
+    /// </summary>
+    public static void PlaceSession(DesktopMetadataStore store, string sessionId, string? projectId, string? sectionId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         _ = store.GetSession(sessionId);
-        _ = store.GetProject(projectId);
+        if (projectId is not null) _ = store.GetProject(projectId);
         var state = Load(store, out var corrupt);
         if (corrupt) return;
+        if (sectionId is not null && !state.Sections.Any(s => string.Equals(s.Id, sectionId, StringComparison.Ordinal)))
+            throw new KeyNotFoundException("分区不存在。");
         var sessions = new Dictionary<string, SessionPlacementRecord>(state.Sessions, StringComparer.Ordinal)
         {
-            [sessionId] = new(projectId, null)
+            [sessionId] = new(projectId, sectionId)
         };
         var updated = state with { Sessions = sessions };
         store.SetPreference(OrganizationKey, JsonSerializer.Serialize(updated));
+    }
+
+    /// <summary>新增分区（与桌面端 <c>SessionOrganization.AddSection</c> 共用同一 schema）。</summary>
+    public static SessionSectionRecord AddSection(DesktopMetadataStore store, string name)
+    {
+        var title = NormalizeOrganizationName(name);
+        var state = Load(store, out var corrupt);
+        if (corrupt) throw new InvalidOperationException("会话分组配置损坏，已拒绝覆盖原配置。");
+        var section = new SessionSectionRecord(Guid.NewGuid().ToString("N"), title);
+        var updated = state with { Sections = [.. state.Sections, section] };
+        store.SetPreference(OrganizationKey, JsonSerializer.Serialize(updated));
+        return section;
+    }
+
+    /// <summary>重命名分区（与桌面端 <c>SessionOrganization.RenameSection</c> 共用同一 schema）。</summary>
+    public static void RenameSection(DesktopMetadataStore store, string sectionId, string name)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sectionId);
+        var title = NormalizeOrganizationName(name);
+        var state = Load(store, out var corrupt);
+        if (corrupt) throw new InvalidOperationException("会话分组配置损坏，已拒绝覆盖原配置。");
+        if (!state.Sections.Any(s => string.Equals(s.Id, sectionId, StringComparison.Ordinal)))
+            throw new KeyNotFoundException("分区不存在。");
+        var updated = state with
+        {
+            Sections = state.Sections.Select(s => string.Equals(s.Id, sectionId, StringComparison.Ordinal)
+                ? s with { Name = title }
+                : s).ToList()
+        };
+        store.SetPreference(OrganizationKey, JsonSerializer.Serialize(updated));
+    }
+
+    /// <summary>调整项目的所属分区（保留项目显示名与目录设置）。</summary>
+    public static void SetProjectSection(DesktopMetadataStore store, ProjectRecord project, string? sectionId)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        var state = Load(store, out var corrupt);
+        if (corrupt) throw new InvalidOperationException("会话分组配置损坏，已拒绝覆盖原配置。");
+        if (sectionId is not null && !state.Sections.Any(s => string.Equals(s.Id, sectionId, StringComparison.Ordinal)))
+            throw new KeyNotFoundException("分区不存在。");
+        var info = DescribeProject(state, project);
+        var projects = new Dictionary<string, SessionProjectOptionsRecord>(state.Projects, StringComparer.Ordinal)
+        {
+            [project.Id] = new(info.Name, info.Folder, sectionId)
+        };
+        var updated = state with { Projects = projects };
+        store.SetPreference(OrganizationKey, JsonSerializer.Serialize(updated));
+    }
+
+    private static string NormalizeOrganizationName(string name)
+    {
+        var trimmed = (name ?? "").Trim();
+        if (trimmed.Length is < 1 or > 120)
+            throw new ArgumentException("名称须为 1 到 120 个字符。");
+        return trimmed;
     }
 
     /// <summary>按已保存项目顺序排列（未排过的新项目置顶，行为与桌面端 ProjectOrder.Apply 一致，但不写盘）。</summary>

@@ -115,6 +115,10 @@ internal sealed partial class TuiController
             "settings-render-ext" => "更新图表渲染扩展",
             "host-status" => "读取宿主权限状态",
             "host-restart" => "重启 FumoHost",
+            "session-rename" => "重命名会话",
+            "session-fork" => "读取会话分叉点",
+            "session-fork-run" => "创建会话分支",
+            "session-move" => "移动会话项目",
             _ => "读取上下文"
         };
 
@@ -210,6 +214,8 @@ internal sealed partial class TuiController
                 SwitchTo(replacement);
             }
             if (done.Lifetime.IsCancellationRequested) return;
+            if (done.Id is "session-rename" or "session-fork-run" or "session-move" or "rename" or "move" or "fork" or "new" or "resume")
+                MarkSidebarSessionsDirty(refreshNow: true);
             if (result.ProviderModels is { } providerModels && _providerSetup is { } setup)
                 setup.Models = providerModels;
             if (result.Runtime is { } runtime) _runtimeCatalog = runtime;
@@ -469,6 +475,7 @@ internal sealed partial class TuiController
         _scroll = 0; _unseenLines = 0; _scrollTarget = null; _busy = false; _status = "就绪"; _transcriptGeneration++;
         _tokenSpeed.Reset();
         ResetSidebarContextState();
+        MarkSidebarSessionsDirty(refreshNow: true);
         MarkUserScrollChanged();
         _sidePanelScroll = 0; _rightPanelScroll = 0; _sidebarChangesReport = null;
         _queuedEntries.Clear(); _backgroundCommands.Clear(); _transcriptSelection = null;

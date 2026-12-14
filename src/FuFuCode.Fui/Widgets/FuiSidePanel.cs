@@ -32,7 +32,8 @@ internal sealed record FuiSidePanelView(
     int TimelinePreviewTurn = -1,
     int TimelinePage = -1,
     int TimelinePageSize = FuiSidePanelCatalog.MaxTicksPerPage,
-    IReadOnlyList<string?>? LineActions = null);
+    IReadOnlyList<string?>? LineActions = null,
+    IReadOnlyList<MouseZone[]?>? LineZones = null);
 
 internal sealed record SidePanelPaintResult(
     ScreenRow[] Rows,
@@ -51,7 +52,8 @@ internal sealed record SidePanelPaintResult(
     int TimelineStripPrevRow = -1,
     int TimelineStripNextRow = -1,
     bool TimelinePreviewOpen = false,
-    IReadOnlyDictionary<int, string>? BodyRowActions = null);
+    IReadOnlyDictionary<int, string>? BodyRowActions = null,
+    IReadOnlyDictionary<int, MouseZone[]>? BodyRowZones = null);
 
 internal static class FuiSidePanelCatalog
 {
@@ -70,13 +72,46 @@ internal static class FuiSidePanelCatalog
 
     internal static readonly FuiSidePanelDescriptor[] All =
     [
+        new("sessions", "☰", "会话", "会", "resume", "session", "list"),
         new("info", "ⓘ", "信息", "信", "info"),
+        new("context", "◈", "上下文", "上", "context"),
         new("plan", "≡", "计划", "计", "plan", "todo"),
         new("agents", "◆", "代理", "代", "agents"),
         new("jobs", "▸", "作业", "作", "jobs"),
-        new("context", "◈", "上下文", "上", "context"),
         new("changes", "⌗", "变更", "变", "changes", "workspace")
     ];
+
+    internal static readonly IReadOnlyList<string> DefaultVisibleTabIds =
+        Array.AsReadOnly(["sessions", "info", "context"]);
+
+    internal static FuiSettings ToggleVisibleTab(FuiSettings settings, string id)
+    {
+        if (Find(id) is not { } desc) return settings;
+        var current = settings.SidePanelTabs;
+        var enabled = current.Contains(desc.Id, StringComparer.OrdinalIgnoreCase);
+        if (enabled)
+        {
+            var next = current.Where(item => !item.Equals(desc.Id, StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (next.Length == 0) return settings; // Keep at least one visible sidebar tab.
+            return settings with { SidePanelTabs = next };
+        }
+        var set = new HashSet<string>(current, StringComparer.OrdinalIgnoreCase) { desc.Id };
+        var ordered = All.Where(d => set.Contains(d.Id)).Select(d => d.Id).ToArray();
+        return settings with { SidePanelTabs = ordered };
+    }
+
+    internal static IReadOnlyList<FuiSidePanelDescriptor> ResolveVisible(IReadOnlyList<string>? enabledIds, string? activeId = null)
+    {
+        var set = new HashSet<string>(
+            enabledIds is { Count: > 0 } ? enabledIds : DefaultVisibleTabIds,
+            StringComparer.OrdinalIgnoreCase);
+        var list = All.Where(d => set.Contains(d.Id)).ToList();
+        if (list.Count == 0)
+            list.AddRange(All.Where(d => DefaultVisibleTabIds.Contains(d.Id, StringComparer.OrdinalIgnoreCase)));
+        if (Find(activeId) is { } active && !list.Any(d => d.Id.Equals(active.Id, StringComparison.OrdinalIgnoreCase)))
+            list.Add(active);
+        return list;
+    }
 
     internal static FuiSidePanelDescriptor? Find(string? id)
     {
@@ -272,6 +307,7 @@ internal static class FuiSidePanelCatalog
         Dictionary<int, TimelineRowTarget>? timelineRowTargets = null;
         Dictionary<int, FuiSidePanelTimelineTick>? tickByRow = null;
         Dictionary<int, string>? bodyRowActions = null;
+        Dictionary<int, MouseZone[]>? bodyRowZones = null;
         int maxScroll;
         int scroll;
 
@@ -296,7 +332,8 @@ internal static class FuiSidePanelCatalog
         }
         else
         {
-            var wrapped = WrapContent(panel.Lines, panel.LineActions, Math.Max(1, contentWidth - 2));
+            var innerWidth = Math.Max(1, contentWidth - 2);
+            var wrapped = WrapContent(panel.Lines, panel.LineActions, panel.LineZones, innerWidth);
             maxScroll = Math.Max(0, wrapped.Count - bodyRows);
             scroll = Math.Clamp(panel.Scroll, 0, maxScroll);
             if (showTimeline && pageCount > 0 && bodyRows > 0)
@@ -327,11 +364,36 @@ internal static class FuiSidePanelCatalog
                 ScreenRow bodyRow;
                 if (idx < wrapped.Count)
                 {
-                    bodyRow = new ScreenRow(" " + TerminalText.Clip(wrapped[idx].Row.Text, Math.Max(1, contentWidth - 2)), wrapped[idx].Row.Ink);
-                    if (wrapped[idx].Action is { Length: > 0 } act)
+                    var item = wrapped[idx];
+                    if (item.Row.Spans is { Count: > 0 } rowSpans)
+                    {
+                        var built = new List<StyledSpan>(rowSpans.Count + 1) { new(" ", Ink.Plain) };
+                        AppendRowSpans(built, item.Row, innerWidth, padToWidth: false);
+                        var spanList = StyledSpanList.From(built);
+                        bodyRow = new ScreenRow(spanList.Text, item.Row.Ink, Spans: spanList);
+                    }
+                    else
+                    {
+                        bodyRow = new ScreenRow(" " + TerminalText.Clip(item.Row.Text, innerWidth), item.Row.Ink);
+                    }
+                    if (item.Action is { Length: > 0 } act)
                     {
                         bodyRowActions ??= [];
                         bodyRowActions[screenRow] = act;
+                    }
+                    if (item.Zones is { Length: > 0 } zones)
+                    {
+                        bodyRowZones ??= [];
+                        var shifted = new MouseZone[zones.Length];
+                        var shiftX = contentOffsetX + 1;
+                        var maxX = contentOffsetX + contentWidth;
+                        for (var z = 0; z < zones.Length; z++)
+                        {
+                            var start = Math.Clamp(zones[z].Start + shiftX, contentOffsetX, maxX);
+                            var end = Math.Clamp(zones[z].End + shiftX, start, maxX);
+                            shifted[z] = new MouseZone(start, end, zones[z].Action);
+                        }
+                        bodyRowZones[screenRow] = shifted;
                     }
                 }
                 else
@@ -474,7 +536,8 @@ internal static class FuiSidePanelCatalog
             timelineRowTargets is { Count: > 0 } ? timelineRowTargets : null,
             closeZone, totalPages, page, prevPageZone, nextPageZone, pageButtonRow,
             stripPrevRow, stripNextRow, previewOpen,
-            bodyRowActions is { Count: > 0 } ? bodyRowActions : null);
+            bodyRowActions is { Count: > 0 } ? bodyRowActions : null,
+            bodyRowZones is { Count: > 0 } ? bodyRowZones : null);
     }
 
     private static ScreenRow PaintTimelinePaginationBar(int width, int columnOffset, int page, int totalPages,
@@ -599,8 +662,15 @@ internal static class FuiSidePanelCatalog
             Add("◧ ", Ink.Header, "timeline-r", isToggle: true);
         }
 
-        // Decide fixed-width label mode across ALL tabs uniformly so positions never shift on click.
-        var fullMode = tabsBudget >= 29;
+        // Decide fixed-width label mode across ALL visible tabs uniformly so positions never shift on click.
+        var fullNeeded = 0;
+        for (var i = 0; i < panel.Tabs.Count; i++)
+        {
+            var title = panel.Tabs[i].Title;
+            var fullLabel = title.Length <= 2 ? title : title[..2];
+            fullNeeded += TerminalText.Width(fullLabel) + (i == 0 ? 0 : 1);
+        }
+        var fullMode = tabsBudget >= fullNeeded;
         for (var i = 0; i < panel.Tabs.Count; i++)
         {
             var tab = panel.Tabs[i];
@@ -639,27 +709,34 @@ internal static class FuiSidePanelCatalog
             Spans: spanList);
     }
 
-    private static List<(ScreenRow Row, string? Action)> WrapContent(IReadOnlyList<ScreenRow> lines,
-        IReadOnlyList<string?>? lineActions, int width)
+    private static List<(ScreenRow Row, string? Action, MouseZone[]? Zones)> WrapContent(
+        IReadOnlyList<ScreenRow> lines,
+        IReadOnlyList<string?>? lineActions,
+        IReadOnlyList<MouseZone[]?>? lineZones,
+        int width)
     {
-        var result = new List<(ScreenRow, string?)>(lines.Count);
+        var result = new List<(ScreenRow, string?, MouseZone[]?)>(lines.Count);
         var slices = new List<TerminalText.Slice>();
         var wrappedStrings = new List<string>();
         for (var i = 0; i < lines.Count; i++)
         {
             var line = lines[i];
             var action = lineActions is not null && i < lineActions.Count ? lineActions[i] : null;
+            var zones = lineZones is not null && i < lineZones.Count ? lineZones[i] : null;
             var clean = TerminalText.Clean(line.Text);
             if (clean.Length == 0)
             {
-                result.Add((new("", line.Ink), action));
+                result.Add((new("", line.Ink), action, zones));
                 continue;
             }
             if (line.Spans is { Count: > 0 } && string.Equals(line.Spans.Text, line.Text, StringComparison.Ordinal))
             {
                 var spanWrapped = StyledText.Wrap(line.Spans, width);
-                foreach (var w in spanWrapped)
-                    result.Add((new(w.Text, line.Ink, Spans: w.Spans), action));
+                for (var s = 0; s < spanWrapped.Count; s++)
+                {
+                    var w = spanWrapped[s];
+                    result.Add((new(w.Text, line.Ink, Spans: w.Spans), action, s == 0 ? zones : null));
+                }
                 continue;
             }
             slices.Clear();
@@ -667,8 +744,8 @@ internal static class FuiSidePanelCatalog
             wrappedStrings.Clear();
             foreach (var slice in slices) wrappedStrings.Add(slice.Text);
             FixClosingPunctuationOrphans(wrappedStrings, width);
-            foreach (var rowText in wrappedStrings)
-                result.Add((new(rowText, line.Ink), action));
+            for (var s = 0; s < wrappedStrings.Count; s++)
+                result.Add((new(wrappedStrings[s], line.Ink), action, s == 0 ? zones : null));
         }
         return result;
     }

@@ -680,6 +680,8 @@ internal sealed class TerminalLayout
         var rightTimelineStripPrevRow = -1;
         var rightTimelineStripNextRow = -1;
         IReadOnlyDictionary<int, string>? rightSidebarBodyActions = null;
+        IReadOnlyDictionary<int, MouseZone[]>? leftSidebarBodyZones = null;
+        IReadOnlyDictionary<int, MouseZone[]>? rightSidebarBodyZones = null;
 
         var leftDividerCol = sidebarWidth > 0 ? sidebarWidth : -1;
         var rightDividerCol = rightSidebarWidth > 0 ? chatOffsetX + columns + (FuiSidePanelCatalog.DividerColumns - 1) : -1;
@@ -713,6 +715,7 @@ internal sealed class TerminalLayout
                 leftTimelineStripPrevRow = painted.TimelineStripPrevRow;
                 leftTimelineStripNextRow = painted.TimelineStripNextRow;
                 leftSidebarBodyActions = painted.BodyRowActions;
+                leftSidebarBodyZones = painted.BodyRowZones;
                 sidebarTabRow = 0;
             }
             if (rightSidebarWidth > 0 && view.RightPanel is { } rightPanel)
@@ -737,6 +740,7 @@ internal sealed class TerminalLayout
                 rightTimelineStripPrevRow = painted.TimelineStripPrevRow;
                 rightTimelineStripNextRow = painted.TimelineStripNextRow;
                 rightSidebarBodyActions = painted.BodyRowActions;
+                rightSidebarBodyZones = painted.BodyRowZones;
                 sidebarTabRow = 0;
             }
             var chatRows = rows;
@@ -789,7 +793,7 @@ internal sealed class TerminalLayout
                 attachmentCards, composerToolbarRow, composerToolbarZones, tabBarRowIndex, tabBarZones,
                 pickerDetailMaxScroll, pickerDetailStartCol, pickerDetailEndCol,
                 pickerDetailScrollbarCol, pickerDetailScrollbarTop, pickerDetailScrollbarBottom,
-                composerPreviewMaxScroll),
+                composerPreviewMaxScroll, leftSidebarBodyZones, rightSidebarBodyZones),
             panes, scrollbarSnapshot);
     }
 

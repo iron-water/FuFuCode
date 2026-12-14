@@ -196,7 +196,9 @@ internal sealed record MouseRegions(
     int PickerDetailScrollbarCol = -1,
     int PickerDetailScrollbarTop = -1,
     int PickerDetailScrollbarBottom = -1,
-    int ComposerPreviewMaxScroll = 0);
+    int ComposerPreviewMaxScroll = 0,
+    IReadOnlyDictionary<int, MouseZone[]>? LeftSidebarBodyZones = null,
+    IReadOnlyDictionary<int, MouseZone[]>? RightSidebarBodyZones = null);
 
 internal readonly record struct MouseZone(int Start, int End, string Action);
 
@@ -298,7 +300,20 @@ internal static class MouseInput
                     return new(MouseHitKind.TimelinePreviewItem, Index: previewTarget.TurnIndex, Action: "l", Extra: previewTarget.ScrollOffset);
             }
             string? leftBodyAction = null;
-            regions.LeftSidebarBodyActions?.TryGetValue(mouse.Row, out leftBodyAction);
+            if (regions.LeftSidebarBodyZones is not null &&
+                regions.LeftSidebarBodyZones.TryGetValue(mouse.Row, out var leftRowZones))
+            {
+                foreach (var zone in leftRowZones)
+                {
+                    if (mouse.Column >= zone.Start && mouse.Column < zone.End)
+                    {
+                        leftBodyAction = zone.Action;
+                        break;
+                    }
+                }
+            }
+            if (leftBodyAction is null)
+                regions.LeftSidebarBodyActions?.TryGetValue(mouse.Row, out leftBodyAction);
             return new(MouseHitKind.SidebarBody, Index: mouse.Row, Action: leftBodyAction);
         }
 
@@ -346,7 +361,20 @@ internal static class MouseInput
                     return new(MouseHitKind.TimelinePreviewItem, Index: previewTarget.TurnIndex, Action: "r", Extra: previewTarget.ScrollOffset);
             }
             string? rightBodyAction = null;
-            regions.RightSidebarBodyActions?.TryGetValue(mouse.Row, out rightBodyAction);
+            if (regions.RightSidebarBodyZones is not null &&
+                regions.RightSidebarBodyZones.TryGetValue(mouse.Row, out var rightRowZones))
+            {
+                foreach (var zone in rightRowZones)
+                {
+                    if (relCol >= zone.Start && relCol < zone.End)
+                    {
+                        rightBodyAction = zone.Action;
+                        break;
+                    }
+                }
+            }
+            if (rightBodyAction is null)
+                regions.RightSidebarBodyActions?.TryGetValue(mouse.Row, out rightBodyAction);
             return new(MouseHitKind.RightSidebarBody, Index: mouse.Row, Action: rightBodyAction);
         }
 

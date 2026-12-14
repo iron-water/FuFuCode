@@ -22,7 +22,7 @@ internal sealed partial class TuiController
     private bool _rightPanelOpen;
     private bool _rightPanelFocused;
     private bool _rightPanelZoomed;
-    private string _rightPanelId = FuiSidePanelCatalog.NormalizeId("plan");
+    private string _rightPanelId = FuiSidePanelCatalog.NormalizeId("context");
     private double _rightPanelRatio = FuiSidePanelCatalog.DefaultRightRatio;
     private bool _rightPanelTimeline = true;
 
@@ -364,6 +364,7 @@ internal sealed partial class TuiController
             }
             choices.Add(new("l:timeline", $"[左栏] 会话刻度：{(_sidePanelTimeline ? "已展开" : "已收起")}", "切换左侧栏内会话刻度"));
             choices.Add(new("r:timeline", $"[右栏] 会话刻度：{(_rightPanelTimeline ? "已展开" : "已收起")}", "切换右侧栏内会话刻度"));
+            choices.Add(new("tabs", "☰ 管理侧栏可见页签（勾选显示/隐藏）", "默认仅显示 会话 / 信息 / 上下文，其余按需勾选"));
             choices.Add(new("layout", $"{FuiGlyphs.Settings} 界面与双侧栏交互调优（滑条 / 开关 / 实时预览）", "打开 GUI 调优弹窗 (/panel layout)"));
             OpenPicker("panel", "左右侧栏面板 (panel l / r)", choices, options: new(PreserveOrder: true));
             return;
@@ -399,6 +400,8 @@ internal sealed partial class TuiController
     {
         if (value == "layout")
             OpenLayoutStudioDialog();
+        else if (value == "tabs")
+            OpenSidePanelTabs();
         else if (value.StartsWith("r:", StringComparison.Ordinal))
             ExecuteSidePanelAction(FuiSidePanelSide.Right, value[2..]);
         else if (value.StartsWith("l:", StringComparison.Ordinal))
@@ -469,7 +472,7 @@ internal sealed partial class TuiController
             OpenSidePanel(target.Id, focus: true, side);
             return;
         }
-        Error($"未知{label}操作：{lower}。可选：info、plan、agents、jobs、context、changes、toggle、focus、zoom、timeline。");
+        Error($"未知{label}操作：{lower}。可选：sessions、info、context、plan、agents、jobs、changes、toggle、focus、zoom、timeline。");
     }
 
     internal void TogglePanelTimeline(FuiSidePanelSide side)
@@ -736,10 +739,15 @@ internal sealed partial class TuiController
 
         var isLeft = side == FuiSidePanelSide.Left;
         var inPreview = isLeft ? _sidePanelTimelinePreview : _rightPanelTimelinePreview;
+        var activeTabId = isLeft ? _sidePanelId : _rightPanelId;
         var maxPanelScroll = isLeft ? _lastSidebarMaxScroll : _lastRightSidebarMaxScroll;
         ref var panelScroll = ref (inPreview
             ? ref (isLeft ? ref _sidePanelPreviewScroll : ref _rightPanelPreviewScroll)
             : ref (isLeft ? ref _sidePanelScroll : ref _rightPanelScroll));
+
+        if (!inPreview && activeTabId == "sessions" &&
+            HandleSessionsSidebarKey(key, side, ref panelScroll, maxPanelScroll))
+            return true;
 
         switch (key.Key)
         {
@@ -874,7 +882,12 @@ internal sealed partial class TuiController
                 return true;
             case 'r' or 'R':
                 var refreshTabId = isLeft ? _sidePanelId : _rightPanelId;
-                if (refreshTabId == "context")
+                if (refreshTabId == "sessions")
+                {
+                    RefreshSidebarSessions(force: true);
+                    _status = "正在刷新会话列表…";
+                }
+                else if (refreshTabId == "context")
                 {
                     RefreshSidebarContext(force: true);
                     _status = "正在刷新上下文采样…";
@@ -887,9 +900,10 @@ internal sealed partial class TuiController
                 Dirty = true;
                 return true;
             case >= '1' and <= '9':
+                var visibleTabs = FuiSidePanelCatalog.ResolveVisible(_settings.SidePanelTabs, activeTabId);
                 var idx = key.KeyChar - '1';
-                if (idx < FuiSidePanelCatalog.All.Length)
-                    SelectSidePanelTab(FuiSidePanelCatalog.All[idx].Id, side);
+                if (idx < visibleTabs.Count)
+                    SelectSidePanelTab(visibleTabs[idx].Id, side);
                 return true;
         }
         return true;
@@ -959,12 +973,19 @@ internal sealed partial class TuiController
 
     private void CycleSidePanel(int delta, FuiSidePanelSide side = FuiSidePanelSide.Left)
     {
-        var all = FuiSidePanelCatalog.All;
         var currentId = side == FuiSidePanelSide.Left ? _sidePanelId : _rightPanelId;
-        var current = Array.FindIndex(all, d => d.Id.Equals(currentId, StringComparison.OrdinalIgnoreCase));
-        if (current < 0) current = 0;
-        var next = (current + delta + all.Length) % all.Length;
-        SelectSidePanelTab(all[next].Id, side);
+        var visible = FuiSidePanelCatalog.ResolveVisible(_settings.SidePanelTabs, currentId);
+        var current = 0;
+        for (var i = 0; i < visible.Count; i++)
+        {
+            if (visible[i].Id.Equals(currentId, StringComparison.OrdinalIgnoreCase))
+            {
+                current = i;
+                break;
+            }
+        }
+        var next = (current + delta + visible.Count) % visible.Count;
+        SelectSidePanelTab(visible[next].Id, side);
     }
 
     private void SelectSidePanelTab(string id, FuiSidePanelSide side = FuiSidePanelSide.Left)
@@ -1007,6 +1028,8 @@ internal sealed partial class TuiController
 
     private void EnsureSidebarPanelData()
     {
+        if ((_sidePanelOpen && _sidePanelId == "sessions") || (_rightPanelOpen && _rightPanelId == "sessions"))
+            RefreshSidebarSessions(force: false);
         if ((_sidePanelOpen && _sidePanelId == "changes") || (_rightPanelOpen && _rightPanelId == "changes"))
             RefreshSidebarChanges(force: false);
         if ((_sidePanelOpen && _sidePanelId == "context") || (_rightPanelOpen && _rightPanelId == "context"))
@@ -1072,6 +1095,7 @@ internal sealed partial class TuiController
 
     private void ObserveSidebarTasks()
     {
+        ObserveSidebarSessionsTask();
         if (_sidebarChangesTask is { IsCompleted: true } changesTask)
         {
             _sidebarChangesTask = null;
@@ -1131,16 +1155,36 @@ internal sealed partial class TuiController
         _picker.ReplaceChoices(BuildToolsHubChoices());
     }
 
+    private int EstimateSidebarBodyWidth(bool isLeft)
+    {
+        var panelW = isLeft ? _lastSidebarWidth : _lastRightSidebarWidth;
+        if (panelW <= 0)
+        {
+            var termW = _lastTerminalWidth > 0 ? _lastTerminalWidth : 120;
+            panelW = FuiSidePanelCatalog.ComputeWidth(termW,
+                isLeft ? _sidePanelRatio : _rightPanelRatio,
+                isLeft ? _sidePanelZoomed : _rightPanelZoomed);
+        }
+        if (panelW <= 0) panelW = FuiSidePanelCatalog.MinPanelColumns;
+        var showTimeline = (isLeft ? _sidePanelTimeline : _rightPanelTimeline) && panelW >= 18;
+        var contentW = Math.Max(1, panelW - (showTimeline ? FuiSidePanelCatalog.TimelineColumns : 0));
+        return Math.Max(16, contentW - 2);
+    }
+
     private FuiSidePanelView? BuildSidePanelView()
     {
         if (!_sidePanelOpen) return null;
-        var tabs = BuildSidePanelTabs();
-        var (lines, actions) = _sidePanelTimelinePreview
-            ? ((IReadOnlyList<ScreenRow>)[], (IReadOnlyList<string?>?)null)
-            : BuildSidePanelLines(_sidePanelId);
+        var tabs = BuildSidePanelTabs(_sidePanelId);
+        var (lines, actions, zones) = _sidePanelTimelinePreview
+            ? ((IReadOnlyList<ScreenRow>)[], (IReadOnlyList<string?>?)null, (IReadOnlyList<MouseZone[]?>?)null)
+            : BuildSidePanelLines(_sidePanelId, EstimateSidebarBodyWidth(isLeft: true));
         var leftKey = FuiKeyBindingCatalog.Format(_settings, FuiKeyBindingCatalog.ToggleLeftPanel);
         var hint = _sidePanelFocused
-            ? "←→切页 · Esc返回 · t刻度 · +/-宽"
+            ? (_sidePanelId == "sessions"
+                ? (_selectedSidebarSessionId is not null
+                    ? "再点标题/Enter打开 · R改名 · P置顶 · U未读 · F分叉 · A归档 · Esc收起"
+                    : "↑↓选 · Enter展开 · /筛选 · N新建 · ←→切页 · Esc返")
+                : "←→切页 · Esc返回 · t刻度 · +/-宽")
             : $"{leftKey} 开关 · 拖边调宽";
         var scroll = _sidePanelTimelinePreview ? _sidePanelPreviewScroll : _sidePanelScroll;
         return new(_sidePanelId, _sidePanelFocused, _sidePanelZoomed, _sidePanelRatio, scroll, tabs, lines, hint,
@@ -1149,19 +1193,24 @@ internal sealed partial class TuiController
             TimelinePreviewTurn: _sidePanelPreviewTurn,
             TimelinePage: _sidePanelTimelinePage,
             TimelinePageSize: _settings.TimelinePageSize,
-            LineActions: actions);
+            LineActions: actions,
+            LineZones: zones);
     }
 
     private FuiSidePanelView? BuildRightPanelView()
     {
         if (!_rightPanelOpen) return null;
-        var tabs = BuildSidePanelTabs();
-        var (lines, actions) = _rightPanelTimelinePreview
-            ? ((IReadOnlyList<ScreenRow>)[], (IReadOnlyList<string?>?)null)
-            : BuildSidePanelLines(_rightPanelId);
+        var tabs = BuildSidePanelTabs(_rightPanelId);
+        var (lines, actions, zones) = _rightPanelTimelinePreview
+            ? ((IReadOnlyList<ScreenRow>)[], (IReadOnlyList<string?>?)null, (IReadOnlyList<MouseZone[]?>?)null)
+            : BuildSidePanelLines(_rightPanelId, EstimateSidebarBodyWidth(isLeft: false));
         var rightKey = FuiKeyBindingCatalog.Format(_settings, FuiKeyBindingCatalog.ToggleRightPanel);
         var hint = _rightPanelFocused
-            ? "←→切页 · Esc返回 · t刻度 · +/-宽"
+            ? (_rightPanelId == "sessions"
+                ? (_selectedSidebarSessionId is not null
+                    ? "再点标题/Enter打开 · R改名 · P置顶 · U未读 · F分叉 · A归档 · Esc收起"
+                    : "↑↓选 · Enter展开 · /筛选 · N新建 · ←→切页 · Esc返")
+                : "←→切页 · Esc返回 · t刻度 · +/-宽")
             : $"{rightKey} 开关 · 拖边调宽";
         var scroll = _rightPanelTimelinePreview ? _rightPanelPreviewScroll : _rightPanelScroll;
         return new(_rightPanelId, _rightPanelFocused, _rightPanelZoomed, _rightPanelRatio, scroll, tabs, lines, hint,
@@ -1170,10 +1219,11 @@ internal sealed partial class TuiController
             TimelinePreviewTurn: _rightPanelPreviewTurn,
             TimelinePage: _rightPanelTimelinePage,
             TimelinePageSize: _settings.TimelinePageSize,
-            LineActions: actions);
+            LineActions: actions,
+            LineZones: zones);
     }
 
-    private IReadOnlyList<FuiSidePanelTab> BuildSidePanelTabs()
+    private IReadOnlyList<FuiSidePanelTab> BuildSidePanelTabs(string? activeId = null)
     {
         var plan = CurrentPlan;
         var runningAgents = _agentActivity.RunningCount;
@@ -1184,26 +1234,41 @@ internal sealed partial class TuiController
         var ctxBadge = _attachments.Count > 0 ? _attachments.Count.ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
         var chgBadge = changeCount > 0 ? changeCount.ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
 
-        return
-        [
-            new("info", "ⓘ", "信息", "信"),
-            new("plan", "≡", "计划", "计", planBadge),
-            new("agents", "◆", "代理", "代", agentBadge),
-            new("jobs", "▸", "作业", "作", jobBadge),
-            new("context", "◈", "上下文", "上", ctxBadge),
-            new("changes", "⌗", "变更", "变", chgBadge)
-        ];
+        var visible = FuiSidePanelCatalog.ResolveVisible(_settings.SidePanelTabs, activeId);
+        var tabs = new FuiSidePanelTab[visible.Count];
+        for (var i = 0; i < visible.Count; i++)
+        {
+            var d = visible[i];
+            var badge = d.Id switch
+            {
+                "plan" => planBadge,
+                "agents" => agentBadge,
+                "jobs" => jobBadge,
+                "context" => ctxBadge,
+                "changes" => chgBadge,
+                _ => null
+            };
+            tabs[i] = new(d.Id, d.Icon, d.Title, d.ShortTitle, badge);
+        }
+        return tabs;
     }
 
-    private (IReadOnlyList<ScreenRow> Lines, IReadOnlyList<string?> Actions) BuildSidePanelLines(string id) => id switch
+    private (IReadOnlyList<ScreenRow> Lines, IReadOnlyList<string?> Actions, IReadOnlyList<MouseZone[]?>? Zones)
+        BuildSidePanelLines(string id, int bodyWidth)
     {
-        "plan" => BuildPlanSidebarLines(),
-        "agents" => BuildAgentsSidebarLines(),
-        "jobs" => BuildJobsSidebarLines(),
-        "context" => BuildContextSidebarLines(),
-        "changes" => BuildChangesSidebarLines(),
-        _ => BuildInfoSidebarLines()
-    };
+        if (id == "sessions")
+            return BuildSessionsSidebarContent(bodyWidth);
+        var (lines, actions) = id switch
+        {
+            "plan" => BuildPlanSidebarLines(),
+            "agents" => BuildAgentsSidebarLines(),
+            "jobs" => BuildJobsSidebarLines(),
+            "context" => BuildContextSidebarLines(),
+            "changes" => BuildChangesSidebarLines(),
+            _ => BuildInfoSidebarLines()
+        };
+        return (lines, actions, null);
+    }
 
     private (IReadOnlyList<ScreenRow>, IReadOnlyList<string?>) BuildInfoSidebarLines()
     {
