@@ -48,6 +48,10 @@ public sealed partial class WorkspaceService
         WorkspaceFiles.Direct(path, Pool.Views);
         if (!File.Exists(Metadata(path))) throw new IOException("工作区缺少身份记录：" + path);
         var r = WorkspaceFiles.Read<WorkspaceRecord>(Metadata(path));
+#if FUFUREFS_DEFERRED
+        if (!r.Ready && r.HistoryStoreKey != null)
+            r = DeferredRefsFork.CanOpen(path) ? r with { Ready = true } : WorkspaceFiles.Read<WorkspaceRecord>(Metadata(path));
+#endif
         if (!WorkspaceFiles.Comparer.Equals(path, r.Identity.ViewRoot) || !r.Ready) throw new IOException("视图尚未就绪或身份不匹配：" + path); return r;
     }
     public WorkspaceView Open(string path) => new(this, Lookup(path) ?? throw new IOException("不是托管视图：" + path));

@@ -84,6 +84,13 @@ public sealed class RefsCheckpointHistory : IWorkspaceHistory, ICheckpointForkHi
         {
             store.CreateBranch(branch, id);
             createdBranch = true;
+#if FUFUREFS_DEFERRED
+            if (dependencies.Length == 0 && Environment.GetEnvironmentVariable("FUFUCODE_REFS_DEFERRED_FORK") == "1")
+            {
+                DeferredRefsFork.Begin(store, id, record, ct);
+                return new WorkspaceView(workspaces, record with { Ready = true });
+            }
+#endif
             using var fork = store.Fork(id, view, ct);
             try
             {
@@ -116,6 +123,14 @@ public sealed class RefsCheckpointHistory : IWorkspaceHistory, ICheckpointForkHi
         string path = SharedStore(pool.DataRoot, record.HistoryStoreKey!);
         using var lease = await WorkspaceFiles.LockAsync(path + "." + branch + ".lock", default);
         var store = SnapshotStore.Open(path);
+#if FUFUREFS_DEFERRED
+        await DeferredRefsFork.FinishRemoval(view).ConfigureAwait(false);
+        if (store.DiscardIncompleteFork(view))
+        {
+            if (store.TryHead(branch, out var pendingHead)) store.DeleteBranch(branch, pendingHead);
+            return;
+        }
+#endif
         if (Directory.Exists(view))
         {
             using var workspace = store.OpenWorkspace(view);
@@ -163,6 +178,9 @@ public sealed class RefsCheckpointHistory : IWorkspaceHistory, ICheckpointForkHi
     public async Task<string> CheckpointAsync(CancellationToken ct)
     {
         using var lease = await WorkspaceFiles.LockAsync(LockPath, ct).ConfigureAwait(false);
+#if FUFUREFS_DEFERRED
+        await DeferredRefsFork.BeforeAccess(Root, null, ct).ConfigureAwait(false);
+#endif
         using var workspace = Connect(ct);
         var expected = store.Head(Branch);
         var checkpoint = workspace.Checkpoint(ct);
@@ -172,6 +190,9 @@ public sealed class RefsCheckpointHistory : IWorkspaceHistory, ICheckpointForkHi
     public async Task RestoreAsync(string id, CancellationToken ct)
     {
         using var lease = await WorkspaceFiles.LockAsync(LockPath, ct).ConfigureAwait(false);
+#if FUFUREFS_DEFERRED
+        await DeferredRefsFork.BeforeAccess(Root, null, ct).ConfigureAwait(false);
+#endif
         using var workspace = Connect(ct);
         var expected = store.Head(Branch);
         LastProtectionCheckpoint = workspace.Restore(new(id), ct).Id.Value;
@@ -180,6 +201,9 @@ public sealed class RefsCheckpointHistory : IWorkspaceHistory, ICheckpointForkHi
     public async Task<string> DiffAsync(string from, string to, CancellationToken ct)
     {
         using var lease = await WorkspaceFiles.LockAsync(LockPath, ct).ConfigureAwait(false);
+#if FUFUREFS_DEFERRED
+        await DeferredRefsFork.BeforeAccess(Root, null, ct).ConfigureAwait(false);
+#endif
         using var workspace = Connect(ct);
         var lines = new StringBuilder();
         foreach (var change in workspace.Diff(new(from), new(to)))

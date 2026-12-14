@@ -165,6 +165,20 @@ public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICap
         HostExecutionAudit?.Invoke(call, "dispatching", null);
         try
         {
+#if FUFUREFS_DEFERRED
+            if (DeferredRefsFork.IsLocal(_workspaceRoot))
+            {
+                string? target = null;
+                if (call.Name is "read_file" or "list_dir" or "glob_files" or "grep_search")
+                {
+                    using var args = JsonDocument.Parse(call.ArgumentsJson);
+                    if (args.RootElement.TryGetProperty("path", out var path) && path.ValueKind == JsonValueKind.String &&
+                        path.GetString() is { Length: > 0 } raw)
+                        target = call.Name == "read_file" ? SplitReadSelector(raw).Item1 : raw;
+                }
+                await DeferredRefsFork.BeforeAccess(_workspaceRoot, target, cancellationToken).ConfigureAwait(false);
+            }
+#endif
             var result = Registry.Value.TryGetValue(call.Name, out var primitive)
                 ? await primitive.Execute(this, call, cancellationToken).ConfigureAwait(false)
                 : new PureToolResult(call.Id, false, $"未知工具：'{call.Name}'。");

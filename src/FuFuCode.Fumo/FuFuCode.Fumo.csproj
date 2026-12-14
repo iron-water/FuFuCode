@@ -13,6 +13,7 @@
     <FuFuReFSCheckout Condition="'$(FuFuReFSCheckout)' == ''">$(MSBuildThisFileDirectory)../../vendor/FuFuReFS</FuFuReFSCheckout>
     <HasSnapshotStore Condition="Exists('$(FuFuReFSCheckout)/src/FuFuReFS.Store/FuFuReFS.Store.csproj')">true</HasSnapshotStore>
     <DefineConstants Condition="'$(HasSnapshotStore)' == 'true'">$(DefineConstants);FUFUREFS_STORE</DefineConstants>
+    <DefineConstants Condition="'$(HasSnapshotStore)' == 'true' and Exists('$(FuFuReFSCheckout)/src/FuFuReFS.Store/DeferredFork.cs')">$(DefineConstants);FUFUREFS_DEFERRED</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../FuFuCode.Fumo.Kernel/FuFuCode.Fumo.Kernel.csproj" />

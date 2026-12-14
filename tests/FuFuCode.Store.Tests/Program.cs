@@ -23,13 +23,35 @@ try
         "reopening a refs history preserves the identifier format");
     var poolRoot = services.Pool.Root;
     bool poolCreated = !Directory.Exists(poolRoot);
-    await using (var fork = await history.ForkAsync(new(tree, tree, "sample"), one, default))
+    using var requestLifetime = new CancellationTokenSource();
+    await using (var fork = await history.ForkAsync(new(tree, tree, "sample"), one, requestLifetime.Token))
     {
+        requestLifetime.Cancel();
         var child = CheckpointBackends.Create(fork.Root, tree, data, "on", null, services, backendOverride: "shadow-git");
+        var tools = new ProductionToolDispatcher(fork.Root);
+        var initialRead = await tools.DispatchAsync(new("first", "read_file", """{"path":"a.txt:1"}"""));
+        Check(initialRead.Success && initialRead.Content.Contains("one"), "persistent fork remains readable after the request ends");
         Check(child.History is RefsCheckpointHistory && File.ReadAllText(Path.Combine(fork.Root, "a.txt")) == "one", "fork at an old checkpoint");
         File.WriteAllText(Path.Combine(fork.Root, "a.txt"), "child");
         var childId = await child.History!.CheckpointAsync(default);
         Check((await child.History.DiffAsync(one, childId, default)).Contains("a.txt") && File.ReadAllText(file) == "two", "isolated child history");
+    }
+    if (args is ["--fork-source", var sourcePath, var firstPath])
+    {
+        var sample = new RefsCheckpointHistory(sourcePath, data, services);
+        var checkpointId = await sample.CheckpointAsync(default);
+        var count = SnapshotStore.Open(sample.StorePath).Manifest(new(checkpointId)).FileCount;
+        var watch = Stopwatch.StartNew();
+        await using var view = await sample.ForkAsync(new(sourcePath, sourcePath, "probe"), checkpointId, default);
+        var skeleton = watch.Elapsed.TotalMilliseconds;
+        var dispatcher = new ProductionToolDispatcher(view.Root);
+        var read = await dispatcher.DispatchAsync(new("read", "read_file", System.Text.Json.JsonSerializer.Serialize(new { path = firstPath, limit = 1 })));
+        var first = watch.Elapsed.TotalMilliseconds;
+        Check(read.Success, "read first file from real fork");
+        string command = $"$files = [IO.Directory]::GetFiles([Environment]::CurrentDirectory, '*', [IO.SearchOption]::AllDirectories).Length; Write-Output ('COUNT=' + $files); if ($files -ne {count}) {{ exit 1 }}";
+        var shell = await dispatcher.DispatchAsync(new("run", "run_command", System.Text.Json.JsonSerializer.Serialize(new { command, shell = "pwsh" })));
+        Check(shell.Success && shell.Content.Contains("COUNT=" + count), "run_command sees complete fork " + shell.Content.Trim());
+        Console.WriteLine($"TIMING skeletonMs={skeleton:F2} firstReadMs={first:F2} shellDoneMs={watch.Elapsed.TotalMilliseconds:F2} files={count}");
     }
     if (poolCreated && Directory.Exists(poolRoot) && File.Exists(Path.Combine(poolRoot, "store.json")) &&
         System.Text.Json.JsonSerializer.Deserialize<string>(File.ReadAllText(Path.Combine(poolRoot, "store.json"))) == data)
