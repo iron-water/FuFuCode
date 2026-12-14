@@ -87,6 +87,13 @@ internal static class DaemonTests
             return Task.CompletedTask;
         });
 
+        await Case("labmen: store and tools", () => { TeamStoreTests.Run(); TeamToolsTests.Run(); return Task.CompletedTask; });
+        await Case("labmen: CLI and MCP", LabmenCliTests.RunAsync);
+        await Case("labmen: workspace", LabmenWorkspaceTests.RunAsync);
+        await Case("labmen: conversation hooks and five-minute lifetime", TeamHookTests.LifecycleAsync);
+        await Case("labmen: parallel members are distinct, resumable host sessions", LabmenIntegrationTests.ParallelMembersAsync);
+        await Case("labmen: board, recipient boundaries and restart", LabmenIntegrationTests.BoardAndRoutingAsync);
+
         await Case("endpoint: one host per data root, endpoint removed on exit", async () =>
         {
             await using var fixture = await Fixture.CreateAsync();

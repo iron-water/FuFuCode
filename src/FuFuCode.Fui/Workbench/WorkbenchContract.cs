@@ -61,6 +61,7 @@ internal interface IFuiWorkbenchSession
 internal interface IFuiExtensionSession
 {
     FuFuCode.Core.Extensions.ExtensionRuntime Extensions { get; }
+    FuFuCode.Core.Hosting.RemoteHostClient? HostClient => null;
     void AttachExtensionInteraction(FuiExtensionInteraction.ISink sink);
     void DetachExtensionInteraction(FuiExtensionInteraction.ISink sink);
 }

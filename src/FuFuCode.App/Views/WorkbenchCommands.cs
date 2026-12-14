@@ -44,8 +44,8 @@ internal sealed class WorkbenchCommands(IMainWindowShell shell)
         Now("toggle.right", "右侧边栏", "布局", () => _shell.ToggleDock(DockZone.Right));
         Now("toggle.bottom", "底部面板", "布局", () => _shell.ToggleDock(DockZone.Bottom), shortcut: "Ctrl+J");
         Now("layout.reset", "恢复默认布局", "布局", _shell.ResetDockLayout);
-        Action("page.automation", "_shell.Graph 自主开发", "工作台", () => _shell.NavigateWorkspaceAsync(AppPage.Graph),
-            () => _shell.Graph.GraphEnabled ? null : "_shell.Graph 模式已停用", hideWhenUnavailable: true);
+        Action("page.automation", "Labmen 收件箱", "工作台", () => _shell.NavigateWorkspaceAsync(AppPage.Topology),
+            _shell.Ready, hideWhenUnavailable: true);
         Now("page.local-review", "本地审查", "项目", () => _shell.OpenDockPage("local-review", DockZone.Right),
             () => !_shell.WorkbenchPages.ContainsKey("local-review") ? "请先在设置中启用本地审查模块" :
                 _shell.ViewModel is null ? "会话尚未就绪" : !_shell.ViewModel.IsChatPage ? "返回工作区后可使用" : null, hideWhenUnavailable: true);

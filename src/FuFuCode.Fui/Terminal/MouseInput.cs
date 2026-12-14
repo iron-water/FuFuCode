@@ -198,7 +198,8 @@ internal sealed record MouseRegions(
     int PickerDetailScrollbarBottom = -1,
     int ComposerPreviewMaxScroll = 0,
     IReadOnlyDictionary<int, MouseZone[]>? LeftSidebarBodyZones = null,
-    IReadOnlyDictionary<int, MouseZone[]>? RightSidebarBodyZones = null);
+    IReadOnlyDictionary<int, MouseZone[]>? RightSidebarBodyZones = null,
+    LabmenHit[]? LabmenHits = null);
 
 internal readonly record struct MouseZone(int Start, int End, string Action);
 
@@ -252,6 +253,14 @@ internal static class MouseInput
     {
         if (regions is null || !mouse.LeftClick || mouse.Release || mouse.Motion ||
             mouse.Column < 0 || mouse.Row < 0) return MouseHit.None;
+
+        if (regions.LabmenHits is { } targets)
+        {
+            foreach (var target in targets)
+                if (target.Row == mouse.Row && mouse.Column >= target.Start && mouse.Column < target.End)
+                    return new(MouseHitKind.HeaderAction, Action: target.Action);
+            return MouseHit.None;
+        }
 
         // 1. Draggable dividers take priority.
         if (regions.LeftDividerColumn >= 0 && mouse.Column == regions.LeftDividerColumn)

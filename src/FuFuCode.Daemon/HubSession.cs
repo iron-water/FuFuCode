@@ -300,6 +300,7 @@ internal sealed partial class HubSession : IAsyncDisposable
         if (idle)
         {
             ReleaseTurnSlot();
+            _services.Teams?.Settled(this);
             _maybeIdle(this);
         }
     }

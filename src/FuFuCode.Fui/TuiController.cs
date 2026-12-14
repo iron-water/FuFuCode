@@ -282,7 +282,7 @@ internal sealed partial class TuiController
         ClientIsElevated: HostElevation.IsCurrentProcessElevated(),
         HostIsElevated: statusProvider?.HostIsElevated,
         CompactionThreshold: CurrentCompactionThreshold(),
-        ToolBadges: CurrentToolBadges());
+        ToolBadges: CurrentToolBadges(), Labmen: VisibleLabmen);
     }
 
     private double NowSeconds() => _clock() / 1000.0;
@@ -396,6 +396,7 @@ internal sealed partial class TuiController
         DrainExtensionUiEvents();
         // There may still be an approval behind a large batch of streaming events.
         if (!_active.Events.TryPeek(out _)) UpdateWorkbench();
+        RefreshLabmen();
         ObserveSidebarTasks();
         ObserveAutoTitle();
         RefreshOpenTranscriptPanels();
@@ -667,6 +668,7 @@ internal sealed partial class TuiController
         if (key.Key != 0) _pendingCompletionRefresh = 0;
         if (ctrl && key.Key == ConsoleKey.D) { RequestExit(); return; }
         if (_dialog?.Id == ExitDialogId && HandleDialogKey(key)) return;
+        if (VisibleLabmen is not null) { LabmenKey(key.Key); return; }
         if (TryHandleTabShortcutKey(key)) return;
         var previewScrolling = _composerMarkdownPreview && _picker is null && _completion is null &&
             !_sidePanelFocused && !_rightPanelFocused && (_lastFrame?.Mouse?.ComposerPreviewMaxScroll ?? 0) > 0;
@@ -1109,6 +1111,12 @@ internal sealed partial class TuiController
     internal void Mouse(MouseEvent mouse, int viewportRows, int maxScroll, int pickerRows, MouseHit hit)
     {
         Dirty = true;
+        if (VisibleLabmen is not null)
+        {
+            if (mouse.Wheel != MouseWheel.None) LabmenKey(mouse.Wheel == MouseWheel.Up ? ConsoleKey.UpArrow : ConsoleKey.DownArrow);
+            else if (mouse.LeftClick && !mouse.Release && !mouse.Motion && hit.Action is { } action) LabmenClick(action);
+            return;
+        }
         if (mouse.Wheel != MouseWheel.None)
         {
             _transcriptSelection = null;
@@ -1785,7 +1793,7 @@ internal sealed partial class TuiController
             case "host-elevation":
                 if (_job is null) OpenHostElevationDialog();
                 return;
-            case "move" or "resume" or "model":
+            case "move" or "resume" or "model" or "team":
                 if (_job is null && FuiCommands.Get(action) is { } cmd && CanRun(cmd)) Run(cmd, "");
                 return;
         }

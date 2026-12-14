@@ -166,6 +166,19 @@ public sealed partial class NotificationCenterViewModel : ViewModelBase, IDispos
     public event Action? CloseRequested;
     partial void OnLatestPromptChanged(NotificationItemViewModel? value) => OnPropertyChanged(nameof(HasPrompt));
 
+    internal void ObserveTeamNotice(string key, string memberId, bool question)
+    {
+        if (Items.Any(item => item.Key == key)) return;
+        var proactive = question ? Preferences.NotifyApprovals && !_windowFocused :
+            Preferences.CompletionPolicy == CompletionNotificationPolicy.Always ||
+            Preferences.CompletionPolicy == CompletionNotificationPolicy.Unfocused && !_windowFocused;
+        var row = new NotificationItemViewModel(key, memberId, Guid.Empty, 0, AppNotificationKind.Completed,
+            question ? "Labmen 有新的提问" : "Labmen 有新的结果", "按 F6 打开协作拓扑，在收件箱中查看。", null, proactive);
+        Items.Insert(0, row);
+        while (Items.Count > 128) Items.RemoveAt(Items.Count - 1);
+        if (proactive) LatestPrompt = row;
+    }
+
     public void SetWindowFocused(bool focused)
     {
         bool becameFocused;

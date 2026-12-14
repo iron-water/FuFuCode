@@ -22,11 +22,13 @@ internal sealed class SessionHub : IAsyncDisposable
     {
         this.services = services;
         this.idleGrace = idleGrace;
+        Teams = new TeamRuntime(this, services);
         _reclaimer = new AdaptiveIdleReclaimer(() => AnyBusy, LiveSessionCount);
     }
 
     internal void NoteLargePayloadBytes(long bytes) => _reclaimer.NoteBurstBytes(bytes);
 
+    internal TeamRuntime Teams { get; }
     public PersistentSessionManager Manager => services.Manager;
     public string? FocusedSessionId => _focusedSessionId;
 
@@ -111,7 +113,7 @@ internal sealed class SessionHub : IAsyncDisposable
     }
 
     /// <summary>新建会话；模式 / 模型 / 思考级别在交给任何客户端之前设好并落盘，任一步失败就不留下这条会话的活实例。</summary>
-    public async Task<HostSessionInfo> CreateAsync(HostCreateArgs args, CancellationToken cancellationToken)
+    public async Task<HostSessionInfo> CreateAsync(HostCreateArgs args, CancellationToken cancellationToken, bool focus = true)
     {
         var manager = services.Manager;
         manager.Settings.ReloadIfChanged();
@@ -148,7 +150,7 @@ internal sealed class SessionHub : IAsyncDisposable
             throw;
         }
         ScheduleIdleCheck(session, allowImmediateReclaim: false);
-        SetFocused(session.Info.Id, session.Info.ProjectPath);
+        if (focus) SetFocused(session.Info.Id, session.Info.ProjectPath);
         return session.Info;
     }
 
@@ -188,9 +190,9 @@ internal sealed class SessionHub : IAsyncDisposable
     public async Task<HostMoved> MoveAsync(HostMoveArgs args, CancellationToken cancellationToken)
     {
         var (source, pin) = await AcquireAsync(args.SessionId, cancellationToken).ConfigureAwait(false);
-        SessionMoveResult moved;
-        using (pin)
-            moved = await source.MoveAsync(args, cancellationToken).ConfigureAwait(false);
+        // Do not leave an unpinned interval between opening and adopting a replacement generation.
+        using var lease = pin;
+        var moved = await source.MoveAsync(args, cancellationToken).ConfigureAwait(false);
         var session = await AdoptAsync(moved.Session, replacing: source).ConfigureAwait(false);
         return new(session.Info, moved.TargetProject.Path, moved.TargetProjectName, moved.TargetSectionName,
             moved.CreatedProject, moved.RelocatedAssets);
@@ -268,6 +270,40 @@ internal sealed class SessionHub : IAsyncDisposable
 
     internal Task UnloadIfIdleAsync(string sessionId) =>
         FindLive(sessionId) is { } live ? UnloadIfIdleAsync(live) : Task.CompletedTask;
+
+    // Commit the new bindings while no Acquire/Subscribe can observe a stale generation. Failure before
+    // commit leaves the old sessions intact; once committed, cancellation must not interrupt retirement.
+    internal async Task<TeamResult> RebindIdleAsync(string[] ids, bool loadTarget,
+        Func<IReadOnlyDictionary<string, HubSession>, TeamResult> commit, CancellationToken token)
+    {
+        await _gate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (loadTarget) await GetOrLoadLockedAsync(ids[0], null, token).ConfigureAwait(false);
+            var live = new Dictionary<string, HubSession>(StringComparer.Ordinal);
+            foreach (var id in ids)
+            {
+                if (FindLive(id) is not { } session) continue;
+                if (session.Busy || session.Session.Chat.Activity != FuFuCode.App.Abstractions.SessionActivity.Idle ||
+                    session.State.BackgroundCommands.Count != 0 ||
+                    session.Session.Chat is NativeCSharpChatSession { KernelEvents: KernelEventLog { IsBlocked: true } })
+                    throw new InvalidOperationException("busy");
+                live.Add(id, session);
+            }
+            token.ThrowIfCancellationRequested();
+            var result = commit(live);
+            lock (_live)
+                foreach (var id in live.Keys) _live.Remove(id);
+            foreach (var session in live.Values)
+            {
+                try { await session.DisposeAsync().ConfigureAwait(false); }
+                catch (Exception e) { services.Log.Write("retire " + session.Info.Id + " failed: " + e.Message); }
+            }
+            return result;
+        }
+        finally { _gate.Release(); }
+    }
 
     /// <summary>刷新设置并安全卸载空闲会话；所有订阅者随后收到 closed 帧并按新配置重装。</summary>
     public async Task RestartAsync(string sessionId, CancellationToken cancellationToken)
@@ -418,6 +454,7 @@ internal sealed class SessionHub : IAsyncDisposable
             if (_disposed) return;
             _disposed = true;
             _reclaimer.Dispose();
+            Teams.Dispose();
             HubSession[] sessions;
             lock (_live)
             {

@@ -18,6 +18,7 @@ public enum AppPage
     Chat,
     Graph,
     Settings,
+    Topology,
 }
 
 /// <summary>组合入口：装配会话（mock 或真实 Core 的 IChatSession）与各视图模型。</summary>

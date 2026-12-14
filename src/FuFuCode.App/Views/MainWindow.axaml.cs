@@ -405,6 +405,7 @@ public partial class MainWindow : Window
         PageHost.Content = _vm.CurrentPage switch
         {
             AppPage.Settings => _settingsPage,
+            AppPage.Topology => LabmenPage,
             AppPage.Graph => Graph.GraphEntryPending ? Graph.GraphEntryHost : Graph.GraphMainHost,
             _ => (object)_chatPage,
         };
@@ -473,12 +474,6 @@ public partial class MainWindow : Window
                 }
             }
 
-            if (_options.StartGraph && string.IsNullOrWhiteSpace(_options.SessionId))
-            {
-                try { await Graph.OpenProjectGraphAsync(_options.ProjectPath!); }
-                catch (Exception error) { Startup.ShowStartup("项目打开失败：" + error.Message, inProgress: false); }
-                return;
-            }
             Program.Startup?.Mark("session.bootstrap", "real session bootstrap begins");
             await BootstrapRealAsync();
             return;
@@ -528,6 +523,11 @@ public partial class MainWindow : Window
             ScrollToEnd();
             Core.Diagnostics.StartupProbe.Mark("session.ready", "startup overlay hidden, timeline scrolled");
             Program.Startup?.FinishAfterRender();
+            if (_options.StartGraph)
+            {
+                _options = _options with { StartGraph = false };
+                await NavigateWorkspaceAsync(AppPage.Topology);
+            }
             // 由系统通知按钮启动的实例：会话就绪后应答那条审批（找不到对应请求就什么也不做）。
             if (Program.StartupActivationPayload is { } startPayload)
             {

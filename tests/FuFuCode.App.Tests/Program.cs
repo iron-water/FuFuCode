@@ -45,6 +45,7 @@ internal static class Program
         TestUiHost.RestoreUiSync();
 
         var checks = new Checks();
+        LabmenTests.Run(checks);
         SessionPdfExportTests.Run(checks);
         StreamingRebuilderTests.Run(checks);
         Task.Run(() => ExternalBrowserBridgeAppTests.RunAsync(checks)).GetAwaiter().GetResult();

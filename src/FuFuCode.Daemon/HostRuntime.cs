@@ -127,12 +127,15 @@ internal sealed class HostRuntime : IAsyncDisposable
             var services = new HostServices(manager, extensions, resources, log);
             extServiceRef = new HostExtensionService(extensions, () => hubRef, log);
             manager.ResolveWorkingDirectory = (_, session) =>
+                services.Teams?.WorkingDirectory(services.Teams.Binding(session.Id)) ??
                 services.Launches.Bind(session.Id)?.Execution?.Workspace?.WorkingDirectory;
             manager.BindKernel = (project, session) =>
             {
                 var launch = services.Launches.Bind(session.Id);
                 var exec = launch?.Execution;
-                var workingDir = exec?.Workspace?.WorkingDirectory ?? project.Path;
+                var teams = services.Teams!;
+                var member = teams.Binding(session.Id);
+                var workingDir = teams.WorkingDirectory(member) ?? exec?.Workspace?.WorkingDirectory ?? project.Path;
                 var allowedEffects = exec?.AllowedEffects ?? ToolEffect.All;
                 var allowedNames = exec?.AllowedToolNames is { Count: > 0 } names
                     ? new HashSet<string>(names, StringComparer.Ordinal)
@@ -156,10 +159,12 @@ internal sealed class HostRuntime : IAsyncDisposable
                     : null;
                 var kernelHost = new KernelHost(exec?.Identity ?? "host", workingDir, allowedEffects)
                 {
+                    Agent = member?.Identity ?? new AgentIdentity(session.Id),
+                    LabmenCapabilities = exec is null ? () => new TeamTools(teams, session.Id, member != null).Capabilities : null,
                     ProcessEnvironment = launch?.Environment,
                     CheckpointsMode = launch?.CheckpointsMode,
                     WorkspaceIdentity = wi,
-                    ManagedWorkspace = exec?.Workspace?.ManagedWorkspace == true,
+                    ManagedWorkspace = member?.ForkKey != null || exec?.Workspace?.ManagedWorkspace == true,
                     CheckpointPerRound = exec?.Workspace?.CheckpointPerRound == true,
                     GrantCeiling = exec?.GrantCeiling ?? ModelGrant.All,
                     Budget = new KernelBudget(launch?.MaxIterations, exec?.BudgetMinutes is > 0 ? TimeSpan.FromMinutes(exec.BudgetMinutes.Value) : null),
@@ -167,7 +172,7 @@ internal sealed class HostRuntime : IAsyncDisposable
                         ? id => services.Bridges.NotifyCheckpoint(session.Id, workingDir, id)
                         : null,
                     CapabilityProviders = delegated,
-                    Authorize = authorize,
+                    Authorize = member is null ? authorize : d => TeamRuntime.Permitted(member, d),
                 };
                 return exec?.BlockAllTools == true
                     ? new ChatKernelBinding(kernelHost)
@@ -177,6 +182,7 @@ internal sealed class HostRuntime : IAsyncDisposable
 
             var hub = new SessionHub(services, options.IdleGrace);
             hubRef = hub;
+            hub.Teams.Recover();
             runtime = new HostRuntime(options, instanceLock, log, hub, extensions, resources, extServiceRef);
             var scheduleInterval = options.SchedulePollInterval ?? TimeSpan.FromSeconds(2);
             if (scheduleInterval > TimeSpan.Zero)

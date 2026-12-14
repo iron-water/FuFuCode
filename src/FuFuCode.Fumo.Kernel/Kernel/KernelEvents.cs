@@ -6,6 +6,9 @@ namespace FuFuCode.Core.Backend;
 public sealed record KernelEvent(string Kind, PureAgentMessage? Message = null, PureToolCall? Call = null,
     PureToolResult? Result = null, string? Detail = null, int? ProcessId = null, bool ExternalEffects = false)
 {
+    public KernelInbound? Inbound { get; init; }
+    public string? ConsumedInboundId { get; init; }
+    public string? BatchId { get; init; }
     public long Sequence { get; init; }
     public long Generation { get; init; }
     public string? Checkpoint { get; init; }
@@ -16,6 +19,8 @@ public sealed record KernelEvent(string Kind, PureAgentMessage? Message = null, 
     public RequestContext? Request { get; init; }
     public decimal? Cost { get; init; }
     public GenerationFrame? Frame { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public AgentIdentity? Agent { get; init; }
     public SessionSelection? Selection { get; init; }
     public IReadOnlyList<PureAgentMessage>? View { get; init; }
 

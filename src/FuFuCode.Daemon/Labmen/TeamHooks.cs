@@ -1,0 +1,68 @@
+using FuFuCode.Core.Hosting;
+
+namespace FuFuCode.Daemon;
+
+/// <summary>Tracks interactive windows across subscription replay, member changes and transport replacement.</summary>
+internal sealed class TeamHooks(Func<TeamSnapshot[]> list, Func<string, string, Task> setLifetime, TimeProvider clock)
+{
+    internal TeamHooks(TeamRuntime runtime) : this(runtime.List, runtime.SetLifetimeAsync, TimeProvider.System) { }
+
+    private sealed record Window(object Owner, string Session);
+    private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly Dictionary<string, Window> _windows = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Team, string Window), long> _closed = [];
+    private static readonly TimeSpan Lookback = TimeSpan.FromMinutes(5);
+
+    internal Task SubscribeAsync(object owner, string window, string session, bool interactive) =>
+        ChangeAsync(owner, window, session, interactive, false);
+
+    internal Task DisconnectAsync(object owner, string window, bool stopping = false) =>
+        ChangeAsync(owner, window, null, false, stopping);
+
+    private async Task ChangeAsync(object owner, string window, string? session, bool interactive, bool stopping)
+    {
+        await _gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            _windows.TryGetValue(window, out var previous);
+            // A replaced connection may still report a late unsubscribe or disconnect.
+            if (!interactive && (previous?.Owner != owner || session != null && previous.Session != session)) return;
+            if (interactive && previous?.Session == session)
+            {
+                _windows[window] = new(owner, session!);
+                return;
+            }
+            if (stopping) { _windows.Remove(window); return; }
+
+            var now = clock.GetTimestamp();
+            foreach (var pair in _closed)
+                if (clock.GetElapsedTime(pair.Value, now) > Lookback) _closed.Remove(pair.Key);
+
+            // Resolve membership at transition time. The conversation can predate its team.
+            var teams = list();
+            if (interactive) _windows[window] = new(owner, session!);
+            else _windows.Remove(window);
+            foreach (var team in teams)
+            {
+                bool Includes(string? id) => id != null && team.Members.Any(m => m.Id == id);
+                var left = Includes(previous?.Session);
+                var entered = interactive && Includes(session);
+                if (left == entered) continue;
+                if (left) _closed[(team.Id, window)] = now;
+                // Only the first opening and the final closing change the team's lifetime.
+                if (_windows.Any(w => w.Key != window && Includes(w.Value.Session))) continue;
+                if (entered)
+                {
+                    if (team.Members.Any(m => m.State == "suspended"))
+                        await setLifetime(team.Id, "resume").ConfigureAwait(false);
+                }
+                else if (team.Members.Any(m => m.State is "running" or "suspended"))
+                {
+                    var multiple = _closed.Keys.Any(k => k.Team == team.Id && k.Window != window);
+                    await setLifetime(team.Id, multiple ? "suspend" : "cancel").ConfigureAwait(false);
+                }
+            }
+        }
+        finally { _gate.Release(); }
+    }
+}

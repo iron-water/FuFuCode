@@ -1,0 +1,59 @@
+using System.Text.Json;
+using FuFuCode.Core.Backend;
+using FuFuCode.Core.Hosting;
+using FuFuCode.Daemon;
+
+namespace FuFuCode.Host.Tests;
+
+internal static class TeamToolsTests
+{
+    public static void Run()
+    {
+        var checks = new Checks();
+        // Catalog and parsing must work before a team exists, without executing any command.
+        var root = new TeamTools(null!, "root", false).Capabilities.Single();
+        checks.Equal("team", root.Descriptor.Name, "ordinary sessions expose team alone");
+        var capabilities = new TeamTools(null!, "child", true).Capabilities.ToArray();
+        checks.Check(capabilities.Select(c => c.Descriptor.Name).SequenceEqual(["team", "msg", "board"]),
+            "member collaboration tools");
+        foreach (var capability in capabilities)
+        {
+            var d = capability.Descriptor;
+            using var schema = JsonDocument.Parse(d.Definition.ParametersJsonSchema);
+            var properties = schema.RootElement.GetProperty("properties");
+            checks.Check(d.Source == ToolSource.Meta && d.Trust == TrustTier.Kernel &&
+                d.Suspendable == (d.Name != "board") && !schema.RootElement.GetProperty("additionalProperties").GetBoolean() &&
+                !properties.TryGetProperty("from", out _) && !properties.TryGetProperty("authority", out _),
+                $"{d.Name} trusted descriptor and closed schema");
+        }
+
+        static TeamCommand Parse(string tool, string args) => TeamTools.Parse(new("call-1", tool, args), tool);
+        checks.Throws<ArgumentException>(() => Parse("team", """{"action":"post"}"""), "reject action outside tool");
+        checks.Throws<ArgumentException>(() => Parse("team", """{"action":"summon","memberId":"other"}"""), "reject operator override");
+        checks.Throws<ArgumentException>(() => Parse("msg", """{"action":"ask","id":"spoof"}"""), "reject forged call id");
+        checks.Throws<ArgumentException>(() => Parse("board", """{"action":"post","from":"human"}"""), "reject forged sender");
+        checks.Throws<JsonException>(() => Parse("team", """{"action":"list","action":"summon"}"""), "reject duplicate action");
+        checks.Throws<JsonException>(() => Parse("team", """{"action":"summon","tasks":[{"prompt":"x","authority":"human"}]}"""),
+            "reject forged task authority");
+        checks.Throws<UnauthorizedAccessException>(() => TeamTools.Parse(new("id", "board", "{}"), "msg"), "reject route mismatch");
+        var batch = Parse("team", """{"action":"summon","tasks":[{"prompt":"review","workspace":"shared_ro"}]}""");
+        checks.Equal("shared_ro", batch.Tasks!.Single().Workspace, "map team tasks");
+        var ask = Parse("msg", """{"action":"ask","memberId":"parent","body":"help","blocking":false}""");
+        checks.Equal("call-1", ask.Id, "ask uses kernel call id");
+        var pending = new TeamResult([], "suspended");
+        checks.Check(TeamTools.Render("call-1", ask, pending).Suspension is { Blocking: false }, "nonblocking ask");
+        var wait = Parse("team", """{"action":"wait","memberId":"child"}""");
+        checks.Check(TeamTools.Render("call-1", wait, pending).Suspension is { Blocking: true }, "blocking wait");
+        checks.Check(TeamTools.Render("call-1", wait, new([])).Suspension is null, "finished member requires no suspension");
+        var list = Parse("board", """{"action":"list"}""");
+        checks.Equal("board_list", list.Action, "board list distinct from team list");
+        var now = DateTimeOffset.UtcNow;
+        TeamMember child = new("child", "reviewer", "review", "idle", "parent", "shared_ro", "done", Project: "private-root");
+        var result = new TeamResult([new("team", "goal", now, [child], [], [], [new("id", "actor", now, "summary", "secret")],
+            new(0, 0, 0, 0, 0, 0, 0, 0, 0))]);
+        var report = TeamTools.Render("call-1", wait, result).Content;
+        checks.Check(report.Contains("done") && !report.Contains("private-root"), "wait omits internal session metadata");
+        var text = TeamTools.Render("call-1", list, result).Content;
+        checks.Check(text.Contains("summary") && !text.Contains("secret"), "title list does not include entry bodies");
+    }
+}

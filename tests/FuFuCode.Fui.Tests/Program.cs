@@ -18,6 +18,7 @@ async Task Suite(string name, Func<Task> run)
 }
 Task Sync(string name, Action run) => Suite(name, () => { run(); return Task.CompletedTask; });
 
+await Sync("Labmen topology and inbox", LabmenTests.Run);
 await Sync("controller", ControllerTests.Run);
 await Sync("Enter protocol", EnterProtocolTests.Run);
 await Suite("permissions", PermissionModeTests.RunAsync);

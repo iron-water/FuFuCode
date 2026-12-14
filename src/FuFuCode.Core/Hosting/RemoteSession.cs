@@ -33,7 +33,7 @@ public abstract record RemoteUpdate
     public sealed record Connection(bool Connected, string? Reason) : RemoteUpdate;
 }
 
-public sealed record RemoteSessionOptions(AppDataLayout Layout, string ClientKind)
+public sealed partial record RemoteSessionOptions(AppDataLayout Layout, string ClientKind)
 {
     /// <summary>工具进程使用的环境；null 取本进程当前环境（§8 第 6 条）。</summary>
     public IReadOnlyDictionary<string, string>? Environment { get; init; }
@@ -210,7 +210,8 @@ public sealed class RemoteSession : IAsyncDisposable
         try
         {
             var subscribed = await client.RequestAsync<HostSubscribeResult>(HostProtocol.Ops.Subscribe,
-                new HostSubscribeArgs(sessionId, Environment: environment, CheckpointsMode: options.CheckpointsMode),
+                new HostSubscribeArgs(sessionId, Environment: environment, CheckpointsMode: options.CheckpointsMode)
+                    { ConversationHook = options.ConversationHook },
                 cancellationToken).ConfigureAwait(false);
             var session = new RemoteSession(options, environment, client, subscribed);
             session._driver = Task.Run(session.DriveAsync);
@@ -399,7 +400,8 @@ public sealed class RemoteSession : IAsyncDisposable
                 long since;
                 lock (_gate) (epoch, since) = (_epoch, _seq);
                 var result = await _client.RequestAsync<HostSubscribeResult>(HostProtocol.Ops.Subscribe,
-                    new HostSubscribeArgs(Id, epoch, since, _environment, _options.CheckpointsMode), token).ConfigureAwait(false);
+                    new HostSubscribeArgs(Id, epoch, since, _environment, _options.CheckpointsMode)
+                        { ConversationHook = _options.ConversationHook }, token).ConfigureAwait(false);
                 if (result.Snapshot is { } snapshot)
                 {
                     lock (_gate)
@@ -589,7 +591,7 @@ public sealed class RemoteSession : IAsyncDisposable
         Request<HostMoved>(HostProtocol.Ops.Move, new HostMoveArgs(Id, targetProjectId, targetPath, createDirectory),
             cancellationToken);
 
-    /// <summary>退订并断开。回合不受影响：宿主继续跑，直到显式停止。</summary>
+    /// <summary>退订并断开。对话窗口同时解除挂钩，团队存活由宿主决定。</summary>
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;

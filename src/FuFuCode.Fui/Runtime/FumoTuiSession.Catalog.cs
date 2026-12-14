@@ -8,6 +8,8 @@ internal sealed partial class FumoTuiSession
 {
     public ExtensionRuntime Extensions => _runtime.Extensions;
 
+    public FuFuCode.Core.Hosting.RemoteHostClient? HostClient => _runtime.Host;
+
     public void AttachExtensionInteraction(FuiExtensionInteraction.ISink sink) =>
         _runtime.Interaction.Attach(sink);
 

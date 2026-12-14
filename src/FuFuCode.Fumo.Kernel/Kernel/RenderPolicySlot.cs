@@ -27,6 +27,12 @@ public sealed class RenderPolicySlot
                 throw new InvalidDataException("候选渲染返回了无效的前缀。");
             var verified = view.ToList(); PureCSharpAgentEngine.RepairToolCallPairing(verified);
             if (!verified.SequenceEqual(view)) throw new InvalidDataException("候选渲染破坏了工具调用配对。");
+            foreach (var batch in log.ProtectedBatches())
+            {
+                var original = normal.FirstOrDefault(m => m.EntryId == batch);
+                if (original?.ToolCalls is { } calls && !view.Any(m => m.EntryId == batch && m.ToolCalls?.SequenceEqual(calls) == true))
+                    throw new InvalidDataException("候选渲染丢失了未决工具调用。");
+            }
             if (!ReferenceEquals(candidate, _active)) _observe = 3;
             _active = candidate; _since = log.Count; _fallback = normal.ToArray();
             log.Append(new("renderer-active", Detail: candidate.GetType().FullName));

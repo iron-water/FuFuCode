@@ -286,7 +286,18 @@ public sealed partial class PureCSharpAgentEngine
         var covered = Events.Read().Where(e => e.Message is { } m && ids.Contains(m.EntryId)).ToArray();
         if (covered.Length != 0) summary += $"\n[原文：recall from={covered[0].Sequence} to={covered[^1].Sequence}]";
         var note = new PureAgentMessage(PureAgentRole.Assistant, summary);
-        var kept = history.Skip(coveredThrough).ToList();
+        // 未决请求保留所属完整批次，允许更晚的组继续被压缩。拿到结果但尚未消费答复时仍需保留。
+        var batches = Events.ProtectedBatches();
+        var kept = new List<PureAgentMessage>();
+        if (batches.Count != 0)
+        {
+            foreach (var group in groups.TakeWhile(g => g.End <= coveredThrough))
+            {
+                if (batches.Contains(history[group.Start].EntryId))
+                    kept.AddRange(history.GetRange(group.Start, group.End - group.Start));
+            }
+        }
+        kept.AddRange(history.Skip(coveredThrough));
 
         // 计划是结构化待办，且不在对话文本里——摘要模型看不到它。
         // 压缩后必须原样保留，否则模型会忘记剩余步骤并重复已完成的工作。

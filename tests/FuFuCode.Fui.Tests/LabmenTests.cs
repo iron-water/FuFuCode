@@ -1,0 +1,42 @@
+using FuFuCode.Core.Hosting;
+using FuFuCode.Fui;
+
+namespace FuFuCode.Fui.Tests;
+
+internal static class LabmenTests
+{
+    internal static void Run()
+    {
+        var now = DateTimeOffset.UnixEpoch;
+        var team = new TeamSnapshot("first", "评审", now,
+            [new("aa", "operator", "review", "running", null, "shared_rw"),
+             new("bb", "parser", "parse", "waiting", "aa", "shared_ro", WaitingFor: "aa")],
+            [new("aa", "bb", "summon")], [new("q", "bb", "human", "选择分支？\n\u001b[2J", "ask", now)], [],
+            new(5, 7, 1.4, 80, 3, 1, 0, 0, 2));
+        var view = new LabmenView([team, team with { Id = "second" }]).Move(1);
+        Check(view.Member?.Id == "bb" && view.Move(1, teams: true).Team?.Id == "second", "Navigate by stable IDs");
+        var frame = view.Render(110, 22);
+        var text = string.Join("\n", frame.Rows.Select(r => r.Text));
+        Check(text.Contains("──▶") && text.Contains("parser") && text.Contains("等待 → operator"), "Operator edge and wait");
+        Check(text.Contains("收件箱") && !text.Contains('\u001b'), "Sanitize host output");
+        var target = frame.Mouse!.LabmenHits!.First(h => h.Action == "notice:q");
+        var hit = MouseInput.HitTest(frame.Mouse, new(0, target.Start, target.Row, false, MouseWheel.None, false, true));
+        Check(hit.Action == "notice:q", "Mouse selection preserves message id");
+        foreach (var width in new[] { 1, 12, 40, 80, 120 })
+        {
+            var inbox = (view with { Inbox = true }).Render(width, 12);
+            Check(inbox.Rows.All(r => TerminalText.Width(r.Text) < width), "Leave the terminal wrap cell unused");
+            if (width == 40) Check(inbox.Rows.Any(r => r.Text.Contains("选择分支")), "Narrow inbox");
+        }
+        var layout = new TerminalLayout();
+        var approval = new TuiView("p", "s", "m", "", [], "", 0, 0, "approve?", Labmen: view);
+        Check(layout.Arrange(approval, 100, 24).Mouse?.LabmenHits == null, "Approval takes precedence");
+        Check(layout.Arrange(approval with { Approval = null }, 100, 24).Mouse?.LabmenHits?.Length > 0, "Topology layout");
+        Check(new LabmenView([]).Render(70, 12).Rows.Any(r => r.Text.Contains("暂无团队")), "Empty state");
+    }
+
+    private static void Check(bool condition, string label)
+    {
+        if (!condition) throw new InvalidOperationException(label);
+    }
+}

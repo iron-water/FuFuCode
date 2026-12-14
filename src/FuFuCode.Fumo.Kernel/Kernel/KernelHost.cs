@@ -30,6 +30,10 @@ public sealed class KernelPermissions(ApprovalLevel minimum = ApprovalLevel.Full
 /// <summary>Chat、CLI 或其他宿主为一场会话提供的契约。</summary>
 public sealed record KernelHost(string Identity, string Workspace, ToolEffect Allowed = ToolEffect.All)
 {
+    /// <summary>宿主签发的长期身份。原 Identity 继续作为旧宿主的诊断标签。</summary>
+    public AgentIdentity? Agent { get; init; }
+    /// <summary>只供宿主为当前会话签发协作能力，绝不交给子代理复用。</summary>
+    public Func<IEnumerable<Capability>>? LabmenCapabilities { get; init; }
     public KernelBudget Budget { get; init; } = new();
     public WorkspaceIdentity? WorkspaceIdentity { get; init; }
     /// <summary>是否为受管隔离工作树（如 Graph 执行副本或子代理 worktree）；为 true 时启用工作树读写边界墙。普通会话默认为 false。</summary>
@@ -49,6 +53,20 @@ public sealed record KernelHost(string Identity, string Workspace, ToolEffect Al
     public Services.KernelServices? ApplicationServices { get; init; }
     /// <summary>纯 C# 宿主代码按会话注入的受管能力提供者（不得覆盖内核内置原语或元工具，不开放给动态脚本或 ext/ 扩展）。</summary>
     public Func<IEnumerable<ICapabilityProvider>>? CapabilityProviders { get; init; }
+    public IEnumerable<Capability> GetLabmenCapabilities()
+    {
+        if (LabmenCapabilities is null) yield break;
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var capability in LabmenCapabilities())
+        {
+            var descriptor = capability.Descriptor;
+            if (!CapabilityNames.IsLabmen(descriptor.Name) || descriptor.Trust != TrustTier.Kernel || !names.Add(descriptor.Name))
+                throw new InvalidOperationException($"无效或重复的宿主协作能力 '{descriptor.Name}'。");
+            if (descriptor.Name != CapabilityNames.Team && string.IsNullOrWhiteSpace(Agent?.TeamId))
+                throw new UnauthorizedAccessException("仅团队成员可使用 msg 和 board。");
+            yield return capability with { Descriptor = descriptor with { Source = ToolSource.Meta, Origin = "labmen" } };
+        }
+    }
     public Func<CapabilityDescriptor,bool>? Authorize { get; init; }
     public bool Allows(CapabilityDescriptor tool) => (tool.Effects & ~Allowed) == 0 && (Authorize?.Invoke(tool) ?? true);
 }

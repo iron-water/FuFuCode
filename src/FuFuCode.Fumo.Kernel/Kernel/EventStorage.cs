@@ -69,6 +69,7 @@ public sealed partial class KernelEventLog
     /// </summary>
     private void AddToMemoryLocked(KernelEvent entry)
     {
+        ProjectInbound(entry);
         if (_file is null)
         {
             if (entry.Kind == "generation") _latestGenerationIndex = _events.Count;

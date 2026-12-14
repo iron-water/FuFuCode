@@ -9,6 +9,7 @@ namespace FuFuCode.Daemon;
 /// <summary>宿主内各会话共用的服务。</summary>
 internal sealed class HostServices(PersistentSessionManager manager, ExtensionRuntime extensions, HostResourcePool resources, HostLog log)
 {
+    internal TeamRuntime? Teams { get; set; }
     public PersistentSessionManager Manager => manager;
 
     public ExtensionRuntime Extensions => extensions;

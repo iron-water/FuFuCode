@@ -46,7 +46,22 @@ public static class NativeSessionFactory
         var workspaces = new WorkspaceService(settings.DataRoot, host.ApplicationServices);
         var identity = host.WorkspaceIdentity ?? workspaces.Lookup(workspaceRoot)?.Identity ?? new(workspaceRoot,null,null,null,workspaceRoot);
         var projectRoot = identity.ProjectPath;
-        host = host with { WorkspaceIdentity = identity };
+        var agent = host.Agent ?? new AgentIdentity(string.IsNullOrWhiteSpace(sessionId) ? host.Identity : sessionId);
+        var permissions = agent.Permissions;
+        var dispatch = permissions.Dispatch.Validate().Intersect(host.Subagents);
+        var effects = permissions.Dispatch.AllowedEffects & host.Allowed;
+        var effectiveApproval = (ApprovalLevel)Math.Max((int)host.Permissions.Level, (int)permissions.Approval);
+        var effectiveDispatch = dispatch with { AllowedEffects = dispatch.AllowedEffects & effects };
+        host = host with
+        {
+            WorkspaceIdentity = identity,
+            Agent = agent with { Permissions = permissions with { Approval = effectiveApproval, Dispatch = effectiveDispatch } },
+            Allowed = effects,
+            Subagents = effectiveDispatch,
+            Permissions = permissions.Approval > host.Permissions.Level ? new KernelPermissions(effectiveApproval) : host.Permissions,
+            GrantCeiling = permissions.Grants.HasFlag(AgentGrants.DynamicTools) ? host.GrantCeiling :
+                host.GrantCeiling & ~(ModelGrant.SessionScripts | ModelGrant.SessionCSharp),
+        };
         var log = new KernelEventLog();
         log.Bind(persistFilePath);
         // 新会话默认使用影子 Git。可通过 FUFUCODE_CHECKPOINT_BACKEND 或项目 .fumo/workspace.json
@@ -142,6 +157,9 @@ public static class NativeSessionFactory
             }
             // 扩展自报效应不可信：一律按外部能力登记。
             foreach (var c in extensionTools?.Invoke() ?? [])
+            {
+                if (CapabilityNames.IsLabmen(c.Descriptor.Name))
+                    throw new InvalidOperationException($"扩展不能注册宿主协作能力 '{c.Descriptor.Name}'。");
                 yield return c with
                 {
                     Descriptor = c.Descriptor with
@@ -152,6 +170,7 @@ public static class NativeSessionFactory
                         Origin = c.Descriptor.Origin ?? "extension",
                     }
                 };
+            }
             yield return new(CapabilityDescriptor.External(SkillRegistry.Definition, ToolSource.Meta, "gateway:skill") with
             {
                 MaxResultChars = 48 * 1024,
@@ -166,7 +185,7 @@ public static class NativeSessionFactory
         }
         var childBus = new CapabilityBus(BaseRoutes, host) { Observe = entry => log.Append(entry) };
         var childTools = new Security.SecurityToolDispatcher(childBus, evaluator, audit);
-        if (subagents is null)
+        if (subagents is null && host.LabmenCapabilities is null)
         {
             var artifactDir = Path.Combine(settings.DataRoot, "subagent-artifacts",
                 string.IsNullOrWhiteSpace(sessionId) ? Guid.NewGuid().ToString("N")[..12] : sessionId);
@@ -218,7 +237,8 @@ public static class NativeSessionFactory
         IEnumerable<Capability> Routes()
         {
             foreach (var c in BaseRoutes()) yield return c;
-            if (subagents is { IsActive: true })
+            foreach (var capability in host.GetLabmenCapabilities()) yield return capability;
+            if (subagents is { IsActive: true } && host.LabmenCapabilities is null)
                 yield return new(subagents.BuildDescriptor(), subagents.DispatchAsync);
         }
         var bus = new CapabilityBus(() => Routes().Select(timeline.Track), host)

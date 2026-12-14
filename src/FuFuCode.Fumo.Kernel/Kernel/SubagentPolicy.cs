@@ -109,6 +109,7 @@ public sealed record SubagentPolicy
     /// <summary>是否允许 background=true 后台异步子代理及 status/wait/stop 控制；默认 true。</summary>
     public bool AllowBackground { get; init; } = true;
     public bool AllowModelOverride { get; init; } = true;
+    public bool AllowAttach { get; init; } = true;
     /// <summary>允许父代理按次覆盖 maxTurns（默认开启；非必要建议省略以防过早截断）。</summary>
     public bool AllowMaxTurnsOverride { get; init; } = true;
     /// <summary>允许父代理在 run/tasks/send 中覆写 timeoutSeconds 执行超时（默认开启；不影响 wait 等待超时）。</summary>
@@ -185,11 +186,19 @@ public sealed record SubagentPolicy
         IReadOnlyList<string> models;
         if (AllowedModels.Count == 0) models = ceiling.AllowedModels;
         else if (ceiling.AllowedModels.Count == 0) models = AllowedModels;
-        else models = AllowedModels.Where(m => ceiling.IsModelAllowed(m)).ToArray();
+        else
+        {
+            // 空名单代表不限。交集为空必须关闭派发，不能退回不限。仅保留能证明属于双方的模式。
+            models = AllowedModels.Where(m => ceiling.AllowedModels.Contains(m, StringComparer.OrdinalIgnoreCase) ||
+                    !m.Contains('*') && ceiling.IsModelAllowed(m))
+                .Concat(ceiling.AllowedModels.Where(m => !m.Contains('*') && IsModelAllowed(m)))
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        }
 
         return new SubagentPolicy
         {
-            Enabled = Enabled && ceiling.Enabled && (AllowedWorkspaces & ceiling.AllowedWorkspaces) != SubagentWorkspaceFlags.Empty,
+            Enabled = Enabled && ceiling.Enabled && (AllowedWorkspaces & ceiling.AllowedWorkspaces) != SubagentWorkspaceFlags.Empty &&
+                (models.Count > 0 || AllowedModels.Count == 0 && ceiling.AllowedModels.Count == 0),
             AllowedWorkspaces = AllowedWorkspaces & ceiling.AllowedWorkspaces,
             AllowedEffects = AllowedEffects & ceiling.AllowedEffects,
             MaxConcurrency = MinNullable(MaxConcurrency, ceiling.MaxConcurrency),
@@ -199,6 +208,7 @@ public sealed record SubagentPolicy
             AllowFork = AllowFork && ceiling.AllowFork,
             AllowBackground = AllowBackground && ceiling.AllowBackground,
             AllowModelOverride = AllowModelOverride && ceiling.AllowModelOverride,
+            AllowAttach = AllowAttach && ceiling.AllowAttach,
             AllowMaxTurnsOverride = AllowMaxTurnsOverride && ceiling.AllowMaxTurnsOverride,
             AllowTimeoutOverride = AllowTimeoutOverride && ceiling.AllowTimeoutOverride,
             AllowMaxDepthOverride = AllowMaxDepthOverride && ceiling.AllowMaxDepthOverride,
@@ -230,7 +240,7 @@ public sealed record SubagentPolicy
     }
 
     public string SchemaStamp() =>
-        $"{Enabled}:{(int)AllowedWorkspaces}:{(int)AllowedEffects}:{MaxDepth}:{MaxBatchSize}:{AllowAdHoc}:{AllowFork}:{AllowBackground}:{AllowModelOverride}:{AllowMaxTurnsOverride}:{AllowTimeoutOverride}:{AllowMaxDepthOverride}:{AllowApprovalOverride}:{AllowStructuredOutput}:{AllowContextRefs}:{MaxTurnsCeiling}:{TimeoutCeilingSeconds}:{DefaultModel}:{DefaultEffort}:{InlineResultChars}:{string.Join(',', AllowedModels)}";
+        $"{Enabled}:{(int)AllowedWorkspaces}:{(int)AllowedEffects}:{MaxDepth}:{MaxBatchSize}:{AllowAdHoc}:{AllowFork}:{AllowBackground}:{AllowModelOverride}:{AllowAttach}:{AllowMaxTurnsOverride}:{AllowTimeoutOverride}:{AllowMaxDepthOverride}:{AllowApprovalOverride}:{AllowStructuredOutput}:{AllowContextRefs}:{MaxTurnsCeiling}:{TimeoutCeilingSeconds}:{DefaultModel}:{DefaultEffort}:{InlineResultChars}:{string.Join(',', AllowedModels)}";
 
     private static int? MinNullable(int? a, int? b) => (a, b) switch
     {

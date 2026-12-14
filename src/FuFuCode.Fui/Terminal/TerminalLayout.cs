@@ -172,6 +172,8 @@ internal sealed class TerminalLayout
     {
         width = Math.Max(1, width);
         height = Math.Max(1, height);
+        if (view.Labmen is { } labmen && view.Approval is null && view.Dialog is null)
+            return labmen.Render(width, height);
         var totalColumns = width - 1; // leave the terminal's wrap-pending cell unused, even on the bottom line
         FuiSidePanelCatalog.ComputeWidths(totalColumns, view.SidePanel, view.RightPanel,
             out var sidebarWidth, out var rightSidebarWidth);
@@ -991,7 +993,7 @@ internal sealed class TerminalLayout
         var (elevationBadge, elevationInk) = ResolveHeaderElevationBadge(view, columns);
         var elevationWidth = TerminalText.Width(elevationBadge);
         var showPanelToggles = columns >= 60;
-        var toggleWidth = showPanelToggles ? 3 : 0; // "◧ ◨"
+        var toggleWidth = showPanelToggles ? 8 : 0; // "拓扑 ◧ ◨"
         var rightReserve = toggleWidth + (elevationWidth > 0 ? elevationWidth + (showPanelToggles ? 2 : 1) : 0);
         var titleText = columns >= 52 && title.Length != 0 ? " · " + TerminalText.Clip(title, Math.Max(8, (columns - rightReserve) / 4)) : "";
         var sessionText = columns >= 72 && session.Length != 0 ? "  #" + session : "";
@@ -1035,6 +1037,7 @@ internal sealed class TerminalLayout
             }
             if (showPanelToggles)
             {
+                AddSpan("拓扑 ", Ink.Info, "team");
                 AddSpan("◧", view.SidePanel is not null ? Ink.Header : Ink.Quiet, "panel-left");
                 AddSpan(" ", Ink.Quiet);
                 AddSpan("◨", view.RightPanel is not null ? Ink.Header : Ink.Quiet, "panel-right");

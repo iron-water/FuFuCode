@@ -78,8 +78,7 @@ internal sealed class StartupScreen(IMainWindowShell shell)
     {
         _shell.Options = _shell.Options with { ProjectPath = path, SessionId = null };
         _shell.StartupPickProject.IsVisible = false;
-        if (_shell.Options.StartGraph) _ = _shell.Graph.OpenProjectGraphAsync(path);
-        else _ = _shell.BootstrapRealAsync();
+        _ = _shell.BootstrapRealAsync();
     }
 
     internal async void StartupRetryButton_Click(object? sender, RoutedEventArgs e)

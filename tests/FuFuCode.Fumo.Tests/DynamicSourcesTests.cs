@@ -18,6 +18,7 @@ internal static class DynamicSourcesTests
         var root = TestTemp.Create("sources");
         try
         {
+            LabmenIdentityTests.Run(checks, root);
             await TestToolSourceAndReservedNamesAsync(checks, root);
             await TestSkillHotReloadAsync(checks, root);
             await TestMcpIncrementalHotReloadAsync(checks, root);
@@ -93,10 +94,10 @@ internal static class DynamicSourcesTests
         [
             "kernel", "script", "workspace", "recall",
             "kernel_rollback",
-            "skill", "mcp", "subagent"
+            "skill", "mcp", "subagent", "team", "msg", "board"
         ];
         checks.Equal(expectedMeta.Length, CapabilityNames.Meta.Count,
-            "CapabilityNames.Meta 精确包含合并后的 8 个保留名（4 内核元工具 + kernel_rollback + 3 集合入口）");
+            "CapabilityNames.Meta 精确覆盖内核和宿主保留名");
         foreach (var name in expectedMeta)
         {
             checks.Check(CapabilityNames.IsMeta(name) && ProductionToolDispatcher.IsBuiltinToolName(name),
@@ -142,7 +143,7 @@ internal static class DynamicSourcesTests
                      !scriptTool.Descriptor.PlanSafeFor(new("mc", "script", """{"action":"mount"}""")),
             "script 集合入口标记为 Source=Meta, Origin=kernel 且仅 scaffold 为只读");
 
-        foreach (var protectedName in new[] { "kernel", "script", "workspace", "recall", "skill", "mcp", "subagent" })
+        foreach (var protectedName in expectedMeta)
         {
             await checks.ThrowsAsync<InvalidDataException>(async () =>
                 await scriptTool.Execute(new("m", "script", JsonSerializer.Serialize(new

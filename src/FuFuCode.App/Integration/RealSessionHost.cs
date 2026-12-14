@@ -75,6 +75,7 @@ public sealed class RealSessionHost : IAsyncDisposable
         var remoteOptions = new RemoteSessionOptions(appDataLayout, "app")
         {
             ClientId = clientId,
+            ConversationHook = true,
             StartHost = StartHostForTesting,
         };
 

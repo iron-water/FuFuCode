@@ -40,6 +40,8 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
         new BoundedChannelOptions(OutboundCapacity) { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
     private readonly CancellationTokenSource _aborted = new();
     private readonly ConcurrentDictionary<string, HubSession> _subscriptions = new(StringComparer.Ordinal);
+    private readonly SemaphoreSlim _subscriptionGate = new(1, 1);
+    private readonly object _hookOwner = new();
     private Task _writer = Task.CompletedTask;
     private volatile string? _client;
     private volatile bool _closed;
@@ -67,8 +69,16 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
         finally
         {
             _closed = true;
-            foreach (var session in _subscriptions.Values) session.Unsubscribe(this);
-            _subscriptions.Clear();
+            await _subscriptionGate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                foreach (var session in _subscriptions.Values) session.Unsubscribe(this);
+                _subscriptions.Clear();
+                await runtime.Hub.Teams.Hooks.DisconnectAsync(_hookOwner, Client, serverStopping.IsCancellationRequested)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception e) { runtime.Log.Write("hook disconnect failed: " + e.Message); }
+            finally { _subscriptionGate.Release(); }
             _outbound.Writer.TryComplete();
             try { await _writer.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); }
             catch (TimeoutException) { }
@@ -176,6 +186,8 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
         switch (request.Op)
         {
             case HostProtocol.Ops.Status: return runtime.Status();
+            case HostProtocol.Ops.Team:
+                return await hub.Teams.ExecuteAsync(Args<TeamCommand>(request), null, token).ConfigureAwait(false);
             case HostProtocol.Ops.Shutdown:
                 return runtime.RequestShutdown(Args<HostShutdownArgs>(request).Force)
                     ? new { accepted = true }
@@ -183,7 +195,8 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
             case HostProtocol.Ops.List: return hub.List(Args<HostListArgs>(request).ProjectPath);
             case HostProtocol.Ops.Create: return await hub.CreateAsync(Args<HostCreateArgs>(request), token).ConfigureAwait(false);
             case HostProtocol.Ops.Subscribe: return await SubscribeAsync(request, token).ConfigureAwait(false);
-            case HostProtocol.Ops.Unsubscribe: return Unsubscribe(Args<HostSessionArgs>(request).SessionId);
+            case HostProtocol.Ops.Unsubscribe:
+                return await UnsubscribeAsync(Args<HostSessionArgs>(request).SessionId, token).ConfigureAwait(false);
             case HostProtocol.Ops.ForkPoints:
                 return await hub.ForkPointsAsync(Args<HostSessionArgs>(request).SessionId, token).ConfigureAwait(false);
             case HostProtocol.Ops.Fork: return await hub.ForkAsync(Args<HostForkArgs>(request), token).ConfigureAwait(false);
@@ -367,22 +380,42 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
     private async Task<object> SubscribeAsync(HostRequest request, CancellationToken cancellationToken)
     {
         var args = Args<HostSubscribeArgs>(request);
-        var session = await runtime.Hub.SubscribeAsync(args, this, result =>
+        await _subscriptionGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
-            var chunks = HostProtocol.SerializeResponseChunks(request.Id, ok: true, result, null, out var totalBytes);
-            if (totalBytes >= 512 * 1024) runtime.Hub.NoteLargePayloadBytes(totalBytes);
-            return TryDeliverChunks(chunks);
-        }, cancellationToken).ConfigureAwait(false);
-        _subscriptions[args.SessionId] = session;
-        // 订阅与断开赛跑：断开的清理已经跑过，就由这里撤销刚加上的订阅。
-        if (_closed && _subscriptions.TryRemove(args.SessionId, out var late)) late.Unsubscribe(this);
-        return Responded;
+            if (_closed) return Responded;
+            var session = await runtime.Hub.SubscribeAsync(args, this, result =>
+            {
+                var chunks = HostProtocol.SerializeResponseChunks(request.Id, ok: true, result, null, out var totalBytes);
+                if (totalBytes >= 512 * 1024) runtime.Hub.NoteLargePayloadBytes(totalBytes);
+                return TryDeliverChunks(chunks);
+            }, cancellationToken).ConfigureAwait(false);
+            _subscriptions[args.SessionId] = session;
+            // The snapshot has already been sent. A lifetime error cannot be a second response.
+            try
+            {
+                await runtime.Hub.Teams.Hooks.SubscribeAsync(_hookOwner, Client, args.SessionId, args.ConversationHook)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception e) { runtime.Log.Write("hook subscribe failed: " + e.Message); }
+            return Responded;
+        }
+        finally { _subscriptionGate.Release(); }
     }
 
-    private object Unsubscribe(string sessionId)
+    private async Task<object> UnsubscribeAsync(string sessionId, CancellationToken token)
     {
-        if (_subscriptions.TryRemove(sessionId, out var session)) session.Unsubscribe(this);
-        return new { unsubscribed = session is not null };
+        await _subscriptionGate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            if (_subscriptions.TryRemove(sessionId, out var session))
+            {
+                session.Unsubscribe(this);
+                await runtime.Hub.Teams.Hooks.SubscribeAsync(_hookOwner, Client, sessionId, false).ConfigureAwait(false);
+            }
+            return new { unsubscribed = session is not null };
+        }
+        finally { _subscriptionGate.Release(); }
     }
 
     private static T Args<T>(HostRequest request) => HostProtocol.Read<T>(request.Args);

@@ -22,6 +22,10 @@ public static class CapabilityNames
     public const string Skill = "skill";
     public const string Mcp = "mcp";
     public const string Subagent = "subagent";
+    public const string Team = "team";
+    public const string Msg = "msg";
+    public const string Board = "board";
+    public static bool IsLabmen(string name) => name is Team or Msg or Board;
 
     public static IReadOnlySet<string> Meta { get; } = new HashSet<string>(StringComparer.Ordinal)
     {
@@ -33,6 +37,9 @@ public static class CapabilityNames
         Skill,
         Mcp,
         Subagent,
+        Team,
+        Msg,
+        Board,
     };
 
     public static bool IsMeta(string? name) => !string.IsNullOrEmpty(name) && Meta.Contains(name);
@@ -42,6 +49,7 @@ public static class CapabilityNames
 public sealed record CapabilityDescriptor(PureToolDefinition Definition, ToolEffect Effects, TrustTier Trust = TrustTier.Kernel,
     string? PathArgument = null, bool Detachable = false, bool LineSelector = false)
 {
+    public bool Suspendable { get; init; }
     public string Name => Definition.Name;
     public ToolSource Source { get; init; } = ToolSource.Primitive;
     public string? Origin { get; init; }

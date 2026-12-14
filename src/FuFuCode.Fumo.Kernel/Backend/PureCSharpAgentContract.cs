@@ -180,6 +180,8 @@ public sealed record PureToolCall(string Id, string Name, string ArgumentsJson);
 /// <summary>工具调度结果。</summary>
 public sealed record PureToolResult(string Id, bool Success, string Content)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ToolSuspension? Suspension { get; init; }
     public bool Detached { get; init; }
     public bool Cancelled { get; init; }
 
@@ -236,6 +238,7 @@ public enum PureAgentTurnStatus
     Completed,
     ToolCalls,
     Failed,
+    Suspended,
 }
 
 /// <summary>单轮运行结果（模型响应 + 工具结果 + 最近一次模型用量）。</summary>
