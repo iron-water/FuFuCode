@@ -226,7 +226,6 @@ public partial class MainWindow : Window
             Drafts.DetachDraftPersistence();
             _vm.Input.Dispose();
             _vm.Timeline.Dispose();
-            _vm.WorkspacePanel.Dispose();
             _vm.Sidebar.Dispose();
         }
 
@@ -381,7 +380,6 @@ public partial class MainWindow : Window
             if (_vm?.IsRightPanelOpen == true)
             {
                 _rightReturnFocus = FocusManager?.GetFocusedElement() as Control;
-                _ = _vm.WorkspacePanel.RefreshAsync();
             }
             if (!_syncingDockState) Dock.ApplyWorkspaceLayout();
             if (_vm?.IsRightPanelOpen == false) RestoreFocus(_rightReturnFocus);
@@ -1086,6 +1084,7 @@ public partial class MainWindow : Window
                 extHostForUnhook.Ui.Changed -= PluginPages.OnUiExtensionsChanged;
             }
             await Browser.DisposeBrowserControlAsync();
+            PluginPages.DisposeBridges();
             await SideChat.CloseSideChatAsync();
             _bootstrapCts.Cancel();
 
@@ -1094,9 +1093,6 @@ public partial class MainWindow : Window
             Dock.SaveWorkspaceDimensions();
             Graph.SaveWorkModeLayout();
             FloatingDock.DisposeFloatingDocks();
-            try { Modules.SaveModulePreferences(); }
-            catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
-            { LayoutStateText.Text = "模块状态保存失败：" + error.Message; }
             _pluginPageHost?.Dispose();
             Performance.DisposePerformance();
             if (_extensionHost is { } extHostToRelease)
@@ -1104,8 +1100,6 @@ public partial class MainWindow : Window
                 _extensionHost = null;
                 await extHostToRelease.ReleaseAsync();
             }
-            foreach (var page in _workbenchPages.Values)
-                foreach (var browser in page.Content.GetVisualDescendants().OfType<Views.BrowserViewHost>()) browser.Dispose();
             foreach (var subscription in Graph.GraphChatSubscriptions.Values) subscription.Session.Event -= subscription.Handler;
             Graph.GraphChatSubscriptions.Clear();
             foreach (var workspace in Graph.GraphProjects.Values)
@@ -1125,7 +1119,6 @@ public partial class MainWindow : Window
             Infrastructure.NoticeHub.Shared.CornerRequested -= Overlays.ShowCornerNotice;
             Overlays.Notifications.Dispose();
             if (_workspaceSession is not null) _workspaceSession.Event -= OnWorkspaceSessionEvent;
-            _vm?.WorkspacePanel.Dispose();
             _vm?.Sidebar.Dispose();
             _vm?.Input.Dispose();
             if (DataContext is MainViewModel vm && _host is not null)

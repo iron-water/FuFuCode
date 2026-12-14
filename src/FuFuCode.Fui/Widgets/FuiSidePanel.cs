@@ -1,3 +1,5 @@
+using FuFuCode.Core.Extensions;
+
 namespace FuFuCode.Fui;
 
 internal enum FuiSidePanelSide
@@ -5,9 +7,6 @@ internal enum FuiSidePanelSide
     Left,
     Right
 }
-
-internal sealed record FuiSidePanelDescriptor(string Id, string Icon, string Title, string ShortTitle,
-    string FullscreenCommand, params string[] Aliases);
 
 internal sealed record FuiSidePanelTab(string Id, string Icon, string Title, string ShortTitle = "", string? Badge = null);
 
@@ -70,63 +69,70 @@ internal static class FuiSidePanelCatalog
     internal const double MinRatio = 0.16;
     internal const double MaxRatio = 0.55;
 
-    internal static readonly FuiSidePanelDescriptor[] All =
-    [
-        new("sessions", "☰", "会话", "会", "resume", "session", "list"),
-        new("info", "ⓘ", "信息", "信", "info"),
-        new("context", "◈", "上下文", "上", "context"),
-        new("plan", "≡", "计划", "计", "plan", "todo"),
-        new("agents", "◆", "代理", "代", "agents"),
-        new("jobs", "▸", "作业", "作", "jobs"),
-        new("changes", "⌗", "变更", "变", "changes", "workspace")
-    ];
+    internal const string SessionsId = "sessions";
 
-    internal static readonly IReadOnlyList<string> DefaultVisibleTabIds =
-        Array.AsReadOnly(["sessions", "info", "context"]);
+    /// <summary>唯一内置核心侧栏：会话管理（与桌面端 App 对齐）。其余侧栏全部通过扩展注册。</summary>
+    internal static readonly SidebarPanelDescriptor SessionsDescriptor = new(
+        Id: SessionsId,
+        Title: "会话",
+        ShortTitle: "会",
+        Icon: "☰",
+        AppIconKey: "AppsList",
+        DefaultZone: SidebarZone.Left,
+        Order: 0,
+        Source: SidebarPanelSource.Core,
+        ExtensionId: null,
+        FullscreenCommand: "resume",
+        Aliases: ["session", "list"]);
 
-    internal static FuiSettings ToggleVisibleTab(FuiSettings settings, string id)
+    internal static SidebarPanelRegistry CreateCoreRegistry()
     {
-        if (Find(id) is not { } desc) return settings;
-        var current = settings.SidePanelTabs;
-        var enabled = current.Contains(desc.Id, StringComparer.OrdinalIgnoreCase);
-        if (enabled)
-        {
-            var next = current.Where(item => !item.Equals(desc.Id, StringComparison.OrdinalIgnoreCase)).ToArray();
-            if (next.Length == 0) return settings; // Keep at least one visible sidebar tab.
-            return settings with { SidePanelTabs = next };
-        }
-        var set = new HashSet<string>(current, StringComparer.OrdinalIgnoreCase) { desc.Id };
-        var ordered = All.Where(d => set.Contains(d.Id)).Select(d => d.Id).ToArray();
-        return settings with { SidePanelTabs = ordered };
+        var registry = new SidebarPanelRegistry();
+        registry.Register(SessionsDescriptor);
+        return registry;
     }
 
-    internal static IReadOnlyList<FuiSidePanelDescriptor> ResolveVisible(IReadOnlyList<string>? enabledIds, string? activeId = null)
+    internal static FuiSettings ToggleVisibleTab(FuiSettings settings, ISidebarPanelRegistry registry, string id)
     {
-        var set = new HashSet<string>(
-            enabledIds is { Count: > 0 } ? enabledIds : DefaultVisibleTabIds,
-            StringComparer.OrdinalIgnoreCase);
-        var list = All.Where(d => set.Contains(d.Id)).ToList();
+        if (registry.Find(id) is not { } desc) return settings;
+        var hidden = new HashSet<string>(settings.HiddenSidePanelTabs, StringComparer.OrdinalIgnoreCase);
+        if (hidden.Contains(desc.Id))
+        {
+            hidden.Remove(desc.Id);
+            return settings with { HiddenSidePanelTabs = hidden.Order(StringComparer.OrdinalIgnoreCase).ToArray() };
+        }
+        var visibleCount = registry.All.Count(item => !hidden.Contains(item.Id));
+        if (visibleCount <= 1) return settings; // Keep at least one visible sidebar tab.
+        hidden.Add(desc.Id);
+        return settings with { HiddenSidePanelTabs = hidden.Order(StringComparer.OrdinalIgnoreCase).ToArray() };
+    }
+
+    internal static IReadOnlyList<SidebarPanelDescriptor> ResolveVisible(
+        ISidebarPanelRegistry registry,
+        IReadOnlyList<string>? hiddenIds,
+        string? activeId = null)
+    {
+        var all = registry.All;
+        if (all.Count == 0) return [SessionsDescriptor];
+        var hidden = hiddenIds is { Count: > 0 }
+            ? new HashSet<string>(hiddenIds, StringComparer.OrdinalIgnoreCase)
+            : null;
+        var list = hidden is null
+            ? all.ToList()
+            : all.Where(d => !hidden.Contains(d.Id)).ToList();
         if (list.Count == 0)
-            list.AddRange(All.Where(d => DefaultVisibleTabIds.Contains(d.Id, StringComparer.OrdinalIgnoreCase)));
-        if (Find(activeId) is { } active && !list.Any(d => d.Id.Equals(active.Id, StringComparison.OrdinalIgnoreCase)))
+            list.Add(registry.Find(SessionsId) ?? all[0]);
+        if (registry.Find(activeId) is { } active &&
+            !list.Any(d => d.Id.Equals(active.Id, StringComparison.OrdinalIgnoreCase)))
             list.Add(active);
         return list;
     }
 
-    internal static FuiSidePanelDescriptor? Find(string? id)
-    {
-        if (string.IsNullOrWhiteSpace(id)) return null;
-        var key = id.Trim();
-        foreach (var item in All)
-        {
-            if (item.Id.Equals(key, StringComparison.OrdinalIgnoreCase)) return item;
-            foreach (var alias in item.Aliases)
-                if (alias.Equals(key, StringComparison.OrdinalIgnoreCase)) return item;
-        }
-        return null;
-    }
+    internal static string NormalizeId(ISidebarPanelRegistry registry, string? id) =>
+        registry.Find(id)?.Id ?? registry.Find(SessionsId)?.Id ?? (registry.All.Count > 0 ? registry.All[0].Id : SessionsId);
 
-    internal static string NormalizeId(string? id) => Find(id)?.Id ?? All[0].Id;
+    internal static string NormalizeStoredId(string? id) =>
+        string.IsNullOrWhiteSpace(id) ? SessionsId : id.Trim();
 
     internal static int ComputeWidth(int totalColumns, double ratio, bool zoomed)
     {

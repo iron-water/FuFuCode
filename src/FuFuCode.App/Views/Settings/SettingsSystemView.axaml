@@ -180,28 +180,5 @@
                    Text="{Binding BackgroundSaveError}" TextWrapping="Wrap"/>
       </StackPanel>
     </StackPanel>
-
-    <!-- ═══ 工作台模块 ═══ -->
-    <StackPanel IsVisible="{Binding ShowModules}" Spacing="0">
-      <TextBlock Classes="settingsGroupHeader first" Text="内建模块"/>
-      <Border Classes="settingsGroup">
-        <ItemsControl ItemsSource="{Binding BuiltInModules}">
-          <ItemsControl.ItemTemplate>
-            <DataTemplate x:DataType="vm:BuiltInModuleViewModel">
-              <Border Classes="settingsRow">
-                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="14">
-                  <StackPanel Spacing="2">
-                    <TextBlock Classes="settingsRowTitle" Text="{Binding Title}"/>
-                    <TextBlock Classes="settingsRowDesc" Text="{Binding Status}" TextWrapping="Wrap"/>
-                  </StackPanel>
-                  <ToggleSwitch Grid.Column="1" IsChecked="{Binding IsEnabled, Mode=TwoWay}" VerticalAlignment="Center"
-                                AutomationProperties.Name="{Binding Title}"/>
-                </Grid>
-              </Border>
-            </DataTemplate>
-          </ItemsControl.ItemTemplate>
-        </ItemsControl>
-      </Border>
-    </StackPanel>
   </StackPanel>
 </UserControl>

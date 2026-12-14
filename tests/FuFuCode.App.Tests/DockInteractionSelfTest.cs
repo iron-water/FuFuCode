@@ -16,12 +16,12 @@ internal static class DockInteractionSelfTest
         var dock = new DockRegionView { Zone = DockZone.Left };
         dock.Catalog = new[]
         {
-            new WorkbenchPage("overview", "管理", "AppsList", new Border(), "core"),
+            new WorkbenchPage("sessions", "会话", "AppsList", new Border(), "core"),
             new WorkbenchPage("files", "文件", "Folder", new Border(), "core")
         };
         var state = new WorkbenchLayoutState();
-        state.Pages[DockZone.Left] = ["overview", "files"];
-        state.Selected[DockZone.Left] = "overview";
+        state.Pages[DockZone.Left] = ["sessions", "files"];
+        state.Selected[DockZone.Left] = "sessions";
         dock.ApplyAppearance(new WorkbenchAppearance());
         var window = new Window { Content = dock, Width = 400, Height = 300 };
         window.Show();
@@ -39,7 +39,7 @@ internal static class DockInteractionSelfTest
             state.Selected[DockZone.Left] = "files";
             dock.Render(state);
             Check(strokes[0].Opacity == 0 && strokes[1].Opacity == 1, "selection transfers to full new row");
-            state.Selected[DockZone.Left] = "overview";
+            state.Selected[DockZone.Left] = "sessions";
             dock.Render(state);
             Check(strokes[0].Opacity == 1 && strokes[1].Opacity == 0, "rapid reselection leaves no stale contour");
             Check(MainWindow.DockSplitterHitSize >= 20 && MainWindow.DockSplitterSize == 8, "hit target expands without widening layout gap");

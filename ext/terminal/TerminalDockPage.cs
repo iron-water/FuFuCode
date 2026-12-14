@@ -16,7 +16,7 @@ namespace FuFuCode.Extensions.Terminal;
 /// 扩展对宿主的唯一页面入口：把现有终端视图包装成 <see cref="IWorkspacePage"/>，
 /// 并按项目路径保留各自的终端页签状态。宿主不引用本程序集的任何类型。
 /// </summary>
-public sealed class TerminalDockPage : IWorkspacePage
+public sealed class TerminalDockPage : ITerminalWorkspacePage
 {
     private readonly TerminalDockView _view = new();
     private readonly Dictionary<string, TerminalDockViewModel> _projects = new(StringComparer.OrdinalIgnoreCase);

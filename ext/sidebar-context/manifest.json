@@ -1,0 +1,16 @@
+{
+  "sdk": 2,
+  "id": "sidebar.context",
+  "version": "1.0.0",
+  "name": "上下文侧栏",
+  "description": "在侧栏展示上下文窗口占用、压缩点、本轮缓存与构成估算、会话用量速率、待发队列与附件。",
+  "category": "workspace",
+  "author": "FuFuCode",
+  "permissions": [],
+  "enabledByDefault": false,
+  "fumo": "FuFuCode.Extensions.SidebarContext.dll",
+  "faces": {
+    "fui": "FuFuCode.Extensions.SidebarContext.dll",
+    "app": "FuFuCode.Extensions.SidebarContext.dll"
+  }
+}

@@ -199,7 +199,22 @@ public sealed record HostExtensionPanelSnapshot(
     string Title,
     IReadOnlyList<ExtensionPanelMetric> Metrics,
     IReadOnlyList<string> Rows,
-    IReadOnlyList<HostExtensionPanelAction> Actions);
+    IReadOnlyList<HostExtensionPanelAction> Actions,
+    string? Badge = null,
+    IReadOnlyList<SidebarPanelLine>? Lines = null);
+
+public sealed record HostSidebarPanelDescriptor(
+    string ExtensionId,
+    string PanelId,
+    string Title,
+    string ShortTitle,
+    string Icon,
+    string AppIconKey,
+    SidebarZone DefaultZone,
+    int Order,
+    string? FullscreenCommand,
+    IReadOnlyList<string> Aliases,
+    string? Badge = null);
 
 public sealed record HostExtensionPanelActionArgs(string Id, string PanelId, string ActionId);
 

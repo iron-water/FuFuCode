@@ -61,8 +61,17 @@ internal interface IFuiWorkbenchSession
 internal interface IFuiExtensionSession
 {
     FuFuCode.Core.Extensions.ExtensionRuntime Extensions { get; }
+    FuFuCode.Core.Hosting.RemoteHostClient? HostClient => null;
     void AttachExtensionInteraction(FuiExtensionInteraction.ISink sink);
     void DetachExtensionInteraction(FuiExtensionInteraction.ISink sink);
+    IDisposable AttachSidebarStateProvider(FuFuCode.Core.Extensions.ISidebarSessionStateProvider provider) => NoopDisposable.Instance;
+    Task SyncHostSidebarPanelsAsync(CancellationToken ct = default) => Task.CompletedTask;
+}
+
+internal sealed class NoopDisposable : IDisposable
+{
+    internal static readonly NoopDisposable Instance = new();
+    public void Dispose() { }
 }
 
 internal interface IFuiAppSettingsSession

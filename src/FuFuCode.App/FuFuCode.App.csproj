@@ -83,9 +83,6 @@
     <PackageReference Include="LiveMarkdown.Avalonia.Mermaid" />
     <PackageReference Include="LiveMarkdown.Avalonia.Svg.Skia" />
     <PackageReference Include="CommunityToolkit.Mvvm" />
-    <!-- E1 内置浏览器：只用 Microsoft.Web.WebView2 的 Core（CoreWebView2Controller + 父窗口 HWND 宿主），
-         不引用 WPF/WinForms 宿主控件，因此目标框架仍是 net11.0，无需切到 net11.0-windows。 -->
-    <PackageReference Include="Microsoft.Web.WebView2" PrivateAssets="build;buildTransitive;analyzers" />
   </ItemGroup>
 
   <!--
@@ -116,18 +113,7 @@
     <!-- M2 集成：组合根经 PersistentSessionManager 构建真实会话（decisions.md：集成时由 App 引用 Core） -->
     <ProjectReference Include="..\FuFuCode.Core\FuFuCode.Core.csproj" />
     <ProjectReference Include="..\FuFuCode.AutoDev\FuFuCode.AutoDev.csproj" />
-    <ProjectReference Include="..\FuFuCode.LocalReview\FuFuCode.LocalReview.csproj" />
   </ItemGroup>
-
-  <!-- E1：Microsoft.Web.WebView2 的 targets 会把 Core/WPF/WinForms 三个托管程序集一并注入引用。
-       本轨道只用 Core，未使用的 WPF 引用会与 WindowsBase 产生 MSB3277 版本冲突警告，
-       因此在解析程序集引用前剥离，保持 build 0 警告。若将来需要 WPF/WinForms 宿主控件，删除此 Target。 -->
-  <Target Name="StripUnusedWebView2ManagedRefs" BeforeTargets="ResolveAssemblyReferences">
-    <ItemGroup>
-      <Reference Remove="$(NuGetPackageRoot)microsoft.web.webview2\$(WebView2Version)\buildTransitive\..\\lib_manual\net5.0-windows10.0.17763.0\Microsoft.Web.WebView2.Wpf.dll" />
-      <Reference Remove="$(NuGetPackageRoot)microsoft.web.webview2\$(WebView2Version)\buildTransitive\..\\lib_manual\netcoreapp3.0\Microsoft.Web.WebView2.WinForms.dll" />
-    </ItemGroup>
-  </Target>
 
 </Project>
 

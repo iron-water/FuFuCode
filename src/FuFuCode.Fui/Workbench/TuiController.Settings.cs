@@ -971,7 +971,7 @@ internal sealed partial class TuiController
         }
         if (_pickerAction == "side-panel-tabs")
         {
-            var nextTabs = FuiSidePanelCatalog.ToggleVisibleTab(_settings, key);
+            var nextTabs = FuiSidePanelCatalog.ToggleVisibleTab(_settings, SidebarRegistry, key);
             if (ReferenceEquals(nextTabs, _settings))
             {
                 _status = "侧栏至少需保留 1 个可见页签";
@@ -1226,14 +1226,14 @@ internal sealed partial class TuiController
                 Footer: "Space / 点击复选框开关分段 · Esc 返回"));
 
     private FuiChoice[] SidePanelTabChoices() =>
-        FuiSidePanelCatalog.All.Select(tab =>
+        SidebarRegistry.All.Select(tab =>
         {
-            var enabled = _settings.SidePanelTabs.Contains(tab.Id, StringComparer.OrdinalIgnoreCase);
-            var defaultTag = FuiSidePanelCatalog.DefaultVisibleTabIds.Contains(tab.Id, StringComparer.OrdinalIgnoreCase)
-                ? "默认显示"
-                : "扩展页签（默认隐藏）";
+            var enabled = !_settings.HiddenSidePanelTabs.Contains(tab.Id, StringComparer.OrdinalIgnoreCase);
+            var sourceTag = tab.Source == FuFuCode.Core.Extensions.SidebarPanelSource.Core
+                ? "核心内置"
+                : $"扩展提供（{tab.ExtensionId ?? "extension"}）";
             return new FuiChoice(tab.Id, $"{(enabled ? "✓" : "·")} {tab.Icon} {tab.Title}",
-                $"{(enabled ? "已加入侧栏" : "已隐藏")} · {defaultTag} · 命令 /panel {tab.Id}")
+                $"{(enabled ? "已加入侧栏" : "已隐藏")} · {sourceTag} · 命令 /panel {tab.Id}")
             {
                 Control = new FuiChoiceControl(FuiChoiceControlKind.Checkbox, BoolValue: enabled,
                     ValueLabel: tab.Title, SettingKey: tab.Id)
@@ -1716,11 +1716,11 @@ internal sealed partial class TuiController
         _showThinking = _settings.ShowThinking;
         _planDockMode = _settings.PlanDockMode;
         _sidePanelOpen = _settings.SidePanelOpen;
-        _sidePanelId = FuiSidePanelCatalog.NormalizeId(_settings.SidePanelId);
+        _sidePanelId = FuiSidePanelCatalog.NormalizeId(SidebarRegistry, _settings.SidePanelId);
         _sidePanelRatio = _settings.SidePanelRatio;
         _sidePanelTimeline = _settings.SidePanelTimeline;
         _rightPanelOpen = _settings.RightPanelOpen;
-        _rightPanelId = FuiSidePanelCatalog.NormalizeId(_settings.RightPanelId);
+        _rightPanelId = FuiSidePanelCatalog.NormalizeId(SidebarRegistry, _settings.RightPanelId);
         _rightPanelRatio = _settings.RightPanelRatio;
         _rightPanelTimeline = _settings.RightPanelTimeline;
         if (!_sidePanelOpen) _sidePanelFocused = false;

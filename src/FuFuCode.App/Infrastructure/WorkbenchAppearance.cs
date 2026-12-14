@@ -156,7 +156,7 @@ public sealed record WorkbenchAppearance
             // 这里只做结构规范化：插件页 ID 必须保留，真正的“页面是否还存在”
             // 由组合根在拥有注册表时（WorkbenchLayoutState.Restore(..., KnownPageIds)）裁剪。
             Layout = Layout is null ? null : WorkbenchLayoutState.Restore(
-                Layout.Serialize(), WorkbenchLayoutState.KnownPages.Concat(Layout.AllPageIds())),
+                Layout.Serialize(), Layout.AllPageIds().Append(WorkbenchLayoutState.CoreSessionsPageId)),
             Actions = (Actions ?? new()).Where(p => !string.IsNullOrWhiteSpace(p.Key) && p.Value is not null && Enum.IsDefined(p.Value.Position))
                 .ToDictionary(p => p.Key, p => p.Value with { Order = Math.Clamp(p.Value.Order, -1000, 1000) }, StringComparer.Ordinal)
         };

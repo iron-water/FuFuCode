@@ -5,6 +5,8 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using FuFuCode.App.Features.Extensions;
+using FuFuCode.App.Features.FilePreview;
+using FuFuCode.App.Infrastructure;
 using FuFuCode.Core;
 using FuFuCode.Core.Backend;
 using FuFuCode.Core.Diagnostics;
@@ -20,7 +22,7 @@ namespace FuFuCode.App.Integration;
 /// 全部 <c>fumo</c> 无头扩展（后端、工具、定时任务、语音朗读、Browser Use、Computer Use 等）
 /// 统一由 <c>FumoHost</c> 单进程持有，桌面端经 WS RPC 同步状态与服务。
 /// </summary>
-public sealed class AppExtensionHost : IAsyncDisposable
+public sealed partial class AppExtensionHost : IAsyncDisposable
 {
     private static readonly object PoolGate = new();
     private static readonly Dictionary<string, AppExtensionHost> Pool = new(StringComparer.OrdinalIgnoreCase);
@@ -35,6 +37,14 @@ public sealed class AppExtensionHost : IAsyncDisposable
     private readonly SwitchableBrowserUseBridge _browserBridge = new();
     private readonly SwitchableExternalBrowserBridge _externalBrowserBridge = new();
     private readonly SwitchablePerfContextSource _perfContextSource = new();
+    private readonly SwitchableSidebarSessionStateProvider _sidebarState = new();
+    private readonly SwitchableWorkspaceDockService _dockService = new();
+    private readonly SwitchableWorkspaceSessionBridge _sessionBridge = new();
+    private readonly SwitchableAppActionHostService _actionHost = new();
+    private readonly SwitchableSideChatHostService _sideChatHost = new();
+    private readonly SwitchableNotificationHostService _notificationHost = new();
+    private readonly SwitchableGraphPanelsHostService _graphPanelsHost = new();
+    private readonly BrowserBridgeAttachmentAdapter _browserBridgeAttach;
     private readonly RemoteHostClient _hostClient;
     private readonly RemoteScheduleStore _remoteSchedules;
     private readonly RemoteSpeechService _remoteSpeech;
@@ -53,6 +63,15 @@ public sealed class AppExtensionHost : IAsyncDisposable
     public Contributions<ExtensionComposer> Composers { get; } = new();
     public UiExtensionRegistry Ui { get; } = new();
     public ComputerUseVirtualCursorRegistry ComputerCursors { get; } = new();
+    public BrowserSettingsHost BrowserSettings { get; }
+    public ISidebarPanelRegistry SidebarPanels => Runtime.SidebarPanels;
+
+    public IFilePreviewService? FilePreviewService => Runtime.Services.Get<IFilePreviewService>();
+    public IChangesViewerService? ChangesViewerService => Runtime.Services.Get<IChangesViewerService>();
+    public IBrowserHostService? BrowserHostService => Runtime.Services.Get<IBrowserHostService>();
+
+    /// <summary>当前窗口侧栏状态变化（供声明式侧栏面板自动刷新）。</summary>
+    public event Action? SidebarStateChanged;
 
     /// <summary>本地界面部件或宿主扩展状态变化时触发（可能在后台线程）。</summary>
     public event Action? StateChanged;
@@ -109,6 +128,9 @@ public sealed class AppExtensionHost : IAsyncDisposable
         });
         _remoteSchedules = new RemoteScheduleStore(_hostClient);
         _remoteSpeech = new RemoteSpeechService(_hostClient);
+        BrowserSettings = new BrowserSettingsHost(_dataRoot);
+        _browserBridgeAttach = new BrowserBridgeAttachmentAdapter(this);
+        _sidebarState.Changed += () => SidebarStateChanged?.Invoke();
         Runtime = new ExtensionRuntime(new()
         {
             DataRoot = _dataRoot,
@@ -121,7 +143,23 @@ public sealed class AppExtensionHost : IAsyncDisposable
         Runtime.Register(Contents);
         Runtime.Register(Composers);
         Runtime.Register(Ui);
+        Runtime.SidebarPanels.Register(new SidebarPanelDescriptor(
+            Id: WorkbenchLayoutState.CoreSessionsPageId,
+            Title: "会话",
+            ShortTitle: "会",
+            Icon: "☰",
+            AppIconKey: "AppsList",
+            DefaultZone: SidebarZone.Left,
+            Order: 10,
+            Source: SidebarPanelSource.Core,
+            ExtensionId: null));
+        Pages.Changed += SyncAppLocalSidebarPanels;
+        Runtime.Panels.Changed += SyncAppLocalSidebarPanels;
         Runtime.Changed += () => StateChanged?.Invoke();
+        FilePreviewHostBridge.HostDiagramsAccessor = () => Current?.HostDiagrams ?? [];
+        FilePreviewHostBridge.DiagramRenderer = async (args, ct) =>
+            Current is { } current ? await current.HostClient.RenderDiagramAsync(args, ct).ConfigureAwait(false) : null;
+        FilePreviewHostBridge.UiRegistryAccessor = () => CurrentUi;
     }
 
     public static AppExtensionHost Acquire(string dataRoot)
@@ -170,6 +208,16 @@ public sealed class AppExtensionHost : IAsyncDisposable
             _provided.Add(await Runtime.ProvideAsync<BrowserUseBridge>(_browserBridge, cancellationToken).ConfigureAwait(false));
             _provided.Add(await Runtime.ProvideAsync<ExternalBrowserBridge>(_externalBrowserBridge, cancellationToken).ConfigureAwait(false));
             _provided.Add(await Runtime.ProvideAsync<IPerfContextSource>(_perfContextSource, cancellationToken).ConfigureAwait(false));
+            _provided.Add(await Runtime.ProvideAsync<IExtensionHostEnvironment>(ExtensionHostEnvironment.Current, cancellationToken).ConfigureAwait(false));
+            _provided.Add(await Runtime.ProvideAsync<ISidebarSessionStateProvider>(_sidebarState, cancellationToken).ConfigureAwait(false));
+            _provided.Add(await Runtime.ProvideAsync<IWorkspaceDockService>(_dockService, cancellationToken).ConfigureAwait(false));
+            _provided.Add(await Runtime.ProvideAsync<IWorkspaceSessionBridge>(_sessionBridge, cancellationToken).ConfigureAwait(false));
+            _provided.Add(await Runtime.ProvideAsync<IAppActionHostService>(_actionHost, cancellationToken).ConfigureAwait(false));
+            _provided.Add(await Runtime.ProvideAsync<IBrowserBridgeAttachmentService>(_browserBridgeAttach, cancellationToken).ConfigureAwait(false));
+            _provided.Add(await Runtime.ProvideAsync<BrowserSettingsHost>(BrowserSettings, cancellationToken).ConfigureAwait(false));
+            _provided.Add(await Runtime.ProvideAsync<ISideChatHostService>(_sideChatHost, cancellationToken).ConfigureAwait(false));
+            _provided.Add(await Runtime.ProvideAsync<INotificationHostService>(_notificationHost, cancellationToken).ConfigureAwait(false));
+            _provided.Add(await Runtime.ProvideAsync<IGraphPanelsHostService>(_graphPanelsHost, cancellationToken).ConfigureAwait(false));
             _started = true;
             await Runtime.StartAsync(projectPath, cancellationToken).ConfigureAwait(false);
         }
@@ -216,6 +264,10 @@ public sealed class AppExtensionHost : IAsyncDisposable
             try { diagrams = await client.DiagramsAsync(cancellationToken).ConfigureAwait(false); }
             catch { }
 
+            IReadOnlyList<HostSidebarPanelDescriptor> hostSidebarPanels = [];
+            try { hostSidebarPanels = await client.SidebarPanelsAsync(cancellationToken).ConfigureAwait(false); }
+            catch { }
+
             bool speechAvailable = false;
             try
             {
@@ -233,6 +285,7 @@ public sealed class AppExtensionHost : IAsyncDisposable
                 _hostDiagrams = diagrams;
             }
 
+            Runtime.SidebarPanels.ReplaceHostPanels(hostSidebarPanels.Select(ToSidebarDescriptor));
             await Runtime.ReloadStateAsync(cancellationToken).ConfigureAwait(false);
             StateChanged?.Invoke();
             return true;

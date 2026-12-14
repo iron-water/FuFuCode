@@ -79,8 +79,6 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
     public IReadOnlyList<SettingsSubPageViewModel> SubPages { get; }
 
     [ObservableProperty] private WorkbenchCustomizationViewModel? _customization;
-    [ObservableProperty] private IReadOnlyList<BuiltInModuleViewModel> _builtInModules = Array.Empty<BuiltInModuleViewModel>();
-    public void AttachBuiltInModules(IReadOnlyList<BuiltInModuleViewModel> modules) => BuiltInModules = modules;
 
     public event EventHandler? ReturnRequested;
     public event EventHandler? DraftsDiscarded;
@@ -244,7 +242,6 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
     public bool ShowNotifications => SelectedCategory?.Id == "notifications";
     public bool ShowBackground => SelectedCategory?.Id == "background";
     public bool ShowAbout => SelectedCategory?.Id == "about";
-    public bool ShowModules => SelectedCategory?.Id == "modules";
     public bool ShowShortcuts => SelectedCategory?.Id == "shortcuts";
     [ObservableProperty] private Avalonia.Controls.Control? _shortcutsContent;
 
@@ -339,7 +336,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
                      nameof(ShowModels), nameof(ShowProviderList), nameof(ShowProviderEditor), nameof(ShowPresetPicker),
                      nameof(IsProviderPageOpen), nameof(ProviderSummary), nameof(ShowSecurity), nameof(ShowAdvanced),
                      nameof(ShowAgentMemory), nameof(ShowNetwork), nameof(ShowNotifications), nameof(ShowBackground),
-                     nameof(ShowAbout), nameof(ShowModules), nameof(ShowStorage), nameof(ShowPerformanceMemory),
+                     nameof(ShowAbout), nameof(ShowStorage), nameof(ShowPerformanceMemory),
                      nameof(ShowPerformance), nameof(ShowPerformanceHint), nameof(ShowArchive), nameof(ShowArchiveEmpty),
                      nameof(ShowShortcuts), nameof(ShowOtherHub), nameof(OtherHubItems), nameof(ShowModelRow),
                      nameof(ShowThinkingRow), nameof(ShowProxyRow), nameof(ShowEndpointRow), nameof(ShowEndpointForm),

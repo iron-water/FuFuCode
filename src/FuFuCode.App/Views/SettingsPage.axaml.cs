@@ -74,6 +74,11 @@ public partial class SettingsPage : UserControl
         _workbenchSections?.AttachBrowserSettings(browserSettings);
     }
 
+    internal void RefreshBrowserHostAvailability()
+    {
+        _workbenchSections?.RefreshBrowserHostAvailability();
+    }
+
     private void AttachViewModel()
     {
         if (ReferenceEquals(_viewModel, DataContext)) return;
@@ -150,7 +155,7 @@ public partial class SettingsPage : UserControl
             "security" => GetOrCreateSecurityCenter(vm),
             "advanced" => GetOrCreateAdvancedSettings(vm),
             "memory" => GetOrCreateMemorySettings(vm),
-            "storage" or "performance" or "perf-monitor" or "notifications" or "background" or "modules" =>
+            "storage" or "performance" or "perf-monitor" or "notifications" or "background" =>
                 GetOrCreateSection("system", () => new SettingsSystemView()),
             "about" => GetOrCreateAboutView(),
             "shortcuts" => vm.ShortcutsContent,

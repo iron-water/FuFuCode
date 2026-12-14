@@ -545,7 +545,9 @@ internal static class NavigationPanelTests
     {
         var session = new NavSession([new("user", "hello")],
             planSnippet: "[计划已更新]\n[x] 1. 调研完成 (completed)\n[>] 2. 实现左侧栏 (in_progress)");
-        var ui = new TuiController(session, CancellationToken.None);
+        var settings = FuiSettingsStore.CreateEphemeral();
+        settings.Update(s => s with { HiddenSidePanelTabs = ["plan", "agents", "jobs", "changes"] });
+        var ui = new TuiController(session, CancellationToken.None, settings: settings);
         var layout = new TerminalLayout();
 
         // Ctrl+L 3-state toggle: closed -> open+focused -> closed; Esc unfocuses keeping open.
@@ -907,14 +909,20 @@ internal static class NavigationPanelTests
 
     private sealed class NavSession(IReadOnlyList<TuiLine> history, string? planSnippet = null,
         FuiSessionInfo? inspectedInfo = null)
-        : ITuiSession, IFuiPlanSession, IFuiStatusProvider, IFuiSessionInspector
+        : ITuiSession, IFuiPlanSession, IFuiStatusProvider, IFuiSessionInspector, IFuiExtensionSession
     {
         private readonly Channel<TuiEvent> _events = Channel.CreateUnbounded<TuiEvent>();
+        private readonly Lazy<TestSidebarExtensionsFixture> _sidebarFixture = new(TestSidebarExtensionsFixture.Create);
         public string Project => Environment.CurrentDirectory;
         public string Id => "nav-session-0123456789";
         public string? Model => "test-model";
         public IReadOnlyList<TuiLine> History => history;
         public ChannelReader<TuiEvent> Events => _events.Reader;
+        public FuFuCode.Core.Extensions.ExtensionRuntime Extensions => _sidebarFixture.Value.Runtime;
+        public void AttachExtensionInteraction(FuiExtensionInteraction.ISink sink) { }
+        public void DetachExtensionInteraction(FuiExtensionInteraction.ISink sink) { }
+        public IDisposable AttachSidebarStateProvider(FuFuCode.Core.Extensions.ISidebarSessionStateProvider provider) =>
+            _sidebarFixture.Value.AttachStateProvider(provider);
         public string? CurrentPlanSnippet => planSnippet;
         public string ExecutionMode => FuiPermissionModes.FullAccess;
         public string RuntimeLabel => "FUMO";
@@ -934,6 +942,9 @@ internal static class NavigationPanelTests
         public Task SendAsync(string text, CancellationToken ct) => Task.CompletedTask;
         public Task StopAsync(CancellationToken ct) => Task.CompletedTask;
         public Task RespondAsync(string id, bool allow, CancellationToken ct) => Task.CompletedTask;
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        public async ValueTask DisposeAsync()
+        {
+            if (_sidebarFixture.IsValueCreated) await _sidebarFixture.Value.DisposeAsync();
+        }
     }
 }

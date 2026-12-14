@@ -1,0 +1,17 @@
+{
+  "sdk": 2,
+  "id": "workspace.files",
+  "version": "2.0.0",
+  "name": "工作区文件",
+  "description": "项目目录树浏览、全文搜索与内置多格式只读文件预览（文本/代码/Markdown/Mermaid/图片/结构化/表格/PDF/图表）。",
+  "category": "workspace",
+  "author": "FuFuCode Team",
+  "enabledByDefault": false,
+  "permissions": [
+    "只读浏览与搜索项目工作区文件",
+    "调用系统默认应用打开文件与系统剪贴板"
+  ],
+  "faces": {
+    "app": "FuFuCode.Extensions.WorkspaceFiles.dll"
+  }
+}

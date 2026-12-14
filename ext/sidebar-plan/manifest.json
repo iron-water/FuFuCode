@@ -1,0 +1,16 @@
+{
+  "sdk": 2,
+  "id": "sidebar.plan",
+  "version": "1.0.0",
+  "name": "计划侧栏",
+  "description": "在侧栏实时显示当前会话任务计划、进度与备注。",
+  "category": "workspace",
+  "author": "FuFuCode",
+  "permissions": [],
+  "enabledByDefault": false,
+  "fumo": "FuFuCode.Extensions.SidebarPlan.dll",
+  "faces": {
+    "fui": "FuFuCode.Extensions.SidebarPlan.dll",
+    "app": "FuFuCode.Extensions.SidebarPlan.dll"
+  }
+}

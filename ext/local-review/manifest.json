@@ -1,0 +1,19 @@
+{
+  "sdk": 2,
+  "id": "workspace.local-review",
+  "version": "2.0.0",
+  "name": "本地审查",
+  "description": "只读 Git 工作区/提交范围本地代码审查、工作树管理与历史导出。",
+  "category": "workspace",
+  "author": "FuFuCode Team",
+  "enabledByDefault": false,
+  "permissions": [
+    "读取 Git 仓库与工作树状态",
+    "运行只读计划模式审查会话",
+    "读写本地审查历史目录"
+  ],
+  "fumo": "FuFuCode.Extensions.LocalReview.dll",
+  "faces": {
+    "app": "FuFuCode.Extensions.LocalReview.Avalonia.dll"
+  }
+}

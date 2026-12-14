@@ -8,11 +8,19 @@ internal sealed partial class FumoTuiSession
 {
     public ExtensionRuntime Extensions => _runtime.Extensions;
 
+    public FuFuCode.Core.Hosting.RemoteHostClient? HostClient => _runtime.Host;
+
     public void AttachExtensionInteraction(FuiExtensionInteraction.ISink sink) =>
         _runtime.Interaction.Attach(sink);
 
     public void DetachExtensionInteraction(FuiExtensionInteraction.ISink sink) =>
         _runtime.Interaction.Detach(sink);
+
+    public IDisposable AttachSidebarStateProvider(ISidebarSessionStateProvider provider) =>
+        _runtime.AttachSidebarStateProvider(provider);
+
+    public Task SyncHostSidebarPanelsAsync(CancellationToken ct = default) =>
+        _runtime.SyncHostSidebarPanelsAsync(ct);
 
     /// <summary>能力目录按宿主里这条会话的实际运行时事实构建（本轮声明的工具、技能、MCP、子代理与扩展）。</summary>
     public async Task<FuiRuntimeCatalog> ReadRuntimeCatalogAsync(CancellationToken ct)

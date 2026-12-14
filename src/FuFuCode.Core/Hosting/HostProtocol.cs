@@ -72,6 +72,7 @@ public static class HostProtocol
         public const string ExtensionsSettings = "extensions.settings";
         public const string ExtensionsWriteSetting = "extensions.writeSetting";
         public const string ExtensionsPanels = "extensions.panels";
+        public const string ExtensionsSidebarPanels = "extensions.sidebarPanels";
         public const string ExtensionsRunPanelAction = "extensions.runPanelAction";
         public const string ExtensionsDiagrams = "extensions.diagrams";
         public const string ExtensionsRenderDiagram = "extensions.renderDiagram";

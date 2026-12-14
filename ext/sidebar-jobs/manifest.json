@@ -1,0 +1,16 @@
+{
+  "sdk": 2,
+  "id": "sidebar.jobs",
+  "version": "1.0.0",
+  "name": "后台作业侧栏",
+  "description": "在侧栏监控后台命令与子代理作业执行概况。",
+  "category": "workspace",
+  "author": "FuFuCode",
+  "permissions": [],
+  "enabledByDefault": false,
+  "fumo": "FuFuCode.Extensions.SidebarJobs.dll",
+  "faces": {
+    "fui": "FuFuCode.Extensions.SidebarJobs.dll",
+    "app": "FuFuCode.Extensions.SidebarJobs.dll"
+  }
+}

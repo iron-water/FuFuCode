@@ -122,19 +122,6 @@ public partial class MainWindow
             vm.Timeline.AddNotification("项目地图暂不可用：" + error.Message);
         }
         vm.Timeline.ResolveReferencedFiles(vm.ProjectRootPath);
-        if (_host is null && _options.Mode == AppSessionMode.Mock) vm.WorkspacePanel.AttachMock(path);
-        else if (_host is null)
-            vm.WorkspacePanel.AttachContext(path, null,
-                ct => ChangeRangeQuery.WorkspaceAsync(path, ct),
-                ct => ChangeRangeQuery.SessionWritesAsync(path, [], [], ct));
-        else
-        {
-            var coordinator = _host.Current.Coordinator;
-            vm.WorkspacePanel.AttachContext(path, _host.Current.Session.Id,
-                ct => ChangeRangeQuery.WorkspaceAsync(path,ct),
-                ct => ChangeRangeQuery.SessionWritesAsync(path,coordinator.Snapshot.Messages,coordinator.Snapshot.Tools,ct));
-        }
-        WorkspacePanel.SetDockContext(vm.WorkspacePanel);
         _overview.DataContext = vm;
         if (_workspaceSession is not null)
         {
@@ -145,51 +132,29 @@ public partial class MainWindow
         var key = Path.GetFullPath(path);
         FuFuCode.Core.Diagnostics.StartupProbe.Mark("workspace.project.begin", key);
         _pluginPageHost?.SetProject(key, _options.Mode == AppSessionMode.Mock);
+        PluginPages.WindowBridges?.NotifyContextChanged();
         PluginPages.SyncTerminalPageReference();
         FuFuCode.Core.Diagnostics.StartupProbe.Mark("workspace.project.pages", "plugin pages project switched");
         if (_layoutContext != key)
         {
-            if (_layoutContext is not null)
-            {
-                try { Modules.SaveModulePreferences(); }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
-                { vm.Timeline.AddNotification("前一项目模块状态保存失败：" + error.Message); }
-            }
             _layoutContext = key;
             try
             {
-                var modules = WorkbenchModulePreferences.Restore(_host?.Manager.Metadata.GetPreference(Modules.ModulePreferenceKey()), out var diagnostic);
-                _modulePreferencesCanWrite = diagnostic is null;
-                _browserPageState = modules.BrowserState;
-                if (BuiltInBrowserSupport.IsSupportedOnCurrentOs)
-                {
-                    Modules.ApplyBrowserModuleState(modules.BrowserEnabled);
-                    var browserActive = _workbenchPages.ContainsKey("browser");
-                    _browserModule.ApplyState(browserActive, browserActive ? "已启用" : "已停用");
-                    if (browserActive && _workbenchPages["browser"].Content is BrowserView browserView && modules.BrowserState is { } browserState)
-                        browserView.RestoreState(browserState);
-                }
-                LocalReview.ApplyLocalReviewModuleState(modules.LocalReviewEnabled);
-                var reviewActive = _workbenchPages.ContainsKey("local-review");
-                _localReviewModule.ApplyState(reviewActive, reviewActive ? "已启用" : "已停用");
-                if (diagnostic is not null) vm.Timeline.AddNotification(diagnostic);
                 var text = _host?.Manager.Metadata.GetPreference(LayoutPreferenceKey());
-                _dockLayout = WorkbenchLayoutState.Restore(text,_workbenchPages.KnownPageIds);
+                _dockLayout = WorkbenchLayoutState.Restore(text, _workbenchPages.KnownPageIds);
             }
             catch (Exception error) when (error is IOException or Microsoft.Data.Sqlite.SqliteException)
-            { _modulePreferencesCanWrite = false; vm.Timeline.AddNotification("布局或模块设置读取失败：" + error.Message); _dockLayout = new(); }
+            {
+                vm.Timeline.AddNotification("布局设置读取失败：" + error.Message);
+                _dockLayout = new();
+            }
         }
-        FuFuCode.Core.Diagnostics.StartupProbe.Mark("workspace.modules", "module preferences restored");
+        FuFuCode.Core.Diagnostics.StartupProbe.Mark("workspace.modules", "layout preferences restored");
         _syncingDockState = true;
         try { vm.SetRightPanelOpen(!_dockLayout.Hidden[DockZone.Right]); }
         finally { _syncingDockState = false; }
         Dock.RenderDockPages();
         FuFuCode.Core.Diagnostics.StartupProbe.Mark("workspace.dock-render", "dock pages rendered");
-        LocalReview.UpdateLocalReviewProject(path);
-        // 所有可选页面安装状态统一由插件市场管理；设置不再维护第二套模块开关。
-        vm.Settings.AttachBuiltInModules(BuiltInBrowserSupport.IsSupportedOnCurrentOs
-            ? [_browserModule, _localReviewModule]
-            : [_localReviewModule]);
         vm.Settings.ShortcutsContent = Shortcuts.Page;
         // 快捷键页内部分组下钻 → 同步到设置页子页路由，让面包屑/标题/淡入一起走。
         Shortcuts.Page.GroupOpened += group => vm.Settings.OpenShortcutsGroup(group);
@@ -218,7 +183,6 @@ public partial class MainWindow
         }
         vm.Settings.ArchiveContent = _archivePage;
         if (!createdArchive) _archivePage.Refresh();
-        _ = vm.WorkspacePanel.RefreshAsync();
         FuFuCode.Core.Diagnostics.StartupProbe.Mark("workspace.attach.end", "workspace context attached");
     }
 
@@ -231,7 +195,8 @@ public partial class MainWindow
         {
             if (_closed || !ReferenceEquals(sender, _workspaceSession)) return;
             RenderOverview();
-            if (e is SessionEvent.TurnSettled) _ = _vm?.WorkspacePanel.RefreshAsync();
+            if (e is SessionEvent.TurnSettled) PluginPages.WindowBridges?.NotifyTurnSettled();
+            else PluginPages.WindowBridges?.NotifyContextChanged();
         }, DispatcherPriority.Background);
     }
 }

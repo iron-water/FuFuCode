@@ -1,0 +1,18 @@
+{
+  "sdk": 2,
+  "id": "workspace.browser",
+  "version": "2.0.0",
+  "name": "内置浏览器",
+  "description": "工作区内置浏览器（当前基于 Windows WebView2）：多页签、书签、历史、下载、网页标注回传聊天与 HTML 预览。",
+  "category": "workspace",
+  "author": "FuFuCode Team",
+  "enabledByDefault": false,
+  "permissions": [
+    "启动本机 WebView2 渲染进程",
+    "访问互联网与本地预览地址",
+    "读写应用数据目录内的浏览器配置与缓存"
+  ],
+  "faces": {
+    "app": "FuFuCode.Extensions.DesktopBrowser.dll"
+  }
+}

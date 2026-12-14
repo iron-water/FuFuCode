@@ -9,7 +9,8 @@ public sealed class TerminalExtension : IExtension
     public Task ActivateAsync(IExtensionScope scope, CancellationToken cancellationToken)
     {
         var dataDirectory = scope.Context.DataDirectory;
-        scope.AddPage(new ExtensionPage("terminal", "终端", "Terminal", () => new TerminalDockPage(dataDirectory)));
+        scope.AddPage(new ExtensionPage("terminal", "终端", "Terminal", () => new TerminalDockPage(dataDirectory),
+            DefaultZone: SidebarZone.Bottom, Order: 40, ShortTitle: "终", TuiIcon: "▸"));
         return Task.CompletedTask;
     }
 }

@@ -75,6 +75,11 @@ public sealed partial class WorkbenchSectionsView : UserControl
         if (string.Equals(Page, "browser", StringComparison.Ordinal)) Render();
     }
 
+    public void RefreshBrowserHostAvailability()
+    {
+        if (string.Equals(Page, "browser", StringComparison.Ordinal)) Render();
+    }
+
     public event Action<string>? PageRequested;
     public event Action<string>? ActionRequested;
 

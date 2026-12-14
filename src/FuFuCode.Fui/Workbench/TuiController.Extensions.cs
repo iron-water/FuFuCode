@@ -94,6 +94,9 @@ internal sealed partial class TuiController
     private readonly Dictionary<string, string> _extensionStatuses = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _interactionDialogGate = new();
     private ExtensionInteractionSink? _extensionInteractionSink;
+    private IDisposable? _sidebarStateLease;
+    private IDisposable? _coreSessionsPanelLease;
+    private ISidebarPanelRegistry? _subscribedSidebarRegistry;
     private bool _extensionInteractionDisposed;
 
     private string? _selectedExtensionId;
@@ -103,15 +106,51 @@ internal sealed partial class TuiController
 
     private void AttachExtensionInteraction(ITuiSession session)
     {
-        if (session is not IFuiExtensionSession extSession) return;
+        if (session is not IFuiExtensionSession extSession)
+        {
+            NormalizeActiveSidebarIds();
+            return;
+        }
         _extensionInteractionSink ??= new ExtensionInteractionSink(this);
         extSession.AttachExtensionInteraction(_extensionInteractionSink);
+
+        _sidebarStateLease?.Dispose();
+        _sidebarStateLease = extSession.AttachSidebarStateProvider(new TuiSidebarStateProvider(this));
+
+        var registry = extSession.Extensions.SidebarPanels;
+        if (registry.Find(FuiSidePanelCatalog.SessionsId) is null)
+        {
+            _coreSessionsPanelLease?.Dispose();
+            _coreSessionsPanelLease = registry.Register(FuiSidePanelCatalog.SessionsDescriptor);
+        }
+        if (!ReferenceEquals(_subscribedSidebarRegistry, registry))
+        {
+            if (_subscribedSidebarRegistry is not null)
+                _subscribedSidebarRegistry.Changed -= OnSidebarRegistryChanged;
+            _subscribedSidebarRegistry = registry;
+            _subscribedSidebarRegistry.Changed += OnSidebarRegistryChanged;
+        }
+        NormalizeActiveSidebarIds();
     }
 
     private void DetachExtensionInteraction(ITuiSession session)
     {
         if (_extensionInteractionSink is { } sink && session is IFuiExtensionSession extSession)
             extSession.DetachExtensionInteraction(sink);
+        _sidebarStateLease?.Dispose();
+        _sidebarStateLease = null;
+        if (_subscribedSidebarRegistry is not null)
+        {
+            _subscribedSidebarRegistry.Changed -= OnSidebarRegistryChanged;
+            _subscribedSidebarRegistry = null;
+        }
+    }
+
+    private void OnSidebarRegistryChanged()
+    {
+        NormalizeActiveSidebarIds();
+        Dirty = true;
+        _wake?.Invoke();
     }
 
     private Task<string?> EnqueueInteractionSelectAsync(string title, IReadOnlyList<string> options, CancellationToken ct)
@@ -359,6 +398,7 @@ internal sealed partial class TuiController
                 {
                     var notice = await FuiExtensionsWorkbench.ExecuteLifecycleActionAsync(
                         extSession.Extensions, verb, "", ct).ConfigureAwait(false);
+                    await extSession.SyncHostSidebarPanelsAsync(ct).ConfigureAwait(false);
                     var catalog = await ReadCurrentRuntimeCatalogAsync(ct).ConfigureAwait(false);
                     return new Result(Action: new(notice), Runtime: catalog);
                 });
@@ -379,6 +419,7 @@ internal sealed partial class TuiController
                 {
                     var notice = await FuiExtensionsWorkbench.ExecuteLifecycleActionAsync(
                         extSession.Extensions, verb, rest, ct).ConfigureAwait(false);
+                    await extSession.SyncHostSidebarPanelsAsync(ct).ConfigureAwait(false);
                     var catalog = await ReadCurrentRuntimeCatalogAsync(ct).ConfigureAwait(false);
                     return new Result(Action: new(notice), Runtime: catalog);
                 });
@@ -503,6 +544,7 @@ internal sealed partial class TuiController
             {
                 var notice = await FuiExtensionsWorkbench.ExecuteLifecycleActionAsync(
                     extSession.Extensions, verb, extensionId, ct).ConfigureAwait(false);
+                await extSession.SyncHostSidebarPanelsAsync(ct).ConfigureAwait(false);
                 var catalog = await ReadCurrentRuntimeCatalogAsync(ct).ConfigureAwait(false);
                 var updated = FuiExtensionsWorkbench.InspectOne(extSession.Extensions, extensionId)!;
                 return new Result(

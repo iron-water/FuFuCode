@@ -1,0 +1,16 @@
+{
+  "sdk": 2,
+  "id": "sidebar.info",
+  "version": "1.0.0",
+  "name": "会话信息侧栏",
+  "description": "在侧栏展示当前会话身份、模型与权限模式、用量概览及环境健康诊断入口。",
+  "category": "workspace",
+  "author": "FuFuCode",
+  "permissions": [],
+  "enabledByDefault": false,
+  "fumo": "FuFuCode.Extensions.SidebarInfo.dll",
+  "faces": {
+    "fui": "FuFuCode.Extensions.SidebarInfo.dll",
+    "app": "FuFuCode.Extensions.SidebarInfo.dll"
+  }
+}

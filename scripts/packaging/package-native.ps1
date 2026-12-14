@@ -249,7 +249,22 @@ $forbiddenPluginDlls = @(
     'FuFuCode.Extensions.Terminal.dll',
     'FuFuCode.Extensions.LayerFs.dll',
     'FuFuCode.Extensions.LayerFs.Avalonia.dll',
-    'FuFuCode.Extensions.ReverseLab.dll'
+    'FuFuCode.Extensions.ReverseLab.dll',
+    'FuFuCode.Extensions.SidebarInfo.dll',
+    'FuFuCode.Extensions.SidebarContext.dll',
+    'FuFuCode.Extensions.SidebarPlan.dll',
+    'FuFuCode.Extensions.SidebarAgents.dll',
+    'FuFuCode.Extensions.SidebarJobs.dll',
+    'FuFuCode.Extensions.WorkspaceChanges.dll',
+    'FuFuCode.Extensions.WorkspaceChanges.Avalonia.dll',
+    'FuFuCode.Extensions.LocalReview.dll',
+    'FuFuCode.Extensions.LocalReview.Avalonia.dll',
+    'FuFuCode.Extensions.DesktopBrowser.dll',
+    'Microsoft.Web.WebView2.Core.dll',
+    'FuFuCode.Extensions.WorkspaceFiles.dll',
+    'FuFuCode.Extensions.SideChat.dll',
+    'FuFuCode.Extensions.Notifications.dll',
+    'FuFuCode.Extensions.GraphPanels.dll'
 )
 foreach ($dll in $forbiddenPluginDlls) {
     if ((Test-Path -LiteralPath (Join-Path $appDir $dll)) -or

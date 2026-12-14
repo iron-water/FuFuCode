@@ -55,7 +55,8 @@ namespace FuFuCode
             string[] hostPrefixes,
             bool stripAllPdbs,
             bool clearDestination,
-            bool hostProgramOnly = false)
+            bool hostProgramOnly = false,
+            bool keepNativeRuntimes = false)
         {
             if (clearDestination && Directory.Exists(destinationDir))
                 Directory.Delete(destinationDir, true);
@@ -83,8 +84,9 @@ namespace FuFuCode
             foreach (var file in Directory.EnumerateFiles(srcFull, "*", SearchOption.AllDirectories))
             {
                 var rel = Path.GetRelativePath(srcFull, file);
-                if (rel.StartsWith("runtimes\\", StringComparison.OrdinalIgnoreCase) ||
-                    rel.StartsWith("runtimes/", StringComparison.OrdinalIgnoreCase) ||
+                if ((!keepNativeRuntimes &&
+                        (rel.StartsWith("runtimes\\", StringComparison.OrdinalIgnoreCase) ||
+                         rel.StartsWith("runtimes/", StringComparison.OrdinalIgnoreCase))) ||
                     rel.StartsWith("ref\\", StringComparison.OrdinalIgnoreCase) ||
                     rel.StartsWith("ref/", StringComparison.OrdinalIgnoreCase) ||
                     rel.StartsWith("refint\\", StringComparison.OrdinalIgnoreCase) ||
@@ -140,6 +142,7 @@ function Copy-LeanPluginPayload {
 
     $entryDll = [string]$Entry.Dll
     $hostProgramOnly = [bool]$Entry.HostProgram
+    $keepNativeRuntimes = [bool]$Entry.KeepNativeRuntimes
     $extraDlls = @($Entry.ExtraDlls | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
     $allKeep = [Collections.Generic.List[string]]::new()
     foreach ($k in @($Entry.Keep)) {
@@ -160,13 +163,13 @@ function Copy-LeanPluginPayload {
     }
     $keepArray = $allKeep.ToArray()
 
-    [FuFuCode.PluginPayloadCopier]::CopyLean($BuildOutputDir, $DestinationDir, $entryDll, $keepArray, $hostPrefixes, $StripAllPdbs, $true, $hostProgramOnly)
+    [FuFuCode.PluginPayloadCopier]::CopyLean($BuildOutputDir, $DestinationDir, $entryDll, $keepArray, $hostPrefixes, $StripAllPdbs, $true, $hostProgramOnly, $keepNativeRuntimes)
     foreach ($extraDll in $extraDlls) {
         $extraDir = $OutputByDll[$extraDll]
         if ([string]::IsNullOrWhiteSpace($extraDir) -or !(Test-Path -LiteralPath $extraDir -PathType Container)) {
             throw "未找到插件 $($Entry.Id) 的附加程序集编译输出目录（$extraDll）。"
         }
-        [FuFuCode.PluginPayloadCopier]::CopyLean($extraDir, $DestinationDir, $extraDll, $keepArray, $hostPrefixes, $StripAllPdbs, $false, $hostProgramOnly)
+        [FuFuCode.PluginPayloadCopier]::CopyLean($extraDir, $DestinationDir, $extraDll, $keepArray, $hostPrefixes, $StripAllPdbs, $false, $hostProgramOnly, $keepNativeRuntimes)
     }
 
     $projDir = Split-Path (Join-Path $root $Entry.Project) -Parent

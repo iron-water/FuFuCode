@@ -1,0 +1,16 @@
+{
+  "sdk": 2,
+  "id": "workspace.notifications",
+  "version": "2.0.0",
+  "name": "通知中心",
+  "description": "停靠式通知中心面板：查看回合完成、失败、待审批通知与活动记录，并自动同步未读徽标。",
+  "category": "workspace",
+  "author": "FuFuCode Team",
+  "enabledByDefault": false,
+  "permissions": [
+    "读取并管理应用内通知与活动记录"
+  ],
+  "faces": {
+    "app": "FuFuCode.Extensions.Notifications.dll"
+  }
+}

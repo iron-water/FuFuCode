@@ -1,0 +1,16 @@
+{
+  "sdk": 2,
+  "id": "workspace.graph-panels",
+  "version": "2.0.0",
+  "name": "Graph 工作台面板",
+  "description": "Graph 协作模式专属侧栏面板组（属性、邮件、历史、Graph 缩略图）。",
+  "category": "workspace",
+  "author": "FuFuCode Team",
+  "enabledByDefault": false,
+  "permissions": [
+    "读取并操作当前项目的 Graph 工作区面板"
+  ],
+  "faces": {
+    "app": "FuFuCode.Extensions.GraphPanels.dll"
+  }
+}

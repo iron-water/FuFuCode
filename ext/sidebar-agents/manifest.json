@@ -1,0 +1,16 @@
+{
+  "sdk": 2,
+  "id": "sidebar.agents",
+  "version": "1.0.0",
+  "name": "子代理侧栏",
+  "description": "在侧栏实时监控主代理派生的子代理运行状态与进度。",
+  "category": "workspace",
+  "author": "FuFuCode",
+  "permissions": [],
+  "enabledByDefault": false,
+  "fumo": "FuFuCode.Extensions.SidebarAgents.dll",
+  "faces": {
+    "fui": "FuFuCode.Extensions.SidebarAgents.dll",
+    "app": "FuFuCode.Extensions.SidebarAgents.dll"
+  }
+}

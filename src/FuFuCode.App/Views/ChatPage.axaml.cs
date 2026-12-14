@@ -277,10 +277,10 @@ public partial class ChatPage : UserControl
     private void OnOpenMessageFile(object? sender, RoutedEventArgs e)
     {
         if (sender is not Control { DataContext: MessageFileViewModel file } || !file.Exists) return;
-        if (DataContext is not MainViewModel vm || string.IsNullOrWhiteSpace(file.ResolvedPath)) return;
+        if (DataContext is not MainViewModel || string.IsNullOrWhiteSpace(file.ResolvedPath)) return;
 
-        vm.WorkspacePanel.OpenFilePreview(file.ResolvedPath);
-        if (TopLevel.GetTopLevel(this) is MainWindow window) window.OpenDockPage("files", DockZone.Right);
+        if (TopLevel.GetTopLevel(this) is MainWindow window)
+            window.PreviewArtifact(file.ResolvedPath);
     }
 
     /// <summary>

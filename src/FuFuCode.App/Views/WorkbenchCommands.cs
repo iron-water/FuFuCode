@@ -83,7 +83,6 @@ internal sealed class WorkbenchCommands(IMainWindowShell shell)
         Action("session.archives", "已归档会话", "会话", ShowArchivesAsync, () => _shell.Host is null ? "Mock 没有归档历史" : null);
         Action("session.fork", "分叉", "会话", () => _shell.ChatPage.ChooseForkPointAsync(), _shell.IdleReal);
         Action("session.kernel", "内核时间线", "会话", _shell.ShowKernelTimelineAsync, () => _shell.Host is null ? "Mock 会话没有内核事件日志" : null);
-        Action("session.side", "新建侧聊", "会话", _shell.SideChat.StartSideChatAsync, _shell.IdleReal);
         Action("session.schedule", "添加计划任务", "会话", _shell.ShowSchedulesAsync, _shell.Ready);
         Action("session.export", "导出为 Markdown", "会话", ExportSessionAsync, _shell.Ready);
         Action("session.export.metadata", "导出元数据", "会话", ExportSessionMetadataAsync, _shell.Ready);
@@ -191,7 +190,10 @@ internal sealed class WorkbenchCommands(IMainWindowShell shell)
         if (_shell.ChatPage.IsKeyboardFocusWithin)
         {
             var page = _shell.DockLayout.Selected[DockZone.Right];
-            if (page is null || !_shell.WorkbenchPages.ContainsKey(page)) page = "files";
+            if (page is null || !_shell.WorkbenchPages.ContainsKey(page))
+                page = _shell.DockLayout.Pages[DockZone.Right].FirstOrDefault(_shell.WorkbenchPages.ContainsKey)
+                    ?? _shell.WorkbenchPages.KnownPageIds.FirstOrDefault(id => id != WorkbenchLayoutState.CoreSessionsPageId);
+            if (page is null) return Task.CompletedTask;
             _shell.OpenDockPage(page, DockZone.Right);
             _shell.WorkbenchPages[page].Content.Focusable = true; _shell.WorkbenchPages[page].Content.Focus();
         }
@@ -202,10 +204,9 @@ internal sealed class WorkbenchCommands(IMainWindowShell shell)
     {
         var full = Path.GetFullPath(path, _shell.Host?.ProjectPath ?? Environment.CurrentDirectory);
         if (!File.Exists(full)) throw new FileNotFoundException("文件已不存在", full);
-        _shell.ViewModel?.WorkspacePanel.OpenFilePreview(full);
-        Views.BrowserView.TryPreviewFile(_shell.WorkspacePanel, full);
-        Views.BrowserView.TryPreviewFile(_shell.Window, full);
-        _shell.OpenDockPage("files", DockZone.Right);
+        if (_shell.ExtensionHostState?.FilePreviewService?.OpenFilePreview(full) == true) return;
+        if (_shell.ExtensionHostState?.BrowserHostService?.TryPreviewFile(full) == true) return;
+        MainWindow.OpenExternal(full);
     }
     private SessionPresentation CurrentPresentation => _shell.Host is null ? _mockPresentation : SessionPresentation.Load(_shell.Host.Manager.Metadata, _shell.Host.Current.Session.Id);
     private void ChangeSessionPresentation(Func<SessionPresentation, SessionPresentation> edit)

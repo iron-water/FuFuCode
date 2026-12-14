@@ -168,7 +168,7 @@ internal sealed class DockWorkspace(IMainWindowShell shell)
         if (_shell.Window.Bounds.Width < 1100 && _shell.DockLayout.Find(id) is { } drawer && drawer != DockZone.Bottom)
         { _shell.LeftDrawerOpen = drawer == DockZone.Left; _shell.RightDrawerOpen = drawer == DockZone.Right; }
         RenderDockPages(); SaveWorkspaceDimensions();
-        if (id == "terminal") _shell.TerminalPage?.Show();
+        _shell.WorkbenchPages.TryGetWorkspacePage(id)?.Show();
     }
 
     internal void MoveDockPage(string id, DockZone target)
@@ -178,7 +178,7 @@ internal sealed class DockWorkspace(IMainWindowShell shell)
         if (_shell.Window.Bounds.Width < 1100 && target != DockZone.Bottom)
         { _shell.LeftDrawerOpen = target == DockZone.Left; _shell.RightDrawerOpen = target == DockZone.Right; }
         RenderDockPages(); SaveWorkspaceDimensions();
-        if (id == "terminal") _shell.TerminalPage?.Show();
+        _shell.WorkbenchPages.TryGetWorkspacePage(id)?.Show();
     }
 
     internal void CloseDockPage(string id)
@@ -193,7 +193,8 @@ internal sealed class DockWorkspace(IMainWindowShell shell)
         // Closing a workspace page only removes its view, never kills the project-owned terminal.
         var zone = _shell.DockLayout.Find(id);
         _shell.DockLayout.Close(id);
-        if (id == "terminal" && _shell.DockLayout.Find(id) is null && _shell.DockLayout.FindFloating(id) is null) _shell.TerminalPage?.Hide();
+        if (_shell.DockLayout.Find(id) is null && _shell.DockLayout.FindFloating(id) is null)
+            _shell.WorkbenchPages.TryGetWorkspacePage(id)?.Hide();
         if (zone is not null && _shell.DockLayout.Pages.TryGetValue(zone.Value, out var pages) && pages.Count == 0) _shell.DockLayout.Hidden[zone.Value] = true;
         RenderDockPages(); SaveWorkspaceDimensions();
     }
@@ -293,7 +294,6 @@ internal sealed class DockWorkspace(IMainWindowShell shell)
         _shell.FloatingDock.RenderingDockPages = true;
         try
         {
-            _shell.NoticeDelivery.SeedNotificationMigration();
             _shell.DockLayout.Normalize(_shell.WorkbenchPages.KnownPageIds.Where(_shell.DockPageAllowedInMode));
             _shell.FloatingDock.SynchronizeFloatingHosts();
             foreach (var dock in _shell.FloatingDock.AllDockHosts()) dock.Catalog = _shell.ModePages.ToArray();
@@ -433,9 +433,9 @@ internal sealed class DockWorkspace(IMainWindowShell shell)
             }
             _shell.DrawerWasVisible = drawerVisible;
 
-            if (_shell.BrowserFullView && right && _shell.DockLayout.Find("browser") == DockZone.Right)
+            if (_shell.FullViewPageId is { } fullPageId && right && _shell.DockLayout.Find(fullPageId) == DockZone.Right)
             {
-                // 浏览器全宽：盖住聊天与终端，只保留左侧导航栏；controller 仍挂在原右栏宿主里。
+                // 全宽查看：右栏临时横跨整个工作区（左导航栏保留），不移动到别的宿主；退出时走正常布局恢复。
                 Grid.SetColumn(_shell.RightPanelBorder, 0);
                 Grid.SetColumnSpan(_shell.RightPanelBorder, 3);
                 Grid.SetRowSpan(_shell.RightPanelBorder, 3);
@@ -457,7 +457,7 @@ internal sealed class DockWorkspace(IMainWindowShell shell)
     {
         if (!LeftDockMotion.IsAnimating && !_shell.DockLayout.Hidden[DockZone.Left] && _shell.SidebarBorder.IsVisible && _shell.Window.Bounds.Width >= 1100)
             _shell.DockLayout.LeftWidth = _shell.ShellGrid.ColumnDefinitions[0].ActualWidth;
-        if (!RightDockMotion.IsAnimating && !_shell.DockLayout.Hidden[DockZone.Right] && _shell.RightPanelBorder.IsVisible && !_shell.IsRightDrawerForTesting && !_shell.BrowserFullView)
+        if (!RightDockMotion.IsAnimating && !_shell.DockLayout.Hidden[DockZone.Right] && _shell.RightPanelBorder.IsVisible && !_shell.IsRightDrawerForTesting && _shell.FullViewPageId is null)
             _shell.DockLayout.RightWidth = _shell.WorkspaceShell.ColumnDefinitions[2].ActualWidth;
         if (!BottomDockMotion.IsAnimating && !_shell.DockLayout.Hidden[DockZone.Bottom] && _shell.TerminalBorder.IsVisible)
             _shell.DockLayout.BottomHeight = _shell.WorkspaceShell.RowDefinitions[2].ActualHeight;
@@ -483,7 +483,7 @@ internal sealed class DockWorkspace(IMainWindowShell shell)
 
     internal void CloseRightDrawer_Click(object? sender, RoutedEventArgs e) => ToggleDock(DockZone.Right);
 
-    internal void ResetDockLayout() { _shell.LeftDrawerOpen = _shell.RightDrawerOpen = false; _shell.DockLayout = new() { NotificationMigrationApplied = true }; RenderDockPages(); SaveWorkspaceDimensions(); }
+    internal void ResetDockLayout() { _shell.LeftDrawerOpen = _shell.RightDrawerOpen = false; _shell.DockLayout = new(); RenderDockPages(); SaveWorkspaceDimensions(); }
 
     private void ResetLayout_Click(object? sender, RoutedEventArgs e) => ResetDockLayout();
 }

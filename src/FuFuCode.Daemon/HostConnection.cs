@@ -218,6 +218,8 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
                 return await runtime.ExtensionService.WriteSettingAsync(Args<HostExtensionSettingWriteArgs>(request), token).ConfigureAwait(false);
             case HostProtocol.Ops.ExtensionsPanels:
                 return runtime.ExtensionService.ReadPanels(Args<HostExtensionIdArgs>(request).Id);
+            case HostProtocol.Ops.ExtensionsSidebarPanels:
+                return runtime.ExtensionService.ReadSidebarPanels();
             case HostProtocol.Ops.ExtensionsRunPanelAction:
                 return await runtime.ExtensionService.RunPanelActionAsync(Args<HostExtensionPanelActionArgs>(request), token).ConfigureAwait(false);
             case HostProtocol.Ops.ExtensionsDiagrams:

@@ -417,7 +417,7 @@ internal sealed partial class TuiController
                 return;
             case "side-panel-tabs":
             {
-                var nextTabs = FuiSidePanelCatalog.ToggleVisibleTab(_settings, choice.Value);
+                var nextTabs = FuiSidePanelCatalog.ToggleVisibleTab(_settings, SidebarRegistry, choice.Value);
                 if (ReferenceEquals(nextTabs, _settings))
                     _status = "侧栏至少需保留 1 个可见页签";
                 else
@@ -606,9 +606,10 @@ internal sealed partial class TuiController
                 HandleAltR();
                 return;
             default:
-                var desc = FuiSidePanelCatalog.Find(id);
-                if (desc is not null)
+                if (SidebarRegistry.Find(id) is { FullscreenCommand.Length: > 0 } desc)
                     TriggerUiAction(desc.FullscreenCommand);
+                else
+                    TriggerUiAction(id);
                 return;
         }
     }

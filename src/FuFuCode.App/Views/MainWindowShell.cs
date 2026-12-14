@@ -19,11 +19,9 @@ using Avalonia.VisualTree;
 using Avalonia;
 using FuFuCode.App.Abstractions.Graph;
 using FuFuCode.App.Abstractions;
-using FuFuCode.App.Features.BrowserExperience;
 using FuFuCode.App.Features.Extensions;
 using FuFuCode.App.Features.ExternalBrowser;
 using FuFuCode.App.Features.Graph;
-using FuFuCode.App.Features.LocalReview;
 using FuFuCode.App.Features.Performance;
 using FuFuCode.App.Features.Plugins;
 using FuFuCode.App.Features.SettingsExperience;
@@ -41,7 +39,6 @@ using FuFuCode.Core.Backend;
 using FuFuCode.Core.BrowserRelay;
 using FuFuCode.Core.Diagnostics.Perf;
 using FuFuCode.Core.Extensions;
-using FuFuCode.Core.Features.LocalReview;
 using FuFuCode.Core.Hosting;
 using FuFuCode.Core.Updates;
 using FuFuCode.Core;
@@ -64,7 +61,6 @@ namespace FuFuCode.App.Views;
 /// <summary>从主窗抽出的子部件向主窗要的状态与操作。</summary>
 internal interface IMainWindowShell
 {
-    Task<string> AcceptBrowserReferenceAsync(BrowserChatReference reference);
     AppActionRegistry Actions { get; }
     GraphWorkMode.GraphWorkspace? ActiveGraphWorkspace { get; }
     string? ActiveScheduledId { get; }
@@ -86,9 +82,7 @@ internal interface IMainWindowShell
     DockRegionView BottomDock { get; }
     string BranchLabel { get; }
     BrowserControl Browser { get; }
-    DockZone? BrowserDormantZone { get; set; }
-    bool BrowserFullView { get; }
-    BrowserPageState? BrowserPageState { get; set; }
+    string? FullViewPageId { get; }
     void BuildActionSurfaces(WorkbenchAppearance settings);
     void BuildSessionIsland();
     bool CanOpenDockPage(string id);
@@ -148,7 +142,6 @@ internal interface IMainWindowShell
     bool LeftDrawerOpen { get; set; }
     DeadZoneGridSplitter LeftPanelSplitter { get; }
     IEnumerable<Views.WorkbenchPage> ModePages { get; }
-    bool ModulePreferencesCanWrite { get; set; }
     void MoveDockPage(string id, DockZone target);
     Task NameSessionAfterFirstTurnAsync(MainViewModel vm);
     Task NavigateWorkspaceAsync(AppPage page);
@@ -182,7 +175,6 @@ internal interface IMainWindowShell
     void RefreshWorkModeSurfaces();
     void Register(string id, string title, string group, string shortcut, string description,
         Func<Task> action, Func<string?>? disabled = null, bool hideWhenUnavailable = false);
-    void RegisterBrowserActions();
     void RegisterWorkbenchActions();
     void RenderDockPages();
     void RenderOverview();
@@ -197,12 +189,11 @@ internal interface IMainWindowShell
     Border RightPanelBorder { get; }
     DeadZoneGridSplitter RightPanelSplitter { get; }
     bool RouteConfiguredShortcut(KeyEventArgs e, Control? focused);
-    void SaveModulePreferences();
     void SaveWorkspaceDimensions();
     ScheduleCenter Schedules { get; }
     SessionManagementCommands Sessions { get; }
     SessionOverview SessionsOverview { get; }
-    void SetBrowserFullView(bool full);
+    void SetFullView(string pageId, bool full);
     void SetBrowserOcclusion(bool value);
     void SetNotificationPromptVisible(bool visible);
     Views.SettingsPage SettingsPage { get; }
@@ -241,7 +232,7 @@ internal interface IMainWindowShell
     void SynchronizeAuxiliaryPageVisibility();
     bool SyncingDockState { get; set; }
     Border TerminalBorder { get; }
-    IWorkspacePage? TerminalPage { get; set; }
+    ITerminalWorkspacePage? TerminalPage { get; set; }
     bool TerminalPageVisible { get; set; }
     DeadZoneGridSplitter TerminalSplitter { get; }
     void ToggleDock(DockZone zone);
@@ -253,6 +244,5 @@ internal interface IMainWindowShell
     Window Window { get; }
     AppPage WorkMode { get; }
     WorkbenchPageRegistry WorkbenchPages { get; }
-    WorkspacePanelView WorkspacePanel { get; }
     Grid WorkspaceShell { get; }
 }

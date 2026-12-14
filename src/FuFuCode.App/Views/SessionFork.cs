@@ -74,7 +74,7 @@ internal sealed class SessionFork(IMainWindowShell shell)
         if (side)
         {
             var previousSide = _shell.SideChat.Session;
-            if (activeVm is not null) { activeVm.WorkspacePanel.Dispose(); activeVm.Sidebar.Dispose(); }
+            if (activeVm is not null) { activeVm.Sidebar.Dispose(); }
             _shell.SideChat.Session = result.Session; _shell.SideChat.AttachSideSession(result.Session);
             (_shell.SideChat.Page.DataContext as MainViewModel)!.Input.DraftText = host.Manager.Metadata.GetDraft(result.Session.Session.Id) ?? "";
             if (previousSide is not null && !ReferenceEquals(previousSide, result.Session))

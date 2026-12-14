@@ -95,8 +95,6 @@ public static class SettingsNavCatalog
             "JSON 导入 导出 项目覆盖 全局 ui.json config", "Code", "#B48CFF"),
         new("perf-monitor", "性能", SettingsNavTier.Other,
             "性能 监控 耗时 延迟 卡顿 慢 追踪 trace 诊断 perf performance trace latency", "History", "#6CCB5F"),
-        new("modules", "工作台模块", SettingsNavTier.Other,
-            "浏览器 本地审查 启用 停用 内建 模块 browser module local-review", "PuzzlePiece", "#FF99A4"),
         new("functions", "会话与消息", SettingsNavTier.Other,
             "消息 摘要 头像 名称 输入区 显示 选项 功能 function detail", "AppsList", "#4CC2FF"),
         new("memory", "记忆", SettingsNavTier.Other,

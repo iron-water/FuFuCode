@@ -1887,6 +1887,20 @@ internal sealed partial class TuiController
     private void ActivateSidebarBodyAction(string action)
     {
         if (HandleSessionsSidebarAction(action)) return;
+        if (action.StartsWith(ExtensionPanelActionPrefix, StringComparison.Ordinal))
+        {
+            var payload = action[ExtensionPanelActionPrefix.Length..];
+            var parts = payload.Split('|', 3);
+            if (parts.Length == 3)
+                RunExtensionSidebarAction(parts[0], parts[1], parts[2]);
+            return;
+        }
+        if (action == "refresh")
+        {
+            var focusedPanel = _rightPanelFocused && _rightPanelOpen ? _rightPanelId : _sidePanelId;
+            RefreshActiveSidePanel(focusedPanel);
+            return;
+        }
         if (action == "rename") { _sidePanelFocused = false; _rightPanelFocused = false; HandleBareRename(fromMouse: true); return; }
         if (action == "stop") { Stop(); return; }
         if (action == "changes-refresh") { RefreshSidebarChanges(force: true); _status = "正在刷新 Git 变更…"; return; }

@@ -1,0 +1,16 @@
+{
+  "sdk": 2,
+  "id": "workspace.sidechat",
+  "version": "2.0.0",
+  "name": "侧聊",
+  "description": "在主会话旁独立开启临时侧边对话，支持随时提升为正式主会话。",
+  "category": "workspace",
+  "author": "FuFuCode Team",
+  "enabledByDefault": false,
+  "permissions": [
+    "创建独立侧边对话会话"
+  ],
+  "faces": {
+    "app": "FuFuCode.Extensions.SideChat.dll"
+  }
+}

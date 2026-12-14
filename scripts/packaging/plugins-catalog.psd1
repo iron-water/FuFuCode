@@ -14,7 +14,6 @@
         'FuFuCode.Cli.*'
         'Avalonia.*'
         'CommunityToolkit.Mvvm.*'
-        'Microsoft.Web.WebView2.*'
         'Microsoft.Data.Sqlite.*'
         'SQLitePCLRaw.*'
     )
@@ -162,6 +161,130 @@
                 'FuFuCode.HeadlessUi.runtimeconfig.json'
                 'Avalonia.Headless.dll'
             )
+        }
+        @{
+            Id = 'sidebar.info'
+            Project = 'ext/sidebar-info/FuFuCode.Extensions.SidebarInfo.csproj'
+            Dll = 'FuFuCode.Extensions.SidebarInfo.dll'
+            StageSubdir = 'ext/sidebar.info'
+            BundledInNativeSetup = $false
+            AlsoDistZip = $true
+            Keep = @()
+        }
+        @{
+            Id = 'sidebar.context'
+            Project = 'ext/sidebar-context/FuFuCode.Extensions.SidebarContext.csproj'
+            Dll = 'FuFuCode.Extensions.SidebarContext.dll'
+            StageSubdir = 'ext/sidebar.context'
+            BundledInNativeSetup = $false
+            AlsoDistZip = $true
+            Keep = @()
+        }
+        @{
+            Id = 'sidebar.plan'
+            Project = 'ext/sidebar-plan/FuFuCode.Extensions.SidebarPlan.csproj'
+            Dll = 'FuFuCode.Extensions.SidebarPlan.dll'
+            StageSubdir = 'ext/sidebar.plan'
+            BundledInNativeSetup = $false
+            AlsoDistZip = $true
+            Keep = @()
+        }
+        @{
+            Id = 'sidebar.agents'
+            Project = 'ext/sidebar-agents/FuFuCode.Extensions.SidebarAgents.csproj'
+            Dll = 'FuFuCode.Extensions.SidebarAgents.dll'
+            StageSubdir = 'ext/sidebar.agents'
+            BundledInNativeSetup = $false
+            AlsoDistZip = $true
+            Keep = @()
+        }
+        @{
+            Id = 'sidebar.jobs'
+            Project = 'ext/sidebar-jobs/FuFuCode.Extensions.SidebarJobs.csproj'
+            Dll = 'FuFuCode.Extensions.SidebarJobs.dll'
+            StageSubdir = 'ext/sidebar.jobs'
+            BundledInNativeSetup = $false
+            AlsoDistZip = $true
+            Keep = @()
+        }
+        @{
+            Id = 'workspace.changes'
+            Project = 'ext/workspace-changes/Core/FuFuCode.Extensions.WorkspaceChanges.csproj'
+            ExtraProjects = @('ext/workspace-changes/Avalonia/FuFuCode.Extensions.WorkspaceChanges.Avalonia.csproj')
+            Dll = 'FuFuCode.Extensions.WorkspaceChanges.dll'
+            ExtraDlls = @('FuFuCode.Extensions.WorkspaceChanges.Avalonia.dll')
+            StageSubdir = 'ext/workspace.changes'
+            BundledInNativeSetup = $false
+            AlsoDistZip = $true
+            Keep = @(
+                'FuFuCode.Extensions.WorkspaceChanges.Avalonia.dll'
+                'FuFuCode.Extensions.WorkspaceChanges.Avalonia.pdb'
+                'FuFuCode.Extensions.WorkspaceChanges.Avalonia.deps.json'
+            )
+        }
+        @{
+            Id = 'workspace.local-review'
+            Project = 'ext/local-review/Core/FuFuCode.Extensions.LocalReview.csproj'
+            ExtraProjects = @('ext/local-review/Avalonia/FuFuCode.Extensions.LocalReview.Avalonia.csproj')
+            Dll = 'FuFuCode.Extensions.LocalReview.dll'
+            ExtraDlls = @('FuFuCode.Extensions.LocalReview.Avalonia.dll')
+            StageSubdir = 'ext/workspace.local-review'
+            BundledInNativeSetup = $false
+            AlsoDistZip = $true
+            Keep = @(
+                'FuFuCode.Extensions.LocalReview.Avalonia.dll'
+                'FuFuCode.Extensions.LocalReview.Avalonia.pdb'
+                'FuFuCode.Extensions.LocalReview.Avalonia.deps.json'
+            )
+        }
+        @{
+            Id = 'workspace.browser'
+            Project = 'ext/desktop-browser/FuFuCode.Extensions.DesktopBrowser.csproj'
+            Dll = 'FuFuCode.Extensions.DesktopBrowser.dll'
+            StageSubdir = 'ext/workspace.browser'
+            BundledInNativeSetup = $false
+            AlsoDistZip = $true
+            KeepNativeRuntimes = $true
+            Keep = @(
+                'Microsoft.Web.WebView2.Core.dll'
+                'WebView2Loader.dll'
+            )
+        }
+        @{
+            Id = 'workspace.files'
+            Project = 'ext/workspace-files/FuFuCode.Extensions.WorkspaceFiles.csproj'
+            Dll = 'FuFuCode.Extensions.WorkspaceFiles.dll'
+            StageSubdir = 'ext/workspace.files'
+            BundledInNativeSetup = $false
+            AlsoDistZip = $true
+            Keep = @()
+        }
+        @{
+            Id = 'workspace.sidechat'
+            Project = 'ext/sidechat/FuFuCode.Extensions.SideChat.csproj'
+            Dll = 'FuFuCode.Extensions.SideChat.dll'
+            StageSubdir = 'ext/workspace.sidechat'
+            BundledInNativeSetup = $false
+            AlsoDistZip = $true
+            Keep = @()
+        }
+        @{
+            Id = 'workspace.notifications'
+            Project = 'ext/notifications/FuFuCode.Extensions.Notifications.csproj'
+            Dll = 'FuFuCode.Extensions.Notifications.dll'
+            StageSubdir = 'ext/workspace.notifications'
+            BundledInNativeSetup = $false
+            AlsoDistZip = $true
+            Keep = @()
+        }
+        @{
+            Id = 'workspace.graph-panels'
+            Project = 'ext/graph-panels/FuFuCode.Extensions.GraphPanels.csproj'
+            Dll = 'FuFuCode.Extensions.GraphPanels.dll'
+            StageSubdir = 'ext/workspace.graph-panels'
+            BundledInNativeSetup = $false
+            AlsoDistZip = $true
+            Keep = @()
         }
         @{
             Id = 'preview.enhanced'

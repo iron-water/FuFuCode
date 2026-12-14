@@ -19,11 +19,9 @@ using Avalonia.VisualTree;
 using Avalonia;
 using FuFuCode.App.Abstractions.Graph;
 using FuFuCode.App.Abstractions;
-using FuFuCode.App.Features.BrowserExperience;
 using FuFuCode.App.Features.Extensions;
 using FuFuCode.App.Features.ExternalBrowser;
 using FuFuCode.App.Features.Graph;
-using FuFuCode.App.Features.LocalReview;
 using FuFuCode.App.Features.Performance;
 using FuFuCode.App.Features.Plugins;
 using FuFuCode.App.Features.SettingsExperience;
@@ -41,7 +39,6 @@ using FuFuCode.Core.Backend;
 using FuFuCode.Core.BrowserRelay;
 using FuFuCode.Core.Diagnostics.Perf;
 using FuFuCode.Core.Extensions;
-using FuFuCode.Core.Features.LocalReview;
 using FuFuCode.Core.Hosting;
 using FuFuCode.Core.Updates;
 using FuFuCode.Core;
@@ -75,9 +72,6 @@ public partial class MainWindow : IMainWindowShell
     private BrowserControl? _browser;
     internal BrowserControl Browser => _browser ??= new(this);
 
-    private BrowserPages? _browserPages;
-    internal BrowserPages BrowserPages => _browserPages ??= new(this);
-
     private WorkbenchCommands? _commands;
     internal WorkbenchCommands Commands => _commands ??= new(this);
 
@@ -98,12 +92,6 @@ public partial class MainWindow : IMainWindowShell
 
     private GraphWorkMode? _graph;
     internal GraphWorkMode Graph => _graph ??= new(this);
-
-    private LocalReviewModule? _localReview;
-    internal LocalReviewModule LocalReview => _localReview ??= new(this);
-
-    private BuiltInModules? _modules;
-    internal BuiltInModules Modules => _modules ??= new(this);
 
     private NotificationDeliveryModule? _noticeDelivery;
     internal NotificationDeliveryModule NoticeDelivery => _noticeDelivery ??= new(this);
@@ -146,7 +134,6 @@ public partial class MainWindow : IMainWindowShell
 
     internal void OnExternalActivation() => Approvals.OnExternalActivation();
     internal BrowserSettingsViewModel BrowserSettingsForTesting => Browser.BrowserSettingsForTesting;
-    internal bool OpenUrlInBrowser(string url) => BrowserPages.OpenUrlInBrowser(url);
     internal void PreviewArtifact(string path) => Commands.PreviewArtifact(path);
     internal void CloseDockPageForTesting(string id) => Dock.CloseDockPageForTesting(id);
     private void CloseRightDrawer_Click(object? sender, RoutedEventArgs e) => Dock.CloseRightDrawer_Click(sender, e);
@@ -196,7 +183,6 @@ public partial class MainWindow : IMainWindowShell
     internal void ShowFromTray() => Tray.ShowFromTray();
     internal bool SimulateTrayAvailableForTesting { get => Tray.SimulateTrayAvailableForTesting; set => Tray.SimulateTrayAvailableForTesting = value; }
 
-    Task<string> IMainWindowShell.AcceptBrowserReferenceAsync(BrowserChatReference reference) => AcceptBrowserReferenceAsync(reference);
     AppActionRegistry IMainWindowShell.Actions => _actions;
     GraphWorkMode.GraphWorkspace? IMainWindowShell.ActiveGraphWorkspace => Graph.Workspace;
     string? IMainWindowShell.ActiveScheduledId => TurnCompletion.ActiveScheduledId;
@@ -217,9 +203,7 @@ public partial class MainWindow : IMainWindowShell
     DockRegionView IMainWindowShell.BottomDock => BottomDock;
     string IMainWindowShell.BranchLabel => Commands.BranchLabel;
     BrowserControl IMainWindowShell.Browser => Browser;
-    DockZone? IMainWindowShell.BrowserDormantZone { get => _browserDormantZone; set => _browserDormantZone = value; }
-    bool IMainWindowShell.BrowserFullView => _browserFullView;
-    BrowserPageState? IMainWindowShell.BrowserPageState { get => _browserPageState; set => _browserPageState = value; }
+    string? IMainWindowShell.FullViewPageId => _fullViewPageId;
     void IMainWindowShell.BuildActionSurfaces(WorkbenchAppearance settings) => Appearance.BuildActionSurfaces(settings);
     void IMainWindowShell.BuildSessionIsland() => BuildSessionIsland();
     bool IMainWindowShell.CanOpenDockPage(string id) => CanOpenDockPage(id);
@@ -279,7 +263,6 @@ public partial class MainWindow : IMainWindowShell
     bool IMainWindowShell.LeftDrawerOpen { get => _leftDrawerOpen; set => _leftDrawerOpen = value; }
     DeadZoneGridSplitter IMainWindowShell.LeftPanelSplitter => LeftPanelSplitter;
     IEnumerable<Views.WorkbenchPage> IMainWindowShell.ModePages => ModePages;
-    bool IMainWindowShell.ModulePreferencesCanWrite { get => _modulePreferencesCanWrite; set => _modulePreferencesCanWrite = value; }
     void IMainWindowShell.MoveDockPage(string id, DockZone target) => Dock.MoveDockPage(id, target);
     Task IMainWindowShell.NameSessionAfterFirstTurnAsync(MainViewModel vm) => TurnCompletion.NameSessionAfterFirstTurnAsync(vm);
     Task IMainWindowShell.NavigateWorkspaceAsync(AppPage page) => NavigateWorkspaceAsync(page);
@@ -312,7 +295,6 @@ public partial class MainWindow : IMainWindowShell
     void IMainWindowShell.RefreshNotificationFocus() => NoticeDelivery.RefreshNotificationFocus();
     void IMainWindowShell.RefreshWorkModeSurfaces() => RefreshWorkModeSurfaces();
     void IMainWindowShell.Register(string id, string title, string group, string shortcut, string description, Func<Task> action, Func<string?>? disabled, bool hideWhenUnavailable) => Register(id, title, group, shortcut, description, action, disabled, hideWhenUnavailable);
-    void IMainWindowShell.RegisterBrowserActions() => BrowserPages.RegisterBrowserActions();
     void IMainWindowShell.RegisterWorkbenchActions() => Commands.RegisterWorkbenchActions();
     void IMainWindowShell.RenderDockPages() => Dock.RenderDockPages();
     void IMainWindowShell.RenderOverview() => RenderOverview();
@@ -327,12 +309,11 @@ public partial class MainWindow : IMainWindowShell
     Border IMainWindowShell.RightPanelBorder => RightPanelBorder;
     DeadZoneGridSplitter IMainWindowShell.RightPanelSplitter => RightPanelSplitter;
     bool IMainWindowShell.RouteConfiguredShortcut(KeyEventArgs e, Control? focused) => Shortcuts.RouteConfiguredShortcut(e, focused);
-    void IMainWindowShell.SaveModulePreferences() => Modules.SaveModulePreferences();
     void IMainWindowShell.SaveWorkspaceDimensions() => Dock.SaveWorkspaceDimensions();
     ScheduleCenter IMainWindowShell.Schedules => Schedules;
     SessionManagementCommands IMainWindowShell.Sessions => Sessions;
     SessionOverview IMainWindowShell.SessionsOverview => SessionsOverview;
-    void IMainWindowShell.SetBrowserFullView(bool full) => SetBrowserFullView(full);
+    void IMainWindowShell.SetFullView(string pageId, bool full) => SetFullView(pageId, full);
     void IMainWindowShell.SetBrowserOcclusion(bool value) => SetBrowserOcclusion(value);
     void IMainWindowShell.SetNotificationPromptVisible(bool visible) => Overlays.SetNotificationPromptVisible(visible);
     Views.SettingsPage IMainWindowShell.SettingsPage => _settingsPage;
@@ -371,7 +352,7 @@ public partial class MainWindow : IMainWindowShell
     void IMainWindowShell.SynchronizeAuxiliaryPageVisibility() => NoticeDelivery.SynchronizeAuxiliaryPageVisibility();
     bool IMainWindowShell.SyncingDockState { get => _syncingDockState; set => _syncingDockState = value; }
     Border IMainWindowShell.TerminalBorder => TerminalBorder;
-    IWorkspacePage? IMainWindowShell.TerminalPage { get => _terminalPage; set => _terminalPage = value; }
+    ITerminalWorkspacePage? IMainWindowShell.TerminalPage { get => _terminalPage; set => _terminalPage = value; }
     bool IMainWindowShell.TerminalPageVisible { get => _terminalPageVisible; set => _terminalPageVisible = value; }
     DeadZoneGridSplitter IMainWindowShell.TerminalSplitter => TerminalSplitter;
     void IMainWindowShell.ToggleDock(DockZone zone) => Dock.ToggleDock(zone);
@@ -383,6 +364,5 @@ public partial class MainWindow : IMainWindowShell
     Window IMainWindowShell.Window => this;
     AppPage IMainWindowShell.WorkMode => WorkMode;
     WorkbenchPageRegistry IMainWindowShell.WorkbenchPages => _workbenchPages;
-    WorkspacePanelView IMainWindowShell.WorkspacePanel => WorkspacePanel;
     Grid IMainWindowShell.WorkspaceShell => WorkspaceShell;
 }

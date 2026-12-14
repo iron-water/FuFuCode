@@ -67,12 +67,15 @@ public static class ShortcutDefaults
         id.StartsWith("browser.", StringComparison.Ordinal) ? ShortcutScope.Browser :
         Scopes.TryGetValue(id, out var scope) ? scope : ShortcutScope.Global;
 
-    public static IReadOnlyList<ShortcutGesture> DefaultGestures(string id) =>
-        FuFuCode.App.Features.BrowserExperience.BrowserSurfaceActions.Catalog.FirstOrDefault(a => a.Id == id) is { } browser
-            ? (ShortcutGesture.Parse(browser.DefaultGesture) is { IsNone: false } gesture ? [gesture] : []) :
-        Bindings.TryGetValue(id, out var texts)
-            ? texts.Select(ShortcutGesture.Parse).OfType<ShortcutGesture>().ToArray()
-            : [];
+    public static IReadOnlyList<ShortcutGesture> DefaultGestures(string id, string? declaredShortcut = null)
+    {
+        if (Bindings.TryGetValue(id, out var texts))
+            return texts.Select(ShortcutGesture.Parse).OfType<ShortcutGesture>().ToArray();
+        if (!string.IsNullOrWhiteSpace(declaredShortcut) &&
+            ShortcutGesture.Parse(declaredShortcut) is { IsNone: false } gesture)
+            return [gesture];
+        return [];
+    }
 
     public static bool TargetsTerminalInput(string id) => TerminalInputActions.Contains(id);
 }

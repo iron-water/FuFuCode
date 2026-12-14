@@ -91,9 +91,38 @@ internal sealed class HostExtensionService(
                     snap.Title,
                     snap.Metrics,
                     snap.Rows,
-                    snap.Actions.Select(a => new HostExtensionPanelAction(a.Id, a.Label)).ToArray());
+                    snap.Actions.Select(a => new HostExtensionPanelAction(a.Id, a.Label)).ToArray(),
+                    snap.Badge,
+                    snap.Lines);
             })
             .ToArray();
+    }
+
+    public IReadOnlyList<HostSidebarPanelDescriptor> ReadSidebarPanels()
+    {
+        var result = new List<HostSidebarPanelDescriptor>();
+        foreach (var (extId, panel) in extensions.Panels.Entries)
+        {
+            var opt = panel.Sidebar;
+            if (opt is { ShowInSidebar: false }) continue;
+            var desc = SidebarPanelDescriptor.FromExtensionPanel(extId, panel, SidebarPanelSource.HostExtension);
+            string? badge = null;
+            try { badge = panel.BuildSnapshot().Badge; }
+            catch { }
+            result.Add(new HostSidebarPanelDescriptor(
+                ExtensionId: extId,
+                PanelId: desc.Id,
+                Title: desc.Title,
+                ShortTitle: desc.ShortTitle,
+                Icon: desc.Icon,
+                AppIconKey: desc.AppIconKey,
+                DefaultZone: desc.DefaultZone,
+                Order: desc.Order,
+                FullscreenCommand: desc.FullscreenCommand,
+                Aliases: desc.Aliases ?? [],
+                Badge: badge));
+        }
+        return result;
     }
 
     public async Task<HostTextResult> RunPanelActionAsync(HostExtensionPanelActionArgs args, CancellationToken ct)

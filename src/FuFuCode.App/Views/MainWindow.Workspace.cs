@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.ComponentModel;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
@@ -8,19 +7,12 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
-using Avalonia.Layout;
 using Avalonia.Threading;
-using Avalonia.VisualTree;
 using FuFuCode.App.Abstractions;
+using FuFuCode.App.Features.Extensions;
 using FuFuCode.App.Infrastructure;
-using FuFuCode.App.Infrastructure.Browser;
-using FuFuCode.App.Integration;
-using FuFuCode.App.ViewModels;
 using FuFuCode.App.Views;
 using FuFuCode.Core;
-using FuFuCode.App.Features.Extensions;
-using FuFuCode.App.Features.Plugins;
-using TextBlock = Avalonia.Controls.TextBlock;
 
 namespace FuFuCode.App;
 
@@ -33,31 +25,23 @@ public partial class MainWindow
     private WorkbenchLayoutState _dockLayout = new();
     private readonly WorkbenchPageRegistry _workbenchPages = new();
     private Features.Plugins.PluginWorkspacePageHost? _pluginPageHost;
-    private IWorkspacePage? _terminalPage;
+    private ITerminalWorkspacePage? _terminalPage;
     private bool _terminalPageVisible;
-    private BuiltInModuleViewModel _browserModule = null!;
-    private BuiltInModuleViewModel _localReviewModule = null!;
-    private BrowserPageState? _browserPageState;
-    private DockZone? _browserDormantZone;
-    private bool _modulePreferencesCanWrite = true;
-    private readonly WorkspacePanelView WorkspacePanel = new();
     private readonly OverviewView _overview = new();
     private readonly Grid _parkedPages = new() { IsVisible = false };
     private IChatSession? _workspaceSession;
     private string? _layoutContext;
+    private string? _fullViewPageId;
 
-    private bool _browserFullView;
-
-    /// <summary>
-    /// 浏览器全宽查看：右栏临时横跨整个工作区（左导航栏保留），不移动到别的宿主，
-    /// 因此 WebView2 controller 不重建、DOM/历史保留。退出时走正常布局恢复。
-    /// </summary>
-    private void SetBrowserFullView(bool full)
+    /// <summary>通用停靠页全宽查看（如浏览器全宽展开）；不重建子控件，退出时恢复原停靠布局。</summary>
+    private void SetFullView(string pageId, bool full)
     {
-        if (_browserFullView == full) return;
-        _browserFullView = full;
+        var next = full ? pageId : (string.Equals(_fullViewPageId, pageId, StringComparison.Ordinal) ? null : _fullViewPageId);
+        if (string.Equals(_fullViewPageId, next, StringComparison.Ordinal)) return;
+        _fullViewPageId = next;
         Dock.ApplyWorkspaceLayout(snap: true);
     }
+
     private bool _resizingDock;
     private bool _syncingDockState;
     private bool _leftDrawerOpen;
@@ -66,42 +50,12 @@ public partial class MainWindow
     private bool _drawerWasVisible;
     private Control? _drawerReturnFocus;
     internal bool IsRightDrawerForTesting { get; private set; }
-    internal IWorkspacePage? TerminalPageForTesting => _terminalPage;
+    internal ITerminalWorkspacePage? TerminalPageForTesting => _terminalPage;
     internal bool TerminalPluginAvailableForTesting => _terminalPage is not null;
     internal double RightPreferenceForTesting => _dockLayout.RightWidth;
     internal WorkbenchLayoutState DockLayoutForTesting => _dockLayout;
     internal Control PageForTesting(string id) => _workbenchPages[id].Content;
-    internal BuiltInModuleViewModel BrowserModuleForTesting => _browserModule;
-    internal BuiltInModuleViewModel LocalReviewModuleForTesting => _localReviewModule;
     internal bool PageAvailableForTesting(string id) => CanOpenDockPage(id);
-
-    /// <summary>
-    /// 浏览器引用/标注进入当前主聊天草稿：“不覆盖已有草稿”语义。
-    /// 标注截图先真实落盘，再由聊天附件读取；发送失败如实提示，不伪造成功。
-    /// </summary>
-    internal async Task<string> AcceptBrowserReferenceAsync(BrowserChatReference reference)
-    {
-        if (_vm is not { IsChatPage: true } target)
-            return "网页引用已复制；请先打开目标主聊天会话，再生成引用。";
-        var imageMarkdown = string.Empty;
-        if (reference.ImagePath is { Length: > 0 } path)
-        {
-            try { target.Input.AddAttachment(await AttachedFile.LoadAsync(path)); }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
-            {
-                target.Timeline.AddNotification("标注截图附加失败：" + error.Message);
-            }
-            // 聊天时间线渲染 Markdown：用绝对路径引用，用户消息气泡里直接能看到标注截图。
-            imageMarkdown = "\n\n![网页标注](" + path.Replace("\\", "/") + ")";
-        }
-        var applied = target.Input.ApplyExternalText(reference.Text + imageMarkdown);
-        var message = applied
-            ? "网页内容已插入当前主聊天草稿，尚未发送。"
-            : "当前主聊天已有草稿；网页内容已保存为待恢复文本，未覆盖草稿。";
-        target.Timeline.AddNotification(message);
-        _chatPage.Input.Focus();
-        return message;
-    }
 
     private void InitializeWorkspaceShell()
     {
@@ -127,24 +81,12 @@ public partial class MainWindow
             Dock.BottomDockMotion.Dispose();
         };
         ShellGrid.Children.Add(_parkedPages);
-        var (files, changes) = WorkspacePanel.TakeDockPages();
-        Add("overview", "会话", "AppsList", _overview);
+        // 唯一内建核心侧栏页：会话（与 FUI 统一使用 "sessions" ID）。
+        // 其余全部侧栏页（文件/变更/浏览器/本地审查/侧聊/通知/Graph面板/终端/信息/上下文/计划/代理/任务等）
+        // 均由扩展动态注册。
+        _workbenchPages.RegisterCore(WorkbenchLayoutState.CoreSessionsPageId, "会话", "AppsList", _overview);
         _overview.DataContextChanged += (_, _) => RenderOverview();
-        Add("files", "文件", "Folder", files);
-        Add("changes", "变更", "Branch", changes);
-        // 内置浏览器（当前仅在支持内置 WebView 后端的平台启用）与本地审查归 App 内建，
-        // 通过可选页面注册表管理生命周期。
-        if (BuiltInBrowserSupport.IsSupportedOnCurrentOs)
-        {
-            _workbenchPages.RegisterOptional("browser", "浏览器", "Globe", "builtin.browser",
-                BrowserPages.CreateBrowserPage, control => (control as IDisposable)?.Dispose());
-        }
-        _workbenchPages.RegisterOptional("local-review", "本地审查", "Branch", "builtin.local-review",
-            LocalReview.CreateLocalReviewPage, control => (control as Features.LocalReview.LocalReviewPageView)?.Detach());
-        _browserModule = new("builtin.browser", "浏览器", Modules.SetBrowserModuleEnabled);
-        _localReviewModule = new("builtin.local-review", "本地审查", LocalReview.SetLocalReviewModuleEnabled);
-        Add("sidechat", "侧聊", "Chat", SideChat.CreateSideChatHost());
-        WorkspacePanel.PreviewRequested += () => Dock.OpenDockPage("files", DockZone.Right);
+
         foreach (var dock in Dock.Docks())
         {
             dock.Catalog = _workbenchPages.Values.ToArray();
@@ -193,33 +135,21 @@ public partial class MainWindow
         }
         AddHandler(KeyDownEvent, OnWorkspaceKeyDown, RoutingStrategies.Tunnel);
         Dock.RenderDockPages();
-
-        void Add(string id, string title, string icon, Control control) => _workbenchPages.RegisterCore(id, title, icon, control);
     }
 
-    /// <summary>
-    /// 从会话里的变更卡跳到变更面板：切到"本次会话"口径、刷新，并尽量选中被点的文件。
-    /// 路径可能是工具入参里的绝对路径，也可能是项目相对路径，这里统一归一化后再匹配。
-    /// </summary>
+    /// <summary>从会话变更卡跳到变更面板（由已启用的变更扩展提供，未启用时安静提示）。</summary>
     internal async Task ShowTurnChangesAsync(string? path)
     {
-        Dock.OpenDockPage("changes", DockZone.Right);
-        if (_vm is not { } vm) return;
-        var panel = vm.WorkspacePanel;
-        if (panel.SelectedScope != WorkspaceChangeScope.SessionWrites)
-            panel.SelectedScope = WorkspaceChangeScope.SessionWrites;
-        await panel.RefreshChangesAsync();
-        if (string.IsNullOrWhiteSpace(path)) return;
-
-        var slash = path.Replace('\\', '/');
-        var relative = slash;
-        var project = Path.GetFullPath(panel.ProjectPath).Replace('\\', '/').TrimEnd('/');
-        if (slash.StartsWith(project + "/", StringComparison.OrdinalIgnoreCase))
-            relative = slash[(project.Length + 1)..];
-        panel.SelectedChange = panel.Changes.FirstOrDefault(file =>
-            string.Equals(file.Path, relative, StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(file.FullPath.Replace('\\', '/'), slash, StringComparison.OrdinalIgnoreCase));
+        if (_extensionHost?.ChangesViewerService is { } viewer)
+        {
+            await viewer.ShowTurnChangesAsync(path);
+            return;
+        }
+        _vm?.Timeline.AddNotification("工作区变更扩展未启用，可在“设置 → 扩展”中开启。");
     }
+
+    internal bool OpenUrlInBrowser(string url) =>
+        _extensionHost?.BrowserHostService?.OpenUrl(url) == true;
 
     internal static void DetachWorkbenchControl(Control control)
     {
@@ -233,8 +163,7 @@ public partial class MainWindow
     private void SetBrowserOcclusion(bool value)
     {
         foreach (var page in _workbenchPages.Values)
-            foreach (var browser in Avalonia.VisualTree.VisualExtensions.GetVisualDescendants(page.Content).OfType<BrowserViewHost>())
-                if (ReferenceEquals(TopLevel.GetTopLevel(browser), this)) browser.SetOccluded(value);
+            page.WorkspacePage?.SetOccluded(value);
     }
 
     private void OnPluginPageStateChanged(object? sender, EventArgs e)
@@ -243,13 +172,12 @@ public partial class MainWindow
         if (_terminalPage is null || _terminalPageVisible == _terminalPage.IsVisible) return;
         _terminalPageVisible = _terminalPage.IsVisible;
         if (_syncingDockState || FloatingDock.RenderingDockPages) return;
-        // A selection, shell exit or clipboard capability change is not a request to open a page.
-        var placed = _dockLayout.Find("terminal") is not null || _dockLayout.FindFloating("terminal") is not null;
-        if (_terminalPageVisible && !placed) Dock.OpenDockPage("terminal", DockZone.Bottom);
-        else if (!_terminalPageVisible && placed) Dock.CloseDockPage("terminal");
+        var pageId = _terminalPage.PageId;
+        var placed = _dockLayout.Find(pageId) is not null || _dockLayout.FindFloating(pageId) is not null;
+        if (_terminalPageVisible && !placed) Dock.OpenDockPage(pageId, DockZone.Bottom);
+        else if (!_terminalPageVisible && placed) Dock.CloseDockPage(pageId);
     }
 
-    /// <summary>纯开关不重建页签或搬移页面；三区共用同一显隐刷新路径。</summary>
     private int _dockContentFreezeGeneration;
 
     private void OnWorkspaceKeyDown(object? sender, KeyEventArgs e)
@@ -264,12 +192,10 @@ public partial class MainWindow
 
     private void ToggleTheme_Click(object? sender, RoutedEventArgs e)
     {
-        // 明暗主题和设置页“主题”必须是同一份外观主题：统一写 ui.json，再由 Appearance.ApplyCustomization
-        // 落到窗口与应用级。此前这里写 AppSettings.Theme，会被 Appearance.ApplyCustomization 用外观主题
-        // 立即覆盖（窗口被钉在旧变体、应用级被重置成跟随系统），表现为“切了又弹回去”。
         if (_customization is null) return;
         var next = ActualThemeVariant == Avalonia.Styling.ThemeVariant.Dark ? "light" : "dark";
         _customization.Change(settings => settings with { Theme = next });
     }
+
     private void RestoreFocus(Control? control) => Dispatcher.UIThread.Post(() => { if (!_closed && control?.IsEffectivelyVisible == true) control.Focus(); });
 }

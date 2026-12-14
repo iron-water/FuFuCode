@@ -148,7 +148,7 @@ internal static class AdditionCheck
 {
     private const string Header = "# 新增测试基线：当前走不通的挂载点（每行一个）。只减不增，收紧用 --shrink。";
 
-    private enum Mount { Tools, PromptSection, SettingsSection, DataPanel }
+    private enum Mount { Tools, PromptSection, SettingsSection, DataPanel, SidebarPanel }
 
     public static async Task RunAsync(string baselinePath, bool shrink)
     {
@@ -225,6 +225,7 @@ internal static class AdditionCheck
                 Mount.PromptSection => runtime.ComposePrompt()?.Contains(FixtureExtension.PromptText, StringComparison.Ordinal) == true,
                 Mount.SettingsSection => runtime.Settings.For(id).Count > 0,
                 Mount.DataPanel => runtime.Panels.For(id).Count > 0,
+                Mount.SidebarPanel => runtime.SidebarPanels.Find(FixtureExtension.SidebarPanelId) is not null,
                 _ => false,
             };
             return visible ? null : "已激活但贡献不可见";
@@ -246,6 +247,7 @@ internal static class AdditionCheck
     {
         public const string ToolName = "fixture_tool";
         public const string PromptText = "fixture prompt section";
+        public const string SidebarPanelId = "fixture-sidebar";
 
         public Task ActivateAsync(IExtensionScope scope, CancellationToken cancellationToken = default)
         {
@@ -267,6 +269,11 @@ internal static class AdditionCheck
                 case Mount.DataPanel:
                     scope.AddPanel(new ExtensionPanel("fixture", "Fixture",
                         () => new ExtensionPanelSnapshot("Fixture", [], [], [])));
+                    break;
+                case Mount.SidebarPanel:
+                    scope.AddPanel(new ExtensionPanel(SidebarPanelId, "Fixture Sidebar",
+                        () => new ExtensionPanelSnapshot("Fixture Sidebar", [], ["ok"], [], Badge: "1", Lines: [new("ok")]),
+                        Sidebar: new SidebarPanelOptions(ShowInSidebar: true, Icon: "★", AppIconKey: "AppsList", ShortTitle: "夹", DefaultZone: SidebarZone.Right, Order: 99)));
                     break;
             }
             return Task.CompletedTask;

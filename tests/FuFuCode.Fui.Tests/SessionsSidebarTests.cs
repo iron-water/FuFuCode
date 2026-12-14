@@ -23,11 +23,9 @@ internal static class SessionsSidebarTests
             var store = FuiSettingsStore.Load(tempDir);
             var defaults = store.Current;
             Eq("sessions", defaults.SidePanelId, "default left sidebar tab should be sessions");
-            Eq("context", defaults.RightPanelId, "default right sidebar tab should be context");
+            Eq("sessions", defaults.RightPanelId, "default right sidebar tab should be sessions");
             Eq("terminal-tab", defaults.SessionOpenMode, "default session open mode should be terminal-tab");
-            Eq(3, defaults.SidePanelTabs.Count, "default visible sidebar tabs should be trimmed to 3");
-            Require(defaults.SidePanelTabs.SequenceEqual(["sessions", "info", "context"]),
-                "default visible tabs must be sessions, info, context");
+            Eq(0, defaults.HiddenSidePanelTabs.Count, "default hidden sidebar tabs should be empty");
 
             var session = new FakeDirectorySession();
             var ui = new TuiController(session, CancellationToken.None, settings: store);
@@ -36,27 +34,45 @@ internal static class SessionsSidebarTests
             ui.Key(new('\0', ConsoleKey.L, false, true, false), 14, 0); // Alt+L open left sidebar
             var frame = layout.Arrange(ui.View(), 120, 26);
             var tabRow = frame.Rows[0].Text;
-            Require(tabRow.Contains("会话", StringComparison.Ordinal) &&
-                    tabRow.Contains("信息", StringComparison.Ordinal) &&
-                    tabRow.Contains("上下", StringComparison.Ordinal),
-                $"default tab bar should show 会话/信息/上下 (got: {tabRow})");
-            Require(!tabRow.Contains("计划", StringComparison.Ordinal) &&
+            Require(tabRow.Contains("会话", StringComparison.Ordinal),
+                $"default core tab bar should show 会话 (got: {tabRow})");
+            Require(!tabRow.Contains("信息", StringComparison.Ordinal) &&
+                    !tabRow.Contains("上下", StringComparison.Ordinal) &&
+                    !tabRow.Contains("计划", StringComparison.Ordinal) &&
                     !tabRow.Contains("代理", StringComparison.Ordinal) &&
                     !tabRow.Contains("作业", StringComparison.Ordinal) &&
                     !tabRow.Contains("变更", StringComparison.Ordinal),
-                $"default tab bar should hide plan/agents/jobs/changes (got: {tabRow})");
+                $"default core tab bar without sidebar extensions should only show sessions (got: {tabRow})");
 
-            // Toggle 'plan' ON via settings catalog and verify persistence + immediate visibility.
-            var enabledPlan = FuiSidePanelCatalog.ToggleVisibleTab(store.Current, "plan");
-            Require(store.Update(_ => enabledPlan).Ok, "persisting updated sidePanelTabs should succeed");
+            // Register a plugin panel and verify ToggleVisibleTab hides/shows it via HiddenSidePanelTabs.
+            var registry = FuiSidePanelCatalog.CreateCoreRegistry();
+            registry.Register(new FuFuCode.Core.Extensions.SidebarPanelDescriptor(
+                Id: "plan",
+                Title: "计划",
+                ShortTitle: "计",
+                Icon: "☑",
+                AppIconKey: "Checklist",
+                DefaultZone: FuFuCode.Core.Extensions.SidebarZone.Right,
+                Order: 30,
+                Source: FuFuCode.Core.Extensions.SidebarPanelSource.LocalExtension,
+                ExtensionId: "sidebar.plan"));
+
+            var hiddenPlan = FuiSidePanelCatalog.ToggleVisibleTab(store.Current, registry, "plan");
+            Require(store.Update(_ => hiddenPlan).Ok, "persisting updated hiddenSidePanelTabs should succeed");
             var reloaded = FuiSettingsStore.Load(tempDir).Current;
-            Require(reloaded.SidePanelTabs.Contains("plan", StringComparer.Ordinal),
-                "sidePanelTabs should persist across reload");
+            Require(reloaded.HiddenSidePanelTabs.Contains("plan", StringComparer.OrdinalIgnoreCase),
+                "hiddenSidePanelTabs should persist across reload");
 
-            // Verify at least 1 tab must remain enabled.
-            var oneTab = FuiSettings.Default with { SidePanelTabs = ["sessions"] };
-            var stillOne = FuiSidePanelCatalog.ToggleVisibleTab(oneTab, "sessions");
-            Eq(1, stillOne.SidePanelTabs.Count, "cannot disable the last remaining sidebar tab");
+            // Toggling again unhides it.
+            var unhiddenPlan = FuiSidePanelCatalog.ToggleVisibleTab(reloaded, registry, "plan");
+            Require(!unhiddenPlan.HiddenSidePanelTabs.Contains("plan", StringComparer.OrdinalIgnoreCase),
+                "toggling a hidden tab makes it visible again");
+
+            // Verify at least 1 tab must remain visible.
+            var onlySessionsLeft = FuiSettings.Default with { HiddenSidePanelTabs = ["plan"] };
+            var stillVisible = FuiSidePanelCatalog.ToggleVisibleTab(onlySessionsLeft, registry, "sessions");
+            Require(!stillVisible.HiddenSidePanelTabs.Contains("sessions", StringComparer.OrdinalIgnoreCase),
+                "cannot hide the last remaining sidebar tab");
 
             // Verify SessionOpenMode persistence round-trip.
             Require(store.Update(s => s with { SessionOpenMode = "fui-tab" }).Ok, "persisting sessionOpenMode");

@@ -663,7 +663,8 @@ internal static partial class TerminalTests
                 System.IO.Path.Combine(payloadDir, "FuFuCode.Extensions.Terminal.dll"),
                 overwrite: true);
             var manifestPath = System.IO.Path.Combine(pluginSource, "manifest.json");
-            if (System.IO.File.Exists(manifestPath))
+            if (System.IO.File.Exists(manifestPath) &&
+                System.IO.File.ReadAllText(manifestPath).Contains("\"workspace.terminal\"", StringComparison.Ordinal))
                 System.IO.File.Copy(manifestPath, System.IO.Path.Combine(payloadDir, "manifest.json"), overwrite: true);
             else
                 System.IO.File.WriteAllText(
@@ -693,7 +694,9 @@ internal static partial class TerminalTests
                 using var registry = new FuFuCode.App.Views.WorkbenchPageRegistry();
                 using var host = new FuFuCode.App.Features.Plugins.PluginWorkspacePageHost(registry, () => true, extHost);
                 host.Start(Environment.CurrentDirectory);
-                Check(host.TryGet("terminal", out var hosted) && hosted.HasTabs == false, "terminal-extension-host-registers-page");
+                Check(host.TryGet("terminal", out var hosted) &&
+                      hosted is FuFuCode.App.Features.Extensions.ITerminalWorkspacePage term &&
+                      term.HasTabs == false, "terminal-extension-host-registers-page");
                 Check(registry.ContainsKey("terminal"), "terminal-extension-page-is-in-workbench-registry");
             }
             finally
@@ -766,7 +769,8 @@ internal static partial class TerminalTests
                     System.IO.Path.Combine(target, "FuFuCode.Extensions.Terminal.dll"),
                     true);
                 var manifestFile = System.IO.Path.Combine(pluginSource, "manifest.json");
-                if (System.IO.File.Exists(manifestFile))
+                if (System.IO.File.Exists(manifestFile) &&
+                    System.IO.File.ReadAllText(manifestFile).Contains("\"workspace.terminal\"", StringComparison.Ordinal))
                     System.IO.File.Copy(manifestFile, System.IO.Path.Combine(target, "manifest.json"), true);
                 else
                     System.IO.File.WriteAllText(

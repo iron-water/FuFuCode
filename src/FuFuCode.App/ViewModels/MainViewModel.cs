@@ -37,7 +37,6 @@ public sealed partial class MainViewModel : ViewModelBase
         FuFuCode.Core.Diagnostics.StartupProbe.Mark("vm.sidebar", "SidebarViewModel");
         Commands = new ComposerCommandsViewModel();
         Settings = new SettingsPageViewModel();
-        WorkspacePanel = new WorkspacePanelViewModel(clipboard);
         FuFuCode.Core.Diagnostics.StartupProbe.Mark("vm.rest", "extensions/settings/workspace");
 
         // 发送/停止失败在真实链路下必须显式可见（不静默吞异常）。
@@ -69,8 +68,6 @@ public sealed partial class MainViewModel : ViewModelBase
 
     /// <summary>设置页 VM（M6/W1-a）。</summary>
     public SettingsPageViewModel Settings { get; }
-
-    public WorkspacePanelViewModel WorkspacePanel { get; }
 
     public Func<AppPage, Task>? NavigateRequested { get; set; }
 

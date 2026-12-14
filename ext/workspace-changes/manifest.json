@@ -1,0 +1,16 @@
+{
+  "sdk": 2,
+  "id": "workspace.changes",
+  "version": "1.0.0",
+  "name": "工作区变更",
+  "description": "查看 Git 工作区与当前会话写入的文件变更及差异视图（FUI 声明式列表 + App 富差异视图）。",
+  "category": "workspace",
+  "author": "FuFuCode",
+  "permissions": [],
+  "enabledByDefault": false,
+  "fumo": "FuFuCode.Extensions.WorkspaceChanges.dll",
+  "faces": {
+    "fui": "FuFuCode.Extensions.WorkspaceChanges.dll",
+    "app": "FuFuCode.Extensions.WorkspaceChanges.Avalonia.dll"
+  }
+}

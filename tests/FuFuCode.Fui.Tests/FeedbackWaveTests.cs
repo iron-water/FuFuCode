@@ -70,6 +70,7 @@ internal static class FeedbackWaveTests
             new("assistant", string.Join('\n', Enumerable.Range(1, 20).Select(i => $"回复 C-{i}")))
         };
         var store = FuiSettingsStore.CreateEphemeral();
+        store.Update(s => s with { HiddenSidePanelTabs = ["plan", "agents", "jobs", "changes"] });
         var ui = new TuiController(new WaveSession(lines), CancellationToken.None, settings: store);
         var layout = new TerminalLayout();
 
@@ -951,6 +952,7 @@ internal static class FeedbackWaveTests
         }
 
         var store = FuiSettingsStore.CreateEphemeral();
+        store.Update(s => s with { HiddenSidePanelTabs = ["plan", "agents", "jobs", "changes"] });
         var ui = new TuiController(new WaveSession(lines), CancellationToken.None, settings: store);
         var layout = new TerminalLayout();
         Type(ui, "/panel l info");
@@ -1326,21 +1328,31 @@ internal static class FeedbackWaveTests
         public bool TryReadText(out string text, out string? error) { text = LastText ?? ""; error = null; return LastText is not null; }
     }
 
-    private sealed class WaveSession(IReadOnlyList<TuiLine> history, string? planSnippet = null) : ITuiSession, IFuiPlanSession
+    private sealed class WaveSession(IReadOnlyList<TuiLine> history, string? planSnippet = null)
+        : ITuiSession, IFuiPlanSession, IFuiExtensionSession
     {
         private readonly Channel<TuiEvent> _events = Channel.CreateUnbounded<TuiEvent>();
+        private readonly Lazy<TestSidebarExtensionsFixture> _sidebarFixture = new(TestSidebarExtensionsFixture.Create);
         public string Project => @"C:\Projects\FuFuCode";
         public string Id => "wave-test";
         public string? Model => "test-model";
         public IReadOnlyList<TuiLine> History => history;
         public ChannelReader<TuiEvent> Events => _events.Reader;
+        public FuFuCode.Core.Extensions.ExtensionRuntime Extensions => _sidebarFixture.Value.Runtime;
+        public void AttachExtensionInteraction(FuiExtensionInteraction.ISink sink) { }
+        public void DetachExtensionInteraction(FuiExtensionInteraction.ISink sink) { }
+        public IDisposable AttachSidebarStateProvider(FuFuCode.Core.Extensions.ISidebarSessionStateProvider provider) =>
+            _sidebarFixture.Value.AttachStateProvider(provider);
         public string? CurrentPlanSnippet => planSnippet;
         public string ExecutionMode => "full";
         public void Emit(TuiEvent ev) => _events.Writer.TryWrite(ev);
         public Task SendAsync(string text, CancellationToken ct) => Task.CompletedTask;
         public Task StopAsync(CancellationToken ct) => Task.CompletedTask;
         public Task RespondAsync(string id, bool allow, CancellationToken ct) => Task.CompletedTask;
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        public async ValueTask DisposeAsync()
+        {
+            if (_sidebarFixture.IsValueCreated) await _sidebarFixture.Value.DisposeAsync();
+        }
     }
 
     private sealed class SteerTestModelClient(Func<PureModelRequest, CancellationToken, Task<PureModelResponse>> handler) : IPureModelClient

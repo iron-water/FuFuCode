@@ -112,14 +112,14 @@ internal sealed record FuiSettings
     public bool ShowWelcome { get; init; } = true;
     public string EnterScheme { get; init; } = FuiEnterProfiles.IdleNewlineId;
     public bool SidePanelOpen { get; init; }
-    public string SidePanelId { get; init; } = "sessions";
+    public string SidePanelId { get; init; } = FuiSidePanelCatalog.SessionsId;
     public double SidePanelRatio { get; init; } = FuiSidePanelCatalog.DefaultRatio;
     public bool SidePanelTimeline { get; init; } = true;
     public bool RightPanelOpen { get; init; }
-    public string RightPanelId { get; init; } = "context";
+    public string RightPanelId { get; init; } = FuiSidePanelCatalog.SessionsId;
     public double RightPanelRatio { get; init; } = FuiSidePanelCatalog.DefaultRightRatio;
     public bool RightPanelTimeline { get; init; } = true;
-    public IReadOnlyList<string> SidePanelTabs { get; init; } = FuiSidePanelCatalog.DefaultVisibleTabIds;
+    public IReadOnlyList<string> HiddenSidePanelTabs { get; init; } = [];
     public string SessionOpenMode { get; init; } = "terminal-tab";
     private string _autoTitleMode = "first";
     public string AutoTitleMode { get => _autoTitleMode; init => _autoTitleMode = value; }
@@ -376,25 +376,19 @@ internal sealed class FuiSettingsStore
             statusTools.AddRange(FuiToolStatusCatalog.DefaultPinnedIds);
         }
 
-        var sidePanelTabs = new List<string>();
-        if (root.TryGetProperty("sidePanelTabs", out var sideTabsNode))
+        var hiddenSidePanelTabs = new List<string>();
+        if (root.TryGetProperty("hiddenSidePanelTabs", out var hiddenTabsNode))
         {
-            if (sideTabsNode.ValueKind != JsonValueKind.Array)
-                throw new InvalidDataException("sidePanelTabs 必须是数组。");
-            foreach (var item in sideTabsNode.EnumerateArray())
+            if (hiddenTabsNode.ValueKind != JsonValueKind.Array)
+                throw new InvalidDataException("hiddenSidePanelTabs 必须是数组。");
+            foreach (var item in hiddenTabsNode.EnumerateArray())
             {
                 if (item.ValueKind != JsonValueKind.String)
-                    throw new InvalidDataException("sidePanelTabs 只能包含字符串。");
-                var id = item.GetString()!;
-                if (FuiSidePanelCatalog.Find(id) is not { } desc) continue;
-                if (!sidePanelTabs.Contains(desc.Id, StringComparer.Ordinal)) sidePanelTabs.Add(desc.Id);
+                    throw new InvalidDataException("hiddenSidePanelTabs 只能包含字符串。");
+                var id = item.GetString()!.Trim();
+                if (id.Length > 0 && !hiddenSidePanelTabs.Contains(id, StringComparer.OrdinalIgnoreCase))
+                    hiddenSidePanelTabs.Add(id);
             }
-            if (sidePanelTabs.Count == 0)
-                sidePanelTabs.AddRange(FuiSidePanelCatalog.DefaultVisibleTabIds);
-        }
-        else
-        {
-            sidePanelTabs.AddRange(FuiSidePanelCatalog.DefaultVisibleTabIds);
         }
         var sessionOpenMode = ReadString(root, "sessionOpenMode", "terminal-tab");
         RequireOneOf(sessionOpenMode, "sessionOpenMode", FuiSettingCatalog.SessionOpenModeValues);
@@ -482,14 +476,14 @@ internal sealed class FuiSettingsStore
             ShowWelcome = ReadBool(root, "showWelcome", true),
             EnterScheme = enterScheme,
             SidePanelOpen = ReadBool(root, "sidePanelOpen", false),
-            SidePanelId = FuiSidePanelCatalog.NormalizeId(ReadString(root, "sidePanelId", "sessions")),
+            SidePanelId = FuiSidePanelCatalog.NormalizeStoredId(ReadString(root, "sidePanelId", FuiSidePanelCatalog.SessionsId)),
             SidePanelRatio = ReadDouble(root, "sidePanelRatio", FuiSidePanelCatalog.DefaultRatio),
             SidePanelTimeline = ReadBool(root, "sidePanelTimeline", true),
             RightPanelOpen = ReadBool(root, "rightPanelOpen", false),
-            RightPanelId = FuiSidePanelCatalog.NormalizeId(ReadString(root, "rightPanelId", "context")),
+            RightPanelId = FuiSidePanelCatalog.NormalizeStoredId(ReadString(root, "rightPanelId", FuiSidePanelCatalog.SessionsId)),
             RightPanelRatio = ReadDouble(root, "rightPanelRatio", FuiSidePanelCatalog.DefaultRightRatio),
             RightPanelTimeline = ReadBool(root, "rightPanelTimeline", true),
-            SidePanelTabs = sidePanelTabs,
+            HiddenSidePanelTabs = hiddenSidePanelTabs,
             SessionOpenMode = sessionOpenMode,
             AutoTitleMode = autoTitleMode,
             AutoTitleInterval = autoTitleInterval,
@@ -518,7 +512,7 @@ internal sealed class FuiSettingsStore
         "largePasteLines", "maxDraftRows", "emojiAutocomplete", "vimMode", "composerShape",
         "showWelcome", "enterScheme", "sidePanelOpen", "sidePanelId", "sidePanelRatio",
         "sidePanelTimeline", "rightPanelOpen", "rightPanelId", "rightPanelRatio",
-        "rightPanelTimeline", "sidePanelTabs", "sessionOpenMode", "autoTitle", "autoTitleMode", "autoTitleInterval", "titleModel", "exitWhileRunning", "mathSyntax", "inlineMathMode",
+        "rightPanelTimeline", "hiddenSidePanelTabs", "sessionOpenMode", "autoTitle", "autoTitleMode", "autoTitleInterval", "titleModel", "exitWhileRunning", "mathSyntax", "inlineMathMode",
         "mathColorMode", "mathScale", "mathBrightness", "tikzRenderer", "graphicsMode",
         "markdownTypographer", "markdownNumberedHeadings", "markdownCodeLineNumbers", "keybindings"
     };
@@ -585,14 +579,13 @@ internal sealed class FuiSettingsStore
             if (FuiToolStatusCatalog.Find(id) is not { } def) throw new ArgumentException($"未知状态栏工具：{id}。");
             if (!tools.Contains(def.Id, StringComparer.Ordinal)) tools.Add(def.Id);
         }
-        var sideTabs = new List<string>();
-        foreach (var id in settings.SidePanelTabs)
+        var hiddenTabs = new List<string>();
+        foreach (var rawId in settings.HiddenSidePanelTabs)
         {
-            if (FuiSidePanelCatalog.Find(id) is not { } desc) throw new ArgumentException($"未知侧栏页签：{id}。");
-            if (!sideTabs.Contains(desc.Id, StringComparer.Ordinal)) sideTabs.Add(desc.Id);
+            var id = (rawId ?? "").Trim();
+            if (id.Length > 0 && !hiddenTabs.Contains(id, StringComparer.OrdinalIgnoreCase))
+                hiddenTabs.Add(id);
         }
-        if (sideTabs.Count == 0)
-            sideTabs.AddRange(FuiSidePanelCatalog.DefaultVisibleTabIds);
         if (!FuiKeyBindingCatalog.TryNormalizeBindings(settings.Keybindings, out var keys, out var keyError))
             throw new ArgumentException(keyError);
         return settings with
@@ -605,13 +598,13 @@ internal sealed class FuiSettingsStore
             MaxDraftRows = Math.Clamp(settings.MaxDraftRows, 2, 16),
             StatusSegments = segments,
             StatusTools = tools,
-            SidePanelId = FuiSidePanelCatalog.NormalizeId(settings.SidePanelId),
+            SidePanelId = FuiSidePanelCatalog.NormalizeStoredId(settings.SidePanelId),
             SidePanelRatio = Math.Clamp(double.IsFinite(settings.SidePanelRatio) ? settings.SidePanelRatio : FuiSidePanelCatalog.DefaultRatio,
                 FuiSidePanelCatalog.MinRatio, FuiSidePanelCatalog.MaxRatio),
-            RightPanelId = FuiSidePanelCatalog.NormalizeId(settings.RightPanelId),
+            RightPanelId = FuiSidePanelCatalog.NormalizeStoredId(settings.RightPanelId),
             RightPanelRatio = Math.Clamp(double.IsFinite(settings.RightPanelRatio) ? settings.RightPanelRatio : FuiSidePanelCatalog.DefaultRightRatio,
                 FuiSidePanelCatalog.MinRatio, FuiSidePanelCatalog.MaxRatio),
-            SidePanelTabs = sideTabs,
+            HiddenSidePanelTabs = hiddenTabs,
             SessionOpenMode = settings.SessionOpenMode,
             AutoTitleMode = normalizedAutoTitleMode,
             AutoTitleInterval = Math.Clamp(settings.AutoTitleInterval, 1, 20),
@@ -672,8 +665,8 @@ internal sealed class FuiSettingsStore
             writer.WriteString("rightPanelId", settings.RightPanelId);
             writer.WriteNumber("rightPanelRatio", Math.Round(settings.RightPanelRatio, 3));
             writer.WriteBoolean("rightPanelTimeline", settings.RightPanelTimeline);
-            writer.WriteStartArray("sidePanelTabs");
-            foreach (var tab in settings.SidePanelTabs) writer.WriteStringValue(tab);
+            writer.WriteStartArray("hiddenSidePanelTabs");
+            foreach (var tab in settings.HiddenSidePanelTabs) writer.WriteStringValue(tab);
             writer.WriteEndArray();
             writer.WriteString("sessionOpenMode", settings.SessionOpenMode);
             writer.WriteBoolean("autoTitle", settings.AutoTitle);

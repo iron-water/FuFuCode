@@ -10,6 +10,8 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/FuFuCode.Core/FuFuCode.Core.csproj" />
+    <ProjectReference Include="../../src/FuFuCode.Daemon/FuFuCode.Daemon.csproj" />
+    <ProjectReference Include="../../src/FuFuCode.App.ExtensionUi/FuFuCode.App.ExtensionUi.csproj" />
     <ProjectReference Include="../../src/FuFuCode.App/FuFuCode.App.csproj" />
     <ProjectReference Include="../../ext/memory/FuFuCode.Extensions.Memory.csproj" />
     <ProjectReference Include="../../ext/speech/FuFuCode.Extensions.Speech.csproj" />
@@ -21,6 +23,20 @@
     <ProjectReference Include="../../ext/browser-use/FuFuCode.Extensions.BrowserUse.csproj" />
     <ProjectReference Include="../../ext/computer-use/FuFuCode.Extensions.ComputerUse.csproj" />
     <ProjectReference Include="../../ext/reverse-lab/FuFuCode.Extensions.ReverseLab.csproj" />
+    <ProjectReference Include="../../ext/sidebar-info/FuFuCode.Extensions.SidebarInfo.csproj" />
+    <ProjectReference Include="../../ext/sidebar-context/FuFuCode.Extensions.SidebarContext.csproj" />
+    <ProjectReference Include="../../ext/sidebar-plan/FuFuCode.Extensions.SidebarPlan.csproj" />
+    <ProjectReference Include="../../ext/sidebar-agents/FuFuCode.Extensions.SidebarAgents.csproj" />
+    <ProjectReference Include="../../ext/sidebar-jobs/FuFuCode.Extensions.SidebarJobs.csproj" />
+    <ProjectReference Include="../../ext/workspace-changes/Core/FuFuCode.Extensions.WorkspaceChanges.csproj" />
+    <ProjectReference Include="../../ext/workspace-changes/Avalonia/FuFuCode.Extensions.WorkspaceChanges.Avalonia.csproj" />
+    <ProjectReference Include="../../ext/local-review/Core/FuFuCode.Extensions.LocalReview.csproj" />
+    <ProjectReference Include="../../ext/local-review/Avalonia/FuFuCode.Extensions.LocalReview.Avalonia.csproj" />
+    <ProjectReference Include="../../ext/desktop-browser/FuFuCode.Extensions.DesktopBrowser.csproj" />
+    <ProjectReference Include="../../ext/workspace-files/FuFuCode.Extensions.WorkspaceFiles.csproj" />
+    <ProjectReference Include="../../ext/sidechat/FuFuCode.Extensions.SideChat.csproj" />
+    <ProjectReference Include="../../ext/notifications/FuFuCode.Extensions.Notifications.csproj" />
+    <ProjectReference Include="../../ext/graph-panels/FuFuCode.Extensions.GraphPanels.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Avalonia" />
@@ -31,4 +47,13 @@
     <None Include="Fixtures/seep-tools-list.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../ext/memory/manifest.json" Link="Fixtures/memory-manifest.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+  <ItemGroup>
+    <Using Include="FuFuCode.App.Abstractions.Automation.Harnesses" />
+  </ItemGroup>
+
+  <Target Name="StripUnusedWebView2ManagedRefs" BeforeTargets="ResolveAssemblyReferences">
+    <ItemGroup>
+      <Reference Remove="@(Reference)" Condition="'%(Reference.Filename)' == 'Microsoft.Web.WebView2.Wpf' or '%(Reference.Filename)' == 'Microsoft.Web.WebView2.WinForms'" />
+    </ItemGroup>
+  </Target>
 </Project>

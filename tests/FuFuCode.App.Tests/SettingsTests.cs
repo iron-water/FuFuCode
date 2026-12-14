@@ -82,7 +82,7 @@ internal static class SettingsTests
                       .SequenceEqual(new[] { "marketplace", "terminal", "files", "automation", "notifications", "perf-monitor" }),
                 "升级的小功能并入大功能组");
             Check(SettingsNavCatalog.All.Where(d => reloaded.Current.EffectiveTier(d.Id) == SettingsNavTier.Other).Select(i => i.Id)
-                      .SequenceEqual(new[] { "browser", "background", "config", "modules", "functions", "memory" }),
+                      .SequenceEqual(new[] { "browser", "background", "config", "functions", "memory" }),
                 "降级的大功能收纳进其他组");
 
             // VM 层：命令写盘后新实例恢复同一层级。
@@ -204,8 +204,8 @@ internal static class SettingsTests
             Check(nav.SelectedCategory?.Id == "appearance" && nav.HasRelatedSettings &&
                   nav.RelatedLinks.Select(l => l.Id).SequenceEqual(appearanceLinks.Select(l => l.Id)),
                 "VM 的相关设置卡片跟随当前分类");
-            nav.OpenRelatedCommand.Execute(nav.RelatedLinks.Single(l => l.Id == "modules"));
-            Check(nav.SelectedCategory?.Id == "modules" && nav.CurrentPageId.Length == 0,
+            nav.OpenRelatedCommand.Execute(nav.RelatedLinks.Single(l => l.Id == "marketplace"));
+            Check(nav.SelectedCategory?.Id == "marketplace" && nav.CurrentPageId.Length == 0,
                 "相关设置跳转到目标分类首页");
             nav.OpenRelatedCommand.Execute(new SettingsRelatedLink("appearance.arrange", "前端功能排布", "子页"));
             Check(nav.SelectedCategory?.Id == "appearance" && nav.CurrentPageId == "appearance.arrange",
@@ -276,7 +276,7 @@ internal static class SettingsTests
             pluginLayout.Pages[DockZone.Right] = ["changes", "plugin.page"];
             pluginLayout.Selected[DockZone.Right] = "plugin.page";
             var pluginLayoutText = pluginLayout.Serialize();
-            Check(WorkbenchLayoutState.Restore(pluginLayoutText, ["overview", "files", "changes", "plugin.page"]).Find("plugin.page") == DockZone.Right,
+            Check(WorkbenchLayoutState.Restore(pluginLayoutText, ["sessions", "files", "changes", "plugin.page"]).Find("plugin.page") == DockZone.Right,
                 "动态插件页在已知页面集合内可恢复停靠位置");
             Check(WorkbenchAppearance.Parse(new WorkbenchAppearance { Layout = pluginLayout }.Serialize())
                       .Layout!.Find("plugin.page") == DockZone.Right,
@@ -340,7 +340,7 @@ internal static class SettingsTests
             WiringIntegrationTests.Run(Check);
 
             ExtensionDetailTests.Run(Check);
-            HostExtensionDetailTests.Run(Check);
+            // HostExtensionDetailTests 已随扩展图表预览迁入 FuFuCode.Extensions.Tests。
             KernelTimelineTests.Run(Check);
             AskUserDialogTests.Run(Check);
 

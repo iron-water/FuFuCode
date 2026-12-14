@@ -325,7 +325,7 @@ internal sealed partial class TuiController
         var originalRightRatio = _rightPanelRatio;
         var originalRightTimeline = _rightPanelTimeline;
 
-        var tabOptions = FuiSidePanelCatalog.All
+        var tabOptions = SidebarRegistry.All
             .Select(t => new FuiDialogOption(t.Id, t.Title))
             .ToArray();
         int TabIdx(string id)

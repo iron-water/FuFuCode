@@ -199,7 +199,7 @@ internal sealed class SideChatModule(IMainWindowShell shell)
                 // 侧聊换会话/关闭：解除旧时间线的会话订阅与工具组订阅，避免旧会话继续驱动。
                 vm.Input.Dispose();
                 vm.Timeline.Dispose();
-                vm.WorkspacePanel.Dispose(); vm.Sidebar.Dispose();
+                vm.Sidebar.Dispose();
             }
             page.DataContext = null;
             page.IsVisible = false;

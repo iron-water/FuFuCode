@@ -16,11 +16,12 @@ public partial class MainWindow
     private bool DockPageAllowedInMode(string id)
     {
         if (id == "graph-structure") return false;
-        if (Graph.GraphEntryPending) return id is "overview" or "notifications";
+        if (Graph.GraphEntryPending) return id is WorkbenchLayoutState.CoreSessionsPageId or "notifications";
         if (WorkMode == AppPage.Graph)
-            return id is "overview" or "notifications" or "sidechat" ||
-                Graph.GraphEnabled && Graph.Workspace is not null && (id is "graph-properties" or "graph-tickets" or "graph-history");
-        return !id.StartsWith("graph-", StringComparison.Ordinal) ||
+            return id is WorkbenchLayoutState.CoreSessionsPageId or "notifications" or "sidechat" ||
+                Graph.GraphEnabled && Graph.Workspace is not null &&
+                _workbenchPages.IsModeRestrictedToGraph(id) && id != "graph-minimap";
+        return !_workbenchPages.IsModeRestrictedToGraph(id) ||
             Graph.GraphEnabled && Graph.Workspace is not null && id == "graph-minimap";
     }
 

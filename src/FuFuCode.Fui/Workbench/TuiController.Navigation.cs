@@ -1,15 +1,27 @@
+using System.Collections.Concurrent;
+using System.Globalization;
 using FuFuCode.Core;
+using FuFuCode.Core.Extensions;
+using FuFuCode.Core.Hosting;
 
 namespace FuFuCode.Fui;
 
 internal sealed partial class TuiController
 {
+    private const string ExtensionPanelActionPrefix = "ext-panel-action:";
+    private readonly SidebarPanelRegistry _fallbackSidebarRegistry = FuiSidePanelCatalog.CreateCoreRegistry();
+    private readonly ConcurrentDictionary<string, HostExtensionPanelSnapshot> _hostPanelSnapshots = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, Task> _hostPanelFetches = new(StringComparer.OrdinalIgnoreCase);
+
+    internal ISidebarPanelRegistry SidebarRegistry =>
+        (_active as IFuiExtensionSession)?.Extensions.SidebarPanels ?? _fallbackSidebarRegistry;
+
     private int _unseenLines;
     // Left panel state (backwards-compatible with SidePanel* properties)
     private bool _sidePanelOpen;
     private bool _sidePanelFocused;
     private bool _sidePanelZoomed;
-    private string _sidePanelId = FuiSidePanelCatalog.NormalizeId(null);
+    private string _sidePanelId = FuiSidePanelCatalog.SessionsId;
     private double _sidePanelRatio = FuiSidePanelCatalog.DefaultRatio;
     private bool _sidePanelTimeline = true;
     private int _sidePanelScroll;
@@ -22,20 +34,26 @@ internal sealed partial class TuiController
     private bool _rightPanelOpen;
     private bool _rightPanelFocused;
     private bool _rightPanelZoomed;
-    private string _rightPanelId = FuiSidePanelCatalog.NormalizeId("context");
+    private string _rightPanelId = FuiSidePanelCatalog.SessionsId;
     private double _rightPanelRatio = FuiSidePanelCatalog.DefaultRightRatio;
     private bool _rightPanelTimeline = true;
 
     private void InitNavigationSettings(FuiSettings settings)
     {
         _sidePanelOpen = settings.SidePanelOpen;
-        _sidePanelId = FuiSidePanelCatalog.NormalizeId(settings.SidePanelId);
+        _sidePanelId = FuiSidePanelCatalog.NormalizeStoredId(settings.SidePanelId);
         _sidePanelRatio = settings.SidePanelRatio;
         _sidePanelTimeline = settings.SidePanelTimeline;
         _rightPanelOpen = settings.RightPanelOpen;
-        _rightPanelId = FuiSidePanelCatalog.NormalizeId(settings.RightPanelId);
+        _rightPanelId = FuiSidePanelCatalog.NormalizeStoredId(settings.RightPanelId);
         _rightPanelRatio = settings.RightPanelRatio;
         _rightPanelTimeline = settings.RightPanelTimeline;
+    }
+
+    private void NormalizeActiveSidebarIds()
+    {
+        _sidePanelId = FuiSidePanelCatalog.NormalizeId(SidebarRegistry, _sidePanelId);
+        _rightPanelId = FuiSidePanelCatalog.NormalizeId(SidebarRegistry, _rightPanelId);
     }
     private int _rightPanelScroll;
     private bool _rightPanelTimelinePreview;
@@ -255,14 +273,14 @@ internal sealed partial class TuiController
             _sidePanelScroll = 0;
             PersistSidePanelSettings();
             EnsureSidebarPanelData();
-            _status = $"左侧栏 · {FuiSidePanelCatalog.Find(_sidePanelId)?.Title ?? _sidePanelId}";
+            _status = $"左侧栏 · {SidebarRegistry.Find(_sidePanelId)?.Title ?? _sidePanelId}";
         }
         else if (!_sidePanelFocused)
         {
             _sidePanelFocused = true;
             _rightPanelFocused = false;
             EnsureSidebarPanelData();
-            _status = $"左侧栏 · {FuiSidePanelCatalog.Find(_sidePanelId)?.Title ?? _sidePanelId}";
+            _status = $"左侧栏 · {SidebarRegistry.Find(_sidePanelId)?.Title ?? _sidePanelId}";
         }
         else
         {
@@ -315,7 +333,7 @@ internal sealed partial class TuiController
         _sidePanelScroll = 0;
         PersistSidePanelSettings();
         EnsureSidebarPanelData();
-        _status = $"左侧栏 · {FuiSidePanelCatalog.Find(_sidePanelId)?.Title ?? _sidePanelId}";
+        _status = $"左侧栏 · {SidebarRegistry.Find(_sidePanelId)?.Title ?? _sidePanelId}";
         Dirty = true;
     }
 
@@ -339,7 +357,7 @@ internal sealed partial class TuiController
         _rightPanelScroll = 0;
         PersistSidePanelSettings();
         EnsureSidebarPanelData();
-        _status = $"右侧栏 · {FuiSidePanelCatalog.Find(_rightPanelId)?.Title ?? _rightPanelId}";
+        _status = $"右侧栏 · {SidebarRegistry.Find(_rightPanelId)?.Title ?? _rightPanelId}";
         Dirty = true;
     }
 
@@ -364,7 +382,7 @@ internal sealed partial class TuiController
             }
             choices.Add(new("l:timeline", $"[左栏] 会话刻度：{(_sidePanelTimeline ? "已展开" : "已收起")}", "切换左侧栏内会话刻度"));
             choices.Add(new("r:timeline", $"[右栏] 会话刻度：{(_rightPanelTimeline ? "已展开" : "已收起")}", "切换右侧栏内会话刻度"));
-            choices.Add(new("tabs", "☰ 管理侧栏可见页签（勾选显示/隐藏）", "默认仅显示 会话 / 信息 / 上下文，其余按需勾选"));
+            choices.Add(new("tabs", "☰ 管理侧栏可见页签（勾选显示/隐藏）", "默认仅内置会话侧栏，其余全部通过扩展提供并按需勾选"));
             choices.Add(new("layout", $"{FuiGlyphs.Settings} 界面与双侧栏交互调优（滑条 / 开关 / 实时预览）", "打开 GUI 调优弹窗 (/panel layout)"));
             OpenPicker("panel", "左右侧栏面板 (panel l / r)", choices, options: new(PreserveOrder: true));
             return;
@@ -467,12 +485,13 @@ internal sealed partial class TuiController
             TogglePanelTimeline(side);
             return;
         }
-        if (FuiSidePanelCatalog.Find(lower) is { } target)
+        if (SidebarRegistry.Find(lower) is { } target)
         {
             OpenSidePanel(target.Id, focus: true, side);
             return;
         }
-        Error($"未知{label}操作：{lower}。可选：sessions、info、context、plan、agents、jobs、changes、toggle、focus、zoom、timeline。");
+        var availableIds = string.Join("、", SidebarRegistry.All.Select(d => d.Id));
+        Error($"未知{label}操作：{lower}。可选：{availableIds}、toggle、focus、zoom、timeline。");
     }
 
     internal void TogglePanelTimeline(FuiSidePanelSide side)
@@ -647,12 +666,12 @@ internal sealed partial class TuiController
 
     private void OpenSidePanel(string id, bool focus, FuiSidePanelSide side = FuiSidePanelSide.Left)
     {
-        var desc = FuiSidePanelCatalog.Find(id) ?? FuiSidePanelCatalog.All[0];
+        var desc = SidebarRegistry.Find(id) ?? SidebarRegistry.Find(FuiSidePanelCatalog.SessionsId) ?? FuiSidePanelCatalog.SessionsDescriptor;
         var otherOpen = side == FuiSidePanelSide.Left ? _rightPanelOpen : _sidePanelOpen;
         var minCols = otherOpen ? FuiSidePanelCatalog.MinDualTotalColumns : FuiSidePanelCatalog.MinTotalColumns;
         if (_lastTerminalWidth > 0 && _lastTerminalWidth < minCols)
         {
-            if (!TriggerUiAction(desc.FullscreenCommand))
+            if (string.IsNullOrWhiteSpace(desc.FullscreenCommand) || !TriggerUiAction(desc.FullscreenCommand))
                 Error($"窗口宽度不足（需 ≥ {minCols} 列）以显示侧栏。");
             return;
         }
@@ -824,7 +843,7 @@ internal sealed partial class TuiController
                     return true;
                 }
                 var activeId = isLeft ? _sidePanelId : _rightPanelId;
-                if (FuiSidePanelCatalog.Find(activeId) is { } current)
+                if (SidebarRegistry.Find(activeId) is { FullscreenCommand.Length: > 0 } current)
                 {
                     _sidePanelFocused = false;
                     _rightPanelFocused = false;
@@ -882,25 +901,11 @@ internal sealed partial class TuiController
                 return true;
             case 'r' or 'R':
                 var refreshTabId = isLeft ? _sidePanelId : _rightPanelId;
-                if (refreshTabId == "sessions")
-                {
-                    RefreshSidebarSessions(force: true);
-                    _status = "正在刷新会话列表…";
-                }
-                else if (refreshTabId == "context")
-                {
-                    RefreshSidebarContext(force: true);
-                    _status = "正在刷新上下文采样…";
-                }
-                else
-                {
-                    RefreshSidebarChanges(force: true);
-                    _status = "正在刷新 Git 变更…";
-                }
+                RefreshActiveSidePanel(refreshTabId);
                 Dirty = true;
                 return true;
             case >= '1' and <= '9':
-                var visibleTabs = FuiSidePanelCatalog.ResolveVisible(_settings.SidePanelTabs, activeTabId);
+                var visibleTabs = FuiSidePanelCatalog.ResolveVisible(SidebarRegistry, _settings.HiddenSidePanelTabs, activeTabId);
                 var idx = key.KeyChar - '1';
                 if (idx < visibleTabs.Count)
                     SelectSidePanelTab(visibleTabs[idx].Id, side);
@@ -974,7 +979,7 @@ internal sealed partial class TuiController
     private void CycleSidePanel(int delta, FuiSidePanelSide side = FuiSidePanelSide.Left)
     {
         var currentId = side == FuiSidePanelSide.Left ? _sidePanelId : _rightPanelId;
-        var visible = FuiSidePanelCatalog.ResolveVisible(_settings.SidePanelTabs, currentId);
+        var visible = FuiSidePanelCatalog.ResolveVisible(SidebarRegistry, _settings.HiddenSidePanelTabs, currentId);
         var current = 0;
         for (var i = 0; i < visible.Count; i++)
         {
@@ -990,7 +995,7 @@ internal sealed partial class TuiController
 
     private void SelectSidePanelTab(string id, FuiSidePanelSide side = FuiSidePanelSide.Left)
     {
-        var desc = FuiSidePanelCatalog.Find(id);
+        var desc = SidebarRegistry.Find(id);
         if (desc is null) return;
         ExitTimelinePreview(side);
         if (side == FuiSidePanelSide.Left)
@@ -1028,12 +1033,51 @@ internal sealed partial class TuiController
 
     private void EnsureSidebarPanelData()
     {
-        if ((_sidePanelOpen && _sidePanelId == "sessions") || (_rightPanelOpen && _rightPanelId == "sessions"))
+        if ((_sidePanelOpen && _sidePanelId == FuiSidePanelCatalog.SessionsId) ||
+            (_rightPanelOpen && _rightPanelId == FuiSidePanelCatalog.SessionsId))
             RefreshSidebarSessions(force: false);
-        if ((_sidePanelOpen && _sidePanelId == "changes") || (_rightPanelOpen && _rightPanelId == "changes"))
-            RefreshSidebarChanges(force: false);
         if ((_sidePanelOpen && _sidePanelId == "context") || (_rightPanelOpen && _rightPanelId == "context"))
             RefreshSidebarContext(force: false);
+        if (_sidePanelOpen && SidebarRegistry.Find(_sidePanelId) is { Source: SidebarPanelSource.HostExtension } leftHost)
+            EnsureHostSidebarSnapshot(leftHost, force: false);
+        if (_rightPanelOpen && SidebarRegistry.Find(_rightPanelId) is { Source: SidebarPanelSource.HostExtension } rightHost)
+            EnsureHostSidebarSnapshot(rightHost, force: false);
+    }
+
+    private void RefreshActiveSidePanel(string panelId)
+    {
+        if (string.Equals(panelId, FuiSidePanelCatalog.SessionsId, StringComparison.OrdinalIgnoreCase))
+        {
+            RefreshSidebarSessions(force: true);
+            _status = "正在刷新会话列表…";
+            return;
+        }
+        if (string.Equals(panelId, "context", StringComparison.OrdinalIgnoreCase))
+        {
+            RefreshSidebarContext(force: true);
+            _status = "正在刷新上下文采样…";
+            return;
+        }
+        var desc = SidebarRegistry.Find(panelId);
+        if (desc is null) return;
+        if (desc.Source == SidebarPanelSource.HostExtension)
+        {
+            EnsureHostSidebarSnapshot(desc, force: true);
+            _status = $"正在刷新 {desc.Title}…";
+            return;
+        }
+        if (TryFindLocalExtensionPanel(desc.Id) is { } local)
+        {
+            var refreshAction = local.Panel.BuildSnapshot().Actions
+                .FirstOrDefault(a => string.Equals(a.Id, "refresh", StringComparison.OrdinalIgnoreCase) ||
+                                     string.Equals(a.Id, "reload", StringComparison.OrdinalIgnoreCase));
+            if (refreshAction is not null)
+            {
+                RunExtensionSidebarAction(local.ExtensionId, local.Panel.PanelId, refreshAction.Id);
+                return;
+            }
+        }
+        _status = $"已刷新 {desc.Title}";
     }
 
     private void ResetSidebarContextState()
@@ -1221,472 +1265,5 @@ internal sealed partial class TuiController
             TimelinePageSize: _settings.TimelinePageSize,
             LineActions: actions,
             LineZones: zones);
-    }
-
-    private IReadOnlyList<FuiSidePanelTab> BuildSidePanelTabs(string? activeId = null)
-    {
-        var plan = CurrentPlan;
-        var runningAgents = _agentActivity.RunningCount;
-        var changeCount = _sidebarChangesReport is { Available: true } r ? r.Files.Count : 0;
-        var planBadge = plan.HasItems ? $"{plan.Completed}/{plan.Items.Count}" : null;
-        var agentBadge = runningAgents > 0 ? runningAgents.ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
-        var jobBadge = _agentActivity.Jobs.Count > 0 ? _agentActivity.Jobs.Count.ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
-        var ctxBadge = _attachments.Count > 0 ? _attachments.Count.ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
-        var chgBadge = changeCount > 0 ? changeCount.ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
-
-        var visible = FuiSidePanelCatalog.ResolveVisible(_settings.SidePanelTabs, activeId);
-        var tabs = new FuiSidePanelTab[visible.Count];
-        for (var i = 0; i < visible.Count; i++)
-        {
-            var d = visible[i];
-            var badge = d.Id switch
-            {
-                "plan" => planBadge,
-                "agents" => agentBadge,
-                "jobs" => jobBadge,
-                "context" => ctxBadge,
-                "changes" => chgBadge,
-                _ => null
-            };
-            tabs[i] = new(d.Id, d.Icon, d.Title, d.ShortTitle, badge);
-        }
-        return tabs;
-    }
-
-    private (IReadOnlyList<ScreenRow> Lines, IReadOnlyList<string?> Actions, IReadOnlyList<MouseZone[]?>? Zones)
-        BuildSidePanelLines(string id, int bodyWidth)
-    {
-        if (id == "sessions")
-            return BuildSessionsSidebarContent(bodyWidth);
-        var (lines, actions) = id switch
-        {
-            "plan" => BuildPlanSidebarLines(),
-            "agents" => BuildAgentsSidebarLines(),
-            "jobs" => BuildJobsSidebarLines(),
-            "context" => BuildContextSidebarLines(),
-            "changes" => BuildChangesSidebarLines(),
-            _ => BuildInfoSidebarLines()
-        };
-        return (lines, actions, null);
-    }
-
-    private (IReadOnlyList<ScreenRow>, IReadOnlyList<string?>) BuildInfoSidebarLines()
-    {
-        var status = _active as IFuiStatusProvider;
-        var mode = status?.ExecutionMode ?? (_active as IFuiPlanSession)?.ExecutionMode ?? "未知";
-        var shortId = _active.Id.Length <= 12 ? _active.Id : _active.Id[..12];
-        var lines = new List<ScreenRow>();
-        var actions = new List<string?>();
-        void Add(ScreenRow row, string? action = null) { lines.Add(row); actions.Add(action); }
-
-        Add(new("会话", Ink.Header));
-        Add(new($"标题：{(string.IsNullOrWhiteSpace(CurrentSessionTitle) ? "(未命名)" : CurrentSessionTitle)}", Ink.Plain), "rename");
-        Add(new($"ID：{shortId}", Ink.Quiet), "resume");
-        Add(new($"目录：{Path.GetFileName(_active.Project.TrimEnd('\\', '/'))}", Ink.Info), "move");
-        var modelLabel = string.IsNullOrWhiteSpace(_active.Model) ? "未配置" : _active.Model;
-        var effortLabel = string.IsNullOrWhiteSpace(status?.ThinkingLevel)
-            ? ""
-            : " · " + FuiThinkingLevels.ChineseLabel(status.ThinkingLevel);
-        Add(new($"模型：{modelLabel}{effortLabel}", Ink.Assistant), "model");
-        Add(new($"权限：{FuiPermissionModes.Label(mode)}", Ink.User), "mode");
-        Add(new($"运行：{(_busy ? "运行中" : _status)}", _busy ? Ink.User : Ink.Status), _busy ? "stop" : "stats");
-        var ctxTokens = CurrentContextTokens();
-        var ctxWindow = CurrentContextWindow();
-        var compactionPoint = FuiToolStatusCatalog.ComputeCompactionPoint(ctxWindow, CurrentCompactionThreshold());
-        if (ctxWindow is > 0 || ctxTokens is >= 0)
-        {
-            var usedText = ctxTokens is >= 0 ? FormatCompactTokens(ctxTokens.Value) : "-";
-            var limitText = compactionPoint is > 0 ? FormatCompactTokens(compactionPoint.Value) : ctxWindow is > 0 ? FormatCompactTokens(ctxWindow.Value) : "?";
-            var pctText = ctxTokens is >= 0 && ctxWindow is > 0 ? $" ({ctxTokens.Value * 100.0 / ctxWindow.Value:0.1}%)" : "";
-            Add(new($"上下文：{usedText}/{limitText}{pctText}", Ink.Info), "context");
-        }
-        if (status?.LiveUsage is { Total: > 0 } liveUsage)
-        {
-            var cacheNote = liveUsage.CacheRead is > 0 ? $" · 缓读 {FormatCompactTokens(liveUsage.CacheRead.Value)}" : "";
-            Add(new($"累计：总 {FormatCompactTokens(liveUsage.Total.Value)}{cacheNote}", Ink.Quiet), "usage");
-        }
-        else if (status?.UsageSummary is { Length: > 0 } usage)
-        {
-            Add(new($"用量：{usage}", Ink.Quiet), "usage");
-        }
-        if (_backgroundCommands.Count > 0)
-            Add(new($"后台命令：{_backgroundCommands.Count} 个运行中", Ink.ToolRunning), "bg");
-
-        Add(new(""));
-        Add(new("环境与健康", Ink.Header), "doctor");
-        Add(new($"当前版本：{CurrentBuildLabel()}", Ink.Plain), "doctor");
-        Add(new($"最新版本：{LatestBuildLabel()}", _versionSnapshot?.UpdateAvailable == true || _versionSnapshot?.PendingLocalVersion is not null ? Ink.ToolWarn : Ink.Quiet), "update-check");
-        Add(new($"终端：{FuiDoctor.ShortTerminalLabel(_terminal, TerminalState())}", Ink.Plain), "doctor");
-        Add(new($"Shell：{CurrentShellLabel()}", Ink.Plain), "doctor");
-        var workspace = CurrentWorkspaceStatus();
-        Add(new($"工作区：{workspace.SidebarLabel}", workspace.IsReFS ? Ink.ToolSuccess : Ink.Quiet), "doctor");
-        if (_active is IFuiExtensionSession extSession)
-        {
-            var extList = extSession.Extensions.List();
-            var activeExt = extList.Count(e => e.Phase == FuFuCode.Core.Extensions.ExtensionPhase.Active);
-            var failedExt = extList.Count(e => e.Phase == FuFuCode.Core.Extensions.ExtensionPhase.Failed) +
-                extSession.Extensions.Catalog.Errors.Count;
-            var extText = failedExt > 0
-                ? $"扩展：{activeExt}/{extList.Count} · {failedExt} 异常"
-                : $"扩展：{activeExt}/{extList.Count} 已启用";
-            Add(new(extText, failedExt > 0 ? Ink.Error : Ink.ToolSuccess), "doctor");
-        }
-        if (_settingsStore.LoadIssue is { Length: > 0 })
-            Add(new("配置告警：设置文件异常", Ink.Error), "doctor");
-        Add(new("✚ 完整实时诊断 (/doctor)", Ink.Info), "doctor");
-        return (lines, actions);
-    }
-
-    private (IReadOnlyList<ScreenRow>, IReadOnlyList<string?>) BuildPlanSidebarLines()
-    {
-        var plan = CurrentPlan;
-        if (!plan.HasItems)
-            return ([new("当前会话尚无计划", Ink.Quiet), new(""), new("在 /mode plan 或任务触发 update_plan 后显示。", Ink.Quiet)],
-                [null, null, "mode"]);
-        var lines = new List<ScreenRow>();
-        var actions = new List<string?>();
-        void Add(ScreenRow row, string? action = null) { lines.Add(row); actions.Add(action); }
-
-        foreach (var item in plan.Items)
-        {
-            var ink = item.State switch
-            {
-                FuiPlanItemState.Completed => Ink.ToolSuccess,
-                FuiPlanItemState.InProgress => Ink.ToolRunning,
-                _ => Ink.Plain
-            };
-            Add(new($"{item.Glyph} {item.Number}. {item.Title}", ink), "plan");
-        }
-        if (!string.IsNullOrWhiteSpace(plan.Notes))
-        {
-            Add(new(""));
-            Add(new("备注：" + plan.Notes, Ink.Quiet), "plan");
-        }
-        return (lines, actions);
-    }
-
-    private (IReadOnlyList<ScreenRow>, IReadOnlyList<string?>) BuildAgentsSidebarLines()
-    {
-        if (_agentActivity.Jobs.Count == 0)
-            return ([new("尚无子代理活动", Ink.Quiet), new(""), new("主代理派生子任务后将在此实时更新。", Ink.Quiet)],
-                ["agents", null, null]);
-        var lines = new List<ScreenRow>();
-        var actions = new List<string?>();
-        void Add(ScreenRow row, string? action = null) { lines.Add(row); actions.Add(action); }
-
-        Add(new($"运行 {_agentActivity.RunningCount} · 共 {_agentActivity.Jobs.Count}", Ink.Header), "agents");
-        Add(new(""));
-        foreach (var job in _agentActivity.Jobs.Take(20))
-        {
-            var statusLabel = job.State switch
-            {
-                FuiAgentState.Running => "运行中",
-                FuiAgentState.Completed => "完成",
-                FuiAgentState.Failed => "失败",
-                FuiAgentState.Cancelled => "取消",
-                FuiAgentState.Truncated => "截断",
-                _ => "未知"
-            };
-            var ink = job.State == FuiAgentState.Running ? Ink.ToolRunning
-                : job.State == FuiAgentState.Failed ? Ink.Error : Ink.Plain;
-            var jobAction = "job:" + job.JobId;
-            Add(new($"◆ {job.Agent} [{statusLabel}]", ink), jobAction);
-            if (!string.IsNullOrWhiteSpace(job.LastDetail))
-                Add(new("  " + TerminalText.SingleLine(job.LastDetail), Ink.Quiet), jobAction);
-        }
-        return (lines, actions);
-    }
-
-    private (IReadOnlyList<ScreenRow>, IReadOnlyList<string?>) BuildJobsSidebarLines()
-    {
-        var jobs = _agentActivity.Jobs;
-        if (jobs.Count == 0 && _backgroundCommands.Count == 0)
-            return ([new("尚无后台作业记录", Ink.Quiet)], ["jobs"]);
-        var running = jobs.Count(j => j.State == FuiAgentState.Running) + _backgroundCommands.Count;
-        var failed = jobs.Count(j => j.State == FuiAgentState.Failed);
-        var done = jobs.Count(j => j.State == FuiAgentState.Completed);
-        var lines = new List<ScreenRow>();
-        var actions = new List<string?>();
-        void Add(ScreenRow row, string? action = null) { lines.Add(row); actions.Add(action); }
-
-        Add(new($"运行 {running} · 完成 {done} · 失败 {failed}", Ink.Header), "jobs");
-        Add(new(""));
-        foreach (var bg in _backgroundCommands)
-            Add(new($"▸ 后台 $ {bg.Command}", Ink.ToolRunning), "bg");
-        foreach (var job in jobs.Take(20))
-        {
-            var ink = job.State == FuiAgentState.Running ? Ink.ToolRunning
-                : job.State == FuiAgentState.Failed ? Ink.Error : Ink.ToolSuccess;
-            var jobAction = "job:" + job.JobId;
-            Add(new($"▸ {job.JobId} ({job.Agent})", ink), jobAction);
-            Add(new($"  工具 {job.ToolCompleted}/{job.ToolStarted} · 事件 {job.EventCount}", Ink.Quiet), jobAction);
-        }
-        return (lines, actions);
-    }
-
-    private (IReadOnlyList<ScreenRow>, IReadOnlyList<string?>) BuildContextSidebarLines()
-    {
-        var status = _active as IFuiStatusProvider;
-        var stats = FuiStats.From(_lines, _attachments, _agentActivity, CurrentExecutionMode);
-        if (_sidebarContextInfo is null || _sidebarContextDirty ||
-            !string.Equals(_sidebarContextSessionId, _active.Id, StringComparison.Ordinal))
-        {
-            RefreshSidebarContext(force: false);
-        }
-        var info = _sidebarContextInfo is not null &&
-            string.Equals(_sidebarContextInfo.Id, _active.Id, StringComparison.Ordinal)
-            ? _sidebarContextInfo
-            : null;
-        var round = info?.Round;
-
-        var lines = new List<ScreenRow>();
-        var actions = new List<string?>();
-        void Add(ScreenRow row, string? action = null) { lines.Add(row); actions.Add(action); }
-        static string FmtTok(long value) => FormatCompactTokens(value);
-        static string FmtOptTok(long? value) => value is { } v ? FmtTok(v) : "未知";
-        static string RenderBar(double ratio, int slots = 10)
-        {
-            var filled = Math.Clamp((int)Math.Round(ratio * slots), 0, slots);
-            return "[" + new string('█', filled) + new string('░', slots - filled) + "]";
-        }
-
-        // 1. 上下文窗口与占用进度
-        Add(new("上下文窗口", Ink.Header), "context");
-        var window = status?.ContextWindow ?? info?.ContextWindow ?? round?.Request?.CapacityTokens;
-        var usedTokens = round?.PromptTokens ?? status?.ContextTokens;
-        var threshold = status?.CompactionThreshold ?? info?.CompactionThreshold ?? 0.85;
-        var compactionPoint = FuiToolStatusCatalog.ComputeCompactionPoint(window, threshold);
-        if (window is > 0 && usedTokens is >= 0)
-        {
-            var ratio = Math.Clamp(usedTokens.Value / (double)window.Value, 0.0, 1.0);
-            var barInk = compactionPoint is > 0 && usedTokens.Value >= compactionPoint.Value ? Ink.Error
-                : ratio >= 0.70 ? Ink.ToolWarn : Ink.ToolSuccess;
-            Add(new($"{RenderBar(ratio)} {ratio:P1}", barInk), "context");
-            Add(new($"已用 {FmtTok(usedTokens.Value)} / {FmtTok(window.Value)}", Ink.Plain), "context");
-            if (compactionPoint is > 0)
-                Add(new($"压缩点 {FmtTok(compactionPoint.Value)} ({Math.Round(threshold * 100):0}%)", Ink.Quiet), "context");
-            var remain = Math.Max(0, window.Value - usedTokens.Value);
-            var src = string.IsNullOrWhiteSpace(info?.ContextWindowSource) ? "" : " · " + info.ContextWindowSource;
-            Add(new($"剩余 {FmtTok(remain)}{src}", Ink.Quiet), "context");
-            if (ratio >= 0.75)
-                Add(new("⚡ 占用偏高 · 压缩 (/compact)", Ink.ToolWarn), "compact");
-        }
-        else if (window is > 0)
-        {
-            var src = string.IsNullOrWhiteSpace(info?.ContextWindowSource) ? "" : " · " + info.ContextWindowSource;
-            Add(new($"容量：{FmtTok(window.Value)}{src}", Ink.Plain), "context");
-            if (compactionPoint is > 0)
-                Add(new($"压缩点：{FmtTok(compactionPoint.Value)} ({Math.Round(threshold * 100):0}%)", Ink.Quiet), "context");
-            Add(new(_sidebarContextTask is { IsCompleted: false } ? "本轮占用：采集中…" : "本轮占用：待回合采样", Ink.Quiet), "context");
-        }
-        else if (usedTokens is >= 0)
-        {
-            Add(new($"本轮输入：{FmtTok(usedTokens.Value)}（容量未知）", Ink.Plain), "context");
-            if (!string.IsNullOrWhiteSpace(info?.ContextWindowUnknownReason))
-                Add(new(info.ContextWindowUnknownReason, Ink.Quiet), "context");
-        }
-        else
-        {
-            Add(new("窗口：未知", Ink.Quiet), "context");
-            if (!string.IsNullOrWhiteSpace(info?.ContextWindowUnknownReason))
-                Add(new(info.ContextWindowUnknownReason, Ink.Quiet), "context");
-            else if (_sidebarContextTask is { IsCompleted: false })
-                Add(new("正在采集上下文快照…", Ink.Quiet), "context");
-        }
-
-        // 2. 本轮请求、缓存与构成估算
-        if (round is not null)
-        {
-            var hasRoundMetrics = round.HitRate.HasValue || round.Usage?.OutputTokens is > 0 ||
-                round.Request is { Parts.Count: > 0 } || round.Generation is > 0;
-            if (hasRoundMetrics)
-            {
-                Add(new(""));
-                Add(new("本轮采样与缓存", Ink.Header), "context");
-                if (round.HitRate is { } hitRate)
-                {
-                    var hitInk = hitRate >= 0.50 ? Ink.ToolSuccess : Ink.Info;
-                    Add(new($"缓存命中：{hitRate:P1} ({FmtOptTok(round.CachedTokens)}/{FmtOptTok(round.PromptTokens)})", hitInk), "context");
-                }
-                else if (round.State == FuFuCode.Core.Backend.ContextUsageState.Measured && !string.IsNullOrWhiteSpace(round.CacheUnknownReason))
-                {
-                    Add(new($"缓存：{round.CacheUnknownReason}", Ink.Quiet), "context");
-                }
-                if (round.Usage?.OutputTokens is { } roundOut && roundOut > 0)
-                    Add(new($"本轮输出：{FmtTok(roundOut)} tokens", Ink.Plain), "context");
-                if (round.Generation is > 0 || !string.IsNullOrWhiteSpace(round.Request?.Prefix))
-                {
-                    var genPart = round.Generation is > 0 ? $"第 {round.Generation} 代" : "";
-                    var prefixPart = !string.IsNullOrWhiteSpace(round.Request?.Prefix)
-                        ? $"前缀 {TerminalText.Clip(round.Request.Prefix, 8)}"
-                        : "";
-                    var meta = string.Join(" · ", new[] { genPart, prefixPart }.Where(s => s.Length > 0));
-                    if (meta.Length > 0) Add(new(meta, Ink.Quiet), "context");
-                }
-                if (round.Request is { Parts.Count: > 0 } req)
-                {
-                    var estTotal = req.Parts.Sum(p => Math.Max(0L, p.Tokens));
-                    Add(new($"构成估算（共 {FmtTok(estTotal)}）", Ink.Info), "context");
-                    foreach (var part in req.Parts)
-                    {
-                        var share = estTotal > 0 ? $" ({part.Tokens * 100.0 / estTotal:0}%)" : "";
-                        Add(new($"· {part.Name}：{FmtTok(part.Tokens)}{share}", Ink.Plain), "context");
-                    }
-                }
-            }
-        }
-
-        // 3. 会话累计用量与实时生成速率
-        Add(new(""));
-        Add(new("会话用量与速率", Ink.Header), "usage");
-        var usage = info?.Usage ?? status?.LiveUsage;
-        if (usage is not null && (usage.Input is > 0 || usage.Output is > 0 || usage.Total is > 0))
-        {
-            Add(new($"输入 {FmtOptTok(usage.Input)} · 输出 {FmtOptTok(usage.Output)}", Ink.Plain), "usage");
-            if (usage.Total is > 0)
-                Add(new($"累计总计：{FmtTok(usage.Total.Value)}", Ink.Quiet), "usage");
-            if (usage.CacheRead is > 0 || usage.CacheWrite is > 0)
-            {
-                var cumHit = usage.Input is > 0 && usage.CacheRead is >= 0 && usage.CacheRead <= usage.Input
-                    ? $" · 命中 {usage.CacheRead.Value * 100.0 / usage.Input.Value:0.0}%"
-                    : "";
-                Add(new($"缓存读 {FmtOptTok(usage.CacheRead)} · 写 {FmtOptTok(usage.CacheWrite)}{cumHit}", Ink.Quiet), "usage");
-            }
-        }
-        else if (status?.UsageSummary is { Length: > 0 } summary)
-        {
-            Add(new($"输入/输出：{summary}", Ink.Plain), "usage");
-        }
-        else
-        {
-            Add(new("尚无模型用量", Ink.Quiet), "usage");
-        }
-        if (_busy && FuiTokenSpeedTracker.FormatSpeed(_tokenSpeed.LiveTokensPerSecond) is { } liveSpd)
-        {
-            var peakSuffix = _tokenSpeed.PeakTokensPerSecond is { } pk &&
-                _tokenSpeed.LiveTokensPerSecond is { } cur && pk > cur + 1.0 &&
-                FuiTokenSpeedTracker.FormatSpeed(pk) is { } pkText
-                ? $"（峰值 {pkText}）"
-                : "";
-            Add(new($"实时速率：{liveSpd}{peakSuffix}", Ink.Info), "stats");
-        }
-        else if (FuiTokenSpeedTracker.FormatSpeed(_tokenSpeed.LastTurnTokensPerSecond) is { } lastSpd)
-        {
-            Add(new($"上轮速率：{lastSpd}", Ink.Quiet), "stats");
-        }
-
-        // 4. 对话结构与高频工具分布
-        Add(new(""));
-        Add(new("对话分布", Ink.Header), "stats");
-        var realUserTurns = 0;
-        var historyImageCount = 0;
-        Dictionary<string, int>? toolCounts = null;
-        foreach (var line in _lines)
-        {
-            if (TerminalLayout.IsTimelineUserPrompt(line.Kind, line.Text, line.Images is { Count: > 0 }))
-                realUserTurns++;
-            if (line.Images is { Count: > 0 } imgs)
-                historyImageCount += imgs.Count;
-            if (line.Kind == "tool" && line.Tool is { Name.Length: > 0 } toolSnap)
-            {
-                toolCounts ??= new(StringComparer.OrdinalIgnoreCase);
-                toolCounts[toolSnap.Name] = toolCounts.GetValueOrDefault(toolSnap.Name) + 1;
-            }
-        }
-        Add(new($"轮次 {realUserTurns} · 消息 {stats.User + stats.Assistant} (用{stats.User}/助{stats.Assistant})", Ink.Plain), "stats");
-        Add(new($"思考 {stats.Thinking} · 工具 {stats.Tools} · 错误 {stats.Errors}", stats.Errors > 0 ? Ink.Error : Ink.Plain), "stats");
-        if (toolCounts is { Count: > 0 })
-        {
-            var topTools = toolCounts
-                .OrderByDescending(kv => kv.Value)
-                .ThenBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
-                .Take(3)
-                .Select(kv => $"{kv.Key}×{kv.Value}");
-            Add(new("常用：" + string.Join(" · ", topTools), Ink.Quiet), "transcript");
-        }
-        var totalImages = Math.Max(historyImageCount, info?.Attachments ?? 0);
-        if (totalImages > 0)
-            Add(new($"历史图片：{totalImages} 张", Ink.Quiet), "context");
-        if (info?.HistoryPartial == true)
-            Add(new("提示：历史仅读取可读部分", Ink.ToolWarn), "context");
-
-        // 5. 待发队列（插队 / 排队 / 可恢复）
-        var recoverableCount = info?.RecoverableQueue?.Count ?? 0;
-        var queuedCount = Math.Max(_queuedEntries.Count, status?.QueuedCount ?? 0);
-        if (queuedCount > 0 || recoverableCount > 0)
-        {
-            Add(new(""));
-            Add(new($"待发队列 ({queuedCount + recoverableCount})", Ink.Header), "queue");
-            foreach (var entry in _queuedEntries.Take(4))
-            {
-                var tag = entry.Steering ? "↳ 插队：" : "⇥ 排队：";
-                Add(new(tag + TerminalText.Clip(TerminalText.SingleLine(entry.Text), 24), entry.Steering ? Ink.Header : Ink.Info), "queue");
-            }
-            if (_queuedEntries.Count == 0 && queuedCount > 0)
-                Add(new($"排队中：{queuedCount} 条", Ink.Info), "queue");
-            if (recoverableCount > 0)
-                Add(new($"可恢复取消项：{recoverableCount} 条", Ink.Quiet), "queue");
-        }
-
-        // 6. 待发附件
-        Add(new(""));
-        Add(new($"待发附件 ({_attachments.Count})", Ink.Header), _attachments.Count > 0 ? "detach" : "attach");
-        if (_attachments.Count == 0)
-        {
-            Add(new("暂无（点击添加）", Ink.Quiet), "attach");
-        }
-        else
-        {
-            foreach (var file in _attachments)
-            {
-                var kind = file.MimeType is not null ? "📷" : "📄";
-                var name = Path.GetFileName(file.Path);
-                if (string.IsNullOrEmpty(name)) name = file.Path;
-                var size = file.ByteCount is > 0 ? $" ({FormatCompactBytes(file.ByteCount.Value)})" : "";
-                Add(new($"{kind} {name}{size}", Ink.Info), "detach");
-            }
-        }
-
-        // 7. 快捷入口
-        Add(new(""));
-        Add(new("◈ 完整上下文 (/context)", Ink.Info), "context");
-        Add(new("⚡ 压缩上下文 (/compact)", Ink.Plain), "compact");
-        if (_active is IFuiSessionInspector)
-            Add(new("↻ 刷新采样 (按 r)", Ink.Quiet), "context-refresh");
-        return (lines, actions);
-    }
-
-    private static string FormatCompactTokens(long value) => FuiToolStatusCatalog.FormatTokens(value);
-
-    private static string FormatCompactBytes(long bytes) => bytes switch
-    {
-        >= 1024 * 1024 => $"{bytes / (1024.0 * 1024.0):0.1} MB",
-        >= 1024 => $"{bytes / 1024.0:0.1} KB",
-        _ => $"{bytes} B"
-    };
-
-    private (IReadOnlyList<ScreenRow>, IReadOnlyList<string?>) BuildChangesSidebarLines()
-    {
-        if (_sidebarChangesTask is { IsCompleted: false })
-            return ([new("正在检查 Git 变更…", Ink.Quiet)], [null]);
-        if (_sidebarChangesReport is null)
-        {
-            RefreshSidebarChanges(force: false);
-            return ([new("正在检查 Git 变更…", Ink.Quiet)], [null]);
-        }
-        if (!_sidebarChangesReport.Available)
-            return ([new("工作区不可用", Ink.Quiet), new(FuiChangeProjection.Overview(_sidebarChangesReport), Ink.Quiet)],
-                ["changes-refresh", null]);
-        if (_sidebarChangesReport.Files.Count == 0)
-            return ([new("工作区干净（点击刷新）", Ink.ToolSuccess), new(""), new("按 r 刷新，Enter 打开 /diff。", Ink.Quiet)],
-                ["changes-refresh", null, "changes"]);
-        var entries = FuiChangeProjection.Entries(_sidebarChangesReport);
-        var lines = new List<ScreenRow>();
-        var actions = new List<string?>();
-        void Add(ScreenRow row, string? action = null) { lines.Add(row); actions.Add(action); }
-
-        foreach (var entry in entries.Take(30))
-            Add(new($"{entry.Glyph} {entry.File.Path}", Ink.Plain), "diff:" + entry.File.Path);
-        return (lines, actions);
     }
 }

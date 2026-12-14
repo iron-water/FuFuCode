@@ -184,9 +184,9 @@ internal sealed class GraphWorkMode
         {
             if (page == AppPage.Graph && GraphEnabled)
             {
-                _shell.DockLayout.Open("overview", DockZone.Left);
-                _shell.DockLayout.Open("graph-properties", DockZone.Right);
-                _shell.DockLayout.Open("graph-history", DockZone.Bottom);
+                _shell.DockLayout.Open(WorkbenchLayoutState.CoreSessionsPageId, DockZone.Left);
+                if (_shell.WorkbenchPages.ContainsKey("graph-properties")) _shell.DockLayout.Open("graph-properties", DockZone.Right);
+                if (_shell.WorkbenchPages.ContainsKey("graph-history")) _shell.DockLayout.Open("graph-history", DockZone.Bottom);
             }
             else
                 foreach (var id in GraphPanelSlots.Keys) _shell.DockLayout.Close(id);
@@ -287,35 +287,30 @@ internal sealed class GraphWorkMode
         metadata.SetPreference("workspace-graph:" + project.Id, "created");
         Workspace = workspace;
         GraphMainHost.Child = GraphMainHost.IsAttachedToVisualTree() ? workspace.Main : null;
-        RegisterGraphPanels();
         foreach (var pair in GraphPanelSlots)
         {
             pair.Value.Child = pair.Value.IsAttachedToVisualTree() ? workspace.GetOrCreatePanel(pair.Key) : null;
-            _shell.WorkbenchPages.SetEnabled(pair.Key, GraphEnabled, _ => { });
         }
+        _shell.PluginPages.WindowBridges?.NotifyGraphPanelsChanged();
         if (_shell.ViewModel is { } vm) AttachGraphSettings(vm);
     }
 
-    private void RegisterGraphPanels()
+    internal Control GetOrCreatePanelSlot(string panelId)
     {
-        if (GraphPanelSlots.Count != 0) return;
-        foreach (var (id, title, glyph) in new[]
+        if (GraphPanelSlots.TryGetValue(panelId, out var existing))
         {
-            ("graph-properties", "属性", "Info"), ("graph-tickets", "邮件", "Document"),
-            ("graph-history", "历史", "History"),
-            ("graph-minimap", "Graph", "Branch")
-        })
-        {
-            var panelId = id;
-            var slot = new Border();
-            slot.AttachedToVisualTree += (_, _) =>
-            {
-                if (Workspace is { } workspace && slot.Child is null)
-                    slot.Child = workspace.GetOrCreatePanel(panelId);
-            };
-            GraphPanelSlots[panelId] = slot;
-            _shell.WorkbenchPages.RegisterOptional(panelId, title, glyph, "autodev", () => slot, _ => { });
+            if (Workspace is { } ws && existing.IsAttachedToVisualTree() && existing.Child is null)
+                existing.Child = ws.GetOrCreatePanel(panelId);
+            return existing;
         }
+        var slot = new Border();
+        slot.AttachedToVisualTree += (_, _) =>
+        {
+            if (Workspace is { } workspace && slot.Child is null)
+                slot.Child = workspace.GetOrCreatePanel(panelId);
+        };
+        GraphPanelSlots[panelId] = slot;
+        return slot;
     }
 
     private void AttachGraphSettings(MainViewModel vm)
@@ -336,13 +331,9 @@ internal sealed class GraphWorkMode
                 _shell.SettingsReturnPage = AppPage.Chat;
                 if (vm.IsGraphPage) await _shell.NavigateWorkspaceAsync(AppPage.Chat);
                 foreach (var id in GraphPanelSlots.Keys)
-                {
                     _shell.CloseDockPage(id);
-                    _shell.WorkbenchPages.SetEnabled(id, false, _ => { });
-                }
             }
-            else
-                foreach (var id in GraphPanelSlots.Keys) _shell.WorkbenchPages.SetEnabled(id, true, _ => { });
+            _shell.PluginPages.WindowBridges?.NotifyGraphPanelsChanged();
             _shell.Customization?.NotifyPagesChanged();
             _shell.Actions.RefreshCapabilities();
             if (_shell.Customization is not null) _shell.Appearance.BuildActionSurfaces(_shell.Customization.Current);

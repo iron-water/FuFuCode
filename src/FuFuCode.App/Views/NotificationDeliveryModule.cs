@@ -23,6 +23,7 @@ internal sealed class NotificationDeliveryModule(IMainWindowShell shell)
     private bool _notificationDeliveryRefreshing;
     internal NotificationDeliveryViewModel NotificationDeliveryForTesting => ViewModel;
     internal Func<NotificationItemViewModel, Task<WindowsToastResult>>? WindowsNoticeDeliveryForTesting { get; set; }
+    internal Func<bool>? PageVisibilityObserver { get; set; }
 
     internal void InitializeNotificationDelivery()
     {
@@ -39,30 +40,11 @@ internal sealed class NotificationDeliveryModule(IMainWindowShell shell)
             if (e.NewItems is not null) foreach (NotificationItemViewModel item in e.NewItems) item.PropertyChanged += OnNotificationReadChanged;
             RefreshNotificationChannel();
         };
-        foreach (var dock in _shell.FloatingDock.AllDockHosts()) dock.BadgeText = NotificationBadge;
         RefreshNotificationChannel();
     }
 
     private void OnNotificationReadChanged(object? sender, PropertyChangedEventArgs e)
     { if (e.PropertyName == nameof(NotificationItemViewModel.IsRead)) RefreshNotificationChannel(); }
-    private string? NotificationBadge(string id) => id == "notifications" && ViewModel?.DeliversToPage == true &&
-        _shell.Notifications.UnreadCount > 0 ? _shell.Notifications.UnreadCount.ToString() : null;
-
-    internal void SeedNotificationMigration()
-    {
-        if (ViewModel is null || _shell.LayoutContext is null || _shell.DockLayout.NotificationMigrationApplied) return;
-        _shell.DockLayout.NotificationMigrationApplied = true;
-        if (ViewModel.LegacyPosition is not { } position || _shell.DockLayout.Find("notifications") is not null ||
-            _shell.DockLayout.FindFloating("notifications") is not null) return;
-        var previousSelection = _shell.DockLayout.Selected[DockZone.Right];
-        var previousHidden = _shell.DockLayout.Hidden[DockZone.Right];
-        _shell.DockLayout.Open("notifications", DockZone.Right);
-        var state = _shell.DockLayout.FloatPage("notifications")!;
-        _shell.DockLayout.Selected[DockZone.Right] = previousSelection;
-        _shell.DockLayout.Hidden[DockZone.Right] = previousHidden;
-        state.Width = position.Width; state.Height = position.Height;
-        state.X = position.X; state.Y = position.Y; state.Hidden = true;
-    }
 
     internal void RefreshNotificationChannel()
     {
@@ -75,7 +57,7 @@ internal sealed class NotificationDeliveryModule(IMainWindowShell shell)
             Avalonia.Automation.AutomationProperties.SetHelpText(_shell.CaptionNotifications, "切换 Chat / Graph");
             _shell.NotificationsView.ShowChannelPrompt(ViewModel.DeliversToPage
                 ? _shell.Notifications.Items.FirstOrDefault(item => item.IsProactive && !item.IsRead && (!item.IsApproval || item.RequiresAction)) : null);
-            foreach (var dock in _shell.FloatingDock.AllDockHosts()) { dock.BadgeText = NotificationBadge; dock.RefreshBadges(); }
+            _shell.PluginPages.WindowBridges?.NotifyNotificationsChanged();
             if (ViewModel.DeliversToWindows && _shell.Notifications.LatestPrompt is { } notice &&
                 _windowsNoticeKeys.Add(notice.Key))
             {
@@ -144,7 +126,7 @@ internal sealed class NotificationDeliveryModule(IMainWindowShell shell)
     internal void SynchronizeAuxiliaryPageVisibility()
     {
         if (_shell.Notifications is null) return;
-        _shell.Notifications.IsOpen = _shell.NotificationsView.IsEffectivelyVisible;
+        _shell.Notifications.IsOpen = PageVisibilityObserver?.Invoke() ?? _shell.NotificationsView.IsEffectivelyVisible;
     }
 
     internal void RefreshNotificationFocus()

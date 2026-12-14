@@ -45,6 +45,10 @@ public sealed class RemoteHostClient(RemoteSessionOptions options)
         RemoteSession.QueryAsync<IReadOnlyList<HostExtensionPanelSnapshot>>(Options, HostProtocol.Ops.ExtensionsPanels,
             new HostExtensionIdArgs(id), ct);
 
+    public Task<IReadOnlyList<HostSidebarPanelDescriptor>> SidebarPanelsAsync(CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<IReadOnlyList<HostSidebarPanelDescriptor>>(Options, HostProtocol.Ops.ExtensionsSidebarPanels,
+            null, ct);
+
     public async Task<string> RunExtensionPanelActionAsync(string id, string panelId, string actionId, CancellationToken ct = default) =>
         (await RemoteSession.QueryAsync<HostTextResult>(Options, HostProtocol.Ops.ExtensionsRunPanelAction,
             new HostExtensionPanelActionArgs(id, panelId, actionId), ct).ConfigureAwait(false)).Text;

@@ -63,7 +63,7 @@ internal static class FuiSettingCatalog
     internal static readonly string[] ToolDetailValues = ["collapsed", "compact", "detailed"];
     internal static readonly string[] PlanDockValues = ["compact", "expanded", "hide"];
     internal static readonly string[] WheelLinesValues = ["0", "1", "2", "3", "4", "5", "6"];
-    internal static readonly string[] SidePanelTabValues = FuiSidePanelCatalog.All.Select(t => t.Id).ToArray();
+    internal static readonly string[] SidePanelTabValues = [FuiSidePanelCatalog.SessionsId];
     internal static readonly string[] SessionOpenModeValues = ["terminal-tab", "fui-tab", "switch"];
     internal static readonly string[] EnterSchemeValues = FuiEnterProfiles.Ids;
     internal static readonly string[] MathSyntaxValues = ["latex", "typst"];
@@ -297,9 +297,10 @@ internal static class FuiSettingCatalog
     internal static string GroupValue(FuiSettings settings, FuiSettingDefinition definition) =>
         definition.Kind switch
         {
-            FuiSettingKind.MultiSelect when definition.Key == "side-panel-tabs" => string.Join(" · ",
-                FuiSidePanelCatalog.All.Where(item => settings.SidePanelTabs.Contains(item.Id, StringComparer.OrdinalIgnoreCase))
-                    .Select(item => item.Title)),
+            FuiSettingKind.MultiSelect when definition.Key == "side-panel-tabs" =>
+                settings.HiddenSidePanelTabs.Count == 0
+                    ? "全部已启用面板"
+                    : "隐藏 " + string.Join(" · ", settings.HiddenSidePanelTabs),
             FuiSettingKind.MultiSelect => string.Join(" · ",
                 FuiStatusSegmentCatalog.All.Where(item => settings.StatusSegments.Contains(item.Id, StringComparer.Ordinal))
                     .Select(item => item.Label)),
@@ -375,7 +376,7 @@ internal static class FuiSettingCatalog
     {
         if (definition.Kind != FuiSettingKind.MultiSelect) return definition.Options;
         if (definition.Key == "side-panel-tabs")
-            return FuiSidePanelCatalog.All.Select(item => new FuiSettingOption(item.Id, item.Title)).ToArray();
+            return [new FuiSettingOption(FuiSidePanelCatalog.SessionsDescriptor.Id, FuiSidePanelCatalog.SessionsDescriptor.Title)];
         return FuiStatusSegmentCatalog.All.Select(item => new FuiSettingOption(item.Id, item.Label)).ToArray();
     }
 
@@ -478,9 +479,9 @@ internal static class FuiSettingCatalog
                 (settings, value) => settings with { MaxDraftRows = ParseIntRange(value, 2, 16, "输入框最大行数") },
                 InputHint: "输入整数 2–16（默认 6 行）"),
             new("side-panel-tabs", "侧栏", "侧栏可见页签", FuiSettingKind.MultiSelect,
-                FuiSidePanelCatalog.All.Select(t => new FuiSettingOption(t.Id, t.Title)).ToArray(),
-                false, settings => string.Join(',', settings.SidePanelTabs),
-                (settings, value) => FuiSidePanelCatalog.ToggleVisibleTab(settings, value)),
+                [new FuiSettingOption(FuiSidePanelCatalog.SessionsDescriptor.Id, FuiSidePanelCatalog.SessionsDescriptor.Title)],
+                false, settings => string.Join(',', settings.HiddenSidePanelTabs),
+                (settings, value) => FuiSidePanelCatalog.ToggleVisibleTab(settings, FuiSidePanelCatalog.CreateCoreRegistry(), value)),
             new("session-open-mode", "侧栏", "会话打开方式", FuiSettingKind.Choice,
                 Options(SessionOpenModeValues,
                     ("terminal-tab", "新终端标签页"),
@@ -492,10 +493,11 @@ internal static class FuiSettingCatalog
                 Options(["false", "true"], ("false", "关闭"), ("true", "打开")),
                 false, settings => settings.SidePanelOpen ? "true" : "false",
                 (settings, value) => settings with { SidePanelOpen = ParseBool(value, "left-panel-open") }),
-            new("left-panel-tab", "侧栏", "左侧栏默认页签", FuiSettingKind.Choice,
-                FuiSidePanelCatalog.All.Select(t => new FuiSettingOption(t.Id, t.Title)).ToArray(),
+            new("left-panel-tab", "侧栏", "左侧栏默认页签", FuiSettingKind.Text,
+                [],
                 false, settings => settings.SidePanelId,
-                (settings, value) => settings with { SidePanelId = FuiSidePanelCatalog.NormalizeId(value) }),
+                (settings, value) => settings with { SidePanelId = FuiSidePanelCatalog.NormalizeStoredId(value) },
+                InputHint: "输入已启用侧栏面板 ID（如 sessions）"),
             new("left-panel-ratio", "侧栏", "左侧栏宽度比例", FuiSettingKind.Number,
                 [], false,
                 settings => Math.Round(settings.SidePanelRatio, 3).ToString("0.###", CultureInfo.InvariantCulture),
@@ -509,10 +511,11 @@ internal static class FuiSettingCatalog
                 Options(["false", "true"], ("false", "关闭"), ("true", "打开")),
                 false, settings => settings.RightPanelOpen ? "true" : "false",
                 (settings, value) => settings with { RightPanelOpen = ParseBool(value, "right-panel-open") }),
-            new("right-panel-tab", "侧栏", "右侧栏默认页签", FuiSettingKind.Choice,
-                FuiSidePanelCatalog.All.Select(t => new FuiSettingOption(t.Id, t.Title)).ToArray(),
+            new("right-panel-tab", "侧栏", "右侧栏默认页签", FuiSettingKind.Text,
+                [],
                 false, settings => settings.RightPanelId,
-                (settings, value) => settings with { RightPanelId = FuiSidePanelCatalog.NormalizeId(value) }),
+                (settings, value) => settings with { RightPanelId = FuiSidePanelCatalog.NormalizeStoredId(value) },
+                InputHint: "输入已启用侧栏面板 ID（如 sessions）"),
             new("right-panel-ratio", "侧栏", "右侧栏宽度比例", FuiSettingKind.Number,
                 [], false,
                 settings => Math.Round(settings.RightPanelRatio, 3).ToString("0.###", CultureInfo.InvariantCulture),

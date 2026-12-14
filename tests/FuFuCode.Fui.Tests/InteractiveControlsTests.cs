@@ -598,14 +598,20 @@ internal static class InteractiveControlsTests
 
     private sealed class DialogTestSession(string? project = null, IReadOnlyList<TuiLine>? history = null,
         IReadOnlyList<FuiChoice>? thinkingChoices = null)
-        : ITuiSession, IFuiDialogSession, IFuiWorkbenchSession
+        : ITuiSession, IFuiDialogSession, IFuiWorkbenchSession, IFuiExtensionSession
     {
+        private readonly Lazy<TestSidebarExtensionsFixture> _sidebarFixture = new(TestSidebarExtensionsFixture.Create);
         public string Project => project ?? Environment.CurrentDirectory;
         public string Id => "dialog-session";
         public string? Model => "test-model";
         public IReadOnlyList<TuiLine> History => history ?? [];
         public Channel<TuiEvent> Channel { get; } = System.Threading.Channels.Channel.CreateUnbounded<TuiEvent>();
         public ChannelReader<TuiEvent> Events => Channel.Reader;
+        public FuFuCode.Core.Extensions.ExtensionRuntime Extensions => _sidebarFixture.Value.Runtime;
+        public void AttachExtensionInteraction(FuiExtensionInteraction.ISink sink) { }
+        public void DetachExtensionInteraction(FuiExtensionInteraction.ISink sink) { }
+        public IDisposable AttachSidebarStateProvider(FuFuCode.Core.Extensions.ISidebarSessionStateProvider provider) =>
+            _sidebarFixture.Value.AttachStateProvider(provider);
         public List<(string Id, PiExtensionUiResponse Response)> DialogResponses { get; } = [];
         public List<(string Action, string Arg)> Executed { get; } = [];
 
@@ -639,6 +645,9 @@ internal static class InteractiveControlsTests
             Executed.Add((action, argument));
             return Task.FromResult(new FuiActionResult($"已执行 {action} {argument}"));
         }
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        public async ValueTask DisposeAsync()
+        {
+            if (_sidebarFixture.IsValueCreated) await _sidebarFixture.Value.DisposeAsync();
+        }
     }
 }

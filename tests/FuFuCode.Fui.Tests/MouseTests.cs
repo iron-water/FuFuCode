@@ -706,14 +706,20 @@ internal static class MouseTests
             throw new InvalidOperationException($"{context}: expected [{expected}], got [{actual}]");
     }
 
-    private class TestSession : ITuiSession
+    private class TestSession : ITuiSession, IFuiExtensionSession
     {
+        private readonly Lazy<TestSidebarExtensionsFixture> _sidebarFixture = new(TestSidebarExtensionsFixture.Create);
         public string Project => "project";
         public string Id => "session-id";
         public string? Model => "loopback";
         public IReadOnlyList<TuiLine> History => [];
         public Channel<TuiEvent> Channel { get; } = System.Threading.Channels.Channel.CreateUnbounded<TuiEvent>();
         public ChannelReader<TuiEvent> Events => Channel.Reader;
+        public FuFuCode.Core.Extensions.ExtensionRuntime Extensions => _sidebarFixture.Value.Runtime;
+        public void AttachExtensionInteraction(FuiExtensionInteraction.ISink sink) { }
+        public void DetachExtensionInteraction(FuiExtensionInteraction.ISink sink) { }
+        public IDisposable AttachSidebarStateProvider(FuFuCode.Core.Extensions.ISidebarSessionStateProvider provider) =>
+            _sidebarFixture.Value.AttachStateProvider(provider);
         public List<string> Sent { get; } = [];
         public List<(string Id, bool Allow)> Answers { get; } = [];
         public List<string> SessionAnswers { get; } = [];
@@ -721,6 +727,9 @@ internal static class MouseTests
         public Task StopAsync(CancellationToken ct) => Task.CompletedTask;
         public Task RespondAsync(string id, bool allow, CancellationToken ct) { Answers.Add((id, allow)); return Task.CompletedTask; }
         public Task RespondForSessionAsync(string id, CancellationToken ct) { SessionAnswers.Add(id); return Task.CompletedTask; }
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        public async ValueTask DisposeAsync()
+        {
+            if (_sidebarFixture.IsValueCreated) await _sidebarFixture.Value.DisposeAsync();
+        }
     }
 }
