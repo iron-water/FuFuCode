@@ -527,6 +527,7 @@ internal sealed class TerminalLayout
         var pickerScrollbarBottom = -1;
         var pickerTotalItems = 0;
         var pickerDetailMaxScroll = 0;
+        var pickerDetailScroll = 0;
         var pickerDetailStartCol = -1;
         var pickerDetailEndCol = -1;
         var pickerDetailScrollbarCol = -1;
@@ -570,6 +571,7 @@ internal sealed class TerminalLayout
             pickerScrollbarTop = painted.ScrollbarTop;
             pickerScrollbarBottom = painted.ScrollbarBottom;
             pickerDetailMaxScroll = painted.DetailMaxScroll;
+            pickerDetailScroll = painted.DetailScroll;
             pickerDetailStartCol = painted.DetailPaneStartCol;
             pickerDetailEndCol = painted.DetailPaneEndCol;
             pickerDetailScrollbarCol = painted.DetailScrollbarCol;
@@ -812,7 +814,7 @@ internal sealed class TerminalLayout
                 attachmentCards, composerToolbarRow, composerToolbarZones, tabBarRowIndex, tabBarZones,
                 pickerDetailMaxScroll, pickerDetailStartCol, pickerDetailEndCol,
                 pickerDetailScrollbarCol, pickerDetailScrollbarTop, pickerDetailScrollbarBottom,
-                composerPreviewMaxScroll, leftSidebarBodyZones, rightSidebarBodyZones),
+                composerPreviewMaxScroll, leftSidebarBodyZones, rightSidebarBodyZones, pickerDetailScroll),
             panes, scrollbarSnapshot);
     }
 

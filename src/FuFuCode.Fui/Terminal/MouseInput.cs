@@ -198,7 +198,8 @@ internal sealed record MouseRegions(
     int PickerDetailScrollbarBottom = -1,
     int ComposerPreviewMaxScroll = 0,
     IReadOnlyDictionary<int, MouseZone[]>? LeftSidebarBodyZones = null,
-    IReadOnlyDictionary<int, MouseZone[]>? RightSidebarBodyZones = null);
+    IReadOnlyDictionary<int, MouseZone[]>? RightSidebarBodyZones = null,
+    int PickerDetailScroll = 0);
 
 internal readonly record struct MouseZone(int Start, int End, string Action);
 

@@ -322,7 +322,18 @@ internal static class WorkbenchSessionTests
             await nextLaunch.ExecuteAsync("thinking", "off", ct);
             Check(new AppSettingsStore(layout).Current.ThinkingLevel == "off",
                 "/thinking off persists explicit off instead of leaving stale high effort");
-            await nextLaunch.ExecuteAsync("thinking", "xhigh", ct);
+            // /model supports optional 2nd argument for thinking effort (English or Chinese alias)
+            var twoArgRes = await nextLaunch.ExecuteAsync("model", "vendor/multi-model high", ct);
+            Check(nextLaunch.Model == "vendor/multi-model" && nextLaunch.ThinkingLevel == "high" &&
+                  twoArgRes.Notice?.Contains("high", StringComparison.Ordinal) == true,
+                "/model <modelId> <effort> applies both model and effort");
+            await nextLaunch.ExecuteAsync("model", "vendor/multi-model 很高", ct);
+            Check(nextLaunch.ThinkingLevel == "xhigh" && new AppSettingsStore(layout).Current.ThinkingLevel == "xhigh",
+                "/model <modelId> <中文别名> normalizes and persists effort");
+            var badEffortRejected = false;
+            try { await nextLaunch.ExecuteAsync("model", "vendor/multi-model persistent", ct); }
+            catch (ArgumentException) { badEffortRejected = true; }
+            Check(badEffortRejected, "/model rejects effort not declared by target model");
 
             // --- /move: existing session (with history + .assets) -> existing sectioned project & new folder auto-project ---
             var sectionedDir = root.CreateSubdirectory("sectioned-proj").FullName;

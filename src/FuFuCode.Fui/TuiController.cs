@@ -1166,13 +1166,18 @@ internal sealed partial class TuiController
                         if (chatCol >= pm.PickerDetailStartCol && chatCol <= pm.PickerDetailEndCol)
                         {
                             _pickerDetailScroll = Math.Clamp(_pickerDetailScroll + dir * paneStep, 0, pm.PickerDetailMaxScroll);
+                            _pickerDetailAutoReveal = false;
                             return;
                         }
                     }
                     var arrow = mouse.Wheel == MouseWheel.Up ? ConsoleKey.UpArrow : ConsoleKey.DownArrow;
                     var prevSel = _picker.View.Selected;
                     _picker.Edit(new('\0', arrow, false, false, false), 1);
-                    if (_picker.View.Selected != prevSel) _pickerDetailScroll = 0;
+                    if (_picker.View.Selected != prevSel)
+                    {
+                        _pickerDetailScroll = 0;
+                        _pickerDetailAutoReveal = false;
+                    }
                     return;
                 }
                 if (_approvals.Count == 0 && _completion is not null &&
@@ -1619,6 +1624,7 @@ internal sealed partial class TuiController
             {
                 SelectPicker(hit.Index);
                 _pickerDetailScroll = 0;
+                _pickerDetailAutoReveal = false;
                 MaybePreviewSelectedSound();
             }
         }

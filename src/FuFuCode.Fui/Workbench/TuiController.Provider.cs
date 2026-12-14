@@ -79,6 +79,7 @@ internal sealed partial class TuiController
         var nextEffort = levels[nextIdx];
         _previewedEffortModel = model.Value;
         _previewedEffortLevel = nextEffort;
+        _pickerDetailAutoReveal = true;
         _lastEffortClickModel = null;
         _lastEffortClickLevel = null;
         _lastEffortClickMs = double.NegativeInfinity;
@@ -119,7 +120,8 @@ internal sealed partial class TuiController
             SearchText: level + " " + FuiThinkingLevels.ChineseLabel(level))).ToArray();
         OpenPicker("model-effort", "选择 effort · " + model.Label, choices,
             options: new(PreserveOrder: true, Detail: choice => choice.Detail,
-                Footer: "↑↓ 选择 · Enter 应用模型与 effort · Esc 返回草稿"));
+                Footer: "↑↓ / ←→ 选择 · Enter 应用模型与 effort · Esc 返回"),
+            selectedValue: current);
     }
 
     private void ApplyModelEffort(FuiChoice effort)

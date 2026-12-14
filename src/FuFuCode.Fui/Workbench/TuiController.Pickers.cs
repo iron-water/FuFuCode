@@ -5,6 +5,7 @@ internal sealed partial class TuiController
     private string _browseFilter = "";
     private IReadOnlyList<FuiChoice>? _moveBaseChoices;
     private int _pickerDetailScroll;
+    private bool _pickerDetailAutoReveal;
     private void Commands() => OpenPicker("commands", "命令",
         SortedSlashCommands(FuiCommands.All).Select(FuiCommandDocs.BuildSlashChoice).ToArray(),
         options: new(Kind: FuiOverlayKind.Slash,
@@ -17,6 +18,7 @@ internal sealed partial class TuiController
         CloseCompletion();
         _pickerAction = id;
         _pickerDetailScroll = 0;
+        _pickerDetailAutoReveal = false;
         _moveBaseChoices = id == "move" ? choices : null;
         _picker = new(title, choices, query, currentTreeSession: id == "tree" ? _active.Id : null, options);
         if (id == "move" && !string.IsNullOrWhiteSpace(query)) RefreshMovePickerChoices();
@@ -41,6 +43,7 @@ internal sealed partial class TuiController
     {
         _picker = null; _pickerAction = null; _settingsCategory = null; _browseFilter = ""; _mentionStart = -1;
         _pickerDetailScroll = 0;
+        _pickerDetailAutoReveal = false;
         _helpScroll = 0;
         _moveBaseChoices = null;
         _outlineGeneration = -1;
@@ -72,9 +75,16 @@ internal sealed partial class TuiController
                 view.Selected >= 0 && view.Selected < view.Items.Count &&
                 string.Equals(view.Items[view.Selected].Value, _previewedEffortModel, StringComparison.Ordinal))
             {
-                return view with { DetailSelectedOption = previewLevel, DetailScroll = _pickerDetailScroll };
+                return view with
+                {
+                    DetailSelectedOption = previewLevel,
+                    DetailScroll = _pickerDetailScroll,
+                    DetailAutoReveal = _pickerDetailAutoReveal
+                };
             }
-            return _pickerDetailScroll == 0 ? view : view with { DetailScroll = _pickerDetailScroll };
+            return _pickerDetailScroll == 0 && !_pickerDetailAutoReveal
+                ? view
+                : view with { DetailScroll = _pickerDetailScroll, DetailAutoReveal = _pickerDetailAutoReveal };
         }
         if (CompletionOverlay() is { } completion) return completion;
         return null;
@@ -189,6 +199,7 @@ internal sealed partial class TuiController
                     _ => 5
                 };
                 _pickerDetailScroll = Math.Clamp(_pickerDetailScroll + step, 0, maxDetail);
+                _pickerDetailAutoReveal = false;
                 return true;
             }
             if (key.Key == ConsoleKey.Enter && (key.Modifiers == 0 || key.Modifiers == ConsoleModifiers.Control))
@@ -200,6 +211,15 @@ internal sealed partial class TuiController
                      (_picker.View.Query.Length == 0 || key.Modifiers.HasFlag(ConsoleModifiers.Shift)))
             {
                 CycleModelEffortPreview(key.Key == ConsoleKey.LeftArrow ? -1 : 1);
+            }
+            else if (_pickerAction == "model-effort" &&
+                     key.Key is ConsoleKey.LeftArrow or ConsoleKey.RightArrow &&
+                     _picker.View.Query.Length == 0)
+            {
+                var mapped = new ConsoleKeyInfo('\0',
+                    key.Key == ConsoleKey.LeftArrow ? ConsoleKey.UpArrow : ConsoleKey.DownArrow,
+                    false, false, false);
+                _picker.Edit(mapped, Math.Max(1, pageSize));
             }
             else if (_pickerAction == "tools-hub" &&
                      _picker.Current is { DetailOptions.Count: > 0 } currentTool &&
@@ -232,7 +252,10 @@ internal sealed partial class TuiController
                 var beforeSelected = _picker.View.Selected;
                 _picker.Edit(key, Math.Max(1, pageSize));
                 if (_picker.View.Selected != beforeSelected)
+                {
                     _pickerDetailScroll = 0;
+                    _pickerDetailAutoReveal = false;
+                }
                 if (_pickerAction == "move" && _picker.View.Query != beforeQuery)
                     RefreshMovePickerChoices();
                 else if (_pickerAction == "settings" && _settingsCategory is null && beforeQuery is not null &&

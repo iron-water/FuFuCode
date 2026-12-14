@@ -276,6 +276,7 @@ internal sealed class FuiDialog
     public string? Subtitle { get; private set; }
     public string FooterHint { get; private set; }
     public bool IsExtensionDialog { get; }
+    public bool UpDownAdjustsChoice { get; }
     public Action<string, FuiDialog>? OnSubmit { get; }
     public Func<string, FuiDialog, bool>? OnBeforeSubmit { get; set; }
     public Action<int, FuiDialog>? OnTabSelected { get; set; }
@@ -299,7 +300,8 @@ internal sealed class FuiDialog
         IReadOnlyList<FuiDialogTab>? tabs = null,
         int activeTabIndex = 0,
         Action<int, FuiDialog>? onTabSelected = null,
-        Func<string, FuiDialog, bool>? onBeforeSubmit = null)
+        Func<string, FuiDialog, bool>? onBeforeSubmit = null,
+        bool upDownAdjustsChoice = false)
     {
         Id = id;
         Title = title;
@@ -308,6 +310,7 @@ internal sealed class FuiDialog
         _buttons = buttons.Count > 0 ? [.. buttons] : [new("ok", "确定", Primary: true), new("cancel", "取消")];
         FooterHint = footerHint ?? "Tab 切换控件 · ←→ 调节/选择 · Space 开关 · Enter 确认 · Esc 取消";
         IsExtensionDialog = isExtensionDialog;
+        UpDownAdjustsChoice = upDownAdjustsChoice;
         OnSubmit = onSubmit;
         OnCancel = onCancel;
         OnTabSelected = onTabSelected;
@@ -503,10 +506,22 @@ internal sealed class FuiDialog
                     break;
 
                 case FuiDialogControlKind.Slider:
-                    if (key.Key is ConsoleKey.LeftArrow or ConsoleKey.RightArrow)
+                    if (key.Key is ConsoleKey.LeftArrow or ConsoleKey.RightArrow ||
+                        (UpDownAdjustsChoice && key.Key is ConsoleKey.UpArrow or ConsoleKey.DownArrow))
                     {
-                        field.StepNumeric(key.Key == ConsoleKey.RightArrow ? 1 : -1, coarse: shift);
+                        var delta = key.Key is ConsoleKey.RightArrow or ConsoleKey.DownArrow ? 1 : -1;
+                        field.StepNumeric(delta, coarse: shift);
                         return (true, false, null, false);
+                    }
+                    if (UpDownAdjustsChoice && !ctrl && !alt && key.KeyChar is >= '1' and <= '9' &&
+                        field.Min == 0 && Math.Abs(field.Step - 1.0) < 0.0001)
+                    {
+                        var idx = key.KeyChar - '1';
+                        if (idx <= field.Max)
+                        {
+                            field.SetNumericSnapped(idx);
+                            return (true, false, null, false);
+                        }
                     }
                     if (key.Key == ConsoleKey.Home)
                     {
@@ -521,9 +536,11 @@ internal sealed class FuiDialog
                     break;
 
                 case FuiDialogControlKind.Segmented:
-                    if (key.Key is ConsoleKey.LeftArrow or ConsoleKey.RightArrow && field.Options.Count > 0)
+                    if ((key.Key is ConsoleKey.LeftArrow or ConsoleKey.RightArrow ||
+                         (UpDownAdjustsChoice && key.Key is ConsoleKey.UpArrow or ConsoleKey.DownArrow)) &&
+                        field.Options.Count > 0)
                     {
-                        var delta = key.Key == ConsoleKey.RightArrow ? 1 : -1;
+                        var delta = key.Key is ConsoleKey.RightArrow or ConsoleKey.DownArrow ? 1 : -1;
                         field.SelectedIndex = (field.SelectedIndex + delta + field.Options.Count) % field.Options.Count;
                         field.OnLiveChange?.Invoke(field);
                         return (true, false, null, false);

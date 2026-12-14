@@ -33,7 +33,7 @@ internal readonly record struct FuiTreePosition(int Depth, bool? Expanded);
 internal enum FuiOverlayKind { Picker, Slash, Outline, Transcript, Copy, Context, Capabilities, Extensions, Mcp, Jobs, Help }
 internal sealed record FuiOverlay(string Title, string Query, IReadOnlyList<FuiChoice> Items, int Selected,
     string? Message = null, string? Footer = null, FuiOverlayKind Kind = FuiOverlayKind.Picker,
-    string? DetailSelectedOption = null, int DetailScroll = 0);
+    string? DetailSelectedOption = null, int DetailScroll = 0, bool DetailAutoReveal = false);
 internal sealed record FuiActionResult(string? Notice = null, ITuiSession? Replacement = null);
 
 internal static class FuiChoiceGroups

@@ -11,7 +11,8 @@ internal sealed record PickerPaintResult(
     int DetailPaneEndCol = -1,
     int DetailScrollbarCol = -1,
     int DetailScrollbarTop = -1,
-    int DetailScrollbarBottom = -1);
+    int DetailScrollbarBottom = -1,
+    int DetailScroll = 0);
 
 internal static class PickerPanel
 {
@@ -38,7 +39,7 @@ internal static class PickerPanel
              string.Equals(overlay.Title, "切换模型", StringComparison.Ordinal)))
         {
             var effortCount = FuiThinkingLevels.OrderWithOff(selected.Efforts).Count;
-            var effortPanelRows = 2 + footer + Math.Clamp(3 + effortCount, 6, 10);
+            var effortPanelRows = 2 + footer + Math.Clamp(3 + effortCount, 6, 12);
             desired = Math.Max(desired, effortPanelRows);
         }
         else if (selected.DetailOptions is { Count: > 0 } detailOpts)
@@ -222,7 +223,50 @@ internal static class PickerPanel
         var totalRightLines = preDetailRows.Count + detail.Count;
         var bodyRows = rows.Length - 2 - footerRows;
         var maxDetailScroll = Math.Max(0, totalRightLines - bodyRows);
+        var activeEffort = overlay.DetailSelectedOption ?? selectedChoice.CurrentEffort;
+        var normalizedActiveEffort = string.IsNullOrWhiteSpace(activeEffort) ? null : FuiThinkingLevels.Normalize(activeEffort);
+
+        // Pre-classify effort lines across ALL detail rows before applying detailScroll,
+        // so scrolled pages (where the "EFFORT" header is above the viewport) keep full styling and click hits.
+        const string EffortHeaderMarker = "\0EFFORT_HEADER";
+        string?[]? effortRowMap = null;
+        var activeEffortDetailIdx = -1;
+        if (!agentHub && hasEffortModel && detail.Count > 0)
+        {
+            effortRowMap = new string?[detail.Count];
+            var scanningEffort = false;
+            for (var idx = 0; idx < detail.Count; idx++)
+            {
+                var trimmed = detail[idx].Text.Trim();
+                if (string.Equals(trimmed, "EFFORT", StringComparison.Ordinal))
+                {
+                    scanningEffort = true;
+                    effortRowMap[idx] = EffortHeaderMarker;
+                }
+                else if (scanningEffort && TryParseEffortDetailLine(trimmed, out var parsedLevel))
+                {
+                    effortRowMap[idx] = parsedLevel;
+                    if (normalizedActiveEffort is not null &&
+                        string.Equals(parsedLevel, normalizedActiveEffort, StringComparison.OrdinalIgnoreCase))
+                    {
+                        activeEffortDetailIdx = preDetailRows.Count + idx;
+                    }
+                }
+                else if (scanningEffort)
+                {
+                    scanningEffort = false;
+                }
+            }
+        }
+
         var detailScroll = Math.Clamp(overlay.DetailScroll, 0, maxDetailScroll);
+        if (overlay.DetailAutoReveal && maxDetailScroll > 0 && activeEffortDetailIdx >= 0)
+        {
+            if (activeEffortDetailIdx < detailScroll)
+                detailScroll = activeEffortDetailIdx;
+            else if (activeEffortDetailIdx >= detailScroll + bodyRows)
+                detailScroll = Math.Min(maxDetailScroll, activeEffortDetailIdx - bodyRows + 1);
+        }
         var showDetailScrollbar = maxDetailScroll > 0 && bodyRows >= 2;
         var detailThumbIdx = showDetailScrollbar
             ? (int)Math.Round((detailScroll / (double)Math.Max(1, maxDetailScroll)) * (bodyRows - 1))
@@ -242,8 +286,6 @@ internal static class PickerPanel
             : -1;
         var controlHits = new List<PickerControlHit>();
         var rightStartCol = leftWidth + 5;
-        var inEffortSection = false;
-        var activeEffort = overlay.DetailSelectedOption ?? selectedChoice.CurrentEffort;
         for (var i = 0; i < bodyRows; i++)
         {
             var hasItem = i < visible;
@@ -264,26 +306,21 @@ internal static class PickerPanel
                     controlHits.Add(new(PickerControlHitKind.DetailOption, startRow + i + 1,
                         rightStartCol, rightStartCol + rightWidth, selected, pre.ActionKey));
             }
-            else if (!agentHub && hasEffortModel && bodyIdx >= 0 && bodyIdx < detail.Count)
+            else if (effortRowMap is not null && bodyIdx >= 0 && bodyIdx < effortRowMap.Length &&
+                     effortRowMap[bodyIdx] is { } effortToken)
             {
-                var trimmedRight = right.Trim();
-                if (string.Equals(trimmedRight, "EFFORT", StringComparison.Ordinal))
+                if (string.Equals(effortToken, EffortHeaderMarker, StringComparison.Ordinal))
                 {
-                    inEffortSection = true;
                     rightSpans = BuildEffortHeaderSpans(rightWidth);
                 }
-                else if (inEffortSection && TryParseEffortDetailLine(trimmedRight, out var level))
+                else
                 {
-                    var isCurrent = !string.IsNullOrWhiteSpace(activeEffort) &&
-                        string.Equals(level, FuiThinkingLevels.Normalize(activeEffort), StringComparison.OrdinalIgnoreCase);
+                    var isCurrent = normalizedActiveEffort is not null &&
+                        string.Equals(effortToken, normalizedActiveEffort, StringComparison.OrdinalIgnoreCase);
                     var isPreviewed = !string.IsNullOrWhiteSpace(overlay.DetailSelectedOption) && isCurrent;
-                    rightSpans = BuildEffortOptionSpans(level, isCurrent, isPreviewed, rightWidth);
+                    rightSpans = BuildEffortOptionSpans(effortToken, isCurrent, isPreviewed, rightWidth);
                     controlHits.Add(new(PickerControlHitKind.DetailOption, startRow + i + 1,
-                        rightStartCol, rightStartCol + rightWidth, selected, "effort:" + level));
-                }
-                else if (inEffortSection)
-                {
-                    inEffortSection = false;
+                        rightStartCol, rightStartCol + rightWidth, selected, "effort:" + effortToken));
                 }
             }
             else if (isSlashDocs && bodyIdx >= 0 && bodyIdx < detail.Count)
@@ -316,7 +353,8 @@ internal static class PickerPanel
             DetailPaneEndCol: Math.Max(leftWidth + 4, columns - 1),
             DetailScrollbarCol: showDetailScrollbar ? columns - 2 : -1,
             DetailScrollbarTop: showDetailScrollbar ? startRow + 1 : -1,
-            DetailScrollbarBottom: showDetailScrollbar ? startRow + bodyRows : -1);
+            DetailScrollbarBottom: showDetailScrollbar ? startRow + bodyRows : -1,
+            DetailScroll: detailScroll);
     }
 
     private static List<StyledSpan> BuildItemSpans(

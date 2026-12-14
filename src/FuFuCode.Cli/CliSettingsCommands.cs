@@ -1,5 +1,6 @@
 using System.Text.Json;
 using FuFuCode.Core;
+using FuFuCode.Core.Backend;
 using FuFuCode.Core.Hosting;
 using FuFuCode.Core.Security;
 using FuFuCode.Core.Shell;
@@ -109,16 +110,36 @@ public static class CliSettingsCommands
     }
 
     public static async Task SetModelAsync(RemoteAppSession session, AppSettingsStore settings, string providerModel,
-        bool json, TextWriter output, CancellationToken cancellationToken = default)
+        bool json, TextWriter output, CancellationToken cancellationToken = default, string? thinkingLevel = null)
     {
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(output);
-        var state = await session.Remote.SetModelAsync(providerModel, null, cancellationToken).ConfigureAwait(false);
+        var normalizedThinking = string.IsNullOrWhiteSpace(thinkingLevel) ? null : ThinkingLevels.Normalize(thinkingLevel);
+        var state = await session.Remote.SetModelAsync(providerModel, normalizedThinking, cancellationToken).ConfigureAwait(false);
         var confirmed = state.Model ?? providerModel;
-        settings.Update(current => current with { SelectedModel = confirmed });
-        if (json) await output.WriteLineAsync(JsonSerializer.Serialize(new { model = confirmed, saved = true }));
-        else await output.WriteLineAsync($"{confirmed} (saved as application default)");
+        var confirmedThinking = normalizedThinking is null ? null : (state.ThinkingLevel ?? normalizedThinking);
+        settings.Update(current => current with
+        {
+            SelectedModel = confirmed,
+            Endpoint = current.Endpoint is { } ep ? ep with { ModelId = confirmed } : current.Endpoint,
+            ThinkingLevel = confirmedThinking ?? current.ThinkingLevel
+        });
+        if (json)
+        {
+            if (confirmedThinking is not null)
+                await output.WriteLineAsync(JsonSerializer.Serialize(new { model = confirmed, thinkingLevel = confirmedThinking, saved = true }));
+            else
+                await output.WriteLineAsync(JsonSerializer.Serialize(new { model = confirmed, saved = true }));
+        }
+        else if (confirmedThinking is not null)
+        {
+            await output.WriteLineAsync($"{confirmed} · {confirmedThinking} (saved as application default)");
+        }
+        else
+        {
+            await output.WriteLineAsync($"{confirmed} (saved as application default)");
+        }
     }
 
     private static async Task<Dictionary<string, object?>> ReadAsync(AppSettingsStore store, string? key,

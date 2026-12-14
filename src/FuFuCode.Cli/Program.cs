@@ -219,8 +219,9 @@ public static class Program
                 await CliSettingsCommands.RunAsync(args, new AppSettingsStore(layout), Credentials(layout), options.Json, Console.Out, cancellationToken);
                 return 0;
             case "models" when (args.Count == 1 && sub is "list" or "thinking") ||
-                (args.Count == 2 && sub is "set" or "thinking"):
-                if (args.Count == 2 && sub == "set" && string.IsNullOrWhiteSpace(args[1]))
+                (args.Count == 2 && sub is "set" or "thinking") ||
+                (args.Count == 3 && sub == "set"):
+                if (args.Count >= 2 && sub == "set" && string.IsNullOrWhiteSpace(args[1]))
                     throw new ArgumentException("Model name cannot be empty.");
                 if (args.Count == 1 && sub == "thinking") return await ThinkingCommandAsync(active, options, cancellationToken);
                 if (args.Count == 2 && sub == "thinking")
@@ -436,8 +437,9 @@ public static class Program
     {
         if (options.Arguments[0].Equals("set", StringComparison.OrdinalIgnoreCase))
         {
+            var thinkingArg = options.Arguments.Count >= 3 ? options.Arguments[2] : null;
             await CliSettingsCommands.SetModelAsync(session, new AppSettingsStore(new AppDataLayout(options.AppDataRoot)),
-                options.Arguments[1], options.Json, Console.Out, cancellationToken);
+                options.Arguments[1], options.Json, Console.Out, cancellationToken, thinkingArg);
             return 0;
         }
         var response = await session.Coordinator.QueryAvailableModelsAsync(cancellationToken);
@@ -898,7 +900,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
           fufucode sessions list | show <id> [--live|--offline] | fork <id> <entryId> | export <id> [--format md|json] [-o <path>] | rename <id> <name> | delete <id> [options]
           fufucode sessions import-claude [--from <dir>]... [--all] [--dry-run] [--include-subagents] [--force] [options]
           fufucode approve [--session <id>] list | accept <id> [value] | reject <id> [--json]
-          fufucode models list | set <model> | thinking [level] [options]
+          fufucode models list | set <model> [thinking] | thinking [level] [options]
           fufucode settings get [key] | set <key> <value> [options]
           fufucode diag export [path] [options]
           fufucode runtime status [id] | install <id> --from <zip|url> [--sha256 HEX] | remove <id>
@@ -926,7 +928,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
           --plan                                           Run in read-only planning mode
           --permission-mode <default|plan|auto|full>       Execution permission mode
           --max-iterations, --max-turns <N>                Optional per-turn iteration budget (default: unlimited)
-          --thinking, --thinking-level <level>             Thinking level (off|low|medium|high|max)
+          --thinking, --thinking-level <level>             Thinking level (off|minimal|low|medium|high|xhigh|max|ultra|persistent)
           --checkpoints <auto|on|off>                      Override shadow Git checkpoints mode for this run
           --no-checkpoints                                 Disable shadow Git checkpoints for this run
           --project PATH                                   Project working directory (default: current directory)

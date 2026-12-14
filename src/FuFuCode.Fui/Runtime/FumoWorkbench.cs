@@ -118,13 +118,36 @@ internal sealed partial class FumoTuiSession
             }
             case "model":
             {
-                var model = Required(argument, "模型 ID");
-                var catalogModel = (await ModelsAsync(ct)).FirstOrDefault(m => m.Id == model)
-                    ?? throw new ArgumentException($"端点目录没有模型：{model}");
-                var effort = ResolvePreferredEffort(catalogModel);
-                await FuiHostCalls.Run(() => _remote.SetModelAsync(model, effort, ct));
-                PersistDefaultModelAndEffort(model, effort);
-                return new($"模型：{model} · effort {FuiThinkingLevels.Format(effort)}");
+                var rawArg = Required(argument, "模型 ID");
+                var catalog = await ModelsAsync(ct);
+                var catalogModel = catalog.FirstOrDefault(m => string.Equals(m.Id, rawArg, StringComparison.Ordinal));
+                string? explicitEffort = null;
+                if (catalogModel is null)
+                {
+                    var parts = rawArg.Split((char[]?)null, 2, StringSplitOptions.RemoveEmptyEntries);
+                    var modelId = parts[0];
+                    explicitEffort = parts.Length > 1 ? parts[1].Trim() : null;
+                    catalogModel = catalog.FirstOrDefault(m => string.Equals(m.Id, modelId, StringComparison.Ordinal))
+                        ?? catalog.FirstOrDefault(m => string.Equals(m.Id, modelId, StringComparison.OrdinalIgnoreCase))
+                        ?? throw new ArgumentException($"端点目录没有模型：{modelId}");
+                }
+                string effort;
+                if (!string.IsNullOrWhiteSpace(explicitEffort))
+                {
+                    effort = FuiThinkingLevels.Normalize(explicitEffort);
+                    var allowed = catalogModel.Reasoning.Count > 0
+                        ? FuiThinkingLevels.OrderWithOff(catalogModel.Reasoning)
+                        : ThinkingLevels.KnownOrder;
+                    if (!allowed.Contains(effort, StringComparer.OrdinalIgnoreCase))
+                        throw new ArgumentException($"此模型不可选的思考等级：{explicitEffort}；可选：{string.Join(" / ", allowed)}");
+                }
+                else
+                {
+                    effort = ResolvePreferredEffort(catalogModel);
+                }
+                await FuiHostCalls.Run(() => _remote.SetModelAsync(catalogModel.Id, effort, ct));
+                PersistDefaultModelAndEffort(catalogModel.Id, effort);
+                return new($"模型：{catalogModel.Id} · effort {FuiThinkingLevels.Format(effort)}");
             }
             case "model-effort":
             {

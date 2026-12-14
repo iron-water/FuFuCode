@@ -547,7 +547,7 @@ internal sealed partial class TuiController
                 new("cancel", "取消")
             ],
             subtitle: $"当前模型：{_active.Model ?? "未配置"}",
-            footerHint: "鼠标拖动滑条或点击芯片 · ←→ 切换档位 · Enter 应用 · Esc 取消",
+            footerHint: "↑↓ / ←→ 切换档位 · 1-9/点击芯片直选 · Tab 切按钮 · Enter 应用 · Esc 取消",
             onSubmit: (btn, dlg) =>
             {
                 if (btn != "apply") { _status = "已取消切换思考等级"; return; }
@@ -555,7 +555,8 @@ internal sealed partial class TuiController
                 if (FuiCommands.Get("thinking") is { } thinkingCmd && CanRun(thinkingCmd, opts[idx].Value))
                     Run(thinkingCmd, opts[idx].Value);
             },
-            onCancel: _ => _status = "已取消切换思考等级"));
+            onCancel: _ => _status = "已取消切换思考等级",
+            upDownAdjustsChoice: true));
     }
 
     private void OpenBorderColorPaletteDialog()

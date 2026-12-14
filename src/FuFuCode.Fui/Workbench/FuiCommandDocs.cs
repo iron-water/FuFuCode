@@ -244,14 +244,14 @@ internal static class FuiCommandDocs
             ["/kernel", "/kernel reload", "/kernel rollback"]),
 
         ["model"] = new(
-            "切换当前对话使用的模型，并可在右侧直接点选推理强度（Effort）。",
-            "/model [模型 ID]",
+            "切换当前对话使用的模型，并支持同时指定或点选推理强度（Effort）。",
+            "/model [模型 ID] [思考档位]",
             [
                 "不带参数：打开模型选择器，支持模糊搜索模型名、查看上下文窗口与当前推理档位。",
-                "在选择器内按 ← / → 或点击右侧 EFFORT 选项可直接预览并切换推理档位。",
-                "模型 ID：直接切换到指定模型。"
+                "在选择器内按 ← / → 或点击右侧 EFFORT 选项（含滚动页）可直接预览并切换推理档位；按 Enter 可进入 effort 列表用 ↑↓/←→ 选择。",
+                "模型 ID：直接切换到指定模型；可追加第二个参数一次指定思考档位（支持英文与中文别名，如 persistent / 持续 / high / off）。"
             ],
-            ["/model", "/model claude-sonnet-4-5"],
+            ["/model", "/model group/gpt-6.3-astra", "/model group/gpt-6.3-astra persistent"],
             Shortcut: "Ctrl+Alt+M"),
 
         ["connect"] = new(

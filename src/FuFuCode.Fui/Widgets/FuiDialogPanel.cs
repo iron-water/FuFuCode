@@ -21,7 +21,8 @@ internal static class FuiDialogPanel
         List<FuiDialogHit> RelativeHits,
         int FieldIndex = -1,
         bool HasCursor = false,
-        int CursorCol = -1);
+        int CursorCol = -1,
+        bool ContainsSelectedOption = false);
 
     internal static int DesiredRows(FuiDialogView dialog, int columns)
     {
@@ -69,14 +70,16 @@ internal static class FuiDialogPanel
         var scroll = Math.Clamp(dialog.Scroll, 0, maxScroll);
         var showScrollbar = maxScroll > 0 && bodyCapacity >= 2 && columns >= 16;
 
-        // Auto-ensure focused field is visible if scroll was untouched/out of range.
+        // Auto-ensure focused field (preferring the wrapped row holding the active option) is visible.
         if (maxScroll > 0 && dialog.FocusedControlIndex >= 0 && dialog.FocusedControlIndex < dialog.Fields.Count)
         {
-            var focusedFirst = bodyLines.FindIndex(l => l.FieldIndex == dialog.FocusedControlIndex);
-            if (focusedFirst >= 0)
+            var focusedTarget = bodyLines.FindIndex(l => l.FieldIndex == dialog.FocusedControlIndex && l.ContainsSelectedOption);
+            if (focusedTarget < 0)
+                focusedTarget = bodyLines.FindIndex(l => l.FieldIndex == dialog.FocusedControlIndex);
+            if (focusedTarget >= 0)
             {
-                if (focusedFirst < scroll) scroll = focusedFirst;
-                else if (focusedFirst >= scroll + bodyCapacity) scroll = Math.Min(maxScroll, focusedFirst - bodyCapacity + 1);
+                if (focusedTarget < scroll) scroll = focusedTarget;
+                else if (focusedTarget >= scroll + bodyCapacity) scroll = Math.Min(maxScroll, focusedTarget - bodyCapacity + 1);
             }
         }
 
@@ -397,6 +400,7 @@ internal static class FuiDialogPanel
         };
         var col = 2 + 2 + labelWidth + 1;
         var chipsInRow = 0;
+        var rowHasSelected = false;
 
         for (var i = 0; i < field.Options.Count; i++)
         {
@@ -407,7 +411,8 @@ internal static class FuiDialogPanel
 
             if (chipsInRow > 0 && col + neededWithSpace > maxCol)
             {
-                target.Add(new(FrameLine(spans, innerWidth, innerWidth + 4, Ink.Plain), hits, fieldIndex));
+                target.Add(new(FrameLine(spans, innerWidth, innerWidth + 4, Ink.Plain), hits, fieldIndex,
+                    ContainsSelectedOption: rowHasSelected));
                 hits = new List<FuiDialogHit>(field.Options.Count - i);
                 spans = new List<StyledSpan>((field.Options.Count - i) * 2 + 2)
                 {
@@ -415,6 +420,7 @@ internal static class FuiDialogPanel
                 };
                 col = 2 + continuationIndent.Length;
                 chipsInRow = 0;
+                rowHasSelected = false;
             }
 
             if (chipsInRow > 0)
@@ -435,9 +441,11 @@ internal static class FuiDialogPanel
             hits.Add(new(FuiDialogHitKind.SegmentedOption, 0, col, col + w, fieldIndex, i, field.Options[i].Value));
             col += w;
             chipsInRow++;
+            if (selected) rowHasSelected = true;
         }
 
-        target.Add(new(FrameLine(spans, innerWidth, innerWidth + 4, Ink.Plain), hits, fieldIndex));
+        target.Add(new(FrameLine(spans, innerWidth, innerWidth + 4, Ink.Plain), hits, fieldIndex,
+            ContainsSelectedOption: rowHasSelected));
     }
 
     private static void AppendChoiceListLines(List<PaintedBodyLine> target, FuiDialogField field, int innerWidth,

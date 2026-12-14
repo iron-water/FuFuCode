@@ -32,7 +32,7 @@ internal static class FuiCommands
         new("compact", "压缩会话上下文", "会话与内核", CommandKind.Session, "[force]"),
         new("kernel", "热重载或回退内核代", "会话与内核", CommandKind.Session, "[reload|rollback]"),
         // 模型与能力（4）
-        new("model", "切换模型", "模型与能力", CommandKind.Session, "[模型 ID]", Picker: true),
+        new("model", "切换模型", "模型与能力", CommandKind.Session, "[模型 ID] [思考档位]", Picker: true),
         new("connect", "连接模型提供商", "模型与能力", Argument: "[magpie|preset|URL]", Picker: true),
         new("thinking", "思考等级", "模型与能力", CommandKind.Session, "[等级]", Picker: true),
         new("capabilities", "能力、技能与 MCP 目录", "模型与能力", Argument: "[skills|mcp|关键词]"),

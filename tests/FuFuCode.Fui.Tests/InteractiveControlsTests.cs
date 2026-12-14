@@ -332,6 +332,19 @@ internal static class InteractiveControlsTests
         Eq(wideChoices.Length, wrappedHits.Length, "all 8 Magpie thinking chips wrap cleanly across rows without clipping");
         var persistentHit = wrappedHits.Single(h => h.Action == "persistent");
         Require(persistentHit.Row > wrappedHits[0].Row, "persistent chip wraps onto continuation row at 90 columns");
+
+        // Up/Down arrows directly step thinking level in dialog:thinking (both on Slider and Segmented)
+        Key(wideUi, ConsoleKey.DownArrow);
+        Eq("low", wideUi.ActiveDialog!.FindField("effort-chips")!.SelectedOptionValue,
+            "DownArrow on thinking slider steps to next effort level");
+        Key(wideUi, ConsoleKey.Tab); // focus effort-chips segmented control
+        Key(wideUi, ConsoleKey.DownArrow);
+        Eq("medium", wideUi.ActiveDialog!.FindField("effort-chips")!.SelectedOptionValue,
+            "DownArrow on thinking chips steps to next effort level");
+        Key(wideUi, ConsoleKey.UpArrow);
+        Eq("low", wideUi.ActiveDialog!.FindField("effort-chips")!.SelectedOptionValue,
+            "UpArrow on thinking chips steps back to previous effort level");
+
         Click(wideUi, wrapFrame, persistentHit.StartCol, persistentHit.Row);
         Eq("persistent", wideUi.ActiveDialog!.FindField("effort-chips")!.SelectedOptionValue,
             "clicking wrapped persistent chip selects persistent");
@@ -341,6 +354,79 @@ internal static class InteractiveControlsTests
             () => { wideUi.Update(); return wideSession.Executed.Count > 0; },
             () => $"apply wide /thinking: status={wideUi.View().Status}");
         Eq(("thinking", "persistent"), wideSession.Executed[0], "applying wrapped thinking dialog executes /thinking persistent");
+
+        // /model right-pane EFFORT scrolled to page 2: "EFFORT" header scrolls above viewport,
+        // yet "persistent (持续)" MUST stay styled and clickable (not dead plain text),
+        // and LeftArrow auto-reveals persistent into view.
+        var astraLevels = new[] { "low", "medium", "high", "xhigh", "max", "ultra", "persistent" };
+        var modelSession = new DialogTestSession(modelChoices:
+        [
+            new("group/gpt-6.3-astra", "group/gpt-6.3-astra", "上下文：256K")
+            {
+                Efforts = astraLevels,
+                CurrentEffort = "medium"
+            }
+        ]);
+        var modelUi = new TuiController(modelSession, CancellationToken.None);
+        Type(modelUi, "/model");
+        Key(modelUi, ConsoleKey.Enter, ctrl: true);
+        await WaitUntilAsync(
+            () => { modelUi.Update(); return modelUi.View().Overlay?.Title == "切换模型"; },
+            () => $"open /model: status={modelUi.View().Status}, overlay={modelUi.View().Overlay?.Title}");
+
+        // Short terminal height (14 rows) forces the 10+ line EFFORT section to scroll onto page 2.
+        var shortFrame1 = layout.Arrange(modelUi.View(), 100, 14);
+        modelUi.UpdateLayoutMetrics(100, 0, 0, 0, 0, shortFrame1);
+        Require(shortFrame1.Mouse!.PickerDetailMaxScroll > 0,
+            $"short /model detail pane must paginate (maxScroll={shortFrame1.Mouse.PickerDetailMaxScroll})");
+
+        // Scroll right pane to the bottom (page 2) so the "EFFORT" header is scrolled above the viewport.
+        Key(modelUi, ConsoleKey.PageDown, shift: true);
+        var shortFrame2 = layout.Arrange(modelUi.View(), 100, 14);
+        modelUi.UpdateLayoutMetrics(100, 0, 0, 0, 0, shortFrame2);
+        var page2Persistent = (shortFrame2.Mouse!.PickerControlHits ?? [])
+            .Where(h => h.Kind == PickerControlHitKind.DetailOption && h.SettingKey == "effort:persistent")
+            .ToArray();
+        Require(page2Persistent.Length == 1,
+            "persistent effort option on page 2 (after EFFORT header scrolled off-screen) remains clickable");
+        Click(modelUi, shortFrame2, page2Persistent[0].StartCol, page2Persistent[0].Row);
+        Eq("persistent", modelUi.View().Overlay!.DetailSelectedOption,
+            "clicking persistent on scrolled page 2 selects persistent");
+        Key(modelUi, ConsoleKey.Enter);
+        await WaitUntilAsync(
+            () => { modelUi.Update(); return modelSession.Executed.Count > 0; },
+            () => $"apply page-2 persistent: status={modelUi.View().Status}");
+        Eq(("model-effort", "group/gpt-6.3-astra\npersistent"), modelSession.Executed[0],
+            "Enter after selecting page-2 persistent applies model + persistent");
+
+        // /model -> Enter opens "选择 effort" sub-picker highlighted on CurrentEffort, supporting BOTH ↑↓ and ←→.
+        modelSession.Executed.Clear();
+        Type(modelUi, "/model");
+        Key(modelUi, ConsoleKey.Enter, ctrl: true);
+        await WaitUntilAsync(
+            () => { modelUi.Update(); return modelUi.View().Overlay?.Title == "切换模型"; },
+            () => $"reopen /model: status={modelUi.View().Status}");
+        Key(modelUi, ConsoleKey.Enter); // enter "选择 effort · group/gpt-6.3-astra"
+        Require(modelUi.View().Overlay?.Title.StartsWith("选择 effort", StringComparison.Ordinal) == true,
+            "Enter on /model opens effort selection sub-picker");
+        var effortOverlay = modelUi.View().Overlay!;
+        Eq("medium", effortOverlay.Items[effortOverlay.Selected].Value,
+            "effort sub-picker opens highlighted on current effort (medium), not always off");
+        Key(modelUi, ConsoleKey.DownArrow);
+        Eq("high", modelUi.View().Overlay!.Items[modelUi.View().Overlay!.Selected].Value,
+            "DownArrow switches effort in effort sub-picker");
+        Key(modelUi, ConsoleKey.RightArrow);
+        Eq("xhigh", modelUi.View().Overlay!.Items[modelUi.View().Overlay!.Selected].Value,
+            "RightArrow also switches effort in effort sub-picker");
+        Key(modelUi, ConsoleKey.End);
+        Eq("persistent", modelUi.View().Overlay!.Items[modelUi.View().Overlay!.Selected].Value,
+            "End selects persistent in effort sub-picker");
+        Key(modelUi, ConsoleKey.Enter);
+        await WaitUntilAsync(
+            () => { modelUi.Update(); return modelSession.Executed.Count > 0; },
+            () => $"apply effort sub-picker: status={modelUi.View().Status}");
+        Eq(("model-effort", "group/gpt-6.3-astra\npersistent"), modelSession.Executed[0],
+            "Enter in effort sub-picker applies persistent");
     }
 
     private static void DraggableTranscriptScrollbarPickerScrollbarAndComposerResize()
@@ -597,7 +683,7 @@ internal static class InteractiveControlsTests
     }
 
     private sealed class DialogTestSession(string? project = null, IReadOnlyList<TuiLine>? history = null,
-        IReadOnlyList<FuiChoice>? thinkingChoices = null)
+        IReadOnlyList<FuiChoice>? thinkingChoices = null, IReadOnlyList<FuiChoice>? modelChoices = null)
         : ITuiSession, IFuiDialogSession, IFuiWorkbenchSession, IFuiExtensionSession
     {
         private readonly Lazy<TestSidebarExtensionsFixture> _sidebarFixture = new(TestSidebarExtensionsFixture.Create);
@@ -625,6 +711,8 @@ internal static class InteractiveControlsTests
         }
         public Task<IReadOnlyList<FuiChoice>> ChoicesAsync(string action, CancellationToken ct)
         {
+            if (action == "model" && modelChoices is not null)
+                return Task.FromResult(modelChoices);
             if (action == "thinking")
             {
                 IReadOnlyList<FuiChoice> levels = thinkingChoices ??

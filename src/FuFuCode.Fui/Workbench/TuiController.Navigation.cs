@@ -162,7 +162,15 @@ internal sealed partial class TuiController
         _lastSidebarMaxScroll = sidebarMaxScroll;
         _lastRightSidebarWidth = rightSidebarWidth;
         _lastRightSidebarMaxScroll = rightSidebarMaxScroll;
-        if (lastFrame is not null) _lastFrame = lastFrame;
+        if (lastFrame is not null)
+        {
+            _lastFrame = lastFrame;
+            if (_pickerDetailAutoReveal && lastFrame.Mouse is { } mouseRegions)
+            {
+                _pickerDetailScroll = mouseRegions.PickerDetailScroll;
+                _pickerDetailAutoReveal = false;
+            }
+        }
         if (_sidePanelTimelinePreview)
         {
             if (_sidePanelPreviewScroll > sidebarMaxScroll) _sidePanelPreviewScroll = Math.Max(0, sidebarMaxScroll);
