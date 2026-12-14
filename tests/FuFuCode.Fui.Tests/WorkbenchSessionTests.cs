@@ -290,6 +290,31 @@ internal static class WorkbenchSessionTests
             Check(nextLaunch.Model == "vendor/multi-model" && nextLaunch.ThinkingLevel == "xhigh",
                 "next FUI open (including reused empty session) starts on persisted model and chosen thinking effort");
 
+            // Stale saved default model (e.g. deleted from Magpie catalog) must NEVER block FUI startup when reusing an empty session.
+            var reusedId = nextLaunch.Id;
+            await nextLaunch.DisposeAsync();
+            active.Remove(nextLaunch);
+            while (host.Hub.Live().Any(s => s.Id == reusedId && s.Subscribers > 0))
+                await Task.Delay(15, ct);
+            await host.Hub.UnloadIfIdleAsync(reusedId);
+            new AppSettingsStore(layout).Update(s => s with
+            {
+                SelectedModel = "group/deleted-astra",
+                Endpoint = s.Endpoint is { } ep ? ep with { ModelId = "group/deleted-astra" } : s.Endpoint
+            });
+            var resilientLaunch = await Open();
+            Check(resilientLaunch.Id == reusedId && resilientLaunch.Model == "vendor/multi-model",
+                $"reused empty session opens cleanly and keeps its existing model when saved default model is absent from catalog (id={resilientLaunch.Id}, model={resilientLaunch.Model})");
+            var noticeEvents = await Until(resilientLaunch, e => e is TuiEvent.Message { Id: "startup:model-sync" }, ct);
+            Check(noticeEvents.OfType<TuiEvent.Message>().Any(m => m.Id == "startup:model-sync" && m.Text.Contains("group/deleted-astra", StringComparison.Ordinal)),
+                "startup surfaces non-blocking info notice when saved default model is absent from catalog");
+            new AppSettingsStore(layout).Update(s => s with
+            {
+                SelectedModel = "vendor/multi-model",
+                Endpoint = s.Endpoint is { } ep ? ep with { ModelId = "vendor/multi-model" } : s.Endpoint
+            });
+            nextLaunch = resilientLaunch;
+
             // /thinking changes (including explicit 'off') also persist to global defaults.
             await nextLaunch.ExecuteAsync("thinking", "low", ct);
             Check(new AppSettingsStore(layout).Current.ThinkingLevel == "low",

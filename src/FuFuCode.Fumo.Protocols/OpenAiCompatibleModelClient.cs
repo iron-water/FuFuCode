@@ -857,11 +857,11 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
         if (request.Temperature is { } temperature)
             requestBody["temperature"] = temperature;
 
-        if (!string.IsNullOrWhiteSpace(request.ReasoningEffort) &&
-            !string.Equals(request.ReasoningEffort, "off", StringComparison.OrdinalIgnoreCase))
+        var effort = ThinkingLevels.Normalize(request.ReasoningEffort);
+        if (effort.Length > 0 && !string.Equals(effort, "off", StringComparison.OrdinalIgnoreCase))
         {
             // OpenAI 兼容网关的通用推理强度字段；不支持的网关通常会忽略未知字段。
-            requestBody["reasoning_effort"] = request.ReasoningEffort;
+            requestBody["reasoning_effort"] = effort;
         }
 
         if (toolsList.Count > 0)

@@ -11,7 +11,7 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)))
 test("package declares the unified fufu-magpie connect-only agent plugin, icon, and entry file", () => {
   const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"))
   assert.equal(manifest.name, "fufu-magpie")
-  assert.equal(manifest.version, "0.3.1")
+  assert.equal(manifest.version, "0.3.2")
   assert.equal(manifest.type, "module")
   assert.equal(manifest.main, undefined)
   assert.equal(manifest.exports, undefined)
@@ -49,7 +49,11 @@ test("agent metadata configures connect-only wiring over FuFuCode shared setting
   assert.equal(agent.settings[0].default, "off")
   assert.deepEqual(
     agent.settings[0].options.map((o) => o.value),
-    ["off", "low", "medium", "high", "xhigh", "max"]
+    ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
+  )
+  assert.deepEqual(
+    agent.settings[0].options.find((o) => o.value === "persistent")?.labels,
+    { zh: "持续", "zh-TW": "持續" }
   )
 })
 

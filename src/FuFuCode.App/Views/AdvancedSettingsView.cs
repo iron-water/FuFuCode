@@ -266,16 +266,18 @@ public sealed class AdvancedSettingsView : UserControl
             effectChecks.Add(cb);
         }
 
-        var effortOptions = new[]
-        {
-            new EffortOption(null, "跟随预设/主模型"),
-            new EffortOption("off", "关 (off)"),
-            new EffortOption("low", "低 (low)"),
-            new EffortOption("medium", "中 (medium)"),
-            new EffortOption("high", "高 (high)"),
-            new EffortOption("xhigh", "很高 (xhigh)"),
-            new EffortOption("max", "最高 (max)"),
-        };
+        EffortOption[] effortOptions =
+        [
+            new(null, "跟随预设/主模型"),
+            .. ThinkingLevels.KnownOrder.Select(effort =>
+            {
+                var zh = ThinkingLevels.ChineseLabel(effort);
+                var label = string.Equals(zh, effort, StringComparison.OrdinalIgnoreCase)
+                    ? effort
+                    : $"{zh} ({effort})";
+                return new EffortOption(effort, label);
+            }),
+        ];
         var effortBox = new ComboBox { ItemsSource = effortOptions, MinWidth = 180 };
         AutomationProperties.SetAutomationId(effortBox, "advanced-subagents-default-effort");
         AutomationProperties.SetName(effortBox, "默认推理强度");

@@ -177,18 +177,19 @@ public sealed class AnthropicMessagesModelClient : SseModelClientBase
             body["thinking"] = thinking;
             if (!caps.NoEffort)
             {
-                var value = caps.EffortDowngraded && effort is "xhigh" or "max" ? "high" : effort;
+                var value = caps.EffortDowngraded && effort is "xhigh" or "max" or "ultra" or "persistent" ? "high" : effort;
                 body["output_config"] = new JsonObject { ["effort"] = value };
             }
             return;
         }
-        var budget = effort switch
+        var budget = ThinkingLevels.Normalize(effort) switch
         {
+            "minimal" => 2048,
             "low" => 4096,
             "medium" => 10000,
             "high" => 24000,
             "xhigh" => 32000,
-            "max" => 48000,
+            "max" or "ultra" or "persistent" => 48000,
             _ => 32000
         };
         budget = Math.Max(1024, Math.Min(budget, maxTokens - 2048));
@@ -449,7 +450,8 @@ public sealed class AnthropicMessagesModelClient : SseModelClientBase
             if (Mentions("display") && !snapshot.NoDisplay) { _caps = _caps with { NoDisplay = true }; return true; }
             if ((Mentions("effort") || Mentions("output_config")) && !snapshot.NoEffort)
             {
-                if (!snapshot.EffortDowngraded && (Mentions("xhigh") || Mentions("max")))
+                if (!snapshot.EffortDowngraded &&
+                    (Mentions("xhigh") || Mentions("max") || Mentions("ultra") || Mentions("persistent")))
                 {
                     if (!_caps.EffortDowngraded && !_caps.NoEffort) _caps = _caps with { EffortDowngraded = true };
                     return true;

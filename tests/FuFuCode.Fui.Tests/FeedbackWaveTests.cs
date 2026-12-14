@@ -40,9 +40,22 @@ internal static class FeedbackWaveTests
         Eq("xhigh", FuiThinkingLevels.Normalize("很高"), "Chinese 很高 normalizes to xhigh");
         Eq("max", FuiThinkingLevels.Normalize("最高"), "Chinese 最高 normalizes to max");
         Eq("off", FuiThinkingLevels.Normalize("关"), "Chinese 关 normalizes to off");
+        Eq("persistent", FuiThinkingLevels.Normalize("持续"), "Chinese 持续 normalizes to persistent");
+        Eq("persistent", FuiThinkingLevels.Normalize("持久模式"), "Chinese 持久模式 normalizes to persistent");
+        Eq("Ultra", FuiThinkingLevels.ChineseLabel("ultra"), "ultra label stays Ultra");
+        Eq("持续", FuiThinkingLevels.ChineseLabel("persistent"), "persistent formats with 持续");
+        Eq("最低", FuiThinkingLevels.ChineseLabel("minimal"), "minimal formats with 最低");
         Require(FuiThinkingLevels.Format("xhigh").Contains("很高", StringComparison.Ordinal), "xhigh formats with 很高");
+        Require(FuiThinkingLevels.Format("persistent").Contains("持续", StringComparison.Ordinal), "persistent formats with 持续");
         var ordered = FuiThinkingLevels.OrderWithOff(["high", "low", "max", "xhigh", "medium"]);
         Eq("off,low,medium,high,xhigh,max", string.Join(',', ordered), "OrderWithOff preserves canonical 6-tier order");
+        var magpieOrdered = FuiThinkingLevels.OrderWithOff(["low", "medium", "high", "xhigh", "max", "ultra", "persistent", "none", "minimal"]);
+        Eq("off,minimal,low,medium,high,xhigh,max,ultra,persistent", string.Join(',', magpieOrdered),
+            "OrderWithOff aligns with Magpie EffortRank+persistent and deduplicates none into off");
+        var customOrdered = FuiThinkingLevels.OrderWithOff(["high", "cosmic"]);
+        Eq("off,high,cosmic", string.Join(',', customOrdered), "OrderWithOff passes through unknown plugin levels");
+        Eq("persistent", FuiThinkingLevels.ResolveDefault(["low", "persistent"], "persistent"),
+            "ResolveDefault preserves explicit persistent default");
     }
 
     private static void DualResizableSidebarsStaticTabsAndTimelineTicks()

@@ -150,8 +150,8 @@ internal sealed partial class HubSession
             }
             if (!string.IsNullOrWhiteSpace(thinking))
             {
-                var level = thinking.Trim().ToLowerInvariant();
-                if ((await ThinkingLevelsAsync(cancellationToken).ConfigureAwait(false)).CurrentLevel != level &&
+                var level = ThinkingLevels.Normalize(thinking);
+                if (!string.Equals((await ThinkingLevelsAsync(cancellationToken).ConfigureAwait(false)).CurrentLevel, level, StringComparison.OrdinalIgnoreCase) &&
                     (await Session.Coordinator.SetThinkingLevelAsync(level, cancellationToken).ConfigureAwait(false)).Success)
                     changed = true;
             }
@@ -175,15 +175,16 @@ internal sealed partial class HubSession
     /// <summary>只允许端点目录为当前模型声明过的级别（未声明时 FUMO 的全部级别都可请求）。</summary>
     private async Task ApplyThinkingAsync(string level, CancellationToken cancellationToken)
     {
-        level = level.Trim().ToLowerInvariant();
-        var available = await ThinkingLevelsAsync(cancellationToken).ConfigureAwait(false);
+        level = ThinkingLevels.Normalize(level);
         var current = (await ModelsAsync(cancellationToken).ConfigureAwait(false)).FirstOrDefault(m => m.Id == Session.Chat.CurrentModel)
             ?? throw new InvalidOperationException("当前模型不在端点目录中，无法核对思考等级。");
-        var allowed = available.Levels.Where(l => l == "off" || current.Reasoning.Count == 0 ||
-                                                  current.Reasoning.Contains(l, StringComparer.OrdinalIgnoreCase));
+        var allowed = current.Reasoning.Count > 0
+            ? ThinkingLevels.OrderWithOff(current.Reasoning)
+            : ThinkingLevels.KnownOrder;
         if (!allowed.Contains(level, StringComparer.OrdinalIgnoreCase)) throw new ArgumentException($"此模型不可选的思考等级：{level}");
         Require(await Session.Coordinator.SetThinkingLevelAsync(level, cancellationToken).ConfigureAwait(false));
-        if ((await ThinkingLevelsAsync(cancellationToken).ConfigureAwait(false)).CurrentLevel != level)
+        var actual = (await ThinkingLevelsAsync(cancellationToken).ConfigureAwait(false)).CurrentLevel;
+        if (!string.Equals(actual, level, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("FUMO 未确认思考等级变更。");
     }
 

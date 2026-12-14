@@ -45,6 +45,10 @@ public sealed class NativeSessionCoordinator : ISessionCoordinator
     private readonly string? _endpointApiKey;
     private readonly CompatibleEndpoint? _initialEndpoint;
     private readonly ICredentialResolver? _credentials;
+    private readonly SemaphoreSlim _catalogLock = new(1, 1);
+    private string? _catalogKey;
+    private IReadOnlyList<ModelEntry>? _catalogModels;
+    private string? _catalogAttemptedKey;
 
     public NativeSessionCoordinator(NativeCSharpChatSession session, BackendId backend = BackendId.NativeCSharp,
         AppSettingsStore? settings = null, ModelCatalogClient? modelCatalog = null, string? endpointApiKey = null,
@@ -195,18 +199,16 @@ public sealed class NativeSessionCoordinator : ISessionCoordinator
             // 保存的清单是设置快照，不是目录的权威来源。每次显式查询都访问端点，
             // 否则网关新增/删除的提供商和模型会被永久遮蔽；失败如实报告，不冒充刷新成功。
             // 端点切换后不得向新地址泄漏启动时旧端点的密钥。
-            var sameEndpoint = string.Equals(endpoint.BaseUrl, _initialEndpoint?.BaseUrl, StringComparison.Ordinal) &&
-                string.Equals(endpoint.ApiKeyEnvironmentVariable, _initialEndpoint?.ApiKeyEnvironmentVariable, StringComparison.Ordinal);
-            var apiKey = sameEndpoint ? _endpointApiKey : null;
-            if (!string.IsNullOrWhiteSpace(endpoint.ApiKeyEnvironmentVariable))
-            {
-                if (_credentials is not null)
-                    apiKey = await _credentials.ResolveAsync(endpoint.ApiKeyEnvironmentVariable, cancellationToken).ConfigureAwait(false);
-                else if (string.IsNullOrWhiteSpace(apiKey))
-                    apiKey = Environment.GetEnvironmentVariable(endpoint.ApiKeyEnvironmentVariable);
-            }
+            var apiKey = await ResolveApiKeyAsync(endpoint, cancellationToken).ConfigureAwait(false);
             var models = await _modelCatalog!.ListAsync(endpoint.BaseUrl, apiKey, cancellationToken, endpoint.Api)
                 .ConfigureAwait(false);
+            var key = BuildCatalogKey(endpoint);
+            lock (_gate)
+            {
+                _catalogKey = key;
+                _catalogModels = models;
+                _catalogAttemptedKey = key;
+            }
             // 只回 id/name：设置页会拼成 provider/id，Magpie 的 id 本身已含 "group/..." 前缀，
             // 再拼 provider 会变成 group/group/...，因此这里不带 provider 字段。
             var payload = models.Select(model => new
@@ -236,23 +238,123 @@ public sealed class NativeSessionCoordinator : ISessionCoordinator
             JsonSerializer.SerializeToElement(new { model = new { provider, id = modelId } }), null));
     }
 
-    private static readonly string[] ThinkingLevels = ["off", "low", "medium", "high", "xhigh", "max"];
-
-    public Task<RpcResponse> SetThinkingLevelAsync(string level, CancellationToken cancellationToken = default)
+    public async Task<RpcResponse> SetThinkingLevelAsync(string level, CancellationToken cancellationToken = default)
     {
-        var normalized = string.IsNullOrWhiteSpace(level) ? "off" : level.ToLowerInvariant();
-        if (!ThinkingLevels.Contains(normalized, StringComparer.Ordinal))
-            return Task.FromResult(new RpcResponse("fumo", "set_thinking_level", false, null,
-                $"未知思考等级 '{level}'；支持：{string.Join(" / ", ThinkingLevels)}。"));
+        var normalized = ThinkingLevels.Normalize(level);
+        if (!ThinkingLevels.IsValidToken(normalized))
+            return new RpcResponse("fumo", "set_thinking_level", false, null,
+                $"思考等级格式无效：'{level}'。");
+
+        var declared = await TryResolveCurrentModelEffortsAsync(cancellationToken).ConfigureAwait(false);
+        if (declared is { Count: > 0 })
+        {
+            var allowed = ThinkingLevels.OrderWithOff(declared);
+            if (!allowed.Contains(normalized, StringComparer.OrdinalIgnoreCase))
+                return new RpcResponse("fumo", "set_thinking_level", false, null,
+                    $"未知思考等级 '{level}'；当前模型支持：{string.Join(" / ", allowed)}。");
+        }
+        else if (!ThinkingLevels.KnownOrder.Contains(normalized, StringComparer.OrdinalIgnoreCase))
+        {
+            return new RpcResponse("fumo", "set_thinking_level", false, null,
+                $"未知思考等级 '{level}'；支持：{string.Join(" / ", ThinkingLevels.KnownOrder)}。");
+        }
 
         _session.SetThinkingLevel(normalized);
         Publish();
-        return Task.FromResult(new RpcResponse("fumo", "set_thinking_level", true,
-            JsonSerializer.SerializeToElement(new { thinkingLevel = normalized }), null));
+        return new RpcResponse("fumo", "set_thinking_level", true,
+            JsonSerializer.SerializeToElement(new { thinkingLevel = normalized }), null);
     }
 
-    public Task<ThinkingLevelAvailability> QueryThinkingLevelsAsync(CancellationToken cancellationToken = default) =>
-        Task.FromResult(new ThinkingLevelAvailability(ThinkingLevels, _session.ThinkingLevel, _session.CurrentModel));
+    public async Task<ThinkingLevelAvailability> QueryThinkingLevelsAsync(CancellationToken cancellationToken = default)
+    {
+        var current = ThinkingLevels.Normalize(_session.ThinkingLevel);
+        var declared = await TryResolveCurrentModelEffortsAsync(cancellationToken).ConfigureAwait(false);
+        var levels = ThinkingLevels.OrderWithOff(declared);
+        if (!string.IsNullOrEmpty(current) && !levels.Contains(current, StringComparer.OrdinalIgnoreCase))
+            levels = [.. levels, current];
+        return new ThinkingLevelAvailability(levels, current, _session.CurrentModel);
+    }
+
+    private static string BuildCatalogKey(CompatibleEndpoint endpoint) =>
+        $"{ModelApi.Normalize(endpoint.Api)}|{endpoint.BaseUrl.Trim()}|{endpoint.ApiKeyEnvironmentVariable ?? string.Empty}";
+
+    private async Task<string?> ResolveApiKeyAsync(CompatibleEndpoint endpoint, CancellationToken cancellationToken)
+    {
+        var sameEndpoint = string.Equals(endpoint.BaseUrl, _initialEndpoint?.BaseUrl, StringComparison.Ordinal) &&
+            string.Equals(endpoint.ApiKeyEnvironmentVariable, _initialEndpoint?.ApiKeyEnvironmentVariable, StringComparison.Ordinal);
+        var apiKey = sameEndpoint ? _endpointApiKey : null;
+        if (!string.IsNullOrWhiteSpace(endpoint.ApiKeyEnvironmentVariable))
+        {
+            if (_credentials is not null)
+                apiKey = await _credentials.ResolveAsync(endpoint.ApiKeyEnvironmentVariable, cancellationToken).ConfigureAwait(false);
+            else if (string.IsNullOrWhiteSpace(apiKey))
+                apiKey = Environment.GetEnvironmentVariable(endpoint.ApiKeyEnvironmentVariable);
+        }
+        return apiKey;
+    }
+
+    private IReadOnlyList<ModelEntry>? TryGetCachedCatalog(string key)
+    {
+        lock (_gate)
+            return string.Equals(_catalogKey, key, StringComparison.Ordinal) ? _catalogModels : null;
+    }
+
+    private async Task<IReadOnlyList<string>?> TryResolveCurrentModelEffortsAsync(CancellationToken cancellationToken)
+    {
+        var modelId = _session.CurrentModel;
+        var endpoint = _settings?.Current.Endpoint ?? _initialEndpoint;
+        if (string.IsNullOrWhiteSpace(modelId) || endpoint is null || string.IsNullOrWhiteSpace(endpoint.BaseUrl) || _modelCatalog is null)
+            return null;
+
+        var key = BuildCatalogKey(endpoint);
+        var models = TryGetCachedCatalog(key);
+        if (models is null)
+        {
+            bool alreadyAttempted;
+            lock (_gate) alreadyAttempted = _disposed || string.Equals(_catalogAttemptedKey, key, StringComparison.Ordinal);
+            if (!alreadyAttempted)
+            {
+                await _catalogLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    models = TryGetCachedCatalog(key);
+                    bool skip;
+                    lock (_gate) skip = _disposed || models is not null || string.Equals(_catalogAttemptedKey, key, StringComparison.Ordinal);
+                    if (!skip)
+                    {
+                        lock (_gate) _catalogAttemptedKey = key;
+                        try
+                        {
+                            var apiKey = await ResolveApiKeyAsync(endpoint, cancellationToken).ConfigureAwait(false);
+                            var fetched = await _modelCatalog.ListAsync(endpoint.BaseUrl, apiKey, cancellationToken, endpoint.Api)
+                                .ConfigureAwait(false);
+                            lock (_gate)
+                            {
+                                _catalogKey = key;
+                                _catalogModels = fetched;
+                            }
+                            models = fetched;
+                        }
+                        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                        {
+                            throw;
+                        }
+                        catch
+                        {
+                            // 端点不可达或未实现 /models 时降级为静态词表，避免阻塞本地思考等级查询/设置。
+                        }
+                    }
+                }
+                finally
+                {
+                    _catalogLock.Release();
+                }
+            }
+        }
+
+        var entry = models?.FirstOrDefault(m => string.Equals(m.Id, modelId, StringComparison.OrdinalIgnoreCase));
+        return entry is { ReasoningEfforts.Count: > 0 } ? entry.ReasoningEfforts : null;
+    }
 
     public Task<RpcResponse> QueryCommandsAsync(CancellationToken cancellationToken = default)
     {

@@ -56,12 +56,12 @@ public sealed class OpenAiResponsesModelClient : SseModelClientBase
 
     private static string? Effort(string? level, bool effortDowngraded)
     {
-        var value = level?.Trim().ToLowerInvariant();
+        var value = ThinkingLevels.Normalize(level);
         return value switch
         {
-            null or "" or "off" => null,
+            "" or "off" => null,
             "max" => effortDowngraded ? "high" : "xhigh",
-            "xhigh" when effortDowngraded => "high",
+            "xhigh" or "ultra" or "persistent" when effortDowngraded => "high",
             _ => value,
         };
     }
@@ -264,7 +264,11 @@ public sealed class OpenAiResponsesModelClient : SseModelClientBase
             }
             if (Mentions("include") && !snapshot.NoInclude) { _caps = _caps with { NoInclude = true }; return true; }
             if (Mentions("summary") && !snapshot.NoSummary) { _caps = _caps with { NoSummary = true }; return true; }
-            if (Mentions("xhigh") && !snapshot.EffortDowngraded) { _caps = _caps with { EffortDowngraded = true }; return true; }
+            if ((Mentions("xhigh") || Mentions("ultra") || Mentions("persistent")) && !snapshot.EffortDowngraded)
+            {
+                _caps = _caps with { EffortDowngraded = true };
+                return true;
+            }
             if (Mentions("reasoning") && !snapshot.NoReasoning) { _caps = _caps with { NoReasoning = true }; return true; }
             if (Mentions("store") && !snapshot.NoStore) { _caps = _caps with { NoStore = true }; return true; }
             return false;

@@ -324,9 +324,10 @@ public static class SecurityPolicyKeys
         var trimmed = raw.Trim().ToLowerInvariant();
         if (trimmed.Length == 0 || trimmed is "null" or "none" or "default" or "auto" or "默认" or "跟随")
             return null;
-        if (SubagentPolicy.ValidEfforts.Contains(trimmed, StringComparer.Ordinal))
-            return trimmed;
-        throw new ArgumentException($"{key} 必须为 off / low / medium / high / xhigh / max 或 null。");
+        var normalized = ThinkingLevels.Normalize(trimmed);
+        if (SubagentPolicy.ValidEfforts.Contains(normalized, StringComparer.Ordinal))
+            return normalized;
+        throw new ArgumentException($"{key} 必须为 {string.Join(" / ", SubagentPolicy.ValidEfforts)} 或 null。");
     }
 
     public static int? ParseOptionalBoundedInt(string raw, string key, int min, int max)

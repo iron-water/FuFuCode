@@ -46,6 +46,9 @@ internal sealed class FakeModelServer : IAsyncDisposable
     /// <summary>收到的流式请求体，按到达顺序。</summary>
     public ConcurrentQueue<string> Requests { get; } = new();
 
+    /// <summary>自定义 /v1/models 响应体（默认只返回 main-chat-model）。</summary>
+    public string? ModelsJsonOverride { get; set; }
+
     private async Task LoopAsync()
     {
         while (!_stop.IsCancellationRequested)
@@ -66,7 +69,7 @@ internal sealed class FakeModelServer : IAsyncDisposable
             var response = context.Response;
             if (context.Request.Url?.AbsolutePath.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase) != true)
             {
-                await WriteJsonAsync(response, """{"data":[{"id":"main-chat-model"}]}""");
+                await WriteJsonAsync(response, ModelsJsonOverride ?? """{"data":[{"id":"main-chat-model"}]}""");
                 return;
             }
             using var request = JsonDocument.Parse(body);

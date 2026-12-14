@@ -34,7 +34,7 @@ Start FuFuCode Desktop App or `fui` normally and pick any Magpie model inside Fu
 - Windows config: `$LOCALAPPDATA/FuFuCode/settings.json`
 - Format: `json`
 - Mode: connect-only (`agent.model` intentionally omitted so switching models inside FuFuCode never causes Magpie to mark FuFuCode as disconnected)
-- Settings: `thinking` (`thinkingLevel`: `off` / `low` / `medium` / `high` / `xhigh` / `max`)
+- Settings: `thinking` (`thinkingLevel`: `off` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max` / `ultra` / `persistent`)
 - Magpie manifest: `"magpie": { "agent": "./fufucode.agent.js" }`
 
 `connect()` writes `endpoint` with:

@@ -91,7 +91,7 @@ public sealed record SubagentPolicy
     public const int DefaultMaxRetainedJobs = 64;
     public const int MinMaxRetainedJobs = 1;
     public const int MaxMaxRetainedJobs = 1_024;
-    public static readonly IReadOnlyList<string> ValidEfforts = ["off", "low", "medium", "high", "xhigh", "max"];
+    public static readonly IReadOnlyList<string> ValidEfforts = Backend.ThinkingLevels.KnownOrder;
 
     public static SubagentPolicy Default { get; } = new();
 
@@ -167,9 +167,9 @@ public sealed record SubagentPolicy
         var defaultModel = string.IsNullOrWhiteSpace(DefaultModel) ? null : DefaultModel.Trim();
         if (defaultModel is { Length: > 200 })
             throw new ArgumentException("默认子代理模型 ID 过长。");
-        var defaultEffort = string.IsNullOrWhiteSpace(DefaultEffort) ? null : DefaultEffort.Trim().ToLowerInvariant();
+        var defaultEffort = string.IsNullOrWhiteSpace(DefaultEffort) ? null : Backend.ThinkingLevels.Normalize(DefaultEffort);
         if (defaultEffort is not null && !ValidEfforts.Contains(defaultEffort, StringComparer.OrdinalIgnoreCase))
-            throw new ArgumentException("默认子代理推理强度必须是 off / low / medium / high / xhigh / max。");
+            throw new ArgumentException($"默认子代理推理强度必须是 {string.Join(" / ", ValidEfforts)}。");
         return this with
         {
             DefaultModel = defaultModel,

@@ -629,7 +629,7 @@ internal sealed partial class FumoTuiSession
             var remembered = FuiThinkingLevels.Normalize(saved.ThinkingLevel);
             if (remembered == "off" ||
                 catalogModel.Reasoning.Count == 0 ||
-                catalogModel.Reasoning.Contains(remembered, StringComparer.OrdinalIgnoreCase))
+                catalogModel.Reasoning.Any(r => string.Equals(FuiThinkingLevels.Normalize(r), remembered, StringComparison.OrdinalIgnoreCase)))
             {
                 return remembered;
             }
@@ -650,14 +650,20 @@ internal sealed partial class FumoTuiSession
 
     private async Task<IReadOnlyList<FuiChoice>> ThinkingChoicesAsync(CancellationToken ct)
     {
-        var levels = await FuiHostCalls.Run(() => _remote.ThinkingLevelsAsync(ct));
         var selected = (await ModelsAsync(ct)).FirstOrDefault(m => m.Id == Model)
             ?? throw new InvalidOperationException("当前模型不在端点目录中，无法核对思考等级。");
-        return levels.Levels.Where(l => l == "off" || selected.Reasoning.Count == 0 || selected.Reasoning.Contains(l, StringComparer.OrdinalIgnoreCase))
+        var levels = await FuiHostCalls.Run(() => _remote.ThinkingLevelsAsync(ct));
+        var ordered = selected.Reasoning.Count > 0
+            ? FuiThinkingLevels.OrderWithOff(selected.Reasoning)
+            : FuiThinkingLevels.OrderWithOff(levels.Levels);
+        var current = FuiThinkingLevels.Normalize(levels.CurrentLevel);
+        return ordered
             .Select(l => new FuiChoice(
                 l,
                 FuiThinkingLevels.Format(l),
-                l == levels.CurrentLevel ? "当前" : selected.Reasoning.Count == 0 && l != "off" ? "端点未声明；FUMO 可请求" : null,
+                string.Equals(l, current, StringComparison.OrdinalIgnoreCase)
+                    ? "当前"
+                    : selected.Reasoning.Count == 0 && l != "off" ? "端点未声明；FUMO 可请求" : null,
                 SearchText: l + " " + FuiThinkingLevels.ChineseLabel(l))).ToArray();
     }
 

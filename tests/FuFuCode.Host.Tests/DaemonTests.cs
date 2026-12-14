@@ -374,6 +374,47 @@ internal static class DaemonTests
             Assert(restored.Snapshot!.State.ExecutionMode == "plan" && restored.Snapshot.State.ThinkingLevel == "medium", "重启后仍是改后的设置");
         });
 
+        await Case("magpie persistent and custom reasoning levels follow model catalog end-to-end", async () =>
+        {
+            await using var fixture = await Fixture.CreateAsync();
+            fixture.Model.ModelsJsonOverride = """
+                {"data":[
+                  {"id":"main-chat-model","reasoning_levels":["low","medium","high","xhigh","max","ultra","persistent"],"default_reasoning_level":"persistent"},
+                  {"id":"plain-chat-model","reasoning_levels":["low","high"]},
+                  {"id":"cosmic-model","reasoning_levels":["high","cosmic"]}
+                ]}
+                """;
+            await using var a = await fixture.ConnectAsync("window-a");
+            var info = await fixture.CreateSessionAsync(a);
+            await Subscribe(a, info.Id);
+
+            var models = await a.RequestAsync<IReadOnlyList<HostModel>>(HostProtocol.Ops.Models, new HostSessionArgs(info.Id));
+            var astra = models.Single(m => m.Id == "main-chat-model");
+            Assert(astra.Reasoning.Contains("persistent") && astra.DefaultReasoning == "persistent", "HostModel 完整透传 Magpie 声明的 persistent");
+
+            var avail = await a.RequestAsync<ThinkingLevelAvailability>(HostProtocol.Ops.ThinkingLevels, new HostSessionArgs(info.Id));
+            Assert(string.Join(',', avail.Levels) == "off,low,medium,high,xhigh,max,ultra,persistent",
+                $"ThinkingLevelsAsync 追随 Magpie 目录：{string.Join(',', avail.Levels)}");
+
+            await a.RequestAsync(HostProtocol.Ops.SetModel, new HostSetModelArgs(info.Id, "main-chat-model", "persistent"));
+            var persistentState = await ReadUntilAsync(a, info.Id, f => f.Type == HostProtocol.Frames.State &&
+                HostProtocol.Read<HostSessionState>(f.Payload).ThinkingLevel == "persistent");
+            Assert(persistentState.Count > 0, "SetModel+persistent 在 GPT-6.3-Astra 上不再报错且即时广播");
+
+            await a.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(info.Id, "use persistent"));
+            await ReadUntilSettledAsync(a, info.Id);
+            Assert(fixture.Model.Requests.TryPeek(out var reqBody) &&
+                   JsonDocument.Parse(reqBody).RootElement.GetProperty("reasoning_effort").GetString() == "persistent",
+                "HTTP 请求体真实携带 reasoning_effort=persistent");
+
+            await a.RequestAsync(HostProtocol.Ops.SetModel, new HostSetModelArgs(info.Id, "cosmic-model", "cosmic"));
+            await a.RequestAsync(HostProtocol.Ops.SetModel, new HostSetModelArgs(info.Id, "plain-chat-model", "high"));
+            var rejected = false;
+            try { await a.RequestAsync(HostProtocol.Ops.SetThinking, new HostTextArgs(info.Id, "persistent")); }
+            catch (HostRequestException) { rejected = true; }
+            Assert(rejected, "未声明 persistent 的模型仍严格拒绝 persistent");
+        });
+
         await Case("workbench: rename marks user-set names; history and inspect answer from the live session", async () =>
         {
             await using var fixture = await Fixture.CreateAsync();

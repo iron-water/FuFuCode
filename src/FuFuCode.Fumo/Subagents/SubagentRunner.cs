@@ -117,10 +117,6 @@ public sealed record SubagentHostHooks
 public sealed class SubagentRunner : IDisposable
 {
     private static readonly Regex ValidSlug = new("^[a-z0-9][a-z0-9_-]{0,31}$", RegexOptions.CultureInvariant | RegexOptions.Compiled);
-    private static readonly HashSet<string> AllowedEfforts = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "off", "low", "medium", "high", "xhigh", "max"
-    };
 
     private AgentRegistry _agents;
     private IPureModelClient? _modelClient;
@@ -601,9 +597,14 @@ public sealed class SubagentRunner : IDisposable
                 return Failure(runJobId, preset?.Name ?? label, workspace, "当前策略禁止调用时覆写 model。", spec.Description);
             if (spec.Effort is not null && !policy.AllowModelOverride)
                 return Failure(runJobId, preset?.Name ?? label, workspace, "当前策略禁止调用时覆写 effort。", spec.Description);
-            if (!string.IsNullOrWhiteSpace(spec.Effort) && !AllowedEfforts.Contains(spec.Effort.Trim()))
-                return Failure(runJobId, preset?.Name ?? label, workspace,
-                    $"无效的 effort '{spec.Effort}'；可选 off/low/medium/high/xhigh/max。", spec.Description);
+            string? normalizedSpecEffort = null;
+            if (!string.IsNullOrWhiteSpace(spec.Effort))
+            {
+                normalizedSpecEffort = ThinkingLevels.Normalize(spec.Effort);
+                if (!SubagentPolicy.ValidEfforts.Contains(normalizedSpecEffort, StringComparer.OrdinalIgnoreCase))
+                    return Failure(runJobId, preset?.Name ?? label, workspace,
+                        $"无效的 effort '{spec.Effort}'；可选 {string.Join("/", SubagentPolicy.ValidEfforts)}。", spec.Description);
+            }
 
             resolvedModel = FirstNonEmpty(spec.Model, preset?.ModelId, policy.DefaultModel, parentFrame?.Model, defaultModel);
             if (!string.IsNullOrWhiteSpace(resolvedModel) &&
@@ -613,8 +614,11 @@ public sealed class SubagentRunner : IDisposable
                 return Failure(runJobId, preset?.Name ?? label, workspace,
                     $"模型 '{resolvedModel}' 不在允许列表内（已拒绝，不静默替换）。", spec.Description);
             }
-            var rawEffort = FirstNonEmpty(spec.Effort, preset?.Effort, policy.DefaultEffort);
-            resolvedEffort = string.Equals(rawEffort, "off", StringComparison.OrdinalIgnoreCase) ? null : rawEffort;
+            var rawEffort = FirstNonEmpty(normalizedSpecEffort, preset?.Effort, policy.DefaultEffort);
+            var normalizedRaw = rawEffort is null ? null : ThinkingLevels.Normalize(rawEffort);
+            resolvedEffort = normalizedRaw is null || string.Equals(normalizedRaw, "off", StringComparison.OrdinalIgnoreCase)
+                ? null
+                : normalizedRaw;
         }
 
         if (spec.MaxTurns is not null && !policy.AllowMaxTurnsOverride)

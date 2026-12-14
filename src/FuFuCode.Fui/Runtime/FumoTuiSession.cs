@@ -45,7 +45,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     private Task? _shutdown;
 
     private FumoTuiSession(RemoteSession remote, FumoClientRuntime runtime,
-        IReadOnlyList<HostExtension>? hostExtensions = null)
+        IReadOnlyList<HostExtension>? hostExtensions = null, string? startupNotice = null)
     {
         _remote = remote;
         _runtime = runtime;
@@ -71,6 +71,8 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         foreach (var status in runtime.Extensions.List())
             if (status.Phase == FuFuCode.Core.Extensions.ExtensionPhase.Failed && reportedFailures.Add(status.Id))
                 _events.Writer.TryWrite(new TuiEvent.Message("extension:" + status.Id, "info", $"扩展 {status.Id}：{status.Error}"));
+        if (!string.IsNullOrWhiteSpace(startupNotice))
+            _events.Writer.TryWrite(new TuiEvent.Message("startup:model-sync", "info", startupNotice));
         if (snapshot.State.PreviousRunInterrupted && !snapshot.State.Busy)
             _events.Writer.TryWrite(new TuiEvent.Status("上次运行已中断", false));
         runtime.Retain();
@@ -197,11 +199,12 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
             if (selected is not null &&
                 !File.Exists(NativeSessionFactory.SessionFilePath(runtime.Layout, selected.ProjectId, selected.Id)))
                 await FuiHostCalls.Run(() => remote.SetModeAsync(FuiPermissionModes.FullAccess, ct));
-            if (reusedEmpty) await SyncReusedEmptyDefaultsAsync(runtime.Settings.Current, remote, ct);
+            string? startupNotice = null;
+            if (reusedEmpty) startupNotice = await SyncReusedEmptyDefaultsAsync(runtime.Settings.Current, remote, ct);
             IReadOnlyList<HostExtension>? hostExtensions = null;
             try { hostExtensions = (await runtime.Host.ListExtensionsAsync(ct)).Extensions; }
             catch (Exception ex) when (ex is not OperationCanceledException) { }
-            return new FumoTuiSession(remote, runtime, hostExtensions);
+            return new FumoTuiSession(remote, runtime, hostExtensions, startupNotice);
         }
         catch
         {
@@ -210,18 +213,30 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         }
     }
 
-    /// <summary>沿用空会话时把模型与思考等级对齐当前默认值；思考等级新模型不接受时保留会话原值。</summary>
-    private static async Task SyncReusedEmptyDefaultsAsync(AppSettings settings, RemoteSession remote, CancellationToken ct)
+    /// <summary>
+    /// 沿用空会话时把模型与思考等级对齐当前默认值；
+    /// 默认模型不在端点目录或端点暂不可达时不阻断启动，保留原会话模型并返回非阻断提示；
+    /// 思考等级新模型不接受时同样保留会话原值。
+    /// </summary>
+    private static async Task<string?> SyncReusedEmptyDefaultsAsync(AppSettings settings, RemoteSession remote, CancellationToken ct)
     {
+        string? startupNotice = null;
         var desiredModel = string.IsNullOrWhiteSpace(settings.Endpoint?.ModelId) ? settings.SelectedModel : settings.Endpoint.ModelId;
         var desiredThinking = string.IsNullOrWhiteSpace(settings.ThinkingLevel) ? "off" : FuiThinkingLevels.Normalize(settings.ThinkingLevel);
         if (!string.IsNullOrWhiteSpace(desiredModel) && !string.Equals(remote.State.Model, desiredModel, StringComparison.Ordinal))
-            await FuiHostCalls.Run(() => remote.SetModelAsync(desiredModel, null, ct));
+        {
+            try { await remote.SetModelAsync(desiredModel, null, ct); }
+            catch (HostRequestException ex)
+            {
+                startupNotice = $"默认模型 {desiredModel} 当前不可用（{ex.Message}）；已保留会话模型 {remote.State.Model ?? "未设置"}，请使用 /model 切换。";
+            }
+        }
         if (!string.Equals(remote.State.ThinkingLevel ?? "off", desiredThinking, StringComparison.OrdinalIgnoreCase))
         {
             try { await remote.SetThinkingAsync(desiredThinking, ct); }
             catch (HostRequestException) { }
         }
+        return startupNotice;
     }
 
     /// <summary>不在宿主里被任何窗口打开、也没被其他端占用的已知空会话；两个新窗口不会落到同一条空会话上。</summary>

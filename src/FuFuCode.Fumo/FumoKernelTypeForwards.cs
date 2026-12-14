@@ -125,6 +125,7 @@ using System.Runtime.CompilerServices;
 [assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Backend.SubagentWorkspaceFlags))]
 [assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Backend.TerminalFacts))]
 [assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Backend.TextDeltaHandler))]
+[assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Backend.ThinkingLevels))]
 [assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Backend.ToolCallChunkHandler))]
 [assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Backend.ToolCanceledWithReceiptException))]
 [assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Backend.ToolEffect))]

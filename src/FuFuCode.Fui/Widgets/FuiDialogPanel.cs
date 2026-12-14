@@ -253,7 +253,7 @@ internal static class FuiDialogPanel
                     result.Add(BuildSliderLine(field, innerWidth, f, focused));
                     break;
                 case FuiDialogControlKind.Segmented:
-                    result.Add(BuildSegmentedLine(field, innerWidth, f, focused));
+                    AppendSegmentedLines(result, field, innerWidth, f, focused);
                     break;
                 case FuiDialogControlKind.Radio:
                     AppendChoiceListLines(result, field, innerWidth, f, focused, dialog.FocusedSubIndex, isCheckbox: false);
@@ -380,33 +380,53 @@ internal static class FuiDialogPanel
         return new(FrameLine(spans, innerWidth, innerWidth + 4, Ink.Plain), hits, fieldIndex);
     }
 
-    private static PaintedBodyLine BuildSegmentedLine(FuiDialogField field, int innerWidth, int fieldIndex, bool focused)
+    private static void AppendSegmentedLines(List<PaintedBodyLine> target, FuiDialogField field, int innerWidth, int fieldIndex, bool focused)
     {
-        var hits = new List<FuiDialogHit>(field.Options.Count);
-        var spans = new List<StyledSpan>(field.Options.Count * 2 + 4);
-        var col = 2;
-        spans.Add(new(focused ? "▸ " : "  ", focused ? Ink.Header : Ink.Quiet));
-        col += 2;
-
         var labelW = Math.Clamp(innerWidth / 4, 8, 16);
         var label = PadWidth(TerminalText.Clip(field.Label, labelW), labelW);
-        spans.Add(new(label, focused ? Ink.Header : Ink.Plain));
-        col += TerminalText.Width(label);
-        spans.Add(new(" ", Ink.Plain));
-        col += 1;
-
+        var labelWidth = TerminalText.Width(label);
+        var continuationIndent = new string(' ', 2 + labelWidth + 1);
         var maxCol = innerWidth + 2;
-        for (var i = 0; i < field.Options.Count && col < maxCol - 2; i++)
+
+        var hits = new List<FuiDialogHit>(field.Options.Count);
+        var spans = new List<StyledSpan>(field.Options.Count * 2 + 4)
         {
-            if (i > 0)
+            new(focused ? "▸ " : "  ", focused ? Ink.Header : Ink.Quiet),
+            new(label, focused ? Ink.Header : Ink.Plain),
+            new(" ", Ink.Plain)
+        };
+        var col = 2 + 2 + labelWidth + 1;
+        var chipsInRow = 0;
+
+        for (var i = 0; i < field.Options.Count; i++)
+        {
+            var selected = i == field.SelectedIndex;
+            var chip = selected ? $"[{field.Options[i].Label}]" : $" {field.Options[i].Label} ";
+            var fullChipWidth = TerminalText.Width(chip);
+            var neededWithSpace = (chipsInRow > 0 ? 1 : 0) + fullChipWidth;
+
+            if (chipsInRow > 0 && col + neededWithSpace > maxCol)
+            {
+                target.Add(new(FrameLine(spans, innerWidth, innerWidth + 4, Ink.Plain), hits, fieldIndex));
+                hits = new List<FuiDialogHit>(field.Options.Count - i);
+                spans = new List<StyledSpan>((field.Options.Count - i) * 2 + 2)
+                {
+                    new(continuationIndent, Ink.Plain)
+                };
+                col = 2 + continuationIndent.Length;
+                chipsInRow = 0;
+            }
+
+            if (chipsInRow > 0)
             {
                 spans.Add(new(" ", Ink.Plain));
                 col += 1;
             }
-            var selected = i == field.SelectedIndex;
-            var chip = selected ? $"[{field.Options[i].Label}]" : $" {field.Options[i].Label} ";
-            var clipped = TerminalText.Clip(chip, maxCol - col);
-            if (clipped.Length == 0) break;
+
+            var available = Math.Max(0, maxCol - col);
+            var clipped = available > 0 ? TerminalText.Clip(chip, available) : "";
+            if (clipped.Length == 0) continue;
+
             var w = TerminalText.Width(clipped);
             var ink = selected
                 ? (focused ? Ink.Selection : Ink.Header)
@@ -414,9 +434,10 @@ internal static class FuiDialogPanel
             spans.Add(new(clipped, ink));
             hits.Add(new(FuiDialogHitKind.SegmentedOption, 0, col, col + w, fieldIndex, i, field.Options[i].Value));
             col += w;
+            chipsInRow++;
         }
 
-        return new(FrameLine(spans, innerWidth, innerWidth + 4, Ink.Plain), hits, fieldIndex);
+        target.Add(new(FrameLine(spans, innerWidth, innerWidth + 4, Ink.Plain), hits, fieldIndex));
     }
 
     private static void AppendChoiceListLines(List<PaintedBodyLine> target, FuiDialogField field, int innerWidth,

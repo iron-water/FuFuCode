@@ -1,6 +1,6 @@
 {
   "name": "fufu-magpie",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Magpie connect-only agent plugin for FuFuCode (Desktop App & FUI): sync the shared Magpie gateway endpoint, model catalog, and default thinking level",
   "author": "iron-water",
   "type": "module",

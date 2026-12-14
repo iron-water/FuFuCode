@@ -209,7 +209,8 @@ public static class NativeSubagentContract
         if (policy.AllowModelOverride)
         {
             lines.Add(""" "model": { "type": "string", "description": "[run/tasks 预设覆盖] 可选模型 ID（fork 时忽略；不在允许列表直接报错）；常规任务用默认/预设模型即可，无需手动指定" }""");
-            lines.Add(""" "effort": { "type": "string", "enum": ["off", "low", "medium", "high", "xhigh", "max"], "description": "[run/tasks 预设覆盖] 可选推理强度（fork 时忽略）；常规任务用默认即可" }""");
+            var effortEnum = string.Join("\", \"", SubagentPolicy.ValidEfforts);
+            lines.Add($$""" "effort": { "type": "string", "enum": ["{{effortEnum}}"], "description": "[run/tasks 预设覆盖] 可选推理强度（fork 时忽略）；常规任务用默认即可" }""");
         }
         if (policy.AllowMaxTurnsOverride)
             lines.Add(""" "maxTurns": { "type": "integer", "minimum": 1, "description": "[run/tasks/send，极难准确估算，非任务必要通通别改/请省略] 可选最大模型轮次预算；错估极易提前截断导致任务失败，默认无限制" }""");

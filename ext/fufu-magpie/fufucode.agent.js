@@ -27,12 +27,15 @@ export const agent = {
       default: "off",
       path: "thinkingLevel",
       options: [
-        { value: "off", label: "Off", labels: { zh: "关闭" } },
-        { value: "low", label: "Low", labels: { zh: "低" } },
-        { value: "medium", label: "Medium", labels: { zh: "中" } },
-        { value: "high", label: "High", labels: { zh: "高" } },
-        { value: "xhigh", label: "Extra High", labels: { zh: "很高" } },
-        { value: "max", label: "Max", labels: { zh: "最高" } }
+        { value: "off", label: "Off", labels: { zh: "关闭", "zh-TW": "關閉" } },
+        { value: "minimal", label: "Minimal", labels: { zh: "最低", "zh-TW": "最低" } },
+        { value: "low", label: "Low", labels: { zh: "低", "zh-TW": "低" } },
+        { value: "medium", label: "Medium", labels: { zh: "中", "zh-TW": "中" } },
+        { value: "high", label: "High", labels: { zh: "高", "zh-TW": "高" } },
+        { value: "xhigh", label: "Extra High", labels: { zh: "很高", "zh-TW": "很高" } },
+        { value: "max", label: "Max", labels: { zh: "最高", "zh-TW": "最高" } },
+        { value: "ultra", label: "Ultra", labels: { zh: "Ultra", "zh-TW": "Ultra" } },
+        { value: "persistent", label: "Persistent", labels: { zh: "持续", "zh-TW": "持續" } }
       ]
     }
   ]

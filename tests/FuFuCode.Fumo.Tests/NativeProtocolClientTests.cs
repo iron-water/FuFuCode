@@ -409,6 +409,18 @@ internal static class NativeProtocolClientTests
         checks.Equal("high", handler.Requests[1].Body.RootElement.GetProperty("reasoning").GetProperty("effort").GetString(),
             "模型不支持 xhigh 时降到 high 重发");
 
+        var persistentHandler = new Scripted()
+            .ThenSse(ResponsesText("ok"))
+            .Then(400, """{"error":{"message":"Unsupported value: 'persistent' is not supported with this model.","type":"invalid_request_error","param":"reasoning.effort"}}""")
+            .ThenSse(ResponsesText("ok-fallback"));
+        using var persistentClient = new OpenAiResponsesModelClient("https://api.openai.com/v1", "k", "gpt-6.3-astra", new HttpClient(persistentHandler)) { MaxAttempts = 1 };
+        await persistentClient.GenerateStreamingAsync(Request([new(PureAgentRole.User, "hi")], "gpt-6.3-astra", "persistent"));
+        checks.Equal("persistent", persistentHandler.Requests[0].Body.RootElement.GetProperty("reasoning").GetProperty("effort").GetString(),
+            "OpenAI Responses 直传 persistent（Magpie 持久模式）不提前降级");
+        await persistentClient.GenerateStreamingAsync(Request([new(PureAgentRole.User, "hi")], "gpt-6.3-astra", "persistent"));
+        checks.Equal("high", persistentHandler.Requests[2].Body.RootElement.GetProperty("reasoning").GetProperty("effort").GetString(),
+            "上游拒绝 persistent 时自动降级为 high 重发");
+
         var noReasoning = new Scripted()
             .Then(400, """{"error":{"message":"Encrypted content is not supported with this model.","param":"include"}}""")
             .Then(400, """{"error":{"message":"Unsupported parameter: 'reasoning.effort' is not supported with this model."}}""")

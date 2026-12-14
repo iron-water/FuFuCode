@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using FuFuCode.Core;
+using FuFuCode.Core.Backend;
 
 namespace FuFuCode.App.ViewModels;
 
@@ -30,7 +31,7 @@ public sealed partial class SettingsPageViewModel
     ];
 
     private static readonly string[] ThinkingLevelOrder =
-        ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "auto"];
+        [.. ThinkingLevels.KnownOrder, "auto"];
 
     private static readonly string[] BuiltInKeywords =
     [
@@ -214,6 +215,7 @@ public sealed partial class SettingsPageViewModel
             ctx.ModelApplied?.Invoke(applied);
             ModelsState = SettingSaveState.Applied;
             ModelsStateText = "已保存 · 当前已应用：" + applied;
+            _ = RefreshThinkingLevelsAsync();
         }
         catch (Exception ex)
         {
@@ -532,6 +534,7 @@ public sealed partial class SettingsPageViewModel
             SyncModelSelection();
             ModelsError = ModelRows.Count == 0 ? "模型列表为空或形状不符" : null;
             OnPropertyChanged(nameof(HasModelRows));
+            _ = RefreshThinkingLevelsAsync();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

@@ -102,13 +102,13 @@ public sealed class GoogleGeminiModelClient : SseModelClientBase
 
     // ───────────────────────── 请求体 ─────────────────────────
 
-    private static int? ThinkingBudget(string? level) => level?.Trim().ToLowerInvariant() switch
+    private static int? ThinkingBudget(string? level) => ThinkingLevels.Normalize(level) switch
     {
-        null or "" or "off" or "none" => null,
+        "" or "off" => null,
         "minimal" or "low" => 2048,
         "medium" => 8192,
         "high" => 16384,
-        "xhigh" or "max" => 32768,
+        "xhigh" or "max" or "ultra" or "persistent" => 32768,
         _ => 8192,
     };
 

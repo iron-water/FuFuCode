@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Net;
+using System.Net.Http;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using FuFuCode.App.Abstractions;
 using FuFuCode.Core;
@@ -392,6 +395,51 @@ internal static class PureCSharpContractTests
             checks.Check(thinkingLevels.Supports("high"), "NativeSessionCoordinator 支持 high 思考等级");
             var setLevelRes = await coordinator.SetThinkingLevelAsync("high");
             checks.Check(setLevelRes.Success, "SetThinkingLevelAsync 成功生效");
+
+            // 遵循 Magpie /v1/models 动态思考档位（含 persistent / ultra / 插件自定义档位）
+            var dynamicRoot = Path.Combine(Path.GetTempPath(), "fufucode-dynamic-effort-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dynamicRoot);
+            try
+            {
+                var dynStore = new AppSettingsStore(new AppDataLayout(dynamicRoot));
+                dynStore.Update(s => s with
+                {
+                    SelectedModel = "group/gpt-6.3-astra",
+                    ThinkingLevel = "off",
+                    Endpoint = new CompatibleEndpoint("Magpie", "http://127.0.0.1:3425/v1", "group/gpt-6.3-astra", "MAGPIE_API_KEY",
+                        ["group/gpt-6.3-astra", "group/limited-model"], ModelApi.OpenAiCompletions)
+                });
+                using var dynCatalog = new ModelCatalogClient(new HttpClient(new InlineHttpHandler((req, _) => new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""
+                        {"data":[
+                          {"id":"group/gpt-6.3-astra","reasoning_levels":["low","medium","high","xhigh","max","ultra","persistent"],"default_reasoning_level":"persistent"},
+                          {"id":"group/limited-model","reasoning_levels":["low","high"]},
+                          {"id":"group/custom-model","reasoning_levels":["high","cosmic"]}
+                        ]}
+                        """, Encoding.UTF8, "application/json")
+                })));
+                await using var dynSession = new NativeCSharpChatSession(restoredEngine, "dyn-thinking-session", "group/gpt-6.3-astra");
+                await using var dynCoord = new NativeSessionCoordinator(dynSession, BackendId.NativeCSharp, dynStore, dynCatalog);
+
+                var dynAvail = await dynCoord.QueryThinkingLevelsAsync();
+                checks.Equal("off,low,medium,high,xhigh,max,ultra,persistent", string.Join(',', dynAvail.Levels),
+                    "NativeSessionCoordinator 按 Magpie /v1/models 动态暴露 persistent / ultra");
+                checks.Check((await dynCoord.SetThinkingLevelAsync("persistent")).Success && dynSession.ThinkingLevel == "persistent",
+                    "NativeSessionCoordinator 允许设置模型声明的 persistent");
+                checks.Check(!(await dynCoord.SetThinkingLevelAsync("minimal")).Success,
+                    "NativeSessionCoordinator 拒绝当前模型未声明的 minimal");
+
+                await dynCoord.SetModelAsync("fumo", "group/custom-model");
+                var customAvail = await dynCoord.QueryThinkingLevelsAsync();
+                checks.Check(customAvail.Supports("cosmic") && (await dynCoord.SetThinkingLevelAsync("cosmic")).Success,
+                    "NativeSessionCoordinator 自动兼容端点未来新增的自定义思考档位");
+
+                await dynCoord.SetModelAsync("fumo", "group/limited-model");
+                checks.Check(!(await dynCoord.SetThinkingLevelAsync("persistent")).Success,
+                    "切换至未声明 persistent 的模型时拒绝 persistent");
+            }
+            finally { try { Directory.Delete(dynamicRoot, true); } catch (IOException) { } }
 
             var commandsRes = await coordinator.QueryCommandsAsync();
             checks.Check(commandsRes.Success, "QueryCommandsAsync 成功查询到命令列表");
@@ -1558,6 +1606,13 @@ internal static class PureCSharpContractTests
             try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); }
             catch { }
         }
+    }
+
+    private sealed class InlineHttpHandler(Func<HttpRequestMessage, CancellationToken, HttpResponseMessage> respond)
+        : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+            CancellationToken cancellationToken) => Task.FromResult(respond(request, cancellationToken));
     }
 
     private static bool RunGit(string workingDirectory, string arguments)

@@ -314,6 +314,33 @@ internal static class InteractiveControlsTests
             () => { ui.Update(); return session.Executed.Count > 0; },
             () => $"apply /thinking: status={ui.View().Status}, dialog={ui.ActiveDialog?.Id}, lastLine={ui.View().Lines.LastOrDefault()?.Text}");
         Eq(("thinking", "max"), session.Executed[0], "applying thinking slider dialog executes /thinking max");
+
+        // Multi-row segmented wrap check for Magpie GPT-6.3 Astra (8 chips including ultra + persistent)
+        var wideChoices = FuiThinkingLevels.OrderWithOff(["low", "medium", "high", "xhigh", "max", "ultra", "persistent"])
+            .Select(l => new FuiChoice(l, FuiThinkingLevels.Format(l), l == "off" ? "当前" : null))
+            .ToArray();
+        var wideSession = new DialogTestSession(thinkingChoices: wideChoices);
+        var wideUi = new TuiController(wideSession, CancellationToken.None);
+        Type(wideUi, "/thinking");
+        Key(wideUi, ConsoleKey.Enter, ctrl: true);
+        await WaitUntilAsync(
+            () => { wideUi.Update(); return wideUi.ActiveDialog?.Id == "dialog:thinking"; },
+            () => $"open wide /thinking: status={wideUi.View().Status}");
+        var wrapFrame = layout.Arrange(wideUi.View(), 90, 24);
+        wideUi.UpdateLayoutMetrics(90, 0, 0, 0, 0, wrapFrame);
+        var wrappedHits = wrapFrame.Mouse!.DialogHits!.Where(h => h.Kind == FuiDialogHitKind.SegmentedOption).ToArray();
+        Eq(wideChoices.Length, wrappedHits.Length, "all 8 Magpie thinking chips wrap cleanly across rows without clipping");
+        var persistentHit = wrappedHits.Single(h => h.Action == "persistent");
+        Require(persistentHit.Row > wrappedHits[0].Row, "persistent chip wraps onto continuation row at 90 columns");
+        Click(wideUi, wrapFrame, persistentHit.StartCol, persistentHit.Row);
+        Eq("persistent", wideUi.ActiveDialog!.FindField("effort-chips")!.SelectedOptionValue,
+            "clicking wrapped persistent chip selects persistent");
+        var wideApply = wrapFrame.Mouse.DialogHits!.First(h => h.Kind == FuiDialogHitKind.Button && h.Action == "apply");
+        Click(wideUi, wrapFrame, wideApply.StartCol, wideApply.Row);
+        await WaitUntilAsync(
+            () => { wideUi.Update(); return wideSession.Executed.Count > 0; },
+            () => $"apply wide /thinking: status={wideUi.View().Status}");
+        Eq(("thinking", "persistent"), wideSession.Executed[0], "applying wrapped thinking dialog executes /thinking persistent");
     }
 
     private static void DraggableTranscriptScrollbarPickerScrollbarAndComposerResize()
@@ -569,7 +596,8 @@ internal static class InteractiveControlsTests
             throw new InvalidOperationException($"{context}: expected [{expected}], got [{actual}]");
     }
 
-    private sealed class DialogTestSession(string? project = null, IReadOnlyList<TuiLine>? history = null)
+    private sealed class DialogTestSession(string? project = null, IReadOnlyList<TuiLine>? history = null,
+        IReadOnlyList<FuiChoice>? thinkingChoices = null)
         : ITuiSession, IFuiDialogSession, IFuiWorkbenchSession
     {
         public string Project => project ?? Environment.CurrentDirectory;
@@ -593,7 +621,7 @@ internal static class InteractiveControlsTests
         {
             if (action == "thinking")
             {
-                IReadOnlyList<FuiChoice> levels =
+                IReadOnlyList<FuiChoice> levels = thinkingChoices ??
                 [
                     new("off", "关"),
                     new("low", "低"),

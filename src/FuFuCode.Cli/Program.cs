@@ -418,14 +418,15 @@ public static class Program
         var session = active ?? await OpenSessionAsync(options, cancellationToken, allowNew: true);
         try
         {
-            var response = await session.Coordinator.SetThinkingLevelAsync(level, cancellationToken);
+            var normalized = ThinkingLevels.Normalize(level);
+            var response = await session.Coordinator.SetThinkingLevelAsync(normalized, cancellationToken);
             if (!response.Success)
                 throw new RpcException($"后端 {BackendCapabilities.StorageId(session.Session.Backend)} 拒绝思考等级 '{level}'：{response.Error}");
             // 与 GUI 一致：确认后写入应用默认，后续会话继续使用。
             new AppSettingsStore(new AppDataLayout(options.AppDataRoot))
-                .Update(current => current with { ThinkingLevel = level });
-            if (options.Json) await Console.Out.WriteLineAsync(JsonSerializer.Serialize(new { thinkingLevel = level, saved = true }));
-            else await Console.Out.WriteLineAsync($"{level} (saved as thinking level)");
+                .Update(current => current with { ThinkingLevel = normalized });
+            if (options.Json) await Console.Out.WriteLineAsync(JsonSerializer.Serialize(new { thinkingLevel = normalized, saved = true }));
+            else await Console.Out.WriteLineAsync($"{normalized} (saved as thinking level)");
             return 0;
         }
         finally { if (owns) await session.DisposeAsync(); }

@@ -391,7 +391,10 @@ internal static class SecurityTests
                 "subagent allowed-models, effects, effort, and thresholds reset cleanly via null/all");
             try { SecurityPolicyKeys.ParseEffects("bogus_effect"); checks.Check(false, "invalid subagent effect rejected"); }
             catch (ArgumentException) { checks.Check(true, "invalid subagent effect rejected"); }
-            try { SecurityPolicyKeys.ParseOptionalEffort("ultra", SecurityPolicyKeys.SubagentsDefaultEffort); checks.Check(false, "invalid effort rejected"); }
+            checks.Check(Equals(SecurityPolicyKeys.ParseOptionalEffort("ultra", SecurityPolicyKeys.SubagentsDefaultEffort), "ultra") &&
+                  Equals(SecurityPolicyKeys.ParseOptionalEffort("持续", SecurityPolicyKeys.SubagentsDefaultEffort), "persistent"),
+                "subagent policy effort accepts ultra and persistent (including Chinese alias)");
+            try { SecurityPolicyKeys.ParseOptionalEffort("bogus_effort", SecurityPolicyKeys.SubagentsDefaultEffort); checks.Check(false, "invalid effort rejected"); }
             catch (ArgumentException) { checks.Check(true, "invalid effort rejected"); }
             try { SecurityPolicyKeys.Apply(new SecuritySettings(), SecurityPolicyKeys.SubagentsInlineResultChars, "512"); checks.Check(false, "inline chars lower bound rejected"); }
             catch (ArgumentException) { checks.Check(true, "inline chars lower bound rejected"); }

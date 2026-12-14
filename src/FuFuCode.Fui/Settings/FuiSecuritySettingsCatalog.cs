@@ -183,12 +183,7 @@ internal static class FuiSecuritySettingsCatalog
             new(SecurityPolicyKeys.SubagentsDefaultEffort, "子代理策略", "默认推理强度", FuiSettingKind.Choice,
                 [
                     new("null", "跟随预设/主模型"),
-                    new("off", "关"),
-                    new("low", "低"),
-                    new("medium", "中"),
-                    new("high", "高"),
-                    new("xhigh", "很高"),
-                    new("max", "最高")
+                    .. SubagentPolicy.ValidEfforts.Select(effort => new FuiSettingOption(effort, ThinkingLevels.ChineseLabel(effort)))
                 ],
                 s => s.Subagents.DefaultEffort ?? "null",
                 (s, raw) => s with { Subagents = s.Subagents with { DefaultEffort = SecurityPolicyKeys.ParseOptionalEffort(raw, SecurityPolicyKeys.SubagentsDefaultEffort) } },
@@ -279,16 +274,8 @@ internal static class FuiSecuritySettingsCatalog
             s => read(s) is { } v ? v.ToString() : $"默认 ({defaultValue})",
             InputHint: $"{min}..{max}；恢复默认输入 null");
 
-    private static string FormatEffort(string? effort) => effort?.ToLowerInvariant() switch
-    {
-        "off" => "关",
-        "low" => "低",
-        "medium" => "中",
-        "high" => "高",
-        "xhigh" => "很高",
-        "max" => "最高",
-        _ => "跟随预设/主模型"
-    };
+    private static string FormatEffort(string? effort) =>
+        string.IsNullOrWhiteSpace(effort) ? "跟随预设/主模型" : ThinkingLevels.ChineseLabel(effort);
 
     private static string FormatAction(SecurityAction action) => action switch
     {

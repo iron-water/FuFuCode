@@ -295,7 +295,9 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
         TrackedSession? tracked = null;
         if (!string.IsNullOrWhiteSpace(sessionId))
             tracked = await EnsureTrackedAsync(sessionId, cancellationToken).ConfigureAwait(false);
-        string[] thinkingLevels = ["off", "low", "medium", "high", "xhigh", "max"];
+        var thinkingLevels = tracked is not null
+            ? (await tracked.Session.Coordinator.QueryThinkingLevelsAsync(cancellationToken).ConfigureAwait(false)).Levels.ToArray()
+            : ThinkingLevels.KnownOrder.ToArray();
         return JsonSerializer.Serialize(new
         {
             currentModel = tracked?.Session.Chat.CurrentModel ?? settings.Endpoint?.ModelId ?? settings.SelectedModel,
@@ -328,10 +330,13 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
     public async Task<string> SetThinkingLevelJsonAsync(string sessionId, string level, CancellationToken cancellationToken)
     {
         var tracked = await EnsureTrackedAsync(sessionId, cancellationToken).ConfigureAwait(false);
-        if (tracked.Session.Chat is NativeCSharpChatSession native)
+        var normalized = ThinkingLevels.Normalize(level);
+        if (tracked.Session.Chat is NativeCSharpChatSession)
         {
-            native.SetThinkingLevel(level);
-            _manager.Settings.Update(s => s with { ThinkingLevel = level });
+            var rpc = await tracked.Session.Coordinator.SetThinkingLevelAsync(normalized, cancellationToken).ConfigureAwait(false);
+            if (!rpc.Success)
+                throw new ArgumentException(rpc.Error ?? $"不支持的思考等级：{level}");
+            _manager.Settings.Update(s => s with { ThinkingLevel = normalized });
             tracked.PublishStatus();
             return BuildSnapshotJson(tracked);
         }
