@@ -10,6 +10,9 @@ public sealed record LoopOptions
     public Action<PureToolCall, PureToolResult>? OnToolCompleted { get; init; }
     public IReadOnlyList<PureToolDefinition>? ToolDefinitions { get; init; }
     public Func<PureToolCall, CancellationToken, Task<bool>>? ApprovalGate { get; init; }
+    internal Func<bool, PureAgentMessage?>? TakeInbound { get; init; }
+    internal Func<bool>? IsBlocked { get; init; }
+    internal Func<string, bool>? IsPending { get; init; }
     public Func<string?>? TakeSteering { get; init; }
     public string? ReasoningEffort { get; init; }
     public bool NativeWebSearch { get; init; }

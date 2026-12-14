@@ -91,6 +91,7 @@ public static class Program
 
     private static string UsageFor(string? topic) => topic?.ToLowerInvariant() switch
     {
+        "team" => CliTeamCommands.Usage,
         "graph" => CliGraphCommands.Usage,
         "browser-relay" => CliBrowserRelayCommands.Usage,
         "host" => CliHostCommands.Usage,
@@ -111,6 +112,7 @@ public static class Program
             case "commands": return await CommandsCommandAsync(active, options, cancellationToken);
             case "changes": return await CliReportCommands.ChangesAsync(options, Console.Out, cancellationToken);
             case "usage": return await CliReportCommands.UsageAsync(options, Console.Out);
+            case "team": return await CliTeamCommands.RunAsync(options, active?.Session.Id, Console.Out, cancellationToken);
             case "graph": return await CliGraphCommands.RunAsync(options, Console.Out, cancellationToken);
             case "browser-relay": return await CliBrowserRelayCommands.RunAsync(options, Console.Out, cancellationToken);
             case "host": return await CliHostCommands.RunAsync(options, Console.Out, cancellationToken);
@@ -506,7 +508,7 @@ public static class Program
         RemoteAppSession? session = null;
         try
         {
-            session = await OpenSessionAsync(options, cancellationToken, allowNew: true);
+            session = await OpenSessionAsync(options, cancellationToken, allowNew: true, conversationHook: true);
             await ApplySessionOverridesAsync(session, options, cancellationToken);
             if (!options.Json) await Console.Error.WriteLineAsync($"FuFuCode CLI · {session.Chat.CurrentModel ?? "model unavailable"} · /exit to quit; /help for commands");
             while (true)
@@ -561,7 +563,7 @@ public static class Program
                                     SessionId = forked.Session.Id,
                                     NewSession = false,
                                     Continue = false
-                                }, cancellationToken);
+                                }, cancellationToken, conversationHook: true);
                                 await session.DisposeAsync();
                                 session = next;
                                 options = options with
@@ -600,7 +602,7 @@ public static class Program
                             if (deletingCurrent)
                             {
                                 options = options with { SessionId = null };
-                                session = await OpenSessionAsync(options, cancellationToken, allowNew: true);
+                                session = await OpenSessionAsync(options, cancellationToken, allowNew: true, conversationHook: true);
                                 await ApplySessionOverridesAsync(session, options, cancellationToken);
                             }
                             continue;
@@ -612,7 +614,7 @@ public static class Program
                     }
                     if (session is null)
                     {
-                        session = await OpenSessionAsync(options, cancellationToken, allowNew: true);
+                        session = await OpenSessionAsync(options, cancellationToken, allowNew: true, conversationHook: true);
                         await ApplySessionOverridesAsync(session, options, cancellationToken);
                     }
                     var result = await CliChatRunner.RunAsync(session.Chat, session.Chat,
@@ -775,13 +777,14 @@ public static class Program
     /// 共享 H6 全局并发与 Token 池，消除与 FUI/App 并发写 <c>desktop.db</c> / <c>events.jsonl</c> 的隐患。
     /// </summary>
     private static async Task<RemoteAppSession> OpenSessionAsync(CliOptions options,
-        CancellationToken cancellationToken, bool allowNew = false)
+        CancellationToken cancellationToken, bool allowNew = false, bool conversationHook = false)
     {
         var layout = new AppDataLayout(options.AppDataRoot);
         var metadata = new DesktopMetadataStore(layout);
         var projectPath = AppDataLayout.NormalizeProjectPath(options.ProjectPath);
         var remoteOptions = new RemoteSessionOptions(layout, "cli")
         {
+            ConversationHook = conversationHook,
             CheckpointsMode = options.CheckpointsMode,
             StartHost = StartHostForTesting,
         };
@@ -877,7 +880,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
     {
         "chat", "sessions", "models", "settings", "extensions", "ext", "diag", "approve",
         "changes", "usage", "ui", "open", "runtime",
-        "status", "commands", "graph", "browser-relay", "host", "update", "help"
+        "status", "commands", "team", "graph", "browser-relay", "host", "update", "help"
     };
 
     private static readonly HashSet<string> ValidPermissionModes = new(StringComparer.OrdinalIgnoreCase)
@@ -908,6 +911,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
           fufucode changes list [--scope workspace|session] [options]
           fufucode changes diff <path> [--context N] [options]
           fufucode usage show [options]
+          fufucode team help                             Labmen collaboration and MCP stdio
           fufucode graph help
           fufucode browser-relay install|sync|status|pair|devices|serve|native-host
           fufucode host status|start|stop|restart|log|autostart [--json]
@@ -944,7 +948,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
           /sessions fork <entryId>
           /approve list | accept <id> [value] | reject <id>
           /sessions, /models, /settings, /extensions, /diag, /changes, /usage,
-          /status, /commands, /open, /ui, /host, /runtime, /update, /graph,
+          /status, /commands, /open, /ui, /host, /runtime, /update, /team, /graph,
           /browser-relay, /help, /exit, /quit
         """;
 

@@ -101,8 +101,7 @@ public partial class MainWindow
         vm.ProjectRootPath = Path.GetFullPath(path);
         try
         {
-            var project = SessionsOverview.MetadataOrMock().TryGetProject(path);
-            if (vm.IsGraphPage || project is not null && Graph.HasProjectGraph(project)) Graph.EnsureGraphProject(path);
+            if (vm.IsGraphPage) Graph.EnsureGraphProject(path);
             else
             {
                 Graph.Workspace = null;

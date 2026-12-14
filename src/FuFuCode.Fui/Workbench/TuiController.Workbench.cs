@@ -80,7 +80,8 @@ internal sealed partial class TuiController
         ITuiSession? NewTab = null,
         string? NewTabId = null,
         FuiRelaunchRequest? Relaunch = null,
-        FuiHostElevationSnapshot? HostElevation = null);
+        FuiHostElevationSnapshot? HostElevation = null,
+        LabmenResponse? Labmen = null);
     private sealed record Job(string Id, Task<Result> Task, CancellationTokenSource Lifetime, bool Cancellable)
     {
         public bool PreemptedByApproval { get; set; }
@@ -157,6 +158,7 @@ internal sealed partial class TuiController
     private void PreemptWorkbench()
     {
         _deferred = null;
+        _labmen = null;
         ClosePicker();
         if (_dialog is { IsExtensionDialog: false }) CloseDialog(invokeCancel: true);
         _scrollTarget = null;
@@ -216,6 +218,7 @@ internal sealed partial class TuiController
             if (done.Lifetime.IsCancellationRequested) return;
             if (done.Id is "session-rename" or "session-fork-run" or "session-move" or "rename" or "move" or "fork" or "new" or "resume")
                 MarkSidebarSessionsDirty(refreshNow: true);
+            if (result.Labmen is { } response && !done.PreemptedByApproval) ApplyLabmen(response);
             if (result.ProviderModels is { } providerModels && _providerSetup is { } setup)
                 setup.Models = providerModels;
             if (result.Runtime is { } runtime) _runtimeCatalog = runtime;
@@ -430,6 +433,7 @@ internal sealed partial class TuiController
         catch (Exception ex)
         {
             ClosePicker();
+            if (done.Id == "team") _labmen = null;
             if (done.PreemptedByApproval) AppendLine("error", ex.GetBaseException().Message);
             else Error(ex.GetBaseException().Message);
         }
@@ -625,6 +629,7 @@ internal sealed partial class TuiController
         RecordSlashCommandUsage(c.Id);
         if (c.Kind == CommandKind.Session)
         {
+            if (c.Id == "team") { OpenLabmen(argument); return; }
             if (c.Id == "rename")
             {
                 var renameArg = argument.Trim();

@@ -479,7 +479,7 @@ public sealed partial class NativeCSharpChatSession
         return Task.CompletedTask;
     }
 
-    private void StartTurnLocked(string text, IReadOnlyList<PureImageAttachment>? images,
+    private void StartTurnLocked(string? text, IReadOnlyList<PureImageAttachment>? images,
         CancellationToken cancellationToken)
     {
         _stopRequested = false;
@@ -491,13 +491,13 @@ public sealed partial class NativeCSharpChatSession
         _activeTurn = Task.Run(() => RunTurnAsync(text, images, cts, queuedAt), CancellationToken.None);
     }
 
-    private async Task RunTurnAsync(string text, IReadOnlyList<PureImageAttachment>? images, CancellationTokenSource cts,
+    private async Task RunTurnAsync(string? text, IReadOnlyList<PureImageAttachment>? images, CancellationTokenSource cts,
         long? queuedAt = null)
     {
         // 回合根 span：所有模型请求、工具、审批、持久化都挂在它下面（trace id 即回合 id）。
         using var turnSpan = PerfTracer.Step("turn", "model", _modelId);
         turnSpan.Tag("executionMode", ExecutionMode);
-        turnSpan.Tag("promptChars", text.Length);
+        turnSpan.Tag("promptChars", text?.Length ?? 0);
         turnSpan.Tag("images", images?.Count ?? 0);
         turnSpan.Tag("backend", "fumo");
         turnSpan.Tag("sessionId", SessionId);
@@ -519,7 +519,7 @@ public sealed partial class NativeCSharpChatSession
             // Shared App/FUI session sync: pick up any turns completed by another client before building our prompt.
             TrySyncFromDiskIfNewer(out _);
             Emit(new SessionEvent.ActivityChanged(SessionActivity.Running));
-            if (text.Trim() is "/kernel rollback" or "/reload" && _engine is PureCSharpAgentEngine kernel)
+            if (text?.Trim() is "/kernel rollback" or "/reload" && _engine is PureCSharpAgentEngine kernel)
             {
                 if (text.Trim() == "/reload")
                 {
@@ -534,7 +534,7 @@ public sealed partial class NativeCSharpChatSession
             }
             if (_scripts is not null) await _scripts.RefreshAsync(cts.Token).ConfigureAwait(false);
             if (RefreshSources is not null) await RefreshSources(cts.Token).ConfigureAwait(false);
-            ReplayMessage(MessageRole.User, text);
+            if (text is not null) ReplayMessage(MessageRole.User, text);
             // 会话构建请求时动态读取当前启用插件的人格片段（停用插件后下一次请求立即不再携带）。
             PureModelRequest request;
             using (var buildSpan = PerfTracer.Step("context.build"))
@@ -678,6 +678,7 @@ public sealed partial class NativeCSharpChatSession
             StartTurnLocked(pending.Text, pending.Images, CancellationToken.None);
             return true;
         }
+        if (TryStartInboundLocked()) return true;
         if (_subagentNotifications.Count > 0)
         {
             var combined = string.Join("\n\n", _subagentNotifications);

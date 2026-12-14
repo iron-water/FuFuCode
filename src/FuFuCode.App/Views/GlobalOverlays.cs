@@ -197,7 +197,7 @@ internal sealed class GlobalOverlays(IMainWindowShell shell)
     internal void GlobalScrim_Click(object? sender, RoutedEventArgs e) => CloseGlobalOverlay();
     private void OnNotificationPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        Avalonia.Automation.AutomationProperties.SetHelpText(_shell.CaptionNotifications, "切换 Chat / _shell.Graph");
+        Avalonia.Automation.AutomationProperties.SetHelpText(_shell.CaptionNotifications, "切换对话 / 协作拓扑");
         _shell.NotificationPrompt.DataContext = Notifications.LatestPrompt;
         // 浮层只在用户选择该渠道时出现；关掉浮层渠道后浮窗仍按原策略提醒。
         if (_shell.NoticeDelivery.ViewModel is not null) _shell.NoticeDelivery.RefreshNotificationChannel();

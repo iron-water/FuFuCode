@@ -180,6 +180,13 @@ internal static class FuiCommandDocs
             Aliases: "/clear",
             Shortcut: "Ctrl+Alt+N"),
 
+        ["team"] = new(
+            "打开 Labmen 协作拓扑、收件箱和用量。",
+            "/team [summon 目标]",
+            ["左右切换团队，上下选择成员，Enter 跟随对话，Tab 切换收件箱。",
+             "N 调集，S 发送，I 插话，X 再按一次确认停止，R 刷新，Esc 返回对话。"],
+            ["/team", "/team summon 检查本项目的测试覆盖"]),
+
         ["resume"] = new(
             "浏览并恢复历史会话，或查看当前会话的分支树。",
             "/resume [ID|all|tree]",

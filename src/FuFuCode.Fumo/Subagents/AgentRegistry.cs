@@ -17,6 +17,8 @@ public sealed record AgentDefinition(
     int? TimeoutSeconds = null)
 {
     public IReadOnlyList<string> ExcludeTools { get; init; } = [];
+    /// <summary>模板只能收紧宿主的委派上限。未声明的项继承上游。</summary>
+    public AgentPermissions Permissions { get; init; } = AgentPermissions.UnrestrictedTemplate;
     public SubagentSchemaMode SchemaMode { get; init; } = SubagentSchemaMode.Permissive;
     /// <summary>为 true 时不施加工具白名单限制，完整继承父会话在目标工作区下可用的一切能力。</summary>
     public bool UnrestrictedTools { get; init; }
@@ -190,6 +192,7 @@ public sealed class AgentRegistry
                 timeout)
             {
                 ExcludeTools = excludeTools,
+                Permissions = ReadPermissions(frontmatter, lists),
                 SchemaMode = schemaMode,
                 UnrestrictedTools = unrestrictedTools,
                 Locked = bool.TryParse(Read(frontmatter, "locked"), out var locked) && locked,
@@ -199,6 +202,38 @@ public sealed class AgentRegistry
         {
             return null;
         }
+    }
+
+    private static AgentPermissions ReadPermissions(Dictionary<string, string> map, Dictionary<string, List<string>> lists)
+    {
+        T Flags<T>(string key, T all) where T : struct, Enum
+        {
+            if (!map.ContainsKey(key) && !lists.ContainsKey(key)) return all;
+            var flags = 0;
+            foreach (var name in ReadList(map, lists, key) ?? [])
+            {
+                if (!Enum.TryParse<T>(name, true, out var flag) || !Enum.IsDefined(flag))
+                    throw new FormatException($"无效的模板权限 {key}: {name}");
+                flags |= Convert.ToInt32(flag);
+            }
+            return (T)Enum.ToObject(typeof(T), flags);
+        }
+        var approval = Read(map, "approvalLevel") is { } level ? Enum.Parse<ApprovalLevel>(level, true) : ApprovalLevel.Full;
+        if (!Enum.IsDefined(approval)) throw new FormatException("无效的模板审批等级。");
+        return new()
+        {
+            Approval = approval,
+            Grants = Flags("grants", AgentGrants.All),
+            Edges = Flags("edges", AgentEdges.All),
+            Dispatch = new SubagentPolicy
+            {
+                AllowedEffects = Flags("effects", ToolEffect.All),
+                AllowAttach = Read(map, "allowAttach") is not { } attach || bool.Parse(attach),
+                AllowModelOverride = Read(map, "allowModelOverride") is not { } change || bool.Parse(change),
+                MaxDepth = Read(map, "maxDepth") is { } depth ? int.Parse(depth) : null,
+                MaxConcurrency = Read(map, "maxConcurrency") is { } count ? int.Parse(count) : null,
+            }.Validate(),
+        };
     }
 
     private static (Dictionary<string, string> Scalars, Dictionary<string, List<string>> Lists, string Body) SplitFrontmatter(string text)

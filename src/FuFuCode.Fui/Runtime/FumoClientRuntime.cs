@@ -29,7 +29,7 @@ internal sealed class FumoClientRuntime
         Metadata = new DesktopMetadataStore(layout);
         Settings = new AppSettingsStore(layout);
         Credentials = new LocalMagpieCredentialResolver(layout);
-        Remote = new RemoteSessionOptions(layout, "fui") { CheckpointsMode = checkpointsMode, StartHost = StartHostForTesting };
+        Remote = new RemoteSessionOptions(layout, "fui") { ConversationHook = true, CheckpointsMode = checkpointsMode, StartHost = StartHostForTesting };
         Host = new RemoteHostClient(Remote);
         Interaction = new FuiExtensionInteraction();
         Extensions = new ExtensionRuntime(new()

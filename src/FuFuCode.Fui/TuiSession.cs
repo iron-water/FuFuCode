@@ -59,7 +59,8 @@ internal sealed record TuiView(string Project, string Session, string Model, str
     bool ClientIsElevated = false,
     bool? HostIsElevated = null,
     double? CompactionThreshold = null,
-    IReadOnlyList<FuiStatusToolBadge>? ToolBadges = null);
+    IReadOnlyList<FuiStatusToolBadge>? ToolBadges = null,
+    LabmenView? Labmen = null);
 
 internal abstract record TuiEvent
 {

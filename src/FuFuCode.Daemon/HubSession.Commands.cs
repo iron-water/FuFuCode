@@ -12,6 +12,74 @@ namespace FuFuCode.Daemon;
 /// </summary>
 internal sealed partial class HubSession
 {
+    private CancellationTokenSource? _inboundAdmission;
+
+    /// <summary>返回时收件已落盘，空闲唤醒已排队。发送者可能占着唯一的槽，不能在此等待准入。</summary>
+    internal Task DeliverAsync(KernelInbound input)
+    {
+        if (Session.Chat is not NativeCSharpChatSession native)
+            throw new NotSupportedException("当前会话不支持 inbound。");
+        lock (_gate)
+        {
+            if (_closed) throw new InvalidOperationException("会话已卸载。");
+            if (!native.ReceiveInbound(input) || _inboundAdmission is not null) return Task.CompletedTask;
+            _turnRevision++;
+            _workerPending = true;
+            _inboundAdmission = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+            _ = AdmitInboundAsync(native, _inboundAdmission, _settling, Pin());
+        }
+        RefreshState();
+        return Task.CompletedTask;
+    }
+
+    private async Task AdmitInboundAsync(NativeCSharpChatSession native, CancellationTokenSource admission,
+        Task settling, IDisposable pin)
+    {
+        IDisposable? slot = null;
+        try
+        {
+            await Task.Yield();
+            await settling.WaitAsync(admission.Token).ConfigureAwait(false);
+            while (true)
+            {
+                lock (_gate)
+                {
+                    admission.Token.ThrowIfCancellationRequested();
+                    if (_closed) return;
+                    _workerPending = true;
+                    if (_maintenance == 0 && !Session.Coordinator.IsInIdleMaintenance) break;
+                }
+                await Task.Delay(20, admission.Token).ConfigureAwait(false);
+            }
+            slot = await _services.Resources.AcquireTurnSlotAsync(admission.Token).ConfigureAwait(false);
+            lock (_gate)
+            {
+                admission.Token.ThrowIfCancellationRequested();
+                if (_closed || !native.TryStartInbound()) return;
+                ReplaceTurnSlot(slot);
+                slot = null;
+                _inboundAdmission = null;
+            }
+        }
+        catch (OperationCanceledException) when (admission.IsCancellationRequested) { }
+        catch (Exception e) { _services.Log.Write($"inbound wake {Info.Id}: {e.Message}"); }
+        finally
+        {
+            slot?.Dispose();
+            lock (_gate)
+            {
+                if (ReferenceEquals(_inboundAdmission, admission))
+                {
+                    _inboundAdmission = null;
+                    if (_activity == SessionActivity.Idle && _queue.Count == 0) _workerPending = false;
+                }
+            }
+            admission.Dispose();
+            pin.Dispose();
+            if (!_lifetime.IsCancellationRequested) RefreshState();
+        }
+    }
+
     public async Task SendAsync(string client, HostSendArgs args)
     {
         var images = args.Images ?? [];
@@ -182,7 +250,11 @@ internal sealed partial class HubSession
 
     public async Task StopAsync()
     {
-        lock (_gate) _turnRevision++;
+        lock (_gate)
+        {
+            _turnRevision++;
+            _inboundAdmission?.Cancel();
+        }
         await Session.Coordinator.StopAsync(CancellationToken.None).ConfigureAwait(false);
         Task settling;
         lock (_gate)

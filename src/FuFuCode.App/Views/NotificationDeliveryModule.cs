@@ -54,7 +54,7 @@ internal sealed class NotificationDeliveryModule(IMainWindowShell shell)
         {
             _shell.SetNotificationPromptVisible(_shell.Notifications.HasPrompt && (ViewModel.DeliversToToast ||
                 (ViewModel.DeliversToWindows && _shell.Notifications.LatestPrompt is { } latest && _windowsFallbackKeys.Contains(latest.Key))));
-            Avalonia.Automation.AutomationProperties.SetHelpText(_shell.CaptionNotifications, "切换 Chat / Graph");
+            Avalonia.Automation.AutomationProperties.SetHelpText(_shell.CaptionNotifications, "切换对话 / 协作拓扑");
             _shell.NotificationsView.ShowChannelPrompt(ViewModel.DeliversToPage
                 ? _shell.Notifications.Items.FirstOrDefault(item => item.IsProactive && !item.IsRead && (!item.IsApproval || item.RequiresAction)) : null);
             _shell.PluginPages.WindowBridges?.NotifyNotificationsChanged();

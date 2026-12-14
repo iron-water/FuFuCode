@@ -63,7 +63,7 @@ public sealed partial class NativeCSharpChatSession
     /// <summary>
     /// 组装本轮发往模型的消息：包含基础环境规范，并追加插件人格、规划、技能与 MCP 信息。
     /// </summary>
-    private IReadOnlyList<PureAgentMessage> BuildTurnMessages(string text, IReadOnlyList<PureImageAttachment>? images = null)
+    private IReadOnlyList<PureAgentMessage> BuildTurnMessages(string? text, IReadOnlyList<PureImageAttachment>? images = null)
     {
         // 前缀在本代只生成一次；可变信息以差量写入用户消息尾部，不回写过去。
         var systemContent = _stablePrompt ??= BuildGenerationPrompt();
@@ -85,7 +85,7 @@ public sealed partial class NativeCSharpChatSession
         }
 
         // 用户显式 /skill:name：把技能正文注入本轮用户消息。
-        var effectiveText = _skills?.ExpandUserInvocation(text) ?? text;
+        var effectiveText = text is null ? null : _skills?.ExpandUserInvocation(text) ?? text;
         string[]? contextNotes = null;
         lock (_gate)
         {
@@ -95,11 +95,11 @@ public sealed partial class NativeCSharpChatSession
                 _pendingContextNotes.Clear();
             }
         }
-        var userMsg = new PureAgentMessage(PureAgentRole.User, effectiveText, Images: images);
+
         List<PureAgentMessage> result = [];
         if (!string.IsNullOrWhiteSpace(systemContent)) result.Add(new(PureAgentRole.System, systemContent));
         if (contextNotes is { Length: > 0 }) result.Add(new(PureAgentRole.User, string.Join("\n\n", contextNotes)));
-        result.Add(userMsg);
+        if (effectiveText is not null) result.Add(new(PureAgentRole.User, effectiveText, Images: images));
         return result;
     }
 

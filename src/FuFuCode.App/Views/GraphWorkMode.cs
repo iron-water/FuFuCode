@@ -207,12 +207,11 @@ internal sealed class GraphWorkMode
 
     internal void RegisterGraphActions()
     {
-        _shell.Register("workspace.mode", "切换 Chat / Graph", "工作模式", "F6", "切换主内容视图",
-            () => _shell.NavigateWorkspaceAsync(_shell.WorkMode == AppPage.Graph ? AppPage.Chat : AppPage.Graph),
-            () => !GraphEnabled ? "Graph 模式已停用" : _shell.ViewModel is null ? "请先打开项目" : null,
-            hideWhenUnavailable: true);
-        _shell.Register("graph", "Graph 项目地图", "工作模式", "", "打开项目地图",
-            () => _shell.NavigateWorkspaceAsync(AppPage.Graph), () => GraphEnabled ? null : "Graph 模式已停用", true);
+        _shell.Register("workspace.mode", "切换对话 / 协作拓扑", "Labmen", "F6", "查看团队与收件箱",
+            () => _shell.NavigateWorkspaceAsync(_shell.ViewModel?.CurrentPage == AppPage.Topology ? AppPage.Chat : AppPage.Topology),
+            () => _shell.ViewModel is null ? "请先打开项目" : null, hideWhenUnavailable: true);
+        _shell.Register("graph", "Labmen 协作拓扑", "Labmen", "", "查看成员与连接",
+            () => _shell.NavigateWorkspaceAsync(AppPage.Topology), _shell.Ready, true);
         foreach (var (actionId, pageId, title) in new[]
         {
             ("graph.properties", "graph-properties", "模块属性"),

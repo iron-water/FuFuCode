@@ -266,6 +266,13 @@ internal sealed partial class TuiController
         var raw = (_composer.HasAtoms ? _composer.ExpandText() : _composer.Text).Trim();
         switch (edit.Kind)
         {
+            case "labmen" when _labmenEdit is { } command:
+                if (raw.Length == 0 || _job is not null) return;
+                _inlineEdit = null;
+                _composer.ImportDraft(edit.SavedDraft);
+                _labmenEdit = null;
+                RequestLabmen(command.Action == "summon" ? command with { Goal = raw } : command with { Body = raw });
+                return;
             case "setting" when edit.SettingKey is { } key && FuiSettingCatalog.Find(key) is { } definition:
                 try
                 {

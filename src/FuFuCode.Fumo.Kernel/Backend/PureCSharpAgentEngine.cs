@@ -96,7 +96,7 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
     private KernelEvent NewGeneration(string reason, IReadOnlyList<PureAgentMessage> view, GenerationFrame? frame = null)
     {
         var chosen = reason is "compact" or "reload" ? Rendering.AtBoundary(Events, view, Host?.ApplicationServices?.Get<IContextRenderer>()) : view;
-        var entry = Events.Append(new("generation", Detail: reason) { Generation = Events.CurrentGeneration + 1, View = chosen.ToArray(), Frame = frame });
+        var entry = Events.Append(new("generation", Detail: reason) { Generation = Events.CurrentGeneration + 1, View = chosen.ToArray(), Frame = frame, Agent = Host?.Agent });
         if (!ReferenceEquals(chosen, view)) { _history.Clear(); _history.AddRange(chosen); }
         return entry;
     }
@@ -264,7 +264,10 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
             throw new InvalidDataException("工具调用批次历史失序，拒绝继续写入。");
         foreach (var call in assistant.ToolCalls.Skip(answered))
         {
-            var message = new PureAgentMessage(PureAgentRole.Tool, "<tool_use_error>canceled before completion</tool_use_error>", ToolCallId: call.Id)
+            var suspended = Events.FindSuspension(assistant.EntryId, call.Id)?.Result?.Suspension;
+            var message = suspended is not null
+                ? new PureAgentMessage(PureAgentRole.Tool, suspended.Placeholder, ToolCallId: call.Id)
+                : new PureAgentMessage(PureAgentRole.Tool, "<tool_use_error>canceled before completion</tool_use_error>", ToolCallId: call.Id)
             {
                 ToolIsError = true,
                 ToolCancelled = true,
@@ -361,10 +364,12 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
                 }
                 _modelId = effectiveRequestModel;
                 CompleteInterruptedBatch();
+                if (Events.IsBlocked)
+                    return new(PureAgentTurnStatus.Suspended, PureModelResponse.FromText(""), []);
                 Events.Append(new("turn-started", Detail: Host?.Identity));
                 _requestedFrame = new(effectiveRequestModel, request.ReasoningEffort, request.ToolNames.ToArray(), request.ToolDefinitions?.ToArray(), request.NativeWebSearch);
                 bool first = Events.Frame is null;
-                if (first) Events.Append(new("frame") { Frame = _requestedFrame });
+                if (first) Events.Append(new("frame") { Frame = _requestedFrame, Agent = Host?.Agent });
                 else if (Events.Frame is { } prior && (
                     !string.Equals(prior.Model, _requestedFrame.Model, StringComparison.Ordinal) ||
                     !string.Equals(prior.Reasoning, _requestedFrame.Reasoning, StringComparison.Ordinal) ||
@@ -373,7 +378,7 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
                 {
                     // 代内模型、思考等级、原生联网或工具集变了：补一条新帧，让下一轮请求和
                     // ToolsVersion / Prefix 审计快照立刻按新选择生效，避免旧帧锁死模型。
-                    Events.Append(new("frame") { Frame = _requestedFrame });
+                    Events.Append(new("frame") { Frame = _requestedFrame, Agent = Host?.Agent });
                 }
                 foreach (var msg in request.Messages)
                 {
@@ -414,6 +419,14 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
                 OnToolCompleted = callbacks?.OnToolCompleted,
                 ToolDefinitions = request.ToolDefinitions,
                 ApprovalGate = ApprovalGate,
+                TakeInbound = start =>
+                {
+                    var input = Events.ConsumeInbound(start);
+                    if (input is not null) callbacks?.OnMessageAppended?.Invoke(input);
+                    return input;
+                },
+                IsBlocked = () => Events.IsBlocked,
+                IsPending = Events.IsPending,
                 TakeSteering = TakeSteering,
                 ReasoningEffort = request.ReasoningEffort,
                 NativeWebSearch = request.NativeWebSearch,

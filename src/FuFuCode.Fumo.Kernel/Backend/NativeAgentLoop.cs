@@ -80,6 +80,17 @@ public sealed class NativeAgentLoop
             else
                 conversationHistory.Add(msg);
         }
+        bool DrainInbound(bool turnStart)
+        {
+            bool consumed = false;
+            while (options.TakeInbound?.Invoke(turnStart) is { } input)
+            {
+                // ConsumeInbound 已原子记录 message 和来源 ID，不能再经 OnMessageAppended 重复落盘。
+                AppendHistory(input);
+                consumed = true;
+            }
+            return consumed;
+        }
         var allToolResults = new List<PureToolResult>();
         PureUsage? lastUsage = null;
         var iterations = 0;
@@ -110,6 +121,7 @@ public sealed class NativeAgentLoop
             // 交互主会话不注入人为的预算提示，也不在最后一轮禁用工具。
             // 没有显式预算时只受取消、模型错误、工具超时和模型自身终态控制。
             // Steer：在下一轮模型请求之前注入用户插队消息。
+            DrainInbound(iterations == 1);
             while (NextSteering(options.TakeSteeringMessage, options.TakeSteering) is { } steerMsg)
             {
                 AppendHistory(steerMsg);
@@ -208,6 +220,7 @@ public sealed class NativeAgentLoop
                 if(options.EndRound is not null) await options.EndRound(cancellationToken);
                 // 纯文本流期间也允许插话：模型本轮结束不代表在途用户输入已处理。
                 // 先将它入历史，再继续请求，避免留到用户下一次发送才生效。
+                if (DrainInbound(false)) continue;
                 if (NextSteering(options.TakeSteeringMessage, options.TakeSteering) is { } userMessage)
                 {
                     AppendHistory(userMessage);
@@ -267,7 +280,9 @@ public sealed class NativeAgentLoop
                     result = result with { Id = call.Id };
                     allToolResults.Add(result);
                     var descriptor = Describe(call);
-                    var sequence = options.RecordEvent?.Invoke(new("result", Call: call, Result: result, ExternalEffects: descriptor.ExternalEffects));
+                    var sequence = result.Suspension is null
+                        ? options.RecordEvent?.Invoke(new("result", Call: call, Result: result, ExternalEffects: descriptor.ExternalEffects))
+                        : null;
                     // 合成结果只补协议配对；UI 在回合终态发 Cancelled，不伪造工具已执行结束。
                     if (!result.Cancelled) options.OnToolCompleted?.Invoke(call, result);
                     var toolImages = result.Images is { Count: > 0 } imgs ? imgs : null;
@@ -298,6 +313,8 @@ public sealed class NativeAgentLoop
                 async Task<PureToolResult> ExecuteOneAsync(PureToolCall call, CancellationToken toolToken)
                 {
                     toolToken.ThrowIfCancellationRequested();
+                    if (options.IsPending?.Invoke(call.Id) == true)
+                        return new(call.Id, false, "调用 ID 正在等待答复，请使用新的 ID。");
                     if (Denied(call) is { } denied) return denied;
                     var needsApproval = !Describe(call).PlanSafeFor(call);
                     using var toolSpan = PerfTracer.Step("tool", "tool", call.Name);
@@ -344,11 +361,23 @@ public sealed class NativeAgentLoop
                     }
                 }
 
+                async Task<PureToolResult> ExecuteAndSuspendAsync(PureToolCall call, CancellationToken token)
+                {
+                    var result = await ExecuteOneAsync(call, token).ConfigureAwait(false);
+                    if (result.Suspension is not { } wait) return result;
+                    if (!Describe(call).Suspendable || options.RecordEvent is null || string.IsNullOrWhiteSpace(wait.WaitingFor))
+                        return new(call.Id, false, "工具不支持挂起、未指定等待目标或没有事件日志。");
+                    result = new(call.Id, true, wait.Placeholder) { Suspension = wait };
+                    options.RecordEvent(new("suspended", Call: call, Result: result) { BatchId = assistantToolMsg.EntryId });
+                    return result;
+                }
                 var results = await (options.Execution ?? new KernelScheduler()).RunAsync(callList, Describe,
-                    options.Workspace, ExecuteOneAsync, options, cancellationToken).ConfigureAwait(false);
+                    options.Workspace, ExecuteAndSuspendAsync, options, cancellationToken).ConfigureAwait(false);
                 for (int i = 0; i < results.Length; i++) Record(callList[i], results[i]);
                 if(options.EndRound is not null) await options.EndRound(CancellationToken.None);
                 cancellationToken.ThrowIfCancellationRequested();
+                if (options.IsBlocked?.Invoke() ?? results.Any(r => r.Suspension?.Blocking == true))
+                    return new(PureAgentTurnStatus.Suspended, response, allToolResults, Usage: lastUsage);
             }
 
             // 4. 结果已全部按序回填，继续进入下一轮循环，再次请求模型！

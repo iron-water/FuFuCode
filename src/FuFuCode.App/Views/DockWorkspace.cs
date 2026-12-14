@@ -342,7 +342,7 @@ internal sealed class DockWorkspace(IMainWindowShell shell)
             var currentRightWidth = _shell.WorkspaceShell.ColumnDefinitions[2].ActualWidth;
             var currentBottomHeight = _shell.WorkspaceShell.RowDefinitions[2].ActualHeight;
             var width = _shell.Window.Bounds.Width > 0 ? _shell.Window.Bounds.Width : _shell.Window.Width;
-            var settings = _shell.ViewModel?.IsSettingsPage == true;
+            var settings = _shell.ViewModel?.CurrentPage is AppPage.Settings or AppPage.Topology;
             var narrow = width < 1100;
 
             // 保持标准 Grid 空间划分：各区域各占一格，互不遮挡，绝不重叠穿模。

@@ -23,7 +23,8 @@ internal static class FuiCommands
         new("doctor", "终端与系统诊断", "系统与设置", Argument: "[terminal]"),
         new("host", "FumoHost 宿主权限与重启", "系统与设置", Argument: "[status|restart [force]]"),
         new("update", "检查更新并热切换 FUI", "系统与设置", Argument: "[check|apply|relaunch|--from <归档>]"),
-        // 会话与内核（7）
+        // 会话与内核
+        new("team", "Labmen 协作拓扑与收件箱", "会话与内核", CommandKind.Session, "[summon 目标]"),
         new("new", "新建会话", "会话与内核", CommandKind.Session),
         new("resume", "恢复会话与分支树", "会话与内核", CommandKind.Session, "[ID|all|tree]", Picker: true),
         new("fork", "从历史消息分叉", "会话与内核", CommandKind.Session, "[节点]", Picker: true),

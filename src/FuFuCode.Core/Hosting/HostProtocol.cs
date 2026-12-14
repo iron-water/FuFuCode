@@ -31,6 +31,7 @@ public static class HostProtocol
         public const string Status = "host.status";
         public const string Shutdown = "host.shutdown";
         public const string List = "sessions.list";
+        public const string Team = "team.command";
         public const string Create = "session.create";
         public const string Subscribe = "session.subscribe";
         public const string Unsubscribe = "session.unsubscribe";
@@ -526,7 +527,7 @@ public sealed record HostCreateArgs(string ProjectPath, string? Name = null, str
 /// <see cref="Environment"/> 与 <see cref="CheckpointsMode"/> 只在这次订阅让宿主装载会话时生效
 /// （§8 第 6 条：打开该会话的客户端的设定，会话卸载前固定）。
 /// </summary>
-public sealed record HostSubscribeArgs(string SessionId, string? Epoch = null, long Since = 0,
+public sealed partial record HostSubscribeArgs(string SessionId, string? Epoch = null, long Since = 0,
     IReadOnlyDictionary<string, string>? Environment = null, string? CheckpointsMode = null);
 
 public sealed record HostSessionArgs(string SessionId);

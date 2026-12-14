@@ -84,6 +84,9 @@ public sealed class FumoHostClient : IAsyncDisposable
             cancellationToken).ConfigureAwait(false);
     }
 
+    public Task<TeamResult> TeamAsync(TeamCommand command, CancellationToken cancellationToken = default) =>
+        RequestAsync<TeamResult>(HostProtocol.Ops.Team, command, cancellationToken);
+
     public async Task<T> RequestAsync<T>(string op, object? args, CancellationToken cancellationToken = default)
     {
         var (result, _) = await RequestCoreAsync(op, args, typeof(T), cancellationToken).ConfigureAwait(false);
