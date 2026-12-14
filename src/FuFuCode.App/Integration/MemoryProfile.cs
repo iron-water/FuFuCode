@@ -10,9 +10,6 @@ namespace FuFuCode.App.Integration;
 /// </summary>
 public static class MemoryProfile
 {
-    private const long MiB = 1024L * 1024;
-    private const long GiB = 1024L * 1024 * 1024;
-
     private static volatile PerformanceSettings _current = new();
 
     public static PerformanceSettings Current => _current;
@@ -25,42 +22,25 @@ public static class MemoryProfile
     public static long TotalAvailableMemoryBytes => GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
 
     /// <summary>
-    /// 按主机可用内存自适应的 Skia GPU 资源缓存上限：
-    /// 高内存机留足热缓存保证滚动与字形渲染流畅，低内存或省内存模式收紧避免显存/写合并页膨胀。
+    /// 按主机可用内存与当前负载自适应的 Skia GPU 资源缓存上限：
+    /// 高内存低载留足热缓存保证滚动与字形渲染流畅，低内存、高负载或省内存模式收紧避免显存/写合并页膨胀。
     /// </summary>
     public static long SkiaGpuCacheBytes =>
-        RecommendedSkiaGpuCacheBytes(TotalAvailableMemoryBytes, DisableVisualEffects);
+        AdaptiveResourceProfile.SkiaGpuCacheBytes(AdaptiveResourceSnapshot.Capture(), DisableVisualEffects);
 
-    /// <summary>按主机可用内存自适应的 diff 语法高亮 grammar 缓存上限。</summary>
+    /// <summary>按主机可用内存与当前负载自适应的 diff 语法高亮 grammar 缓存上限。</summary>
     public static int SyntaxGrammarCacheCapacity =>
-        RecommendedSyntaxGrammarCacheCapacity(TotalAvailableMemoryBytes, DisableVisualEffects);
+        AdaptiveResourceProfile.SyntaxGrammarCacheCapacity(AdaptiveResourceSnapshot.Capture(), DisableVisualEffects);
 
-    internal static long RecommendedSkiaGpuCacheBytes(long totalAvailableMemoryBytes, bool reducedMemory)
-    {
-        var baseBytes = totalAvailableMemoryBytes switch
-        {
-            <= 0 => 64 * MiB,
-            <= 8 * GiB => 32 * MiB,
-            <= 16 * GiB => 48 * MiB,
-            <= 32 * GiB => 64 * MiB,
-            <= 64 * GiB => 96 * MiB,
-            _ => 128 * MiB,
-        };
-        return reducedMemory ? baseBytes / 2 : baseBytes;
-    }
+    internal static long RecommendedSkiaGpuCacheBytes(long totalAvailableMemoryBytes, bool reducedMemory) =>
+        AdaptiveResourceProfile.SkiaGpuCacheBytes(
+            new AdaptiveResourceSnapshot(totalAvailableMemoryBytes, 0, 0, Environment.ProcessorCount),
+            reducedMemory);
 
-    internal static int RecommendedSyntaxGrammarCacheCapacity(long totalAvailableMemoryBytes, bool reducedMemory)
-    {
-        var baseCapacity = totalAvailableMemoryBytes switch
-        {
-            <= 0 => 10,
-            <= 8 * GiB => 4,
-            <= 16 * GiB => 8,
-            <= 32 * GiB => 12,
-            _ => 16,
-        };
-        return reducedMemory ? Math.Max(3, baseCapacity / 2) : baseCapacity;
-    }
+    internal static int RecommendedSyntaxGrammarCacheCapacity(long totalAvailableMemoryBytes, bool reducedMemory) =>
+        AdaptiveResourceProfile.SyntaxGrammarCacheCapacity(
+            new AdaptiveResourceSnapshot(totalAvailableMemoryBytes, 0, 0, Environment.ProcessorCount),
+            reducedMemory);
 
     internal static event Action? VisualEffectsChanged;
 

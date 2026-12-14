@@ -31,6 +31,7 @@ public interface IKernelEventLog
 {
     KernelEvent Append(KernelEvent entry);
     IReadOnlyList<KernelEvent> Read(long after = 0);
+    IReadOnlyList<KernelEvent> ReadFull(long after = 0) => Read(after);
     IAsyncEnumerable<KernelEvent> Subscribe(long after = 0, CancellationToken token = default);
 }
 public interface IContextRenderer { IReadOnlyList<PureAgentMessage> Render(IReadOnlyList<KernelEvent> events); }
@@ -61,7 +62,7 @@ public sealed partial class KernelEventLog : IKernelEventLog
                 Cost = entry.Cost ?? entry.Usage?.Cost ?? entry.Message?.Usage?.Cost,
                 Timestamp = entry.Timestamp ?? DateTimeOffset.UtcNow };
             Persist(entry);
-            _events.Add(entry);
+            AddToMemoryLocked(entry);
             foreach (var listener in _listeners) listener.TryWrite(entry);
             Notifications.Publish(entry);
             return entry;
@@ -69,6 +70,17 @@ public sealed partial class KernelEventLog : IKernelEventLog
     }
     public IReadOnlyList<KernelEvent> Read(long after = 0)
     { lock (_gate) return _events.Skip((int)Math.Clamp(after, 0, _events.Count)).ToArray(); }
+    public IReadOnlyList<KernelEvent> ReadFull(long after = 0)
+    {
+        lock (_gate)
+        {
+            if (!_hasPrunedEntries || _file is null || !File.Exists(_file))
+                return _events.Skip((int)Math.Clamp(after, 0, _events.Count)).ToArray();
+            using var stream = new FileStream(_file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            var parsed = Parse(stream);
+            return parsed.Skip((int)Math.Clamp(after, 0, parsed.Count)).ToArray();
+        }
+    }
     public async IAsyncEnumerable<KernelEvent> Subscribe(long after = 0, [EnumeratorCancellation] CancellationToken token = default)
     {
         var channel = Channel.CreateUnbounded<KernelEvent>(new() { SingleReader = true });

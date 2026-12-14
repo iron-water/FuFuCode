@@ -107,19 +107,34 @@ public sealed class CapabilityBus(Func<IEnumerable<Capability>> routes, KernelHo
     {
         var capability = Available().FirstOrDefault(c => c.Descriptor.Name == call.Name);
         if (capability is null) return new(call.Id, false, $"工具未注册或不在当前角色授权内：{call.Name}");
-        Observe?.Invoke(new("dispatched", Call: call, ExternalEffects: capability.Descriptor.ExternalEffects) { Effects=capability.Descriptor.Effects });
+        var markerCall = SlimCall(call);
+        Observe?.Invoke(new("dispatched", Call: markerCall, ExternalEffects: capability.Descriptor.ExternalEffects) { Effects=capability.Descriptor.Effects });
         try
         {
             var result = await capability.Execute(call, cancellationToken).ConfigureAwait(false);
-            Observe?.Invoke(new("executed", Call: call, Result: result, ExternalEffects: capability.Descriptor.ExternalEffects));
+            // 完整参数与工具输出由随后的 result 与 message 事件落盘；executed 仅保留终态核验所需元数据，消除日志与内存双倍冗余。
+            Observe?.Invoke(new("executed", Call: markerCall, Result: SlimResult(result), ExternalEffects: capability.Descriptor.ExternalEffects));
             return result;
         }
         catch
         {
-            Observe?.Invoke(new("interrupted", Call: call, ExternalEffects: capability.Descriptor.ExternalEffects));
+            Observe?.Invoke(new("interrupted", Call: markerCall, ExternalEffects: capability.Descriptor.ExternalEffects));
             throw;
         }
     }
+
+    private static PureToolCall SlimCall(PureToolCall call) =>
+        string.IsNullOrEmpty(call.ArgumentsJson) ? call : new(call.Id, call.Name, "");
+
+    private static PureToolResult SlimResult(PureToolResult result) =>
+        string.IsNullOrEmpty(result.Content) && result.Images is not { Count: > 0 }
+            ? result
+            : new(result.Id, result.Success, "")
+            {
+                Detached = result.Detached,
+                Cancelled = result.Cancelled,
+                ExitCode = result.ExitCode
+            };
 }
 
 public interface IToolScheduler { bool Conflicts(ResourceClaim left, ResourceClaim right); }

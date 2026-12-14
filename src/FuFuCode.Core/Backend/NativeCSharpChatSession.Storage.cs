@@ -97,7 +97,7 @@ public sealed partial class NativeCSharpChatSession
     public async Task<IReadOnlyList<PureAgentMessage>> ReplayAsync(long through, CancellationToken ct)
     {
         if (Activity != SessionActivity.Idle) throw new InvalidOperationException("运行中不能还原工作区。");
-        var entries = KernelEvents.Read().TakeWhile(e => e.Sequence <= through).ToArray();
+        var entries = KernelEvents.ReadFull().TakeWhile(e => e.Sequence <= through).ToArray();
         if (entries.LastOrDefault() is not { Checkpoint: { } id } last || last.Sequence != through || WorkspaceTimeline?.CheckpointHistory is not { } history)
             throw new InvalidOperationException("该事件没有可还原的工作区检查点。");
         await history.RestoreAsync(id, ct).ConfigureAwait(false);

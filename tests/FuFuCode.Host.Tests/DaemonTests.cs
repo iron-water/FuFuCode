@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Net.Http.Headers;
@@ -1764,6 +1765,95 @@ internal static class DaemonTests
             var resumed = await Subscribe(resumer, created.Id, firstSub.Epoch, firstSub.Seq);
             Assert(resumed.Snapshot is not null && resumed.Replayed == 0,
                 $"续订点被字节预算淘汰后应返回快照（snapshot={resumed.Snapshot is not null}, replayed={resumed.Replayed}）");
+        });
+
+        await Case("adaptive-memory: AdaptiveResourceProfile hardware+load tuning, LOH buffer reset, and RemoteSession snapshot release", async () =>
+        {
+            const long KiB = 1024L;
+            const long MiB = 1024L * 1024;
+            const long GiB = 1024L * 1024 * 1024;
+
+            var low8 = new AdaptiveResourceSnapshot(8 * GiB, 2 * GiB, 7 * GiB, 4);
+            var std16 = new AdaptiveResourceSnapshot(16 * GiB, 5 * GiB, 14 * GiB, 8);
+            var high32Low = new AdaptiveResourceSnapshot(32 * GiB, 12 * GiB, 29 * GiB, 16);
+            var high32Elevated = new AdaptiveResourceSnapshot(32 * GiB, 21 * GiB, 29 * GiB, 16);
+            var high32High = new AdaptiveResourceSnapshot(32 * GiB, 26 * GiB, 29 * GiB, 16);
+            var ws64Low = new AdaptiveResourceSnapshot(64 * GiB, 16 * GiB, 58 * GiB, 24);
+
+            Assert(low8.HardwareTier == HardwarePerformanceTier.Constrained && low8.MemoryPressure == MemoryPressureLevel.Low, "8 GiB 低载分档");
+            Assert(std16.HardwareTier == HardwarePerformanceTier.Standard && std16.MemoryPressure == MemoryPressureLevel.Low, "16 GiB 低载分档");
+            Assert(high32Low.HardwareTier == HardwarePerformanceTier.High && high32Low.MemoryPressure == MemoryPressureLevel.Low, "32 GiB 低载分档");
+            Assert(high32Elevated.MemoryPressure == MemoryPressureLevel.Elevated, "32 GiB 中载压力分档");
+            Assert(high32High.MemoryPressure == MemoryPressureLevel.High, "32 GiB 高压分档");
+            Assert(ws64Low.HardwareTier == HardwarePerformanceTier.Workstation, "64 GiB 工作站分档");
+
+            Assert(AdaptiveResourceProfile.WebSocketReceiveBufferRetainBytes(low8) == 256 * KiB &&
+                   AdaptiveResourceProfile.WebSocketReceiveBufferRetainBytes(high32Low) == 1 * MiB &&
+                   AdaptiveResourceProfile.WebSocketReceiveBufferRetainBytes(ws64Low) == 2 * MiB,
+                "WebSocket 接收缓冲保留上限随静态内存递增");
+            Assert(AdaptiveResourceProfile.WebSocketReceiveBufferRetainBytes(high32Elevated) <
+                   AdaptiveResourceProfile.WebSocketReceiveBufferRetainBytes(high32Low) &&
+                   AdaptiveResourceProfile.WebSocketReceiveBufferRetainBytes(high32High) <
+                   AdaptiveResourceProfile.WebSocketReceiveBufferRetainBytes(high32Elevated),
+                "WebSocket 接收缓冲保留上限随动态内存压力收紧");
+
+            var smallWriter = new ArrayBufferWriter<byte>(64 * 1024);
+            smallWriter.Advance(1024);
+            var kept = AdaptiveResourceProfile.RetainOrResetReceiveBuffer(smallWriter, 64 * 1024, 512 * 1024);
+            Assert(ReferenceEquals(kept, smallWriter), "常规帧零分配复用原缓冲");
+            var bigWriter = new ArrayBufferWriter<byte>(64 * 1024);
+            bigWriter.GetMemory(2 * 1024 * 1024);
+            Assert(bigWriter.Capacity >= 2 * 1024 * 1024, "超大帧已把缓冲扩至 LOH");
+            var shrunk = AdaptiveResourceProfile.RetainOrResetReceiveBuffer(bigWriter, 64 * 1024, 512 * 1024);
+            Assert(!ReferenceEquals(shrunk, bigWriter) && shrunk.Capacity <= 64 * 1024, "超大帧处理完立即释放 LOH 缓冲回到初始容量");
+
+            Assert(AdaptiveResourceProfile.HostRingBufferMaxBytes(high32Low, activeSessions: 1) == 16 * MiB &&
+                   AdaptiveResourceProfile.HostRingBufferMaxBytes(high32Low, activeSessions: 8) < 16 * MiB &&
+                   AdaptiveResourceProfile.HostRingBufferMaxBytes(high32High, activeSessions: 1) <
+                   AdaptiveResourceProfile.HostRingBufferMaxBytes(high32Low, activeSessions: 1),
+                "Host 补发环预算随并发会话数与内存压力自适应收紧");
+
+            var idleZeroLow = AdaptiveResourceProfile.HostLohCompactionPolicy(high32Low, liveSessionCount: 0);
+            var idleLiveLow = AdaptiveResourceProfile.HostLohCompactionPolicy(high32Low, liveSessionCount: 3);
+            var idleLiveHigh = AdaptiveResourceProfile.HostLohCompactionPolicy(high32High, liveSessionCount: 3);
+            Assert(idleLiveLow.FragmentationThresholdBytes > idleZeroLow.FragmentationThresholdBytes &&
+                   idleLiveHigh.FragmentationThresholdBytes < idleLiveLow.FragmentationThresholdBytes &&
+                   idleLiveHigh.Cooldown < idleLiveLow.Cooldown,
+                "空闲 LOH 压缩门槛与冷却随活会话与实时压力自适应");
+
+            Assert(AdaptiveResourceProfile.FuiHotMessageBlockCount(ws64Low) > AdaptiveResourceProfile.FuiHotMessageBlockCount(low8) &&
+                   AdaptiveResourceProfile.FuiHotMessageBlockCount(high32High) < AdaptiveResourceProfile.FuiHotMessageBlockCount(high32Low),
+                "FUI 热尾消息块窗口随静态配置与动态压力自适应");
+
+            Assert(AdaptiveResourceProfile.SkiaGpuCacheBytes(high32High, false) < AdaptiveResourceProfile.SkiaGpuCacheBytes(high32Low, false) &&
+                   AdaptiveResourceProfile.SyntaxGrammarCacheCapacity(high32High, false) < AdaptiveResourceProfile.SyntaxGrammarCacheCapacity(high32Low, false),
+                "App 图形与语法缓存随动态压力平滑收紧");
+
+            // 真实 RemoteSession：完成对话后 ReleaseSnapshotPayload 释放 Timeline 与历史大负载但保留 FilePath 与元数据。
+            await using var fixture = await Fixture.CreateAsync();
+            await using var remote = await RemoteSession.CreateAsync(
+                new RemoteSessionOptions(fixture.Layout, "snap-release") { StartHost = false },
+                new HostCreateArgs(fixture.ProjectDirectory, Trust: true));
+            await remote.SendAsync("hello release test");
+            await WaitStateAsync(remote, s => !s.Busy && s.LastOutcome is not null);
+
+            await using var reopened = await RemoteSession.OpenAsync(
+                new RemoteSessionOptions(fixture.Layout, "snap-release-reopen") { StartHost = false },
+                remote.Id);
+            var filePath = reopened.Snapshot.History.FilePath;
+            Assert(!string.IsNullOrWhiteSpace(filePath) &&
+                   reopened.Snapshot.Timeline.Count > 0 &&
+                   reopened.Snapshot.History.Native.Count > 0,
+                "重连快照初始包含完整时间线与原生历史");
+
+            reopened.ReleaseSnapshotPayload();
+            Assert(reopened.Snapshot.Timeline.Count == 0 &&
+                   reopened.Snapshot.History.Native.Count == 0 &&
+                   reopened.Snapshot.History.Entries.GetProperty("entries").GetArrayLength() == 0,
+                "ReleaseSnapshotPayload 清空时间线与历史大负载");
+            Assert(string.Equals(reopened.Snapshot.History.FilePath, filePath, StringComparison.Ordinal) &&
+                   reopened.Info.Id == remote.Id,
+                "ReleaseSnapshotPayload 保留会话文件路径与元数据");
         });
 
         await Case("elevation: HostWelcome, HostStatus and RemoteSession report host elevation accurately", async () =>

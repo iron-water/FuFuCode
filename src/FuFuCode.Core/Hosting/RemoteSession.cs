@@ -77,6 +77,14 @@ public sealed record RemoteSessionOptions(AppDataLayout Layout, string ClientKin
 /// </summary>
 public sealed class RemoteSession : IAsyncDisposable
 {
+    private static readonly JsonElement EmptyHistoryEntries = CreateEmptyHistoryEntries();
+
+    private static JsonElement CreateEmptyHistoryEntries()
+    {
+        using var doc = JsonDocument.Parse("{\"entries\":[]}");
+        return doc.RootElement.Clone();
+    }
+
     private readonly RemoteSessionOptions _options;
     private readonly IReadOnlyDictionary<string, string> _environment;
     private readonly Channel<RemoteUpdate> _updates = Channel.CreateUnbounded<RemoteUpdate>(
@@ -120,6 +128,30 @@ public sealed class RemoteSession : IAsyncDisposable
 
     /// <summary>最近一次快照（打开时或重同步时）。之后的变化只经 <see cref="Updates"/> 到达。</summary>
     public HostSnapshot Snapshot { get { lock (_gate) return _snapshot; } }
+
+    /// <summary>
+    /// 客户端完成初始投影或重同步投影后调用，释放快照中的全量时间线与历史负载（含 Raw JsonDocument），
+    /// 仅保留元数据与 <see cref="HostHistory.FilePath"/>，防止长会话全量历史在内存中多份常驻。
+    /// </summary>
+    public void ReleaseSnapshotPayload()
+    {
+        lock (_gate)
+        {
+            var current = _snapshot;
+            if (current.Timeline.Count == 0 &&
+                current.History.Native.Count == 0 &&
+                current.History.Entries.ValueKind == JsonValueKind.Object &&
+                current.History.Entries.TryGetProperty("entries", out var entriesProp) &&
+                entriesProp.ValueKind == JsonValueKind.Array &&
+                entriesProp.GetArrayLength() == 0)
+                return;
+            _snapshot = current with
+            {
+                Timeline = [],
+                History = new HostHistory(EmptyHistoryEntries, [], current.History.FilePath)
+            };
+        }
+    }
 
     public IReadOnlyList<HostApproval> Approvals { get { lock (_gate) return _approvals.Values.ToArray(); } }
 

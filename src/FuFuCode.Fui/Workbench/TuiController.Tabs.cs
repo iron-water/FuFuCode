@@ -360,6 +360,7 @@ internal sealed partial class TuiController
     {
         var lines = new List<TuiLine>(session.History);
         var sources = HistorySources(session).ToList();
+        if (session is FumoTuiSession fumoTab) fumoTab.ReleaseInitialHistory();
         var activity = FuiAgentActivitySnapshot.Empty;
         if (session is IFuiSubagentControlSession control)
         {

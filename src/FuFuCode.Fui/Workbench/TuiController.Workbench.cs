@@ -472,6 +472,7 @@ internal sealed partial class TuiController
         _composer.SyncSessionRefFloor(Composer.ScanMaxSessionRefId(next.History));
         _lastFoldedPasteToken = null;
         _lineSources.AddRange(HistorySources(next));
+        if (next is FumoTuiSession fumoSwitched) fumoSwitched.ReleaseInitialHistory();
         _scroll = 0; _unseenLines = 0; _scrollTarget = null; _busy = false; _status = "就绪"; _transcriptGeneration++;
         _tokenSpeed.Reset();
         ResetSidebarContextState();

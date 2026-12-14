@@ -160,6 +160,7 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
     {
         if (_perRound || !IsAvailable) return await action(ct).ConfigureAwait(false);
         var tracked = false;
+        var markerCall = string.IsNullOrEmpty(call.ArgumentsJson) ? call : new PureToolCall(call.Id, call.Name, "");
         await _writes.WaitAsync(ct).ConfigureAwait(false);
         try
         {
@@ -168,7 +169,7 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
                 try
                 {
                     var before = await _history!.CheckpointAsync(ct).ConfigureAwait(false);
-                    _log.Append(new("before", Call: call) { Checkpoint = before });
+                    _log.Append(new("before", Call: markerCall) { Checkpoint = before });
                     tracked = true;
                 }
                 catch (NotSupportedException ex)
@@ -194,7 +195,7 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
                         try
                         {
                             var after = await _history!.CheckpointAsync(CancellationToken.None).ConfigureAwait(false);
-                            _log.Append(new("checkpoint", Call: call, ExternalEffects: externalEffects) { Checkpoint = after });
+                            _log.Append(new("checkpoint", Call: markerCall, ExternalEffects: externalEffects) { Checkpoint = after });
                         }
                         catch (NotSupportedException ex)
                         {
@@ -310,8 +311,10 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
                 if (first < 1 || last < first || last > totalEvents)
                     return Task.FromResult(new PureToolResult(call.Id, false,
                         $"事件范围 {first}..{last} 无效；当前可用范围为 1..{totalEvents}。"));
-                var events = _log.Read(first - 1).Take(last - first + 1);
-                var text = string.Join('\n', events.Select(e => $"[{e.Sequence} {e.Kind}] " +
+                var slice = _log.Read(first - 1).Take(last - first + 1).ToArray();
+                if (_log.HasPrunedEntries && slice.Any(e => e.Kind == "generation" && e.View is null))
+                    slice = _log.ReadFull(first - 1).Take(last - first + 1).ToArray();
+                var text = string.Join('\n', slice.Select(e => $"[{e.Sequence} {e.Kind}] " +
                     (e.Result?.Content ?? (e.Message is { } m ? JsonSerializer.Serialize(m) : JsonSerializer.Serialize(e)))));
                 var offset = 0;
                 if (args.TryGetProperty("offset", out var o) && o.ValueKind != JsonValueKind.Null)

@@ -16,7 +16,10 @@ public sealed partial class KernelEventLog
     private static readonly JsonSerializerOptions Json = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
     private string? _file;
     private long _length;
+    private int _latestGenerationIndex = -1;
+    private bool _hasPrunedEntries;
     public Func<string>? RulesStamp { get; set; }
+    public bool HasPrunedEntries { get { lock (_gate) return _hasPrunedEntries; } }
     public long CurrentGeneration { get { lock (_gate) return _events.LastOrDefault()?.Generation ?? 1; } }
     public string? CurrentCheckpoint { get { lock (_gate) return _events.LastOrDefault()?.Checkpoint; } }
     public GenerationFrame? Frame { get { lock (_gate) return _events.FindLast(e => e.Kind is "frame" or "generation")?.Frame; } }
@@ -49,11 +52,72 @@ public sealed partial class KernelEventLog
             if (stream.ReadByte() != '\n') throw new InvalidDataException("日志末行不完整；保留原件，不追加到残行。");
             stream.Position = _length;
             var additions = Parse(stream, _events.Count);
-            _events.AddRange(additions);
-            foreach (var entry in additions) foreach (var listener in _listeners) listener.TryWrite(entry);
+            foreach (var entry in additions)
+            {
+                AddToMemoryLocked(entry);
+                foreach (var listener in _listeners) listener.TryWrite(entry);
+            }
             _length = stream.Position;
             return true;
         }
+    }
+
+    /// <summary>
+    /// 文件持久化日志落盘后保留最新一代 View 与完整 message/result 在内存热路径；
+    /// 已被取代的旧代 View 与旧日志标记事件里的重复大参数/输出仅留磁盘，按需经 <see cref="ReadFull"/> 还原。
+    /// 纯内存日志（未绑定文件）始终完整保留。
+    /// </summary>
+    private void AddToMemoryLocked(KernelEvent entry)
+    {
+        if (_file is null)
+        {
+            if (entry.Kind == "generation") _latestGenerationIndex = _events.Count;
+            _events.Add(entry);
+            return;
+        }
+
+        if (entry.Kind == "generation")
+        {
+            if (_latestGenerationIndex >= 0 && _latestGenerationIndex < _events.Count &&
+                _events[_latestGenerationIndex] is { Kind: "generation", View: not null } prior)
+            {
+                _events[_latestGenerationIndex] = prior with { View = null };
+                _hasPrunedEntries = true;
+            }
+            _latestGenerationIndex = _events.Count;
+            _events.Add(entry);
+            return;
+        }
+
+        _events.Add(SlimMarkerForMemoryLocked(entry));
+    }
+
+    private KernelEvent SlimMarkerForMemoryLocked(KernelEvent entry)
+    {
+        if (entry.Kind is not ("dispatched" or "executed" or "interrupted" or "before" or "checkpoint"))
+            return entry;
+
+        var call = entry.Call;
+        var slimCall = call is { ArgumentsJson.Length: > 0 }
+            ? new PureToolCall(call.Id, call.Name, "")
+            : call;
+
+        var result = entry.Result;
+        var slimResult = entry.Kind == "executed" && result is not null &&
+            (result.Content.Length > 0 || result.Images is { Count: > 0 })
+            ? new PureToolResult(result.Id, result.Success, "")
+            {
+                Detached = result.Detached,
+                Cancelled = result.Cancelled,
+                ExitCode = result.ExitCode
+            }
+            : result;
+
+        if (ReferenceEquals(slimCall, call) && ReferenceEquals(slimResult, result))
+            return entry;
+
+        _hasPrunedEntries = true;
+        return entry with { Call = slimCall, Result = slimResult };
     }
     public static List<KernelEvent> Parse(Stream stream, long after = 0)
     {

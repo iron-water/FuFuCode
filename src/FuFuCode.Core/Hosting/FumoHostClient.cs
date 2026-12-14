@@ -118,8 +118,9 @@ public sealed class FumoHostClient : IAsyncDisposable
 
     private async Task ReadLoopAsync()
     {
+        const int InitialReceiveBufferBytes = 64 * 1024;
         Exception? failure = null;
-        var buffer = new ArrayBufferWriter<byte>(64 * 1024);
+        var buffer = new ArrayBufferWriter<byte>(InitialReceiveBufferBytes);
         try
         {
             while (!_closing.IsCancellationRequested)
@@ -128,7 +129,7 @@ public sealed class FumoHostClient : IAsyncDisposable
                 ValueWebSocketReceiveResult result;
                 do
                 {
-                    result = await _socket.ReceiveAsync(buffer.GetMemory(64 * 1024), _closing.Token).ConfigureAwait(false);
+                    result = await _socket.ReceiveAsync(buffer.GetMemory(InitialReceiveBufferBytes), _closing.Token).ConfigureAwait(false);
                     if (result.MessageType == WebSocketMessageType.Close)
                     {
                         // 回应关闭握手，宿主不必等超时才能放下这条连接。
@@ -138,8 +139,11 @@ public sealed class FumoHostClient : IAsyncDisposable
                     buffer.Advance(result.Count);
                     if (buffer.WrittenCount > MaxMessageBytes) throw new InvalidDataException("宿主消息超过上限。");
                 } while (!result.EndOfMessage);
-                Dispatch(JsonSerializer.Deserialize<HostMessage>(buffer.WrittenSpan, HostProtocol.Json)
-                         ?? throw new InvalidDataException("空的宿主消息。"));
+                var message = JsonSerializer.Deserialize<HostMessage>(buffer.WrittenSpan, HostProtocol.Json)
+                              ?? throw new InvalidDataException("空的宿主消息。");
+                // 收到超大快照/富媒体帧后释放 LOH 缓冲，常规中小帧仍零分配复用。
+                buffer = AdaptiveResourceProfile.RetainOrResetReceiveBuffer(buffer, InitialReceiveBufferBytes);
+                Dispatch(message);
             }
         }
         catch (OperationCanceledException) when (_closing.IsCancellationRequested) { }

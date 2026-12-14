@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Net.WebSockets;
 using System.Text.Json;
 using System.Threading.Channels;
+using FuFuCode.Core;
 using FuFuCode.Core.Hosting;
 
 namespace FuFuCode.Daemon;
@@ -93,14 +94,15 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
 
     private async Task ReadLoopAsync(CancellationToken cancellationToken)
     {
-        var buffer = new ArrayBufferWriter<byte>(16 * 1024);
+        const int InitialReceiveBufferBytes = 16 * 1024;
+        var buffer = new ArrayBufferWriter<byte>(InitialReceiveBufferBytes);
         while (true)
         {
             buffer.ResetWrittenCount();
             ValueWebSocketReceiveResult result;
             do
             {
-                result = await socket.ReceiveAsync(buffer.GetMemory(16 * 1024), cancellationToken).ConfigureAwait(false);
+                result = await socket.ReceiveAsync(buffer.GetMemory(InitialReceiveBufferBytes), cancellationToken).ConfigureAwait(false);
                 if (result.MessageType == WebSocketMessageType.Close) return;
                 buffer.Advance(result.Count);
                 if (buffer.WrittenCount > MaxRequestBytes) throw new InvalidDataException("请求超过上限。");
@@ -109,6 +111,8 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
             HostRequest? request;
             try { request = JsonSerializer.Deserialize<HostRequest>(buffer.WrittenSpan, HostProtocol.Json); }
             catch (JsonException) { request = null; }
+            // 收到大附件/图片请求后立即释放膨胀的 LOH 缓冲，常规请求继续零分配复用。
+            buffer = AdaptiveResourceProfile.RetainOrResetReceiveBuffer(buffer, InitialReceiveBufferBytes);
             if (request is null)
             {
                 Fail(0, "无法解析请求。");

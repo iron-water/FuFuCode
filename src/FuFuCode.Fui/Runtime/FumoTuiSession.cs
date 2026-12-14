@@ -29,6 +29,8 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     private readonly HashSet<string> _visibleApprovals = new(StringComparer.Ordinal);
     private readonly HashSet<string> _visibleDialogs = new(StringComparer.Ordinal);
     private readonly Task _pump;
+    private IReadOnlyList<TuiLine> _history;
+    private IReadOnlyList<string?> _historySources;
     private FumoEventProjection _projection;
     private IReadOnlyList<HostBackgroundCommand> _background;
     private string? _lastTitle;
@@ -50,11 +52,12 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         var history = FumoEventProjection.ToSessionHistory(snapshot.History);
         var projected = FumoEventProjection.ReadHistoryWithSources(history, snapshot.History.Native, snapshot.History.FilePath,
             snapshot.Timeline);
-        History = projected.Lines;
-        HistorySources = projected.Sources;
+        _history = projected.Lines;
+        _historySources = projected.Sources;
         _projection = NewProjection(history);
         _background = snapshot.State.BackgroundCommands;
         lock (_gate) ApplySnapshotLocked(snapshot, announceHistory: false);
+        _remote.ReleaseSnapshotPayload();
         var reportedFailures = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (hostExtensions is not null)
         {
@@ -103,8 +106,15 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
             return Number(usage.Input.Value) + "/" + Number(usage.Output.Value);
         }
     }
-    public IReadOnlyList<TuiLine> History { get; }
-    public IReadOnlyList<string?> HistorySources { get; }
+    public IReadOnlyList<TuiLine> History => _history;
+    public IReadOnlyList<string?> HistorySources => _historySources;
+
+    /// <summary>控制器将初始历史复制到自有时间线后释放本代理的重复引用，避免后续重同步或切换时钉住旧列表。</summary>
+    internal void ReleaseInitialHistory()
+    {
+        _history = [];
+        _historySources = [];
+    }
     public ChannelReader<TuiEvent> Events => _events.Reader;
 
     // ── 打开 ──────────────────────────────────────────────────────
@@ -686,7 +696,10 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
                 _events.Writer.TryWrite(new TuiEvent.BackgroundCommandsUpdated(ToCommands(_background), n.Value.Text));
                 break;
             case RemoteUpdate.Notice n: Notice(n.Value.Kind == "error" ? "error" : "info", n.Value.Text); break;
-            case RemoteUpdate.Resynced r: ApplySnapshotLocked(r.Snapshot, announceHistory: true); break;
+            case RemoteUpdate.Resynced r:
+                ApplySnapshotLocked(r.Snapshot, announceHistory: true);
+                _remote.ReleaseSnapshotPayload();
+                break;
             case RemoteUpdate.Connection { Connected: false }:
                 _events.Writer.TryWrite(new TuiEvent.Status("与宿主的连接已断开，正在重连", _workerPending));
                 break;

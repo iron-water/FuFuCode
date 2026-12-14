@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using FuFuCode.App.Abstractions;
+using FuFuCode.Core;
 using SkiaSharp;
 using FuFuCode.Core.Reading;
 
@@ -52,7 +53,25 @@ internal sealed class TerminalLayout
     private readonly List<MessageBlock> _blocks = [];
     private readonly List<int> _timelineUserIndices = [];
     private readonly List<bool> _assistantRails = [];
+    private readonly List<int> _toolRunScratch = [];
+    private readonly List<ScreenRow> _blockScratchRows = [];
     private readonly MarkdownLines _composerPreviewMarkdown = new();
+    internal int? HotBlockCountOverrideForTesting { get; set; }
+
+    internal (int TotalBlocks, int BlocksWithMarkdown, int BlocksWithRich, int BlocksWithPieces, int ScratchCapacity)
+        CacheStatsForTesting()
+    {
+        var withMd = 0;
+        var withRich = 0;
+        var withPieces = 0;
+        foreach (var block in _blocks)
+        {
+            if (block.HasMarkdownCache) withMd++;
+            if (block.HasRichCache) withRich++;
+            if (block.HasPiecesCache) withPieces++;
+        }
+        return (_blocks.Count, withMd, withRich, withPieces, _blockScratchRows.Capacity);
+    }
     private int _columns;
     private ImageCells? _cell;
     private bool _cards;
@@ -2633,15 +2652,9 @@ internal sealed class TerminalLayout
                 exp = ov != "collapsed";
             return !exp;
         }
-        bool HasAdjacentCollapsedTool(int startIndex, int step)
-        {
-            for (var idx = startIndex + step; idx >= 0 && idx < lines.Count; idx += step)
-            {
-                if (IsSkippableBetweenTools(idx)) continue;
-                return IsCollapsedToolAt(idx);
-            }
-            return false;
-        }
+        var hotTailCount = Math.Max(1, HotBlockCountOverrideForTesting ?? AdaptiveResourceProfile.FuiHotMessageBlockCount());
+        var coldCutoff = Math.Max(0, lines.Count - hotTailCount);
+        var activeRunLastTool = -1;
         for (var i = 0; i < lines.Count; i++)
         {
             if (_blocks.Count == i) _blocks.Add(new());
@@ -2675,68 +2688,82 @@ internal sealed class TerminalLayout
             var toolGroup = default(ToolGroupContext);
             if (line.Kind == "tool" && !blockExpand)
             {
-                var prevTool = HasAdjacentCollapsedTool(i, -1);
-                var nextTool = HasAdjacentCollapsedTool(i, +1);
-                if (prevTool || nextTool)
+                if (i <= activeRunLastTool)
                 {
-                    var runCount = 0;
-                    string? runSummary = null;
-                    var runHasError = false;
-                    var runHasRunning = false;
-                    if (!prevTool)
-                    {
-                        var endIdx = i;
-                        var groupIndices = new List<int>();
-                        while (endIdx < lines.Count)
-                        {
-                            if (IsCollapsedToolAt(endIdx)) groupIndices.Add(endIdx);
-                            else if (!IsSkippableBetweenTools(endIdx)) break;
-                            endIdx++;
-                        }
-                        runCount = groupIndices.Count;
-                        runSummary = SummarizeToolRun(lines, groupIndices, out runHasError, out runHasRunning);
-                    }
-                    toolGroup = new(InRun: true, IsFirst: !prevTool, IsLast: !nextTool,
-                        RunCount: runCount, RunSummary: runSummary, RunHasError: runHasError,
-                        RunHasRunning: runHasRunning, ProjectPrefix: projectPrefix);
+                    block.ClearToolRunSummaryCache();
+                    toolGroup = new(InRun: true, IsFirst: false, IsLast: i == activeRunLastTool,
+                        RunCount: 0, RunSummary: null, RunHasError: false,
+                        RunHasRunning: false, ProjectPrefix: projectPrefix);
                 }
                 else
                 {
-                    toolGroup = new(InRun: false, IsFirst: false, IsLast: false,
-                        RunCount: 1, RunSummary: null, RunHasError: false,
-                        RunHasRunning: false, ProjectPrefix: projectPrefix);
+                    _toolRunScratch.Clear();
+                    var endIdx = i;
+                    while (endIdx < lines.Count)
+                    {
+                        if (IsCollapsedToolAt(endIdx)) _toolRunScratch.Add(endIdx);
+                        else if (!IsSkippableBetweenTools(endIdx)) break;
+                        endIdx++;
+                    }
+                    if (_toolRunScratch.Count > 1)
+                    {
+                        activeRunLastTool = _toolRunScratch[^1];
+                        var runSummary = block.GetOrComputeToolRunSummary(lines, _toolRunScratch,
+                            out var runHasError, out var runHasRunning);
+                        toolGroup = new(InRun: true, IsFirst: true, IsLast: false,
+                            RunCount: _toolRunScratch.Count, RunSummary: runSummary, RunHasError: runHasError,
+                            RunHasRunning: runHasRunning, ProjectPrefix: projectPrefix);
+                    }
+                    else
+                    {
+                        block.ClearToolRunSummaryCache();
+                        toolGroup = new(InRun: false, IsFirst: false, IsLast: false,
+                            RunCount: 1, RunSummary: null, RunHasError: false,
+                            RunHasRunning: false, ProjectPrefix: projectPrefix);
+                    }
                 }
             }
             else if (line.Kind == "tool")
             {
+                block.ClearToolRunSummaryCache();
                 toolGroup = new(InRun: false, IsFirst: false, IsLast: false,
                     RunCount: 1, RunSummary: null, RunHasError: false,
                     RunHasRunning: false, ProjectPrefix: projectPrefix);
+            }
+            else
+            {
+                block.ClearToolRunSummaryCache();
             }
 
             var showAssistantRail = line.Kind == "assistant" && _assistantRails[i];
             block.Update(line, columns, blockExpand, blockDetailed, showThinking, cards, suppressed, spaced, live,
                 cell, resolveImage, imageGeneration, toolGroup, showRoleHeader, mdOpts, fmOpts, project,
-                showAssistantRail);
+                showAssistantRail, _blockScratchRows);
+            if (i < coldCutoff) block.TrimColdCaches();
             block.First = row;
             row += block.RowCount;
             if (visible) previousVisibleKind = line.Kind;
         }
+        _blockScratchRows.Clear();
+        if (_blockScratchRows.Capacity > 512) _blockScratchRows.TrimExcess();
         return row;
     }
 
-    private static string SummarizeToolRun(IReadOnlyList<TuiLine> lines, IReadOnlyList<int> indices,
-        out bool hasError, out bool hasRunning)
+    internal static string SummarizeToolRun(IReadOnlyList<TuiLine> lines, IReadOnlyList<int> indices,
+        out bool hasError, out bool hasRunning, TuiLine[]? snapshotMembers = null)
     {
         hasError = false;
         hasRunning = false;
         var counts = new Dictionary<string, int>(StringComparer.Ordinal);
         var order = new List<string>(6);
         var failed = 0;
-        foreach (var i in indices)
+        for (var k = 0; k < indices.Count; k++)
         {
-            var line = lines[i];
-            var tool = line.Tool is { } snap ? ToolCallProjection.Project(snap) : ToolCallProjection.ProjectLegacy(line.Text);
+            var line = lines[indices[k]];
+            if (snapshotMembers is not null) snapshotMembers[k] = line;
+            var tool = line.Tool is { } snap
+                ? ToolCallProjection.SummarizeForRun(snap)
+                : ToolCallProjection.SummarizeLegacyForRun(line.Text);
             if (tool.IsError) { hasError = true; failed++; }
             if (tool.Status is ToolCallStatus.Running or ToolCallStatus.Pending) hasRunning = true;
             var label = tool.Kind switch
@@ -2838,16 +2865,19 @@ internal sealed class TerminalLayout
     {
         private readonly List<TerminalText.Slice> Pieces = [];
         private readonly List<ScreenRow> _rows = [];
-        private readonly List<ScreenRow> _scratchRows = [];
         private RichRows? _rich;
         private MarkdownLines? _markdown;
         private TuiLine? _line;
         private bool _plain, _hidden, _collapsed, _detailed, _cards, _suppressed, _spaced, _live, _hasRemoteImage,
-            _showRoleHeader = true, _showAssistantRail;
+            _hasDiagram, _showRoleHeader = true, _showAssistantRail;
         private long _imageGeneration;
         private long _diagramGeneration = -1;
         private int _spinnerFrame = -1;
         private ToolGroupContext _toolGroup;
+        private TuiLine[]? _cachedRunMembers;
+        private string? _cachedRunSummary;
+        private bool _cachedRunHasError;
+        private bool _cachedRunHasRunning;
         private string _kind = "";
         private string? _projectRoot;
         private Ink _roleInk;
@@ -2858,7 +2888,69 @@ internal sealed class TerminalLayout
         internal string Kind => _kind;
         internal string SourceText => _line?.Text ?? "";
         internal bool HasImages => _line?.Images is { Count: > 0 };
+        internal bool HasMarkdownCache => _markdown is not null;
+        internal bool HasRichCache => _rich is not null;
+        internal bool HasPiecesCache => Pieces.Count > 0;
         internal int First;
+
+        /// <summary>
+        /// 释放热尾窗口之外已完成消息块的增量 Markdown/Rich/分词缓存；
+        /// 渲染完成的 <see cref="_rows"/> 完整保留以保证回滚零卡顿，仅终端改宽或重排时按需重建。
+        /// </summary>
+        internal void TrimColdCaches()
+        {
+            if (_live) return;
+            if (_rich is { HasLoadingImage: true }) return;
+            _markdown = null;
+            _rich = null;
+            if (Pieces.Count > 0)
+            {
+                Pieces.Clear();
+                if (Pieces.Capacity > 16) Pieces.TrimExcess();
+                _plain = false;
+            }
+        }
+
+        internal string GetOrComputeToolRunSummary(IReadOnlyList<TuiLine> lines, List<int> indices,
+            out bool hasError, out bool hasRunning)
+        {
+            if (_cachedRunMembers is { } members && _cachedRunSummary is not null && members.Length == indices.Count)
+            {
+                var match = true;
+                for (var k = 0; k < members.Length; k++)
+                {
+                    if (!ReferenceEquals(members[k], lines[indices[k]]))
+                    {
+                        match = false;
+                        break;
+                    }
+                }
+                if (match)
+                {
+                    hasError = _cachedRunHasError;
+                    hasRunning = _cachedRunHasRunning;
+                    return _cachedRunSummary;
+                }
+            }
+
+            var snapshot = _cachedRunMembers?.Length == indices.Count
+                ? _cachedRunMembers
+                : new TuiLine[indices.Count];
+            var summary = SummarizeToolRun(lines, indices, out hasError, out hasRunning, snapshot);
+            _cachedRunMembers = snapshot;
+            _cachedRunSummary = summary;
+            _cachedRunHasError = hasError;
+            _cachedRunHasRunning = hasRunning;
+            return summary;
+        }
+
+        internal void ClearToolRunSummaryCache()
+        {
+            _cachedRunMembers = null;
+            _cachedRunSummary = null;
+            _cachedRunHasError = false;
+            _cachedRunHasRunning = false;
+        }
 
         internal ScreenRow Visible(int index, int columns) => columns == 0 ? new("") : _rows[index];
 
@@ -2866,8 +2958,9 @@ internal sealed class TerminalLayout
             bool spaced, bool live, ImageCells? cell, Func<string, ResolvedImage?>? resolveImage, long imageGeneration = 0,
             ToolGroupContext toolGroup = default, bool showRoleHeader = true,
             MarkdownRenderOptions? markdownOptions = null, FormulaRenderOptions? mathOptions = null, string? projectRoot = null,
-            bool showAssistantRail = false)
+            bool showAssistantRail = false, List<ScreenRow>? scratchRows = null)
         {
+            scratchRows ??= [];
             var hidden = suppressed || line.Kind == "thinking" && !showThinking;
             var collapsed = line.Kind == "tool" && !expandTools;
             var detailed = line.Kind == "tool" && detailedTools;
@@ -2880,7 +2973,7 @@ internal sealed class TerminalLayout
                   ReferenceEquals(_line.Tool, line.Tool) && ReferenceEquals(_line.Images, line.Images)));
             if (sameLine &&
                 !(_hasRemoteImage && _imageGeneration != imageGeneration) &&
-                _diagramGeneration == diagramGen &&
+                !(_hasDiagram && _diagramGeneration != diagramGen) &&
                 _spinnerFrame == spinnerFrame &&
                 _toolGroup == toolGroup &&
                 _showRoleHeader == showRoleHeader &&
@@ -2895,6 +2988,9 @@ internal sealed class TerminalLayout
                 _hasRemoteImage = MarkdownImages.MayContainImage(line.Text) &&
                     (line.Text.Contains("http://", StringComparison.OrdinalIgnoreCase) ||
                      line.Text.Contains("https://", StringComparison.OrdinalIgnoreCase));
+                _hasDiagram = RichRows.MayContainMermaid(line.Text) || RichRows.MayContainDiagramFile(line.Text) ||
+                    (line.Tool?.Output is { Length: > 0 } toolOut &&
+                     (RichRows.MayContainMermaid(toolOut) || RichRows.MayContainDiagramFile(toolOut)));
             }
 
             var old = _line;
@@ -2970,15 +3066,16 @@ internal sealed class TerminalLayout
                 _markdown ??= new();
                 _markdown.Project(line.Text, contentWidth, markdownOptions, projectRoot);
                 _plain = false;
-                _scratchRows.Clear();
-                if (_scratchRows.Capacity < _markdown.Count) _scratchRows.Capacity = _markdown.Count;
+                scratchRows.Clear();
+                if (scratchRows.Capacity < _markdown.Count) scratchRows.Capacity = _markdown.Count;
                 for (var i = 0; i < _markdown.Count; i++)
                 {
                     var item = _markdown[i];
-                    _scratchRows.Add(new(item.Text, item.Ink == Ink.Plain ? Ink.Assistant : item.Ink,
+                    scratchRows.Add(new(item.Text, item.Ink == Ink.Plain ? Ink.Assistant : item.Ink,
                         Spans: item.Spans));
                 }
-                AddRows(_scratchRows, card, band, rail, showCompactLabel, compactLabel);
+                AddRows(scratchRows, card, band, rail, showCompactLabel, compactLabel);
+                scratchRows.Clear();
                 return;
             }
 
@@ -2989,7 +3086,7 @@ internal sealed class TerminalLayout
                 if (attachmentCards.Count > 0 && IsRedundantAttachmentOnlyText(userSource, attachmentCards))
                     userSource = "";
                 _plain = false;
-                _scratchRows.Clear();
+                scratchRows.Clear();
                 if (MarkdownImages.MayContainImage(userSource) || MarkdownImages.MayContainDataUri(userSource))
                 {
                     _markdown = null;
@@ -3001,24 +3098,25 @@ internal sealed class TerminalLayout
                         var r = _rich.Rows[i];
                         var rowInk = r.Ink == Ink.Plain ? _roleInk : r.Ink;
                         var spans = RemapScreenRowSpansForUser(r, _roleInk);
-                        _scratchRows.Add(r with { Ink = rowInk, Spans = spans });
+                        scratchRows.Add(r with { Ink = rowInk, Spans = spans });
                     }
                     if (attachmentCards.Count > 0)
-                        AppendUserAttachmentCards(_scratchRows, attachmentCards, contentWidth, projectRoot);
-                    AddRows(_scratchRows, card, band, rail, showCompactLabel, compactLabel);
+                        AppendUserAttachmentCards(scratchRows, attachmentCards, contentWidth, projectRoot);
+                    AddRows(scratchRows, card, band, rail, showCompactLabel, compactLabel);
+                    scratchRows.Clear();
                     return;
                 }
                 if (userSource.Length > 0 || (attachmentCards.Count == 0 && line.Images is not { Count: > 0 }))
                 {
                     _markdown ??= new();
                     _markdown.Project(userSource, contentWidth, markdownOptions, projectRoot);
-                    if (_scratchRows.Capacity < _markdown.Count) _scratchRows.Capacity = _markdown.Count;
+                    if (scratchRows.Capacity < _markdown.Count) scratchRows.Capacity = _markdown.Count;
                     for (var i = 0; i < _markdown.Count; i++)
                     {
                         var item = _markdown[i];
                         var rowInk = item.Ink == Ink.Plain ? _roleInk : item.Ink;
                         var spans = RemapMarkdownSpansForUser(item, _roleInk);
-                        _scratchRows.Add(new(item.Text, rowInk, Spans: spans));
+                        scratchRows.Add(new(item.Text, rowInk, Spans: spans));
                     }
                 }
                 else
@@ -3026,7 +3124,7 @@ internal sealed class TerminalLayout
                     _markdown = null;
                 }
                 if (attachmentCards.Count > 0)
-                    AppendUserAttachmentCards(_scratchRows, attachmentCards, contentWidth, projectRoot);
+                    AppendUserAttachmentCards(scratchRows, attachmentCards, contentWidth, projectRoot);
                 if (line.Images is { Count: > 0 })
                 {
                     var monoNoGraphics = cell is null &&
@@ -3037,13 +3135,13 @@ internal sealed class TerminalLayout
                         _rich.Project("", contentWidth, cell, allowMarkdown: false, allowMath: false,
                             resolveImage: null, line.Images, _roleInk, markdownOptions, mathOptions, projectRoot);
                         foreach (var imgRow in _rich.Rows)
-                            _scratchRows.Add(imgRow);
+                            scratchRows.Add(imgRow);
                     }
                     else if (!userSource.Contains("[图片 × ", StringComparison.Ordinal))
                     {
                         _rich = null;
                         foreach (var img in line.Images)
-                            _scratchRows.Add(new(TerminalText.Clip($"[图片：{img.Label}]", contentWidth), Ink.Quiet));
+                            scratchRows.Add(new(TerminalText.Clip($"[图片：{img.Label}]", contentWidth), Ink.Quiet));
                     }
                     else
                     {
@@ -3054,7 +3152,8 @@ internal sealed class TerminalLayout
                 {
                     _rich = null;
                 }
-                AddRows(_scratchRows, card, band, rail, showCompactLabel, compactLabel);
+                AddRows(scratchRows, card, band, rail, showCompactLabel, compactLabel);
+                scratchRows.Clear();
                 return;
             }
 
@@ -3086,7 +3185,7 @@ internal sealed class TerminalLayout
                     var start = Pieces[keep].Start;
                     Pieces.RemoveRange(keep, Pieces.Count - keep);
                     TerminalText.Wrap(line.Text, contentWidth, start, Pieces);
-                    AddPieces(card, band, rail, showCompactLabel, compactLabel);
+                    AddPieces(scratchRows, card, band, rail, showCompactLabel, compactLabel);
                     return;
                 }
             }
@@ -3095,7 +3194,7 @@ internal sealed class TerminalLayout
             _plain = ReferenceEquals(clean, line.Text);
             Pieces.Clear();
             TerminalText.Wrap(clean, contentWidth, 0, Pieces);
-            AddPieces(card, band, rail, showCompactLabel, compactLabel);
+            AddPieces(scratchRows, card, band, rail, showCompactLabel, compactLabel);
         }
 
         internal sealed record UserAttachmentCard(
@@ -3494,17 +3593,18 @@ internal sealed class TerminalLayout
             }
         }
 
-        private void AddPieces(bool card, bool band, bool rail, bool compactLabel, string label)
+        private void AddPieces(List<ScreenRow> scratchRows, bool card, bool band, bool rail, bool compactLabel, string label)
         {
-            _scratchRows.Clear();
-            if (_scratchRows.Capacity < Pieces.Count) _scratchRows.Capacity = Pieces.Count;
+            scratchRows.Clear();
+            if (scratchRows.Capacity < Pieces.Count) scratchRows.Capacity = Pieces.Count;
             for (var i = 0; i < Pieces.Count; i++)
             {
                 var rowText = Pieces[i].Text;
                 var spans = _kind is "user" or "assistant" ? StyleTranscriptChips(rowText, _roleInk) : null;
-                _scratchRows.Add(new(rowText, _roleInk, Spans: spans));
+                scratchRows.Add(new(rowText, _roleInk, Spans: spans));
             }
-            AddRows(_scratchRows, card, band, rail, compactLabel, label);
+            AddRows(scratchRows, card, band, rail, compactLabel, label);
+            scratchRows.Clear();
         }
 
         private static StyledSpanList? RemapScreenRowSpansForUser(ScreenRow row, Ink baseInk)
@@ -3786,8 +3886,8 @@ internal sealed class TerminalLayout
             MarkdownRenderOptions? markdownOptions = null, FormulaRenderOptions? mathOptions = null, string? projectRoot = null)
         {
             var tool = line.Tool is { } snapshot
-                ? ToolCallProjection.Project(snapshot)
-                : ToolCallProjection.ProjectLegacy(line.Text);
+                ? ToolCallProjection.Project(snapshot, includeSections: !collapsed)
+                : ToolCallProjection.ProjectLegacy(line.Text, includeSections: !collapsed);
             var safeCols = Math.Max(1, columns - 1);
             var borderInk = tool.IsError ? Ink.ToolError
                 : tool.Status is ToolCallStatus.Running or ToolCallStatus.Pending ? Ink.ToolRunning

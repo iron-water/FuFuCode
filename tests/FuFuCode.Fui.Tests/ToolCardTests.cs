@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using System.Threading.Channels;
 using FuFuCode.App.Abstractions;
@@ -24,6 +25,7 @@ internal static class ToolCardTests
         HistoryOutcomeReplay();
         CommandRenderingOverhaul();
         SubagentNotificationCards();
+        ToolRunSummaryCachingAndColdBlockTrimming();
     }
 
     private static void Registry()
@@ -699,6 +701,86 @@ internal static class ToolCardTests
         Check(NativeCSharpChatSession.IsBackgroundNotificationNote(screenshotNotification), "Core identifies <subagent_notification>");
         Check(NativeCSharpChatSession.IsBackgroundNotificationNote(bgCommandNote), "Core identifies <background_command_completed>");
         Check(!NativeCSharpChatSession.IsBackgroundNotificationNote(humanInlineMention), "Core ignores inline mention in human prompt");
+    }
+
+    private static void ToolRunSummaryCachingAndColdBlockTrimming()
+    {
+        // 1. SummarizeForRun 与 Project 在类型/动词/状态/错误语义上完全一致，且绝不解析畸形/巨型参数与输出。
+        var malformedArgs = "{not-json:" + new string('A', 32_768);
+        var hugeOutput = new string('B', 65_536);
+        var samples = new[]
+        {
+            new ToolCallSnapshot("read_file", malformedArgs, ToolCallStatus.Completed, null, hugeOutput, false, 12),
+            new ToolCallSnapshot("edit_file", malformedArgs, ToolCallStatus.Failed, "err", hugeOutput, true, 5),
+            new ToolCallSnapshot("run_command", malformedArgs, ToolCallStatus.Running, "running", hugeOutput, false, null),
+            new ToolCallSnapshot("mcp__custom_tool", malformedArgs, ToolCallStatus.Completed, null, hugeOutput, false, 3),
+        };
+        foreach (var snap in samples)
+        {
+            var summary = ToolCallProjection.SummarizeForRun(snap);
+            var collapsed = ToolCallProjection.Project(snap, includeSections: false);
+            var full = ToolCallProjection.Project(snap, includeSections: true);
+            Eq(full.Kind, summary.Kind, "SummarizeForRun Kind matches Project");
+            Eq(full.Verb, summary.Verb, "SummarizeForRun Verb matches Project");
+            Eq(full.Status, summary.Status, "SummarizeForRun Status matches Project");
+            Eq(full.IsError, summary.IsError, "SummarizeForRun IsError matches Project");
+            Eq(0, collapsed.Sections.Count, "includeSections: false skips building sections");
+            Eq(full.Verb, collapsed.Verb, "collapsed projection preserves Verb");
+            Eq(full.IsError, collapsed.IsError, "collapsed projection preserves IsError");
+        }
+
+        // 2. 1000 个折叠历史工具 + 40 段 Markdown 回复：验证热尾缓存裁剪、冷块回滚可读、改宽按需重建与高频动画帧低开销。
+        var lines = new List<TuiLine>(1040);
+        for (var i = 0; i < 40; i++)
+        {
+            lines.Add(new TuiLine("assistant", $"## 第 {i} 节\n\n这是第 **{i}** 段历史 Markdown 正文，包含 `code_{i}`。\n\n- 条目 A\n- 条目 B"));
+        }
+        var bigArgJson = """{"path":"src/File.cs","content":""" + JsonSerializer.Serialize(new string('x', 8_192)) + "}";
+        for (var i = 0; i < 1000; i++)
+        {
+            var name = (i % 3) switch { 0 => "read_file", 1 => "edit_file", _ => "run_command" };
+            var status = i == 999 ? ToolCallStatus.Failed : ToolCallStatus.Completed;
+            lines.Add(new TuiLine("tool", name, new ToolCallSnapshot(name, bigArgJson, status, null,
+                "stdout " + new string('y', 4096), status == ToolCallStatus.Failed, 10)));
+        }
+
+        var layout = new TerminalLayout { HotBlockCountOverrideForTesting = 10 };
+        var view = new TuiView("C:/项目", "S-mem", "model", "运行中", lines, "", 0, 0, null,
+            Busy: true, ExpandTools: false);
+
+        var firstFrame = layout.Arrange(view, 100, 30);
+        var stats = layout.CacheStatsForTesting();
+        Eq(1040, stats.TotalBlocks, "all lines materialize MessageBlocks");
+        Eq(0, stats.BlocksWithMarkdown, "cold assistant markdown blocks outside hot tail release _markdown cache");
+        Eq(0, stats.BlocksWithRich, "no rich caches retained on cold blocks");
+        Check(stats.ScratchCapacity <= 512, "shared scratch buffer stays bounded");
+
+        // 连续模拟 20 帧 80ms 动画重排：历史 1000 工具组命中块级摘要缓存，无需重复解析 JSON。
+        var sw = Stopwatch.StartNew();
+        TerminalFrame lastFrame = firstFrame;
+        for (var tick = 0; tick < 20; tick++)
+            lastFrame = layout.Arrange(view, 100, 30);
+        sw.Stop();
+        Check(sw.ElapsedMilliseconds < 1500,
+            $"20 animated frames across 1000 collapsed tools should stay fast via summary cache (took {sw.ElapsedMilliseconds} ms)");
+        Eq(firstFrame.MaxScroll, lastFrame.MaxScroll, "repeated frames keep identical layout height");
+
+        // 滚动到顶部查看冷块（第 0 节 Markdown）与折叠工具组头：渲染行完好保留。
+        var topFrame = layout.Arrange(view with { Scroll = firstFrame.MaxScroll }, 100, 30);
+        var topText = string.Join('\n', topFrame.Rows.Select(r => r.Text));
+        Check(topText.Contains("第 0 节", StringComparison.Ordinal), "scrolling back to cold block still renders preserved rows");
+
+        var toolHeaderRow = layout.ScrollToLine(40);
+        var groupFrame = layout.Arrange(view with { Scroll = toolHeaderRow }, 100, 30);
+        var groupText = string.Join('\n', groupFrame.Rows.Select(r => r.Text));
+        Check(groupText.Contains("工具调用 (1000)", StringComparison.Ordinal) &&
+              groupText.Contains("1 失败", StringComparison.Ordinal),
+            "collapsed tool run header keeps exact count and failure summary");
+
+        // 终端改宽时，已裁剪缓存的冷块应自动按需重排。
+        var resized = layout.Arrange(view with { Scroll = int.MaxValue }, 64, 30);
+        var resizedText = string.Join('\n', resized.Rows.Select(r => r.Text));
+        Check(resizedText.Contains("第 0 节", StringComparison.Ordinal), "terminal resize rebuilds trimmed cold blocks on demand");
     }
 
     private static ToolCardView Project(string name, string arguments, ToolCallStatus? status,

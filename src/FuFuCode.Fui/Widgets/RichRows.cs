@@ -121,6 +121,7 @@ internal sealed partial class RichRows
     private bool _sawLoadingImageInPass;
 
     internal IReadOnlyList<ScreenRow> Rows => _rows;
+    internal bool HasLoadingImage => _hasLoadingImage;
 
     internal FuiDiagramHost DiagramHost
     {

@@ -45,6 +45,7 @@ internal static class LiveSessionPool
     {
         var entry = new Entry(manager.Layout.Root, session);
         SeedTimeline(entry, session.Remote.Snapshot);
+        session.Remote.ReleaseSnapshotPayload();
         entry.Changed = (_, value) =>
         {
             lock (entry.Sync)
@@ -63,6 +64,7 @@ internal static class LiveSessionPool
                 SeedTimeline(entry, snapshot);
                 entry.Sequence = Interlocked.Increment(ref _sequence);
             }
+            session.Remote.ReleaseSnapshotPayload();
             SessionChangeBus.Publish(null);
         };
         if (Entries.TryAdd(session, entry))

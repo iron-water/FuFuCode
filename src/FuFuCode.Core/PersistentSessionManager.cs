@@ -114,7 +114,7 @@ public sealed partial class PersistentSessionManager
         var snapshots = timeline.CheckpointHistory as ICheckpointForkHistory;
         if (shadow == null && snapshots == null) throw new NotSupportedException(timeline.UnavailableReason ?? "未启用工作区分叉。");
         if (shadow == null && destination != null) throw new NotSupportedException("分代历史只能分叉到新的受管工作区，已有项目需使用影子 Git。");
-        var events = chat.KernelEvents.Read();
+        var events = chat.KernelEvents.ReadFull();
         var messages = ContextRenderer.Transcript(events);
         var index = NativeEntries.ResolveIndex(messages, entryId);
         var at = long.TryParse(entryId.AsSpan().StartsWith("event:") ? entryId.AsSpan(6) : default, out long sequence)

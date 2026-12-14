@@ -28,31 +28,31 @@ internal sealed partial class HubSession : IAsyncDisposable
 {
     internal const int RingCapacity = 4096;
 
-    /// <summary>按主机可用内存自适应的断线补发环字节上限；防止含大图/大工具输出帧长期滞留。</summary>
-    internal static long ComputeMaxRingBytes(long totalAvailableMemoryBytes)
-    {
-        const long MiB = 1024L * 1024;
-        const long GiB = 1024L * 1024 * 1024;
-        return totalAvailableMemoryBytes switch
-        {
-            <= 0 => 16 * MiB,
-            <= 8 * GiB => 4 * MiB,
-            <= 16 * GiB => 8 * MiB,
-            <= 32 * GiB => 16 * MiB,
-            _ => 32 * MiB,
-        };
-    }
+    /// <summary>按宿主机静态内存、动态内存负载与活会话数自适应的断线补发环字节上限。</summary>
+    internal static long ComputeMaxRingBytes(long totalAvailableMemoryBytes, int activeSessions = 1) =>
+        AdaptiveResourceProfile.HostRingBufferMaxBytes(
+            new AdaptiveResourceSnapshot(totalAvailableMemoryBytes, 0, 0, Environment.ProcessorCount),
+            activeSessions);
 
     private sealed record Buffered(long Seq, byte[] Message);
 
     private readonly Lock _gate = new();
     private readonly Queue<Buffered> _ring = new();
+    private readonly Func<int> _liveSessionCount;
     private long _ringBytes;
-    private long _maxRingBytes = ComputeMaxRingBytes(GC.GetGCMemoryInfo().TotalAvailableMemoryBytes);
+    private long _maxRingBytes;
+    private bool _ringBytesOverridden;
     internal long MaxRingBytes
     {
         get { lock (_gate) return _maxRingBytes; }
-        set { lock (_gate) _maxRingBytes = Math.Max(1024, value); }
+        set
+        {
+            lock (_gate)
+            {
+                _ringBytesOverridden = true;
+                _maxRingBytes = Math.Max(1024, value);
+            }
+        }
     }
     internal (int Count, long Bytes) RingStatsForTesting
     {
@@ -83,11 +83,14 @@ internal sealed partial class HubSession : IAsyncDisposable
     private Task _settling = Task.CompletedTask;
     private int _maintenance;
 
-    public HubSession(PersistentSession session, HostServices services, Action<HubSession> maybeIdle)
+    public HubSession(PersistentSession session, HostServices services, Action<HubSession> maybeIdle,
+        Func<int>? liveSessionCount = null)
     {
         Session = session;
         _services = services;
         _maybeIdle = maybeIdle;
+        _liveSessionCount = liveSessionCount ?? (() => 1);
+        _maxRingBytes = AdaptiveResourceProfile.HostRingBufferMaxBytes(_liveSessionCount());
         Info = Describe(session);
         foreach (var message in MessageBlockMapper.MapTranscript(session.History.CurrentBranchMessages, session.Chat.CurrentModel))
             _timeline.RestoreMessage(message);
@@ -286,6 +289,11 @@ internal sealed partial class HubSession : IAsyncDisposable
             if (_closed) return;
             if (Session.Chat.Activity == SessionActivity.Idle) _activity = SessionActivity.Idle;
             if (_queue.Count == 0 && _activity == SessionActivity.Idle) _workerPending = false;
+            if (!_ringBytesOverridden)
+            {
+                _maxRingBytes = AdaptiveResourceProfile.HostRingBufferMaxBytes(_liveSessionCount());
+                TrimRingLocked();
+            }
             PublishStateLocked(props);
             idle = !_state.Busy;
         }
@@ -411,14 +419,12 @@ internal sealed partial class HubSession : IAsyncDisposable
     private void Emit(string type, JsonElement payload)
     {
         var frame = new HostFrame(Info.Id, Epoch, ++_seq, type, payload);
+        if (!_ringBytesOverridden && (_seq & 63) == 0)
+            _maxRingBytes = AdaptiveResourceProfile.HostRingBufferMaxBytes(_liveSessionCount());
         var message = HostProtocol.Serialize(new HostMessage(HostMessage.FrameKind) { Frame = frame });
         _ring.Enqueue(new(frame.Seq, message));
         _ringBytes += message.Length;
-        while (_ring.Count > RingCapacity || (_ringBytes > _maxRingBytes && _ring.Count > 1))
-        {
-            var removed = _ring.Dequeue();
-            _ringBytes -= removed.Message.Length;
-        }
+        TrimRingLocked();
         var dropped = false;
         for (var i = _subscribers.Count - 1; i >= 0; i--)
         {
@@ -429,6 +435,15 @@ internal sealed partial class HubSession : IAsyncDisposable
             dropped = true;
         }
         if (dropped) RetargetLocked();
+    }
+
+    private void TrimRingLocked()
+    {
+        while (_ring.Count > RingCapacity || (_ringBytes > _maxRingBytes && _ring.Count > 1))
+        {
+            var removed = _ring.Dequeue();
+            _ringBytes -= removed.Message.Length;
+        }
     }
 
     private async Task<HostHistory> ReadHistoryAsync(CancellationToken cancellationToken)

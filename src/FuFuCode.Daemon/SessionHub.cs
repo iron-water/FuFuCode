@@ -337,9 +337,14 @@ internal sealed class SessionHub(HostServices services, TimeSpan idleGrace) : IA
         return session;
     }
 
+    private int LiveSessionCount()
+    {
+        lock (_live) return Math.Max(1, _live.Count);
+    }
+
     private HubSession Track(PersistentSession session)
     {
-        var tracked = new HubSession(session, services, ScheduleIdleCheck);
+        var tracked = new HubSession(session, services, ScheduleIdleCheck, LiveSessionCount);
         lock (_live) _live[tracked.Info.Id] = tracked;
         return tracked;
     }
@@ -348,6 +353,7 @@ internal sealed class SessionHub(HostServices services, TimeSpan idleGrace) : IA
     {
         if (_disposed) return;
         _ = Task.Delay(idleGrace).ContinueWith(_ => UnloadIfIdleAsync(session), TaskScheduler.Default).Unwrap();
+        MaybeCompactLohWhenIdle();
     }
 
     private Task UnloadIfIdleAsync(HubSession session) =>
@@ -357,7 +363,7 @@ internal sealed class SessionHub(HostServices services, TimeSpan idleGrace) : IA
 
     private async Task RemoveAsync(HubSession session, Func<bool> when)
     {
-        var unloadedAllIdle = false;
+        var removed = false;
         await _gate.WaitAsync().ConfigureAwait(false);
         try
         {
@@ -366,7 +372,7 @@ internal sealed class SessionHub(HostServices services, TimeSpan idleGrace) : IA
             {
                 if (!_live.TryGetValue(session.Info.Id, out var current) || !ReferenceEquals(current, session)) return;
                 _live.Remove(session.Info.Id);
-                unloadedAllIdle = _live.Count == 0;
+                removed = true;
             }
             services.Launches.Forget(session.Info.Id);
             // 在门内释放：同一会话的下一次装载必须等旧持有者完全放手。
@@ -375,21 +381,27 @@ internal sealed class SessionHub(HostServices services, TimeSpan idleGrace) : IA
         catch (Exception e) { services.Log.Write("unload " + session.Info.Id + " failed: " + e.Message); }
         finally { _gate.Release(); }
 
-        if (unloadedAllIdle) MaybeCompactLohWhenIdle();
+        if (removed) MaybeCompactLohWhenIdle();
     }
 
     /// <summary>
-    /// 全部会话均已卸载（零活会话、零活跃回合）时，若 LOH 碎片达到 16 MiB 以上，
-    /// 节流触发一次后台压缩 GC 把碎片归还操作系统；活跃期绝不触发，不影响交互延迟。
+    /// 在非忙期（零活跃回合）按宿主机静态硬件档位、实时内存压力与活会话数自适应触发后台 LOH 碎片压缩：
+    /// 活跃回合绝不触发以保证零交互卡顿；高配低载抬高门槛与冷却，高压或空闲卸载后更积极归还碎片给系统。
     /// </summary>
     private void MaybeCompactLohWhenIdle()
     {
-        const long LohFragmentationThresholdBytes = 16L * 1024 * 1024;
+        int liveCount;
+        lock (_live)
+        {
+            if (_live.Values.Any(s => s.Busy)) return;
+            liveCount = _live.Count;
+        }
+        var policy = AdaptiveResourceProfile.HostLohCompactionPolicy(liveCount);
         var now = Stopwatch.GetTimestamp();
         var last = Volatile.Read(ref _lastIdleCompactTimestamp);
-        if (last != 0 && Stopwatch.GetElapsedTime(last, now) < TimeSpan.FromSeconds(60)) return;
+        if (last != 0 && Stopwatch.GetElapsedTime(last, now) < policy.Cooldown) return;
         var generations = GC.GetGCMemoryInfo().GenerationInfo;
-        if (generations.Length <= 3 || generations[3].FragmentationAfterBytes < LohFragmentationThresholdBytes) return;
+        if (generations.Length <= 3 || generations[3].FragmentationAfterBytes < policy.FragmentationThresholdBytes) return;
         if (Interlocked.CompareExchange(ref _lastIdleCompactTimestamp, now, last) != last) return;
         GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
         GC.Collect(2, GCCollectionMode.Forced, blocking: false, compacting: true);

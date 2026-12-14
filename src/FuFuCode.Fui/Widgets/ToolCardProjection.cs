@@ -44,6 +44,12 @@ internal sealed record ToolCardSection(
     bool Markdown = false,
     bool Truncated = false);
 
+internal readonly record struct ToolRunItemSummary(
+    ToolCardKind Kind,
+    string Verb,
+    ToolCallStatus? Status,
+    bool IsError);
+
 internal sealed record ToolCardView(
     ToolCardKind Kind,
     string ToolName,
@@ -169,7 +175,57 @@ internal static class ToolCallProjection
     private const int OutputLineLimit = 140;
     private const int OutputCharLimit = 20 * 1024;
 
-    internal static ToolCardView Project(ToolCallSnapshot snapshot)
+    /// <summary>
+    /// 供折叠工具组摘要使用的零 JSON 解析、零输出清洗极简分类，
+    /// 避免高频动画帧反复全量投影历史工具造成 CPU 飙升与 GC 抖动。
+    /// </summary>
+    internal static ToolRunItemSummary SummarizeForRun(ToolCallSnapshot snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        var name = SafeSingle(snapshot.Name, "工具");
+        var kind = ToolCardRegistry.Classify(name);
+        return new(
+            kind,
+            Verb(kind, name),
+            snapshot.Status,
+            snapshot.Status == ToolCallStatus.Failed || snapshot.IsErrorOutput);
+    }
+
+    internal static ToolRunItemSummary SummarizeLegacyForRun(string text)
+    {
+        var newline = text.IndexOf('\n');
+        var firstRaw = newline < 0 ? text : text[..newline];
+        var first = TerminalText.Clean(firstRaw).Trim();
+        if (first.Length == 0)
+            return new(ToolCardKind.Unknown, "工具", null, false);
+
+        var split = first.IndexOf(' ');
+        var name = split < 0 ? first : first[..split];
+        var rest = split < 0 ? "" : first[(split + 1)..].Trim();
+        ToolCallStatus? status = null;
+        if (rest.StartsWith('['))
+        {
+            var close = rest.IndexOf(']');
+            if (close > 1)
+            {
+                status = rest[1..close].Trim() switch
+                {
+                    "执行中" => ToolCallStatus.Running,
+                    "完成" => ToolCallStatus.Completed,
+                    "失败" => ToolCallStatus.Failed,
+                    "已取消" => ToolCallStatus.Cancelled,
+                    "待执行" => ToolCallStatus.Pending,
+                    _ => null
+                };
+            }
+        }
+
+        var safeName = SafeSingle(name, "工具");
+        var kind = ToolCardRegistry.Classify(safeName);
+        return new(kind, Verb(kind, safeName), status, status == ToolCallStatus.Failed);
+    }
+
+    internal static ToolCardView Project(ToolCallSnapshot snapshot, bool includeSections = true)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         var name = SafeSingle(snapshot.Name, "工具");
@@ -193,12 +249,21 @@ internal static class ToolCallProjection
 
         var target = ReadTarget(kind, root, plan, command);
         var stats = ReadStats(snapshot, kind, root, output, plan, command, list, grep, glob);
-        var sections = new List<ToolCardSection>();
-        if (statusText is not null && !ContainsStatus(output, statusText))
-            sections.Add(Bound("状态", statusText, maxLines: 12, maxChars: 2 * 1024));
+        IReadOnlyList<ToolCardSection> sections;
+        if (includeSections)
+        {
+            var listSections = new List<ToolCardSection>();
+            if (statusText is not null && !ContainsStatus(output, statusText))
+                listSections.Add(Bound("状态", statusText, maxLines: 12, maxChars: 2 * 1024));
 
-        AddArgumentSections(sections, kind, root, args, plan);
-        AddResultSections(sections, kind, snapshot.Status, root, output, plan, command, list, grep, glob);
+            AddArgumentSections(listSections, kind, root, args, plan);
+            AddResultSections(listSections, kind, snapshot.Status, root, output, plan, command, list, grep, glob);
+            sections = listSections;
+        }
+        else
+        {
+            sections = [];
+        }
 
         return new(
             kind,
@@ -213,13 +278,13 @@ internal static class ToolCallProjection
             snapshot.Status == ToolCallStatus.Failed || snapshot.IsErrorOutput);
     }
 
-    internal static ToolCardView ProjectLegacy(string text)
+    internal static ToolCardView ProjectLegacy(string text, bool includeSections = true)
     {
         var clean = TerminalText.Clean(text);
         var newline = clean.IndexOf('\n');
         var first = (newline < 0 ? clean : clean[..newline]).Trim();
         var body = newline < 0 ? "" : clean[(newline + 1)..];
-        if (first.Length == 0) return Project(new ToolCallSnapshot("工具", "", Output: body));
+        if (first.Length == 0) return Project(new ToolCallSnapshot("工具", "", Output: body), includeSections);
 
         var split = first.IndexOf(' ');
         var name = split < 0 ? first : first[..split];
@@ -244,7 +309,7 @@ internal static class ToolCallProjection
         }
 
         return Project(new ToolCallSnapshot(name, rest, status, Output: body,
-            IsErrorOutput: status == ToolCallStatus.Failed));
+            IsErrorOutput: status == ToolCallStatus.Failed), includeSections);
     }
 
     private static void AddArgumentSections(List<ToolCardSection> sections, ToolCardKind kind,

@@ -77,8 +77,117 @@ internal static class Case05HistoryIdentityTests
             await check.ThrowsAsync<NotSupportedException>(() => chat.WorkspaceTimeline.History.CheckpointAsync(default), "不读取嵌套仓库、拒绝不完整检查点");
 
             await DegradedTimelineChecksAsync(check, temp);
+            await SlimEventPayloadsAndPrunedGenerationViewsAsync(check, temp);
         }
         finally { TestTemp.Delete(temp); }
+    }
+
+    private static async Task SlimEventPayloadsAndPrunedGenerationViewsAsync(Checks check, string temp)
+    {
+        var logFile = Path.Combine(temp, "slim-events.jsonl");
+        var log = new KernelEventLog();
+        log.Bind(logFile);
+
+        var hugeArgs = JsonSerializer.Serialize(new { path = "big.txt", content = new string('A', 16_384) });
+        var hugeOutput = new string('B', 16_384);
+        var cap = new Capability(
+            new CapabilityDescriptor(new("demo_write", "demo", "{}"), ToolEffect.Write | ToolEffect.Execute),
+            (call, _) => Task.FromResult(new PureToolResult(call.Id, true, hugeOutput)));
+        var bus = new CapabilityBus(() => [cap], new KernelHost("test", temp) { Allowed = ToolEffect.All })
+        {
+            Observe = e => log.Append(e)
+        };
+
+        var call = new PureToolCall("c-big", "demo_write", hugeArgs);
+        var res = await bus.DispatchAsync(call);
+        check.Check(res.Success && res.Content == hugeOutput, "CapabilityBus 返回完整工具输出");
+        log.Append(new("result", Call: call, Result: res, ExternalEffects: true));
+
+        var rawLines = await File.ReadAllLinesAsync(logFile);
+        var parsedDisk = KernelEventLog.Parse(new MemoryStream(await File.ReadAllBytesAsync(logFile)));
+        var dispatched = parsedDisk.Single(e => e.Kind == "dispatched");
+        var executed = parsedDisk.Single(e => e.Kind == "executed");
+        var resultEv = parsedDisk.Single(e => e.Kind == "result");
+        check.Check(dispatched.Call is { Id: "c-big", Name: "demo_write", ArgumentsJson: "" },
+            "dispatched 标记事件不重复落盘大参数，仅留 Id/Name");
+        check.Check(executed.Call is { Id: "c-big", Name: "demo_write", ArgumentsJson: "" } &&
+                    executed.Result is { Id: "c-big", Success: true, Content: "" },
+            "executed 标记事件不重复落盘大参数与大输出");
+        check.Check(resultEv.Call?.ArgumentsJson == hugeArgs && resultEv.Result?.Content == hugeOutput,
+            "result 事件完整保留参数与输出原文");
+        var facts = TerminalFacts.From(log.Read());
+        check.Check(facts.Dispatched && facts.Completed.Contains("c-big") && facts.Unknown.Count == 0,
+            "精简标记事件后 TerminalFacts 语义完全一致");
+        check.Check(rawLines[0].Length < 1024 && rawLines[1].Length < 1024,
+            "落盘的 dispatched / executed 单行不再膨胀到几十 KB");
+
+        // 连续写入 3 个 generation：磁盘完整保留 3 代 View，内存仅热留最新第 3 代 View，ReadFull 无损恢复全部。
+        var v1 = new[] { new PureAgentMessage(PureAgentRole.System, "gen-1-seed") };
+        var v2 = new[] { new PureAgentMessage(PureAgentRole.System, "gen-2-seed") };
+        var v3 = new[] { new PureAgentMessage(PureAgentRole.System, "gen-3-seed") };
+        log.Append(new("generation", Detail: "g1") { Generation = 2, View = v1 });
+        log.Append(new("generation", Detail: "g2") { Generation = 3, View = v2 });
+        log.Append(new("generation", Detail: "g3") { Generation = 4, View = v3 });
+
+        var inMemGens = log.Read().Where(e => e.Kind == "generation").ToArray();
+        check.Check(log.HasPrunedEntries &&
+                    inMemGens.Length == 3 &&
+                    inMemGens[0].View is null &&
+                    inMemGens[1].View is null &&
+                    inMemGens[2].View is { Count: 1 } && inMemGens[2].View![0].Content == "gen-3-seed",
+            "文件持久化日志在内存自动释放已被取代的旧代 View，仅热留最新代");
+        check.Check(new ContextRenderer().Render(log.Read())[0].Content == "gen-3-seed",
+            "ContextRenderer 使用内存事件直接渲染最新代");
+
+        var fullGens = log.ReadFull().Where(e => e.Kind == "generation").ToArray();
+        check.Check(fullGens.Length == 3 &&
+                    fullGens[0].View?[0].Content == "gen-1-seed" &&
+                    fullGens[1].View?[0].Content == "gen-2-seed" &&
+                    fullGens[2].View?[0].Content == "gen-3-seed",
+            "ReadFull 从磁盘无损还原全部历史代 View");
+
+        // 使用绑定到磁盘文件的引擎执行 RollbackGeneration，确认旧代 View 经 ReadFull 正常回退。
+        var rollbackFile = Path.Combine(temp, "rollback-pruned.jsonl");
+        var engineLog = new KernelEventLog();
+        engineLog.Bind(rollbackFile);
+        var engine = new PureCSharpAgentEngine(modelClient: new Summary()) { Events = engineLog };
+        await engine.RunTurnAsync(new PureModelRequest([new(PureAgentRole.System, "orig"), new(PureAgentRole.User, "hi")], [], "offline"));
+        engine.GenerationPrefix = () => new(PureAgentRole.System, "v2-prefix");
+        engine.ReloadGeneration();
+        engine.GenerationPrefix = () => new(PureAgentRole.System, "v3-prefix");
+        engine.ReloadGeneration();
+        check.Check(engine.Events.HasPrunedEntries && engine.GetState().History![0].Content == "v3-prefix",
+            "文件日志多代换代后触发旧代内存裁剪");
+        engine.RollbackGeneration();
+        check.Check(engine.GetState().History![0].Content == "v2-prefix",
+            "文件日志剪枝后 RollbackGeneration 仍可准确退回上一代视图");
+
+        // 重开已有旧格式日志文件（含臃肿 executed 与多代 View）：装载时内存自动瘦身，磁盘字节纹丝不动。
+        var legacyFile = Path.Combine(temp, "legacy-bloated.jsonl");
+        var legacyBytes = new MemoryStream();
+        await using (var writer = new StreamWriter(legacyBytes, leaveOpen: true))
+        {
+            await writer.WriteLineAsync(JsonSerializer.Serialize(
+                new KernelEvent("executed", Call: call, Result: res, ExternalEffects: true) { Sequence = 1, Generation = 1 }));
+            await writer.WriteLineAsync(JsonSerializer.Serialize(
+                new KernelEvent("generation", Detail: "old") { Sequence = 2, Generation = 2, View = v1 }));
+            await writer.WriteLineAsync(JsonSerializer.Serialize(
+                new KernelEvent("generation", Detail: "cur") { Sequence = 3, Generation = 3, View = v2 }));
+        }
+        var rawLegacy = legacyBytes.ToArray();
+        await File.WriteAllBytesAsync(legacyFile, rawLegacy);
+
+        var reopened = new KernelEventLog();
+        reopened.Bind(legacyFile);
+        var reopenedMem = reopened.Read();
+        check.Check(reopened.HasPrunedEntries &&
+                    reopenedMem[0].Call?.ArgumentsJson == "" &&
+                    reopenedMem[0].Result?.Content == "" &&
+                    reopenedMem[1].View is null &&
+                    reopenedMem[2].View?[0].Content == "gen-2-seed",
+            "重开既有旧会话日志时内存自动瘦身（旧 executed + 旧代 View），最新代保持热留");
+        check.Check((await File.ReadAllBytesAsync(legacyFile)).AsSpan().SequenceEqual(rawLegacy),
+            "内存瘦身绝不改写磁盘上的既有会话日志文件");
     }
 
     private static async Task DegradedTimelineChecksAsync(Checks check, string temp)

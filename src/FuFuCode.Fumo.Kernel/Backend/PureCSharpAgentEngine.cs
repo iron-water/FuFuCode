@@ -288,7 +288,7 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
                 NewGeneration("rollback", restored, Events.Frame); _history.Clear(); _history.AddRange(restored);
                 return "已恢复默认渲染，事件与工作区未改动。";
             }
-            var all = Events.Read();
+            var all = Events.ReadFull();
             var index = Array.FindLastIndex(all.ToArray(), e => e.Kind == "generation");
             if (index < 0) return "当前为种子代，没有可退回的上一代。";
             var previous = all.Take(index).ToArray();

@@ -136,6 +136,7 @@ internal sealed partial class TuiController
         _clock = clock ?? TranscriptWheel.NowMs;
         _lines = InitialLines(session, settings);
         _lineSources = InitialSources(session, settings);
+        if (session is FumoTuiSession fumoInitial) fumoInitial.ReleaseInitialHistory();
         _clipboard = clipboard ?? WindowsTextClipboard.Instance;
         _planDockMode = _settings.PlanDockMode;
         _expandTools = _settings.ExpandTools;
