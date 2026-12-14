@@ -1139,11 +1139,14 @@ internal sealed partial class TuiController
                         _rightPanelScroll = Math.Clamp(_rightPanelScroll + dir * lines, 0, Math.Max(0, _lastRightSidebarMaxScroll));
                     return;
                 }
+                var paneStep = (_settings.WheelLines > 0
+                    ? _settings.WheelLines
+                    : Math.Max(2, TranscriptWheel.DefaultBaseLines())) * altMultiplier;
                 if (_approvals.Count == 0 && _dialog is { } wheelDialog)
                 {
                     var dir = mouse.Wheel == MouseWheel.Up ? -1 : 1;
                     var maxDialogScroll = _lastFrame?.Mouse?.DialogMaxScroll ?? 0;
-                    wheelDialog.Scroll = Math.Clamp(wheelDialog.Scroll + dir * 2, 0, Math.Max(0, maxDialogScroll));
+                    wheelDialog.Scroll = Math.Clamp(wheelDialog.Scroll + dir * paneStep, 0, Math.Max(0, maxDialogScroll));
                     return;
                 }
                 if (_approvals.Count == 0 && _picker is not null)
@@ -1152,7 +1155,7 @@ internal sealed partial class TuiController
                     if (_pickerAction == "help")
                     {
                         var maxHelp = Math.Max(0, _lastFrame?.Mouse?.PickerDetailMaxScroll ?? 0);
-                        _helpScroll = Math.Clamp(_helpScroll + dir * 2, 0, maxHelp);
+                        _helpScroll = Math.Clamp(_helpScroll + dir * paneStep, 0, maxHelp);
                         return;
                     }
                     if (_lastFrame?.Mouse is { PickerTop: >= 0, PickerDetailMaxScroll: > 0 } pm &&
@@ -1161,7 +1164,7 @@ internal sealed partial class TuiController
                         var chatCol = mouse.Column - pm.ChatOffsetX;
                         if (chatCol >= pm.PickerDetailStartCol && chatCol <= pm.PickerDetailEndCol)
                         {
-                            _pickerDetailScroll = Math.Clamp(_pickerDetailScroll + dir * 2, 0, pm.PickerDetailMaxScroll);
+                            _pickerDetailScroll = Math.Clamp(_pickerDetailScroll + dir * paneStep, 0, pm.PickerDetailMaxScroll);
                             return;
                         }
                     }
@@ -1179,7 +1182,7 @@ internal sealed partial class TuiController
                     var chatCol = mouse.Column - cm.ChatOffsetX;
                     if (cm.PickerDetailMaxScroll > 0 && chatCol >= cm.PickerDetailStartCol && chatCol <= cm.PickerDetailEndCol)
                     {
-                        _completion.ScrollDetail(dir * 2, cm.PickerDetailMaxScroll);
+                        _completion.ScrollDetail(dir * paneStep, cm.PickerDetailMaxScroll);
                         return;
                     }
                     _completion.Move(dir);
@@ -1190,7 +1193,7 @@ internal sealed partial class TuiController
                     mouse.Row >= prevRegions.ComposerTop && mouse.Row < prevRegions.ComposerTop + prevRegions.ComposerRows)
                 {
                     var dir = mouse.Wheel == MouseWheel.Up ? -1 : 1;
-                    _composerPreviewScroll = Math.Clamp(_composerPreviewScroll + dir * 2, 0, prevRegions.ComposerPreviewMaxScroll);
+                    _composerPreviewScroll = Math.Clamp(_composerPreviewScroll + dir * paneStep, 0, prevRegions.ComposerPreviewMaxScroll);
                     return;
                 }
                 var direction = mouse.Wheel == MouseWheel.Up ? 1 : -1;

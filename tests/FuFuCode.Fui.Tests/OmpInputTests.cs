@@ -274,17 +274,19 @@ internal static class OmpInputTests
     private static void WheelScrollStepIsOneLine()
     {
         var session = new InputTestSession();
+        var baseLines = TranscriptWheel.DefaultBaseLines();
         var controller = new TuiController(session, CancellationToken.None);
-        var wheelUp = new MouseEvent(64, 5, 5, false, MouseWheel.Up, false, false);
+        var wheelUp = new MouseEvent(64, 5, 5, false, MouseWheel.Up, false, false, TimestampMs: 0.0);
         controller.Mouse(wheelUp, viewportRows: 20, maxScroll: 50, pickerRows: 5, MouseHit.None);
-        Eq(1, controller.View().Scroll, "mouse wheel up scrolls exactly 1 line");
+        Eq(baseLines, controller.View().Scroll, "mouse wheel up scrolls one platform base notch");
         controller.Painted(50, false);
-        controller.Mouse(wheelUp, viewportRows: 20, maxScroll: 50, pickerRows: 5, MouseHit.None);
-        Eq(2, controller.View().Scroll, "second wheel notch scrolls to line 2");
+        var wheelUp2 = new MouseEvent(64, 5, 5, false, MouseWheel.Up, false, false, TimestampMs: 500.0);
+        controller.Mouse(wheelUp2, viewportRows: 20, maxScroll: 50, pickerRows: 5, MouseHit.None);
+        Eq(baseLines * 2, controller.View().Scroll, "second isolated wheel notch scrolls by platform base lines");
         controller.Painted(50, false);
-        var wheelDown = new MouseEvent(65, 5, 5, false, MouseWheel.Down, false, false);
+        var wheelDown = new MouseEvent(65, 5, 5, false, MouseWheel.Down, false, false, TimestampMs: 600.0);
         controller.Mouse(wheelDown, viewportRows: 20, maxScroll: 50, pickerRows: 5, MouseHit.None);
-        Eq(1, controller.View().Scroll, "mouse wheel down scrolls back by 1 line");
+        Eq(baseLines, controller.View().Scroll, "mouse wheel down reverses back by platform base lines");
     }
 
     private static void Type(TuiController controller, string text)

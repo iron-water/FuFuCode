@@ -23,7 +23,8 @@ internal sealed class TerminalSurface : IDisposable
     private readonly Action? _onInput;
     private Thread? _inputThread;
     private readonly StringBuilder _diffBuffer = new(8192);
-    private static readonly int[] ScrollDeltas = [1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6];
+    private static readonly int[] ScrollDeltas =
+        [1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6, 7, -7, 8, -8, 9, -9, 10, -10, 11, -11, 12, -12];
     private TuiHyperlinkPolicy _hyperlinks = TuiHyperlinkPolicy.Disabled;
     private readonly FuiTerminalDetection _terminal;
     private TuiTheme _theme;

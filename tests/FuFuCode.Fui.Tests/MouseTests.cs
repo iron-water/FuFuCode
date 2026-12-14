@@ -145,10 +145,11 @@ internal static class MouseTests
     {
         var session = new TestSession();
         var ui = new TuiController(session, CancellationToken.None);
+        var baseLines = TranscriptWheel.DefaultBaseLines();
         ui.Mouse(new MouseEvent(0, 0, 0, false, MouseWheel.Up, false, false), 10, 30, 5, MouseHit.None);
-        Eq(1, ui.View().Scroll, "wheel up scrolls one line");
+        Eq(baseLines, ui.View().Scroll, "wheel up scrolls one base notch");
         ui.Mouse(new MouseEvent(0, 0, 0, false, MouseWheel.Down, false, false), 10, 30, 5, MouseHit.None);
-        Eq(0, ui.View().Scroll, "wheel down scrolls one line");
+        Eq(0, ui.View().Scroll, "wheel down scrolls back to bottom");
 
         Type(ui, "/commands");
         ui.Key(new('\0', ConsoleKey.Enter, false, false, true), 10, 30);
@@ -181,22 +182,22 @@ internal static class MouseTests
 
     private static void OmpWheelVelocityCurve()
     {
-        // Exact oh-my-pi TranscriptWheel test vectors (packages/tui/test/term/fullscreen-pointer.test.tsx).
-        var wheel = new TranscriptWheel(accelerate: true);
+        // Exact oh-my-pi TranscriptWheel test vectors for 1-line-base terminals (Linux/macOS).
+        var wheel = new TranscriptWheel(accelerate: true, baseLines: 1);
         var accelerated = new[] { 0.0, 50.0, 52.0, 72.0, 400.0 }
             .Select(t => wheel.Lines(-1, t, 0))
             .ToArray();
         Eq("1,2,1,2,1", string.Join(',', accelerated), "OMP discrete notch acceleration + sub-5ms burst guard + pause reset");
         Eq(1, wheel.Lines(1, 420.0, 0), "OMP direction reversal resets to 1 row");
 
-        // Fast continuous spin (16ms cadence) caps at MAX_LINES = 6.
-        var fast = new TranscriptWheel(accelerate: true);
+        // Fast continuous spin (16ms cadence) caps at MAX_LINES = 6 for baseLines=1.
+        var fast = new TranscriptWheel(accelerate: true, baseLines: 1);
         var fastSteps = Enumerable.Range(0, 8).Select(i => fast.Lines(-1, i * 16.0, 0)).ToArray();
         Eq(1, fastSteps[0], "first fast spin notch starts at 1");
         Eq(6, fastSteps[^1], "fast spin caps at OMP MAX_LINES=6");
 
         // Local macOS OS-accelerated ramp (RAMP_GAP_MS=40, RAMP_STEP=0.3, MAX_LINES=6).
-        var smooth = new TranscriptWheel(accelerate: false);
+        var smooth = new TranscriptWheel(accelerate: false, baseLines: 1);
         var sustained = Enumerable.Range(0, 20).Select(i => smooth.Lines(-1, i * 16.0, 0)).ToArray();
         Eq("1,1,1,1", string.Join(',', sustained[..4]), "macOS ramp first 4 reports stay at 1");
         Eq(2, sustained[6], "macOS ramp reaches 2 by 7th report");
@@ -204,8 +205,24 @@ internal static class MouseTests
         Eq(1, smooth.Lines(-1, 400.0, 0), "macOS ramp resets after >40ms pause");
         Eq(1, smooth.Lines(1, 410.0, 0), "macOS ramp resets on reversal");
 
-        // Fixed wheelLines overrides automatic velocity.
+        // Windows SGR wheel curve (WHEEL_DELTA=120 quantization, SPI_GETWHEELSCROLLLINES base=3):
+        // Isolated notch/slow touchpad glide moves 3 lines; continuous 120ms glide accelerates to 4 lines;
+        // sub-5ms ConPTY burst preserves velocity instead of braking to 1; fast spin caps at 12; reversal resets to 3.
+        var winWheel = new TranscriptWheel(accelerate: true, baseLines: 3);
+        Eq(3, winWheel.Lines(-1, 0.0, 0), "Windows isolated notch starts at baseLines=3");
+        Eq(4, winWheel.Lines(-1, 120.0, 0), "Windows 120ms continuous glide advances 4 lines");
+        Eq(4, winWheel.Lines(-1, 122.0, 0), "Windows sub-5ms burst preserves current velocity instead of braking to 1");
+        Eq(3, winWheel.Lines(-1, 500.0, 0), "Windows pause >260ms resets to baseLines=3");
+        Eq(3, winWheel.Lines(1, 550.0, 0), "Windows direction reversal resets to baseLines=3");
+
+        var winFast = new TranscriptWheel(accelerate: true, baseLines: 3);
+        var winFastSteps = Enumerable.Range(0, 8).Select(i => winFast.Lines(-1, i * 25.0, 0)).ToArray();
+        Eq(3, winFastSteps[0], "Windows fast swipe starts at 3");
+        Eq(12, winFastSteps[^1], "Windows fast swipe caps at 12 (baseLines * 4)");
+
+        // Fixed wheelLines overrides automatic velocity (including forcing 1 line on Windows).
         Eq(3, wheel.Lines(-1, 500.0, fixedLines: 3), "fixed wheelLines=3 overrides velocity");
+        Eq(1, winWheel.Lines(-1, 600.0, fixedLines: 1), "fixed wheelLines=1 overrides Windows base=3");
 
         // SGR Alt+wheel modifier decoding and PasteKeys precise timestamp propagation.
         Eq(true, MouseInput.TryParse("\x1b[<72;10;5M", out var altWheelUp), "Alt+wheel up parses");
@@ -225,14 +242,19 @@ internal static class MouseTests
         var store = FuiSettingsStore.CreateEphemeral();
         var now = 0.0;
         var ui = new TuiController(session, CancellationToken.None, settings: store, clock: () => now);
+        var sysBase = TranscriptWheel.DefaultBaseLines();
+        var refWheel = new TranscriptWheel();
 
         ui.Mouse(new MouseEvent(64, 5, 5, false, MouseWheel.Up, false, false, TimestampMs: 0.0), 20, 100, 5, MouseHit.None);
-        Eq(1, ui.View().Scroll, "isolated notch scrolls 1 line");
+        var firstExpected = refWheel.Lines(1, 0.0, 0);
+        Eq(sysBase, firstExpected, "isolated notch uses platform baseLines");
+        Eq(firstExpected, ui.View().Scroll, "isolated notch scrolls platform base lines");
         ui.Mouse(new MouseEvent(64, 5, 5, false, MouseWheel.Up, false, false, TimestampMs: 50.0), 20, 100, 5, MouseHit.None);
-        var expectedAfterSecond = TranscriptWheel.DefaultAccelerate() ? 3 : 2;
-        Eq(expectedAfterSecond, ui.View().Scroll, "50ms continuous notch follows platform OMP curve");
+        var expectedAfterSecond = firstExpected + refWheel.Lines(1, 50.0, 0);
+        Eq(expectedAfterSecond, ui.View().Scroll, "50ms continuous notch follows platform velocity curve");
         ui.Mouse(new MouseEvent(72, 5, 5, false, MouseWheel.Up, false, false, TimestampMs: 400.0), 20, 100, 5, MouseHit.None);
-        Eq(expectedAfterSecond + 5, ui.View().Scroll, "Alt+wheel multiplies isolated notch by 5");
+        var altStep = refWheel.Lines(1, 400.0, 0) * TranscriptWheel.AltMultiplier;
+        Eq(expectedAfterSecond + altStep, ui.View().Scroll, "Alt+wheel multiplies isolated notch by 5");
 
         store.Update(s => s with { WheelLines = 3 });
         // Reconstruct controller with fixed wheelLines=3 to verify setting applies directly.

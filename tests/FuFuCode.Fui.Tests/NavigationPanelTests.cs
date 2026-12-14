@@ -633,16 +633,18 @@ internal static class NavigationPanelTests
         Require(frame.Mouse.SidebarMaxScroll > 0, "short info panel has scrollable overflow");
 
         // Wheel over left sidebar scrolls ONLY sidebar, chat scroll stays 0.
+        var expectedSidebarScroll = Math.Min(frame.Mouse.SidebarMaxScroll, TranscriptWheel.DefaultBaseLines());
         var sidebarWheel = new MouseEvent(65, 3, 5, false, MouseWheel.Down, false, false);
         ui.Mouse(sidebarWheel, frame.ViewportRows, frame.MaxScroll, frame.PickerRows, MouseHit.None);
         Eq(0, ui.View().Scroll, "wheel over sidebar does not scroll chat transcript");
-        Eq(1, ui.View().SidePanel!.Scroll, "wheel over sidebar scrolls sidebar content");
+        Eq(expectedSidebarScroll, ui.View().SidePanel!.Scroll, "wheel over sidebar scrolls sidebar content");
 
-        // Wheel over right chat column scrolls ONLY chat, sidebar scroll stays 1.
+        // Wheel over right chat column scrolls ONLY chat, sidebar scroll stays unchanged.
+        var expectedChatScroll = Math.Min(frame.MaxScroll, TranscriptWheel.DefaultBaseLines());
         var chatWheel = new MouseEvent(64, frame.Mouse.ChatOffsetX + 5, 5, false, MouseWheel.Up, false, false);
         ui.Mouse(chatWheel, frame.ViewportRows, frame.MaxScroll, frame.PickerRows, MouseHit.None);
-        Eq(1, ui.View().Scroll, "wheel over chat scrolls transcript by 1");
-        Eq(1, ui.View().SidePanel!.Scroll, "wheel over chat does not move sidebar scroll");
+        Eq(expectedChatScroll, ui.View().Scroll, "wheel over chat scrolls transcript");
+        Eq(expectedSidebarScroll, ui.View().SidePanel!.Scroll, "wheel over chat does not move sidebar scroll");
 
         // Clicking static sidebar tab switches directly to context without reordering tabs.
         var contextZone = frame.Mouse.SidebarTabZones!.First(z => z.Action == "context");
