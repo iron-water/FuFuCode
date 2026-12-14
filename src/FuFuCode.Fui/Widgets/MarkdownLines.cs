@@ -81,6 +81,7 @@ internal sealed partial class MarkdownLines
     private string _source = "";
     private int _width = -1;
     private MarkdownRenderOptions _options = MarkdownRenderOptions.Default;
+    private string? _projectRoot;
     private int _safePrefixChars;
     private int _safeRowCount;
     private Fence _safeFence;
@@ -92,15 +93,16 @@ internal sealed partial class MarkdownLines
     internal Row this[int index] => _rows[index];
 
     internal void Project(string source, int width) =>
-        Project(source, width, MarkdownRenderOptions.Default);
+        Project(source, width, MarkdownRenderOptions.Default, projectRoot: null);
 
-    internal void Project(string source, int width, MarkdownRenderOptions? options)
+    internal void Project(string source, int width, MarkdownRenderOptions? options, string? projectRoot = null)
     {
         var opts = options ?? MarkdownRenderOptions.Default;
         width = Math.Max(1, width);
-        if (ReferenceEquals(source, _rawSource) && width == _width && opts == _options) return;
+        var sameRoot = string.Equals(projectRoot, _projectRoot, StringComparison.Ordinal);
+        if (ReferenceEquals(source, _rawSource) && width == _width && opts == _options && sameRoot) return;
         var clean = TerminalText.Clean(source);
-        if (clean == _source && width == _width && opts == _options)
+        if (clean == _source && width == _width && opts == _options && sameRoot)
         {
             _rawSource = source;
             return;
@@ -113,6 +115,7 @@ internal sealed partial class MarkdownLines
         var incremental = !hasDocWide &&
                           width == _width &&
                           opts == _options &&
+                          sameRoot &&
                           _safePrefixChars > 0 &&
                           clean.Length >= _safePrefixChars &&
                           clean.AsSpan(0, _safePrefixChars).SequenceEqual(_source.AsSpan(0, _safePrefixChars));
@@ -151,16 +154,17 @@ internal sealed partial class MarkdownLines
         _source = clean;
         _width = width;
         _options = opts;
+        _projectRoot = projectRoot;
 
         _lineScratch.Clear();
         _lineEndScratch.Clear();
         SplitLinesFrom(clean, parseOffset, _lineScratch, _lineEndScratch);
         var lines = _lineScratch;
 
-        var scan = hasDocWide ? ScanDocument(lines, opts) : null;
-        var docContext = scan?.Context ?? (opts == MarkdownRenderOptions.Default
+        var scan = hasDocWide ? ScanDocument(lines, opts, projectRoot) : null;
+        var docContext = scan?.Context ?? (opts == MarkdownRenderOptions.Default && string.IsNullOrWhiteSpace(projectRoot)
             ? null
-            : new MarkdownDocumentContext { Options = opts });
+            : new MarkdownDocumentContext { Options = opts, ProjectRoot = projectRoot });
         var headingCounters = opts.NumberedHeadings ? new int[6] : null;
         var orderedCounters = new Dictionary<int, int>();
 
@@ -345,7 +349,7 @@ internal sealed partial class MarkdownLines
         return false;
     }
 
-    private static DocumentScan ScanDocument(IReadOnlyList<SourceLine> lines, MarkdownRenderOptions options)
+    private static DocumentScan ScanDocument(IReadOnlyList<SourceLine> lines, MarkdownRenderOptions options, string? projectRoot = null)
     {
         Dictionary<string, string>? linkDefs = null;
         Dictionary<string, string>? abbrs = null;
@@ -498,7 +502,8 @@ internal sealed partial class MarkdownLines
             LinkDefinitions = linkDefs,
             Abbreviations = abbrs,
             Footnotes = fnNumbers,
-            ExpandedAbbreviations = abbrs is { Count: > 0 } ? new HashSet<string>(StringComparer.Ordinal) : null
+            ExpandedAbbreviations = abbrs is { Count: > 0 } ? new HashSet<string>(StringComparer.Ordinal) : null,
+            ProjectRoot = projectRoot
         };
 
         return new DocumentScan
@@ -1611,7 +1616,7 @@ internal sealed partial class MarkdownLines
                 {
                     var innerWidth = Math.Max(8, width - 2);
                     var nested = new MarkdownLines(_recursionDepth + 1);
-                    nested.Project(innerBody, innerWidth, context?.Options);
+                    nested.Project(innerBody, innerWidth, context?.Options, context?.ProjectRoot);
                     for (var r = 0; r < nested.Count; r++)
                         _rows.Add(PrefixRow(nested[r], "  ", Ink.Plain));
                 }

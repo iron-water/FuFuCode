@@ -13,6 +13,7 @@ internal static class MarkdownFeatureTests
         LinksAndHyperlinks();
         Mermaid();
         await LinkPickerAndCopyAsync();
+        await LocalFileLinksAndClickOpenAsync();
     }
 
     private static void SyntaxHighlighting()
@@ -254,6 +255,181 @@ internal static class MarkdownFeatureTests
         finally { await ui.FinishAsync(); }
     }
 
+    private static async Task LocalFileLinksAndClickOpenAsync()
+    {
+        var tempBase = Path.Combine(Path.GetTempPath(), "fufucode-filelinks-" + Guid.NewGuid().ToString("N")[..8]);
+        var projectRoot = Path.Combine(tempBase, "repo");
+        var srcDir = Path.Combine(projectRoot, "src");
+        var docsDir = Path.Combine(projectRoot, "docs");
+        Directory.CreateDirectory(srcDir);
+        Directory.CreateDirectory(docsDir);
+        var demoCs = Path.Combine(srcDir, "Demo.cs");
+        var noteMd = Path.Combine(docsDir, "My Note.md");
+        var readmeMd = Path.Combine(projectRoot, "README.md");
+        var outsideTxt = Path.Combine(tempBase, "outside.txt");
+        File.WriteAllText(demoCs, "class Demo {}\n");
+        File.WriteAllText(noteMd, "# Note\n");
+        File.WriteAllText(readmeMd, "# Repo\n");
+        File.WriteAllText(outsideTxt, "outside\n");
+        FuiFileLinks.ClearCacheForTests();
+
+        try
+        {
+            var expectedDemoUri = FuiFileLinks.BuildFileUri(demoCs);
+            var expectedDemoL42 = FuiFileLinks.BuildFileUri(demoCs, 42);
+            var expectedDemoL15 = FuiFileLinks.BuildFileUri(demoCs, 15);
+            var expectedNoteUri = FuiFileLinks.BuildFileUri(noteMd);
+            var expectedReadmeUri = FuiFileLinks.BuildFileUri(readmeMd);
+
+            // 1. Explicit Markdown links (file:/// and relative + URL-encoded), inline code, and bare paths.
+            var md = new MarkdownLines();
+            var source =
+                $"[Demo.cs]({expectedDemoL42}) and [RelDemo](src/Demo.cs:15) and [My Note](docs/My%20Note.md)\n" +
+                $"Inline `src/Demo.cs:15` and `src/Missing.cs`\n" +
+                $"Bare src/Demo.cs:15, README.md, {demoCs}, and src/Missing.cs.";
+            md.Project(source, 140, MarkdownRenderOptions.Default, projectRoot);
+            var rows = Rows(md);
+            CheckSpans(rows, "local file links");
+
+            // Explicit file links render clean label without noisy (file:///...) suffix.
+            Require(!rows[0].Text.Contains("file:///", StringComparison.Ordinal),
+                "explicit file Markdown link omits noisy (file:///...) suffix: " + rows[0].Text);
+            var row0Links = rows[0].Spans!.Where(s => s.Link is not null).ToArray();
+            Require(row0Links.Any(s => s.Text == "Demo.cs" && s.Link == expectedDemoL42),
+                "explicit file:/// link preserves #L42 target");
+            Require(row0Links.Any(s => s.Text == "RelDemo" && s.Link == expectedDemoL15),
+                "relative Markdown link resolves with :15 line anchor");
+            Require(row0Links.Any(s => s.Text == "My Note" && s.Link == expectedNoteUri),
+                "URL-encoded relative Markdown link unescapes spaces");
+
+            // Inline code existing path -> Ink.Link; missing path -> stays Ink.Code without Link.
+            var row1Spans = rows[1].Spans!;
+            Require(row1Spans.Any(s => s.Text == "src/Demo.cs:15" && s.Ink == Ink.Link && s.Link == expectedDemoL15),
+                "inline code existing file path becomes clickable link");
+            Require(row1Spans.Any(s => s.Text == "src/Missing.cs" && s.Ink == Ink.Code && s.Link is null),
+                "inline code non-existent file stays plain code");
+
+            // Bare prose existing paths -> linked; missing path -> unlinked.
+            var bareSpans = rows.Skip(2).SelectMany(r => r.Spans ?? (IEnumerable<StyledSpan>)[]).ToArray();
+            Require(bareSpans.Any(s => s.Text == "src/Demo.cs:15" && s.Link == expectedDemoL15),
+                "bare relative path with line anchor linked");
+            Require(bareSpans.Any(s => s.Text == "README.md" && s.Link == expectedReadmeUri),
+                "bare root filename linked");
+            Require(bareSpans.Any(s => s.Text == demoCs && s.Link == expectedDemoUri),
+                "bare absolute path linked");
+            Require(!bareSpans.Any(s => s.Text.Contains("Missing.cs", StringComparison.Ordinal) && s.Link is not null),
+                "bare non-existent path stays unlinked");
+
+            // 2. Security & OSC 8 hygiene.
+            Require(!TuiHyperlinkPolicy.IsSafeLocalFileUri("file://evil/share/a.txt"), "UNC file:// rejected");
+            Require(!FuiFileLinks.TryResolveExisting(@"\\evil\share\a.txt", projectRoot, out _), "UNC backslash path rejected");
+            Require(!FuiFileLinks.TryResolveExisting("../outside.txt", projectRoot, out _), "relative traversal outside projectRoot rejected");
+            Require(!FuiFileLinks.TryResolveMarkdownLink("javascript:alert(1)", projectRoot, out _), "javascript scheme rejected");
+            Require(!FuiFileLinks.TryResolveMarkdownLink("file://evil/share/a.txt", projectRoot, out _), "UNC markdown file link rejected");
+
+            var enabled = TuiHyperlinkPolicy.Resolve("on", noColor: false, terminalSupportsLinks: false);
+            var osc = enabled.Wrap("Demo.cs", expectedDemoL42);
+            Require(osc.Contains($"\x1b]8;;{expectedDemoUri}\x1b\\Demo.cs\x1b]8;;\x1b\\", StringComparison.Ordinal),
+                "OSC 8 wraps local file:/// stripping #L42 fragment on wire: " + osc);
+            Require(enabled.Wrap("Bad", "file://evil/share/a.txt") == "Bad", "OSC 8 rejects UNC file URI");
+            Require(enabled.Wrap("run.bat", "file:///C:/tmp/run.bat") == "run.bat", "OSC 8 suppresses executable .bat links");
+            Require(enabled.Wrap("script.ps1", "file:///C:/tmp/script.ps1") == "script.ps1", "OSC 8 suppresses shell-unsafe .ps1 links");
+            Eq($"{demoCs}:42", FuiFileLinks.FormatForCopy(expectedDemoL42), "FormatForCopy renders clean local path:line");
+
+            // 3. End-to-end click, Ctrl+click, right-click, and user attachment card opening via TuiController.
+            var openedTargets = new List<string>();
+            var clipboard = new RecordingClipboard();
+            var session = new FileLinkSession(projectRoot, [
+                new("user", "[项目文件：src/Demo.cs]\nclass Demo {}\n[文件结束]"),
+                new("assistant", "Open [Demo.cs](src/Demo.cs#L42) or https://example.com/docs")
+            ]);
+            var ui = new TuiController(session, CancellationToken.None,
+                clipboard: clipboard,
+                openLink: target =>
+                {
+                    openedTargets.Add(target);
+                    return new(true, "OPENED:" + target);
+                });
+            try
+            {
+                var layout = new TerminalLayout();
+                var frame = layout.Arrange(ui.View(), 100, 24);
+                ui.UpdateLayoutMetrics(100, 0, 0, lastFrame: frame);
+
+                var links = frame.Mouse?.TranscriptLinks;
+                Require(links is { Count: >= 2 }, "transcript publishes file and web link zones");
+
+                // Find file link zone in assistant row and web link zone in assistant row.
+                (int Row, MouseZone Zone)? demoLink = null;
+                (int Row, MouseZone Zone)? webLink = null;
+                (int Row, MouseZone Zone)? cardLink = null;
+                foreach (var (rowIdx, zones) in links!)
+                {
+                    foreach (var z in zones)
+                    {
+                        if (z.Action == expectedDemoL42) demoLink ??= (rowIdx, z);
+                        else if (z.Action == "https://example.com/docs") webLink ??= (rowIdx, z);
+                        else if (z.Action == expectedDemoUri) cardLink ??= (rowIdx, z);
+                    }
+                }
+                Require(demoLink is not null, "assistant file link zone exists");
+                Require(webLink is not null, "assistant web link zone exists");
+                Require(cardLink is not null, "submitted user attachment card exposes clickable file link");
+
+                var chatOffsetX = frame.Mouse!.ChatOffsetX;
+
+                // Plain left-click on local file link -> opens file.
+                var clickDemo = new MouseEvent(0, chatOffsetX + demoLink!.Value.Zone.Start, demoLink.Value.Row, false, MouseWheel.None, false, true);
+                var hitDemo = MouseInput.HitTest(frame.Mouse, clickDemo);
+                Eq(MouseHitKind.TranscriptLink, hitDemo.Kind, "plain left-click hits transcript file link");
+                ui.Mouse(clickDemo, 20, frame.MaxScroll, 10, hitDemo);
+                Eq(1, openedTargets.Count, "plain left-click opens local file link");
+                Eq(expectedDemoL42, openedTargets[0], "opened target preserves #L42");
+
+                // Ctrl+Left-Click (button 16) on local file link -> also opens file.
+                var ctrlClickDemo = new MouseEvent(16, chatOffsetX + demoLink.Value.Zone.Start, demoLink.Value.Row, false, MouseWheel.None, false, true);
+                var ctrlHitDemo = MouseInput.HitTest(frame.Mouse, ctrlClickDemo);
+                Eq(MouseHitKind.TranscriptLink, ctrlHitDemo.Kind, "Ctrl+left-click hits transcript file link");
+                ui.Mouse(ctrlClickDemo, 20, frame.MaxScroll, 10, ctrlHitDemo);
+                Eq(2, openedTargets.Count, "Ctrl+left-click also opens local file link");
+
+                // Right-click (button 2) on local file link -> copies clean local path:line without opening.
+                var rightClickDemo = new MouseEvent(2, chatOffsetX + demoLink.Value.Zone.Start, demoLink.Value.Row, false, MouseWheel.None, false, false);
+                ui.Mouse(rightClickDemo, 20, frame.MaxScroll, 10, MouseHit.None);
+                Eq(2, openedTargets.Count, "right-click does not open file");
+                Eq($"{demoCs}:42", clipboard.Text, "right-click copies clean local path:line");
+
+                // Plain left-click on web URL -> copies URL (preserves existing behavior).
+                var clickWeb = new MouseEvent(0, chatOffsetX + webLink!.Value.Zone.Start, webLink.Value.Row, false, MouseWheel.None, false, true);
+                var hitWeb = MouseInput.HitTest(frame.Mouse, clickWeb);
+                ui.Mouse(clickWeb, 20, frame.MaxScroll, 10, hitWeb);
+                Eq(2, openedTargets.Count, "plain left-click on web URL copies instead of opening");
+                Eq("https://example.com/docs", clipboard.Text, "plain left-click copies web URL");
+
+                // Ctrl+Left-Click on web URL -> opens in browser.
+                var ctrlClickWeb = new MouseEvent(16, chatOffsetX + webLink.Value.Zone.Start, webLink.Value.Row, false, MouseWheel.None, false, true);
+                var ctrlHitWeb = MouseInput.HitTest(frame.Mouse, ctrlClickWeb);
+                ui.Mouse(ctrlClickWeb, 20, frame.MaxScroll, 10, ctrlHitWeb);
+                Eq(3, openedTargets.Count, "Ctrl+left-click opens web URL");
+                Eq("https://example.com/docs", openedTargets[2], "Ctrl+left-click passes exact web URL");
+
+                // Left-click on submitted user attachment card -> opens attached file.
+                var clickCard = new MouseEvent(0, chatOffsetX + cardLink!.Value.Zone.Start, cardLink.Value.Row, false, MouseWheel.None, false, true);
+                var hitCard = MouseInput.HitTest(frame.Mouse, clickCard);
+                Eq(MouseHitKind.TranscriptLink, hitCard.Kind, "attachment card hit resolves as transcript link");
+                ui.Mouse(clickCard, 20, frame.MaxScroll, 10, hitCard);
+                Eq(4, openedTargets.Count, "clicking attachment card opens local file");
+                Eq(expectedDemoUri, openedTargets[3], "attachment card opens exact file URI");
+            }
+            finally { await ui.FinishAsync(); }
+        }
+        finally
+        {
+            FuiFileLinks.ClearCacheForTests();
+            try { Directory.Delete(tempBase, recursive: true); } catch { }
+        }
+    }
+
     private static void Type(TuiController ui, string text)
     {
         foreach (var ch in text) ui.Key(new(ch, (ConsoleKey)0, false, false, false), 20, 40);
@@ -311,6 +487,19 @@ internal static class MarkdownFeatureTests
         public string Id => "links";
         public string? Model => "loopback";
         public IReadOnlyList<TuiLine> History { get; } = [new("assistant", Original)];
+        public ChannelReader<TuiEvent> Events { get; } = Channel.CreateUnbounded<TuiEvent>().Reader;
+        public Task SendAsync(string text, CancellationToken ct) => Task.CompletedTask;
+        public Task StopAsync(CancellationToken ct) => Task.CompletedTask;
+        public Task RespondAsync(string id, bool allow, CancellationToken ct) => Task.CompletedTask;
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class FileLinkSession(string project, IReadOnlyList<TuiLine> history) : ITuiSession
+    {
+        public string Project => project;
+        public string Id => "file-links";
+        public string? Model => "loopback";
+        public IReadOnlyList<TuiLine> History => history;
         public ChannelReader<TuiEvent> Events { get; } = Channel.CreateUnbounded<TuiEvent>().Reader;
         public Task SendAsync(string text, CancellationToken ct) => Task.CompletedTask;
         public Task StopAsync(CancellationToken ct) => Task.CompletedTask;

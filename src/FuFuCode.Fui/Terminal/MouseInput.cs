@@ -513,18 +513,18 @@ internal static class MouseInput
                     return new(MouseHitKind.WelcomeAction, Action: zone.Action);
         }
 
-        if (regions.ToolRows is { Length: > 0 } && regions.ToolRows.Contains(mouse.Row))
-        {
-            var blockIndex = regions.ToolRowBlocks is not null && regions.ToolRowBlocks.TryGetValue(mouse.Row, out var idx)
-                ? idx : -1;
-            return new(MouseHitKind.Tool, Index: blockIndex);
-        }
-
         if (regions.TranscriptLinks is not null && regions.TranscriptLinks.TryGetValue(mouse.Row, out var linkZones))
         {
             foreach (var zone in linkZones)
                 if (chatColumn >= zone.Start && chatColumn < zone.End)
                     return new(MouseHitKind.TranscriptLink, Action: zone.Action);
+        }
+
+        if (regions.ToolRows is { Length: > 0 } && regions.ToolRows.Contains(mouse.Row))
+        {
+            var blockIndex = regions.ToolRowBlocks is not null && regions.ToolRowBlocks.TryGetValue(mouse.Row, out var idx)
+                ? idx : -1;
+            return new(MouseHitKind.Tool, Index: blockIndex);
         }
 
         if (regions.ThinkingRows is { Length: > 0 } && regions.ThinkingRows.Contains(mouse.Row))

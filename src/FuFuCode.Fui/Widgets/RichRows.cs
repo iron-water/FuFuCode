@@ -312,12 +312,12 @@ internal sealed partial class RichRows
         MarkdownLines.SplitLinesFrom(text, parseOffset, _lineScratch, _lineEndScratch);
         var lines = _lineScratch;
 
-        var scan = hasDocWide ? ScanDocument(lines, mdOpts) : null;
+        var scan = hasDocWide ? ScanDocument(lines, mdOpts, projectRoot) : null;
         var docContext = !allowMarkdown
             ? null
-            : scan?.Context ?? (mdOpts == MarkdownRenderOptions.Default
+            : scan?.Context ?? (mdOpts == MarkdownRenderOptions.Default && string.IsNullOrWhiteSpace(projectRoot)
                 ? null
-                : new MarkdownDocumentContext { Options = mdOpts });
+                : new MarkdownDocumentContext { Options = mdOpts, ProjectRoot = projectRoot });
         var headingCounters = allowMarkdown && mdOpts.NumberedHeadings ? new int[6] : null;
         var orderedCounters = new Dictionary<int, int>();
         var openMathOrDiagramBlock = false;
@@ -2144,7 +2144,7 @@ internal sealed partial class RichRows
         return false;
     }
 
-    private static DocumentScan ScanDocument(IReadOnlyList<MarkdownLines.SourceLine> lines, MarkdownRenderOptions options)
+    private static DocumentScan ScanDocument(IReadOnlyList<MarkdownLines.SourceLine> lines, MarkdownRenderOptions options, string? projectRoot = null)
     {
         Dictionary<string, string>? linkDefs = null;
         Dictionary<string, string>? abbrs = null;
@@ -2289,7 +2289,8 @@ internal sealed partial class RichRows
             LinkDefinitions = linkDefs,
             Abbreviations = abbrs,
             Footnotes = fnNumbers,
-            ExpandedAbbreviations = abbrs is { Count: > 0 } ? new HashSet<string>(StringComparer.Ordinal) : null
+            ExpandedAbbreviations = abbrs is { Count: > 0 } ? new HashSet<string>(StringComparer.Ordinal) : null,
+            ProjectRoot = projectRoot
         };
 
         return new DocumentScan

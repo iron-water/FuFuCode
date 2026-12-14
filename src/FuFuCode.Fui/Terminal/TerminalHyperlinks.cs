@@ -49,15 +49,38 @@ internal sealed class TuiHyperlinkPolicy
     {
         visible = TerminalText.Clean(visible);
         if (!Enabled || string.IsNullOrWhiteSpace(target) || HasControl(target)) return visible;
-        if (!Uri.TryCreate(target, UriKind.Absolute, out var uri) ||
-            uri.Scheme is not ("http" or "https") || HasControl(uri.AbsoluteUri)) return visible;
-        return Osc8 + uri.AbsoluteUri + St + visible + Osc8 + St;
+        if (!Uri.TryCreate(target, UriKind.Absolute, out var uri)) return visible;
+        string oscTarget;
+        if (uri.Scheme is "http" or "https")
+        {
+            oscTarget = uri.AbsoluteUri;
+        }
+        else if (IsSafeLocalFileUri(target) && !FuiFileLinks.IsShellUnsafeLocalFileUri(target))
+        {
+            // Strip #L... line fragments for terminal OSC 8 compatibility; FUI's own click handler keeps the full link.
+            // Shell-unsafe executables/scripts (.exe/.bat/.ps1/.js etc.) intentionally omit OSC 8 so terminal Ctrl+Click
+            // cannot bypass FUI's safe reveal/editor routing.
+            oscTarget = uri.GetLeftPart(UriPartial.Path);
+        }
+        else
+        {
+            return visible;
+        }
+        if (HasControl(oscTarget)) return visible;
+        return Osc8 + oscTarget + St + visible + Osc8 + St;
     }
 
     internal static bool IsSafeUrl(string? target)
     {
         if (string.IsNullOrWhiteSpace(target) || HasControl(target)) return false;
         return Uri.TryCreate(target, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https";
+    }
+
+    internal static bool IsSafeLocalFileUri(string? target)
+    {
+        if (string.IsNullOrWhiteSpace(target) || HasControl(target)) return false;
+        if (!Uri.TryCreate(target, UriKind.Absolute, out var uri) || !uri.IsFile || uri.IsUnc) return false;
+        return string.IsNullOrEmpty(uri.Host) || uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool HasControl(string value) =>

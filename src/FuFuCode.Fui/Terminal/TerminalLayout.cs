@@ -233,7 +233,7 @@ internal sealed class TerminalLayout
         int draftRows;
         if (composerPreviewActive)
         {
-            composerPreviewRows = BuildComposerPreviewRows(draft, draftWidth, markdownOptions, view.MarkdownPreviewKey);
+            composerPreviewRows = BuildComposerPreviewRows(draft, draftWidth, markdownOptions, view.MarkdownPreviewKey, view.Project);
             var previewCap = Math.Clamp(Math.Max(maxDraftRows, 10), 2, Math.Max(2, height / 2));
             draftRows = Math.Min(composerPreviewRows.Count, Math.Min(previewCap, Math.Max(0, remaining - keepTranscript)));
             composerPreviewMaxScroll = Math.Max(0, composerPreviewRows.Count - draftRows);
@@ -2324,14 +2324,14 @@ internal sealed class TerminalLayout
     }
 
     private List<ScreenRow> BuildComposerPreviewRows(string draft, int draftWidth,
-        MarkdownRenderOptions markdownOptions, string previewKey)
+        MarkdownRenderOptions markdownOptions, string previewKey, string? projectRoot = null)
     {
         if (string.IsNullOrEmpty(draft))
         {
             var hint = $"Markdown 预览（输入为空 · 按 {previewKey} 返回编辑）";
             return [new(TerminalText.Clip(hint, draftWidth), Ink.Quiet)];
         }
-        _composerPreviewMarkdown.Project(draft, draftWidth, markdownOptions);
+        _composerPreviewMarkdown.Project(draft, draftWidth, markdownOptions, projectRoot);
         var result = new List<ScreenRow>(Math.Max(1, _composerPreviewMarkdown.Count));
         for (var i = 0; i < _composerPreviewMarkdown.Count; i++)
         {
@@ -2845,6 +2845,7 @@ internal sealed class TerminalLayout
         private int _spinnerFrame = -1;
         private ToolGroupContext _toolGroup;
         private string _kind = "";
+        private string? _projectRoot;
         private Ink _roleInk;
         private int _columns;
 
@@ -2881,7 +2882,8 @@ internal sealed class TerminalLayout
                 _showRoleHeader == showRoleHeader &&
                 _showAssistantRail == showAssistantRail &&
                 _cards == cards && _hidden == hidden && _collapsed == collapsed && _detailed == detailed &&
-                _suppressed == suppressed && _spaced == spaced && _live == live)
+                _suppressed == suppressed && _spaced == spaced && _live == live &&
+                string.Equals(_projectRoot, projectRoot, StringComparison.Ordinal))
                 return;
 
             if (!sameLine)
@@ -2893,6 +2895,7 @@ internal sealed class TerminalLayout
 
             var old = _line;
             _line = line;
+            _projectRoot = projectRoot;
             _cards = cards;
             _suppressed = suppressed;
             _spaced = spaced;
@@ -2961,7 +2964,7 @@ internal sealed class TerminalLayout
                 Pieces.Clear();
                 _rich = null;
                 _markdown ??= new();
-                _markdown.Project(line.Text, contentWidth, markdownOptions);
+                _markdown.Project(line.Text, contentWidth, markdownOptions, projectRoot);
                 _plain = false;
                 _scratchRows.Clear();
                 if (_scratchRows.Capacity < _markdown.Count) _scratchRows.Capacity = _markdown.Count;
@@ -2997,14 +3000,14 @@ internal sealed class TerminalLayout
                         _scratchRows.Add(r with { Ink = rowInk, Spans = spans });
                     }
                     if (attachmentCards.Count > 0)
-                        AppendUserAttachmentCards(_scratchRows, attachmentCards, contentWidth);
+                        AppendUserAttachmentCards(_scratchRows, attachmentCards, contentWidth, projectRoot);
                     AddRows(_scratchRows, card, band, rail, showCompactLabel, compactLabel);
                     return;
                 }
                 if (userSource.Length > 0 || (attachmentCards.Count == 0 && line.Images is not { Count: > 0 }))
                 {
                     _markdown ??= new();
-                    _markdown.Project(userSource, contentWidth, markdownOptions);
+                    _markdown.Project(userSource, contentWidth, markdownOptions, projectRoot);
                     if (_scratchRows.Capacity < _markdown.Count) _scratchRows.Capacity = _markdown.Count;
                     for (var i = 0; i < _markdown.Count; i++)
                     {
@@ -3019,7 +3022,7 @@ internal sealed class TerminalLayout
                     _markdown = null;
                 }
                 if (attachmentCards.Count > 0)
-                    AppendUserAttachmentCards(_scratchRows, attachmentCards, contentWidth);
+                    AppendUserAttachmentCards(_scratchRows, attachmentCards, contentWidth, projectRoot);
                 if (line.Images is { Count: > 0 })
                 {
                     var monoNoGraphics = cell is null &&
@@ -3334,7 +3337,7 @@ internal sealed class TerminalLayout
             return true;
         }
 
-        private static void AppendUserAttachmentCards(List<ScreenRow> rows, IReadOnlyList<UserAttachmentCard> cards, int contentWidth)
+        private static void AppendUserAttachmentCards(List<ScreenRow> rows, IReadOnlyList<UserAttachmentCard> cards, int contentWidth, string? projectRoot = null)
         {
             if (cards.Count == 0 || contentWidth <= 0) return;
             if (contentWidth < 18)
@@ -3342,7 +3345,8 @@ internal sealed class TerminalLayout
                 foreach (var card in cards)
                 {
                     var text = TerminalText.Clip(card.CompactTag, contentWidth);
-                    rows.Add(new(text, card.AccentInk, Spans: StyledSpanList.From([new(text, card.AccentInk)])));
+                    var cardLink = FuiFileLinks.TryResolveExisting(card.RawPath, projectRoot, out var uri) ? uri : null;
+                    rows.Add(new(text, card.AccentInk, Spans: StyledSpanList.From([new(text, card.AccentInk, cardLink)])));
                 }
                 return;
             }
@@ -3388,6 +3392,7 @@ internal sealed class TerminalLayout
                     var w = cardWidths[k];
                     var innerW = Math.Max(2, w - 2);
                     var textW = Math.Max(1, w - 4);
+                    var cardLink = FuiFileLinks.TryResolveExisting(c.RawPath, projectRoot, out var cardUri) ? cardUri : null;
 
                     // Top border: ╭─ 📄 title ──╮ (exact display width == w)
                     row0.Add(new("╭─ ", Ink.ToolBorder));
@@ -3396,12 +3401,12 @@ internal sealed class TerminalLayout
                     var iconW = TerminalText.Width(iconPart);
                     if (usedTop + iconW + 2 <= w)
                     {
-                        row0.Add(new(iconPart, c.AccentInk));
+                        row0.Add(new(iconPart, c.AccentInk, cardLink));
                         usedTop += iconW;
                     }
                     var titleBudget = Math.Max(1, w - usedTop - 2);
                     var shownTitle = ClipMiddle(c.Title, titleBudget);
-                    row0.Add(new(shownTitle, Ink.ToolTarget));
+                    row0.Add(new(shownTitle, Ink.ToolTarget, cardLink));
                     usedTop += TerminalText.Width(shownTitle);
                     var remTop = Math.Max(1, w - usedTop);
                     if (remTop == 1)
@@ -3414,7 +3419,7 @@ internal sealed class TerminalLayout
                     // Middle body: │ meta │ (exact display width == w)
                     var shownMeta = Pad(TerminalText.Clip(c.MetaLine, textW), textW);
                     row1.Add(new("│ ", Ink.ToolBorder));
-                    row1.Add(new(shownMeta, Ink.ToolPath));
+                    row1.Add(new(shownMeta, Ink.ToolPath, cardLink));
                     row1.Add(new(" │", Ink.ToolBorder));
 
                     // Bottom border: ╰───╯ (exact display width == w)

@@ -20,6 +20,7 @@ internal sealed class MarkdownDocumentContext
     internal IReadOnlyDictionary<string, string>? Abbreviations { get; init; }
     internal IReadOnlyDictionary<string, int>? Footnotes { get; init; }
     internal HashSet<string>? ExpandedAbbreviations { get; init; }
+    internal string? ProjectRoot { get; init; }
 }
 
 internal readonly record struct MarkdownInlineResult(string Text, StyledSpanList? Spans);
@@ -118,10 +119,11 @@ internal static partial class MarkdownInline
 
         var hasTypographer = context?.Options.Typographer == true;
         var hasAbbr = context?.Abbreviations is { Count: > 0 };
-        // Zero-allocation fast path for ordinary prose lines without inline markers, options, or bare URLs.
+        // Zero-allocation fast path for ordinary prose lines without inline markers, options, bare URLs, or local file paths.
         if (!hasTypographer && !hasAbbr &&
             source.AsSpan().IndexOfAny(InlineMarkers) < 0 &&
-            !MarkdownLinks.MayContainUrl(source))
+            !MarkdownLinks.MayContainUrl(source) &&
+            !FuiFileLinks.MayContainFilePath(source, context?.ProjectRoot))
             return new(source, null);
 
         var text = new StringBuilder(source.Length);
@@ -129,7 +131,8 @@ internal static partial class MarkdownInline
         Parse(source, 0, source.Length, ink, null, null, null, context, text, spans);
         var visible = text.ToString();
         var linkSpans = MarkdownLinks.Annotate(visible, ink);
-        if (linkSpans is null)
+        var fileLinkSpans = FuiFileLinks.Annotate(visible, ink, context?.ProjectRoot);
+        if (linkSpans is null && fileLinkSpans is null)
         {
             if (spans.Count == 0 ||
                 (spans.Count == 1 && spans[0].Ink == ink && spans[0].Link is null &&
@@ -137,15 +140,17 @@ internal static partial class MarkdownInline
                 return new(visible, null);
             return new(visible, StyledSpanList.From(spans));
         }
-        if (spans.Count == 0)
-            return new(visible, StyledSpanList.From(linkSpans));
+        if (spans.Count == 0 && (linkSpans is null || fileLinkSpans is null))
+            return new(visible, StyledSpanList.From((linkSpans ?? fileLinkSpans)!));
 
         var styles = new Ink[visible.Length];
+        Array.Fill(styles, ink);
         var targets = new string?[visible.Length];
         var fgRgbs = new int?[visible.Length];
         var bgRgbs = new int?[visible.Length];
-        Fill(spans, styles, targets, fgRgbs, bgRgbs);
-        FillLinks(linkSpans, styles, targets, fgRgbs, bgRgbs);
+        if (spans.Count > 0) Fill(spans, styles, targets, fgRgbs, bgRgbs);
+        if (linkSpans is not null) FillLinks(linkSpans, styles, targets, fgRgbs, bgRgbs);
+        if (fileLinkSpans is not null) FillLinks(fileLinkSpans, styles, targets, fgRgbs, bgRgbs);
         return new(visible, StyledSpanList.From(Merge(visible, styles, targets, fgRgbs, bgRgbs)));
     }
 
@@ -404,6 +409,8 @@ internal static partial class MarkdownInline
                         code = code[1..^1];
                     if (bgRgb is null && CodeHexRegex().IsMatch(code))
                         EmitHexSwatch(code, ink, link);
+                    else if (link is null && FuiFileLinks.TryResolveExisting(code, context?.ProjectRoot, out var fileUri))
+                        AddSpan(code, Ink.Link, fileUri);
                     else
                         AddSpan(code, Ink.Code, link);
                     literal = close + size;
@@ -680,8 +687,15 @@ internal static partial class MarkdownInline
     {
         var cleanTarget = target.Trim('<', '>');
         var safe = TuiHyperlinkPolicy.IsSafeUrl(cleanTarget) ? cleanTarget : null;
+        var isFileLink = false;
+        if (safe is null && FuiFileLinks.TryResolveMarkdownLink(cleanTarget, context?.ProjectRoot, out var fileUri))
+        {
+            safe = fileUri;
+            isFileLink = true;
+        }
         var outStart = output.Length;
         Parse(source, labelStart, labelEnd, Ink.Link, safe, null, null, context, output, spans);
+        if (isFileLink) return;
         var visibleLabel = output.ToString(outStart, output.Length - outStart).Trim();
         var isDuplicate = string.Equals(visibleLabel, cleanTarget, StringComparison.OrdinalIgnoreCase) ||
             string.Equals(cleanTarget, "mailto:" + visibleLabel, StringComparison.OrdinalIgnoreCase);

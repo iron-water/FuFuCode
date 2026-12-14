@@ -36,6 +36,7 @@ internal sealed partial class TuiController
     private readonly Action<string, bool>? _soundPlayer;
     private readonly Dictionary<FuiNotificationEventKind, long> _lastSoundTickByKind = [];
     private readonly Action<string>? _osc52Copy;
+    private readonly Func<string, FuiLinkOpenResult> _openLink;
     private readonly Action? _wake;
     private readonly Func<double> _clock;
     private List<TuiLine> _lines;
@@ -114,7 +115,8 @@ internal sealed partial class TuiController
         Action? wake = null,
         Func<double>? clock = null,
         Action<string, bool>? soundPlayer = null,
-        string? checkpointsMode = null)
+        string? checkpointsMode = null,
+        Func<string, FuiLinkOpenResult>? openLink = null)
     {
         ArgumentNullException.ThrowIfNull(session);
         this.token = token;
@@ -129,6 +131,7 @@ internal sealed partial class TuiController
         _notification = notification;
         _soundPlayer = soundPlayer;
         _osc52Copy = osc52Copy;
+        _openLink = openLink ?? FuiFileLinks.Open;
         _wake = wake;
         _clock = clock ?? TranscriptWheel.NowMs;
         _lines = InitialLines(session, settings);
@@ -1331,6 +1334,25 @@ internal sealed partial class TuiController
                 CopyComposerSelection();
                 return;
             }
+            if (_lastFrame?.Mouse is { TranscriptLinks: { } rightLinks } rightRegions &&
+                rightLinks.TryGetValue(mouse.Row, out var rightZones))
+            {
+                var chatCol = mouse.Column - rightRegions.ChatOffsetX;
+                foreach (var zone in rightZones)
+                {
+                    if (chatCol >= zone.Start && chatCol < zone.End && !string.IsNullOrWhiteSpace(zone.Action))
+                    {
+                        var textToCopy = FuiFileLinks.FormatForCopy(zone.Action);
+                        var copyRes = _clipboard.CopyText(textToCopy);
+                        _osc52Copy?.Invoke(textToCopy);
+                        var label = FuiFileLinks.IsLocalFileUri(zone.Action) ? "路径" : "链接";
+                        _status = copyRes.Success || _osc52Copy is not null
+                            ? $"已复制{label}：{TerminalText.Clip(textToCopy, 48)}"
+                            : $"复制{label}失败：" + (copyRes.Error ?? "未知原因");
+                        return;
+                    }
+                }
+            }
             return;
         }
 
@@ -1620,11 +1642,19 @@ internal sealed partial class TuiController
         }
         else if (hit.Kind == MouseHitKind.TranscriptLink && !string.IsNullOrWhiteSpace(hit.Action))
         {
-            var result = _clipboard.CopyText(hit.Action);
-            _osc52Copy?.Invoke(hit.Action);
-            _status = result.Success || _osc52Copy is not null
-                ? $"已复制链接：{TerminalText.Clip(hit.Action, 48)}"
-                : "复制链接失败：" + (result.Error ?? "未知原因");
+            if (FuiFileLinks.IsLocalFileUri(hit.Action) || (mouse.Ctrl && TuiHyperlinkPolicy.IsSafeUrl(hit.Action)))
+            {
+                var opened = _openLink(hit.Action);
+                _status = opened.Message;
+            }
+            else
+            {
+                var result = _clipboard.CopyText(hit.Action);
+                _osc52Copy?.Invoke(hit.Action);
+                _status = result.Success || _osc52Copy is not null
+                    ? $"已复制链接：{TerminalText.Clip(hit.Action, 48)}"
+                    : "复制链接失败：" + (result.Error ?? "未知原因");
+            }
         }
         else if (hit.Kind == MouseHitKind.Composer)
         {
