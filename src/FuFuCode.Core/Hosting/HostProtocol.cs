@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Net.WebSockets;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -164,6 +166,9 @@ public static class HostProtocol
         return options;
     }
 
+    /// <summary>单帧 WebSocket 发送上限（64 KiB，严格低于 85 KB LOH 阈值），避免 ManagedWebSocket 向 ArrayPool 永久驻留 16–32 MiB 巨型数组。</summary>
+    public const int MaxWebSocketFrameBytes = 64 * 1024;
+
     /// <summary>
     /// 经由 <see cref="MemoryStream"/> 分块刷写序列化为 UTF-8 字节数组：
     /// <see cref="Utf8JsonWriter"/> 仅使用固定小缓冲刷入流，避免大快照触发 <c>ArrayPool&lt;byte&gt;.Shared</c>
@@ -176,7 +181,29 @@ public static class HostProtocol
         return stream.ToArray();
     }
 
-    /// <summary>单遍直接序列化响应信封，消除 <see cref="ToElement{T}"/> 产生的全量中间 <see cref="JsonDocument"/> 与双重序列化。</summary>
+    /// <summary>单遍直接序列化响应信封为 64 KiB SOH 分块，消除大快照的中间 JsonDocument、MemoryStream 倍增与 LOH 分配。</summary>
+    public static ReadOnlyMemory<byte>[] SerializeResponseChunks(long id, bool ok, object? result, string? error, out int totalBytes)
+    {
+        using var stream = new ChunkedWriteStream(initialCapacity: 4096);
+        using (var writer = new Utf8JsonWriter(stream))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("t", HostMessage.Response);
+            writer.WriteNumber("id", id);
+            writer.WriteBoolean("ok", ok);
+            if (result is not null)
+            {
+                writer.WritePropertyName("result");
+                JsonSerializer.Serialize(writer, result, result.GetType(), Json);
+            }
+            if (error is not null) writer.WriteString("error", error);
+            writer.WriteEndObject();
+        }
+        totalBytes = stream.TotalBytes;
+        return stream.ToChunks();
+    }
+
+    /// <summary>单遍直接序列化响应信封为连续字节数组（保留供测试/兼容调用）。</summary>
     public static byte[] SerializeResponse(long id, bool ok, object? result, string? error = null)
     {
         using var stream = new MemoryStream(capacity: 4096);
@@ -197,7 +224,24 @@ public static class HostProtocol
         return stream.ToArray();
     }
 
-    /// <summary>单遍直接序列化请求信封，避免大附件请求先构中间 <see cref="JsonDocument"/>。</summary>
+    /// <summary>单遍直接序列化请求信封为 64 KiB SOH 分块，避免大附件请求触碰 LOH。</summary>
+    public static ReadOnlyMemory<byte>[] SerializeRequestChunks(long id, string op, object? args)
+    {
+        using var stream = new ChunkedWriteStream(initialCapacity: 1024);
+        using (var writer = new Utf8JsonWriter(stream))
+        {
+            writer.WriteStartObject();
+            writer.WriteNumber("id", id);
+            writer.WriteString("op", op);
+            writer.WritePropertyName("args");
+            var payload = args ?? new { };
+            JsonSerializer.Serialize(writer, payload, payload.GetType(), Json);
+            writer.WriteEndObject();
+        }
+        return stream.ToChunks();
+    }
+
+    /// <summary>单遍直接序列化请求信封。</summary>
     public static byte[] SerializeRequest(long id, string op, object? args)
     {
         using var stream = new MemoryStream(capacity: 1024);
@@ -212,6 +256,199 @@ public static class HostProtocol
             writer.WriteEndObject();
         }
         return stream.ToArray();
+    }
+
+    /// <summary>按 64 KiB 标准 RFC 6455 分帧发送单段字节负载，防止 WebSocket 底层为大消息向 ArrayPool 租借 16–32 MiB LOH 缓冲。</summary>
+    public static async ValueTask SendChunkedAsync(WebSocket socket, ReadOnlyMemory<byte> payload, CancellationToken cancellationToken)
+    {
+        if (payload.Length <= MaxWebSocketFrameBytes)
+        {
+            await socket.SendAsync(payload, WebSocketMessageType.Text, endOfMessage: true, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+        var offset = 0;
+        while (offset < payload.Length)
+        {
+            var count = Math.Min(MaxWebSocketFrameBytes, payload.Length - offset);
+            var end = offset + count >= payload.Length;
+            await socket.SendAsync(payload.Slice(offset, count), WebSocketMessageType.Text, endOfMessage: end, cancellationToken).ConfigureAwait(false);
+            offset += count;
+        }
+    }
+
+    /// <summary>按 64 KiB 标准 RFC 6455 分帧发送多段 SOH 负载，整条大消息发送路径零 LOH 分配。</summary>
+    public static async ValueTask SendChunkedAsync(WebSocket socket, IReadOnlyList<ReadOnlyMemory<byte>> chunks, CancellationToken cancellationToken)
+    {
+        if (chunks.Count == 0)
+        {
+            await socket.SendAsync(ReadOnlyMemory<byte>.Empty, WebSocketMessageType.Text, endOfMessage: true, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+        for (var i = 0; i < chunks.Count; i++)
+        {
+            var chunk = chunks[i];
+            var isLastChunk = i == chunks.Count - 1;
+            if (chunk.Length <= MaxWebSocketFrameBytes)
+            {
+                await socket.SendAsync(chunk, WebSocketMessageType.Text, endOfMessage: isLastChunk, cancellationToken).ConfigureAwait(false);
+                continue;
+            }
+            var offset = 0;
+            while (offset < chunk.Length)
+            {
+                var count = Math.Min(MaxWebSocketFrameBytes, chunk.Length - offset);
+                var end = isLastChunk && offset + count >= chunk.Length;
+                await socket.SendAsync(chunk.Slice(offset, count), WebSocketMessageType.Text, endOfMessage: end, cancellationToken).ConfigureAwait(false);
+                offset += count;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 零 LOH 接收一条完整 WebSocket 文本消息：
+    /// 64 KiB 以内的常规帧零分配复用 <paramref name="reusableBuffer"/>；超过 64 KiB 的大快照自动链成
+    /// 64 KiB SOH 分段 <see cref="ReadOnlySequence{T}"/> 直接交给 <see cref="Utf8JsonReader"/>，绝不扩充 LOH 数组。
+    /// </summary>
+    public static async ValueTask<(bool Closed, ReadOnlySequence<byte> Payload)> ReceiveMessageAsync(
+        WebSocket socket,
+        byte[] reusableBuffer,
+        int maxMessageBytes,
+        CancellationToken cancellationToken)
+    {
+        var singleWritten = 0;
+        ChunkSegment? first = null;
+        ChunkSegment? last = null;
+        byte[]? activeChunk = null;
+        var activeWritten = 0;
+        var total = 0;
+
+        while (true)
+        {
+            Memory<byte> target;
+            if (first is null)
+            {
+                var remaining = reusableBuffer.Length - singleWritten;
+                if (remaining == 0)
+                {
+                    // 超出单块快路径：把前缀拷到独立 SOH 块，后续全部按 64 KiB SOH 块续接。
+                    var prefix = new byte[singleWritten];
+                    Buffer.BlockCopy(reusableBuffer, 0, prefix, 0, singleWritten);
+                    first = last = new ChunkSegment(prefix);
+                    activeChunk = new byte[MaxWebSocketFrameBytes];
+                    activeWritten = 0;
+                    target = activeChunk;
+                }
+                else
+                {
+                    target = reusableBuffer.AsMemory(singleWritten, remaining);
+                }
+            }
+            else
+            {
+                if (activeChunk is null || activeWritten == activeChunk.Length)
+                {
+                    if (activeChunk is not null && activeWritten > 0)
+                        last = last!.Append(activeChunk.AsMemory(0, activeWritten));
+                    activeChunk = new byte[MaxWebSocketFrameBytes];
+                    activeWritten = 0;
+                }
+                target = activeChunk.AsMemory(activeWritten);
+            }
+
+            var result = await socket.ReceiveAsync(target, cancellationToken).ConfigureAwait(false);
+            if (result.MessageType == WebSocketMessageType.Close)
+                return (true, default);
+
+            total += result.Count;
+            if (total > maxMessageBytes)
+                throw new InvalidDataException("消息超过上限。");
+
+            if (first is null)
+                singleWritten += result.Count;
+            else
+                activeWritten += result.Count;
+
+            if (!result.EndOfMessage) continue;
+
+            if (first is null)
+                return (false, new ReadOnlySequence<byte>(reusableBuffer, 0, singleWritten));
+
+            if (activeChunk is not null && activeWritten > 0)
+                last = last!.Append(activeChunk.AsMemory(0, activeWritten));
+            return (false, new ReadOnlySequence<byte>(first, 0, last!, last!.Memory.Length));
+        }
+    }
+
+    private sealed class ChunkSegment : ReadOnlySequenceSegment<byte>
+    {
+        public ChunkSegment(ReadOnlyMemory<byte> memory)
+        {
+            Memory = memory;
+        }
+
+        public ChunkSegment Append(ReadOnlyMemory<byte> memory)
+        {
+            var next = new ChunkSegment(memory)
+            {
+                RunningIndex = RunningIndex + Memory.Length
+            };
+            Next = next;
+            return next;
+        }
+    }
+
+    /// <summary>
+    /// 按严格不超过 64 KiB 的 SOH 分块承接 <see cref="Utf8JsonWriter"/> 的流式刷写：
+    /// 即便单个超长字符串（>85 KB）也由 <see cref="Utf8JsonWriter"/> 以 16 KiB 小块刷入，
+    /// 保证整条序列化链路 100% 零 LOH 分配、零 ArrayPool 巨型数组驻留。
+    /// </summary>
+    private sealed class ChunkedWriteStream(int initialCapacity) : Stream
+    {
+        private readonly List<ReadOnlyMemory<byte>> _completed = [];
+        private byte[] _current = new byte[Math.Clamp(initialCapacity, 256, MaxWebSocketFrameBytes)];
+        private int _written;
+
+        public int TotalBytes { get; private set; }
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => TotalBytes;
+        public override long Position { get => TotalBytes; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            while (!buffer.IsEmpty)
+            {
+                var space = _current.Length - _written;
+                if (space == 0)
+                {
+                    _completed.Add(_current);
+                    _current = new byte[MaxWebSocketFrameBytes];
+                    _written = 0;
+                    space = _current.Length;
+                }
+                var copy = Math.Min(space, buffer.Length);
+                buffer[..copy].CopyTo(_current.AsSpan(_written));
+                _written += copy;
+                TotalBytes += copy;
+                buffer = buffer[copy..];
+            }
+        }
+
+        public ReadOnlyMemory<byte>[] ToChunks()
+        {
+            if (_completed.Count == 0)
+                return _written == 0 ? [] : [_current.AsMemory(0, _written)];
+            if (_written > 0)
+                _completed.Add(_current.AsMemory(0, _written));
+            return _completed.ToArray();
+        }
     }
 
     public static JsonElement ToElement<T>(T value) => JsonSerializer.SerializeToElement(value, Json);

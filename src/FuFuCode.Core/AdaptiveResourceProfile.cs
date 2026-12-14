@@ -382,10 +382,10 @@ public sealed class AdaptiveIdleReclaimer : IDisposable
 
     private static void DefaultCompactLoh()
     {
-        // CoreCLR 仅在 blocking:true 的完全 Gen2 回收中执行 LargeObjectHeapCompactionMode.CompactOnce
-        // 并把空段归还操作系统；本方法只在已确认零活跃回合的防抖空闲窗内调用。
+        // CoreCLR 仅在 blocking:true + Aggressive 的完全 Gen2 回收中执行 LargeObjectHeapCompactionMode.CompactOnce
+        // 并向操作系统实际归还空段；本方法只在已确认零活跃回合的防抖空闲窗内调用。
         GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
-        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
     }
 
     public void Dispose() => Volatile.Write(ref _disposed, 1);

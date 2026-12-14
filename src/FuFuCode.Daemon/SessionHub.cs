@@ -147,7 +147,7 @@ internal sealed class SessionHub : IAsyncDisposable
             await RemoveAsync(session, () => true).ConfigureAwait(false);
             throw;
         }
-        ScheduleIdleCheck(session);
+        ScheduleIdleCheck(session, allowImmediateReclaim: false);
         SetFocused(session.Info.Id, session.Info.ProjectPath);
         return session.Info;
     }
@@ -327,7 +327,7 @@ internal sealed class SessionHub : IAsyncDisposable
             session = Track(opened);
         }
         finally { _gate.Release(); }
-        ScheduleIdleCheck(session);
+        ScheduleIdleCheck(session, allowImmediateReclaim: false);
         return session;
     }
 
@@ -351,7 +351,9 @@ internal sealed class SessionHub : IAsyncDisposable
             }
             catch (IOException) { }
         }
-        ScheduleIdleCheck(session);
+        // 新装会话马上还要序列化发送初始快照，此处不抢先触发立即回收以免提前消耗冷却窗口；
+        // 由上面的 NoteBurstBytes 与快照发送合并进同一防抖空闲窗后统一归还。
+        ScheduleIdleCheck(session, allowImmediateReclaim: false);
         return session;
     }
 
@@ -362,16 +364,16 @@ internal sealed class SessionHub : IAsyncDisposable
 
     private HubSession Track(PersistentSession session)
     {
-        var tracked = new HubSession(session, services, ScheduleIdleCheck, LiveSessionCount);
+        var tracked = new HubSession(session, services, s => ScheduleIdleCheck(s, allowImmediateReclaim: true), LiveSessionCount);
         lock (_live) _live[tracked.Info.Id] = tracked;
         return tracked;
     }
 
-    private void ScheduleIdleCheck(HubSession session)
+    private void ScheduleIdleCheck(HubSession session, bool allowImmediateReclaim)
     {
         if (_disposed) return;
         _ = Task.Delay(idleGrace).ContinueWith(_ => UnloadIfIdleAsync(session), TaskScheduler.Default).Unwrap();
-        MaybeCompactLohWhenIdle();
+        if (allowImmediateReclaim) MaybeCompactLohWhenIdle();
     }
 
     private Task UnloadIfIdleAsync(HubSession session) =>

@@ -15,10 +15,13 @@ namespace FuFuCode.Daemon;
 /// </summary>
 internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IFrameSink
 {
-    private const int OutboundCapacity = 65536;
+    // 与 HubSession.RingCapacity 对齐（4096 × 16 B = 64 KiB，严格低于 LOH，避免每条连接常驻 512 KiB LOH 数组）。
+    private const int OutboundCapacity = 4096;
     private const int MaxRequestBytes = 64 * 1024 * 1024;
 
     private static readonly object Responded = new();
+
+    private readonly record struct OutboundMessage(byte[]? Single, ReadOnlyMemory<byte>[]? Chunks);
 
     private static readonly HashSet<string> SessionOps =
     [
@@ -33,7 +36,7 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
         HostProtocol.Ops.RestoreCheckpoint,
     ];
 
-    private readonly Channel<byte[]> _outbound = Channel.CreateBounded<byte[]>(
+    private readonly Channel<OutboundMessage> _outbound = Channel.CreateBounded<OutboundMessage>(
         new BoundedChannelOptions(OutboundCapacity) { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
     private readonly CancellationTokenSource _aborted = new();
     private readonly ConcurrentDictionary<string, HubSession> _subscriptions = new(StringComparer.Ordinal);
@@ -43,7 +46,9 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
 
     public string Client => _client ?? "unknown";
 
-    public bool TryDeliver(byte[] message) => _outbound.Writer.TryWrite(message);
+    public bool TryDeliver(byte[] message) => _outbound.Writer.TryWrite(new(message, null));
+
+    private bool TryDeliverChunks(ReadOnlyMemory<byte>[] chunks) => _outbound.Writer.TryWrite(new(null, chunks));
 
     /// <summary>可能在会话锁内被调用：只发出取消，实际收尾放到线程池。</summary>
     public void Lagged()
@@ -84,7 +89,12 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
         try
         {
             await foreach (var message in _outbound.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
-                await socket.SendAsync(message, WebSocketMessageType.Text, true, cancellationToken).ConfigureAwait(false);
+            {
+                if (message.Chunks is { } chunks)
+                    await HostProtocol.SendChunkedAsync(socket, chunks, cancellationToken).ConfigureAwait(false);
+                else if (message.Single is { } single)
+                    await HostProtocol.SendChunkedAsync(socket, single, cancellationToken).ConfigureAwait(false);
+            }
             if (socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
                 await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, null, cancellationToken).ConfigureAwait(false);
         }
@@ -94,25 +104,20 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
 
     private async Task ReadLoopAsync(CancellationToken cancellationToken)
     {
-        const int InitialReceiveBufferBytes = 16 * 1024;
-        var buffer = new ArrayBufferWriter<byte>(InitialReceiveBufferBytes);
+        var receiveBuffer = new byte[HostProtocol.MaxWebSocketFrameBytes];
         while (true)
         {
-            buffer.ResetWrittenCount();
-            ValueWebSocketReceiveResult result;
-            do
-            {
-                result = await socket.ReceiveAsync(buffer.GetMemory(InitialReceiveBufferBytes), cancellationToken).ConfigureAwait(false);
-                if (result.MessageType == WebSocketMessageType.Close) return;
-                buffer.Advance(result.Count);
-                if (buffer.WrittenCount > MaxRequestBytes) throw new InvalidDataException("请求超过上限。");
-            } while (!result.EndOfMessage);
+            var (closed, payload) = await HostProtocol.ReceiveMessageAsync(
+                socket, receiveBuffer, MaxRequestBytes, cancellationToken).ConfigureAwait(false);
+            if (closed) return;
 
             HostRequest? request;
-            try { request = JsonSerializer.Deserialize<HostRequest>(buffer.WrittenSpan, HostProtocol.Json); }
+            try
+            {
+                var reader = new Utf8JsonReader(payload);
+                request = JsonSerializer.Deserialize<HostRequest>(ref reader, HostProtocol.Json);
+            }
             catch (JsonException) { request = null; }
-            // 收到大附件/图片请求后立即释放膨胀的 LOH 缓冲，常规请求继续零分配复用。
-            buffer = AdaptiveResourceProfile.RetainOrResetReceiveBuffer(buffer, InitialReceiveBufferBytes);
             if (request is null)
             {
                 Fail(0, "无法解析请求。");
@@ -364,9 +369,9 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
         var args = Args<HostSubscribeArgs>(request);
         var session = await runtime.Hub.SubscribeAsync(args, this, result =>
         {
-            var payload = Message(request.Id, result);
-            if (payload.Length >= 512 * 1024) runtime.Hub.NoteLargePayloadBytes(payload.Length);
-            return TryDeliver(payload);
+            var chunks = HostProtocol.SerializeResponseChunks(request.Id, ok: true, result, null, out var totalBytes);
+            if (totalBytes >= 512 * 1024) runtime.Hub.NoteLargePayloadBytes(totalBytes);
+            return TryDeliverChunks(chunks);
         }, cancellationToken).ConfigureAwait(false);
         _subscriptions[args.SessionId] = session;
         // 订阅与断开赛跑：断开的清理已经跑过，就由这里撤销刚加上的订阅。
@@ -382,17 +387,16 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
 
     private static T Args<T>(HostRequest request) => HostProtocol.Read<T>(request.Args);
 
-    private static byte[] Message(long id, object? result) =>
-        HostProtocol.SerializeResponse(id, ok: true, result);
-
     private void Reply(long id, object? result)
     {
-        if (!TryDeliver(Message(id, result))) Lagged();
+        var chunks = HostProtocol.SerializeResponseChunks(id, ok: true, result, null, out var totalBytes);
+        if (totalBytes >= 512 * 1024) runtime.Hub.NoteLargePayloadBytes(totalBytes);
+        if (!TryDeliverChunks(chunks)) Lagged();
     }
 
     private void Fail(long id, string error)
     {
-        var message = HostProtocol.SerializeResponse(id, ok: false, null, error);
-        if (!TryDeliver(message)) Lagged();
+        var chunks = HostProtocol.SerializeResponseChunks(id, ok: false, null, error, out _);
+        if (!TryDeliverChunks(chunks)) Lagged();
     }
 }

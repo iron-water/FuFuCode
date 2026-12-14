@@ -115,9 +115,9 @@ public sealed class FumoHostClient : IAsyncDisposable
         {
             // 先登记再查关闭标记：读循环先置标记再清点挂起请求，两者之间不会漏掉。
             if (Volatile.Read(ref _closed)) throw new HostUnavailableException("与宿主的连接已断开。");
-            var bytes = HostProtocol.SerializeRequest(id, op, args);
+            var chunks = HostProtocol.SerializeRequestChunks(id, op, args);
             await _sendGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try { await _socket.SendAsync(bytes, WebSocketMessageType.Text, true, cancellationToken).ConfigureAwait(false); }
+            try { await HostProtocol.SendChunkedAsync(_socket, chunks, cancellationToken).ConfigureAwait(false); }
             catch (Exception e) when (e is WebSocketException or ObjectDisposedException)
             {
                 throw new HostUnavailableException("与宿主的连接已断开。", e);
@@ -131,31 +131,22 @@ public sealed class FumoHostClient : IAsyncDisposable
 
     private async Task ReadLoopAsync()
     {
-        const int InitialReceiveBufferBytes = 64 * 1024;
         Exception? failure = null;
-        var buffer = new ArrayBufferWriter<byte>(InitialReceiveBufferBytes);
+        // 64 KiB SOH 快路径缓冲：常规帧零分配复用；大快照自动走 64 KiB 分段 ReadOnlySequence，全程零 LOH 分配。
+        var receiveBuffer = new byte[HostProtocol.MaxWebSocketFrameBytes];
         try
         {
             while (!_closing.IsCancellationRequested)
             {
-                buffer.ResetWrittenCount();
-                ValueWebSocketReceiveResult result;
-                do
+                var (closed, payload) = await HostProtocol.ReceiveMessageAsync(
+                    _socket, receiveBuffer, MaxMessageBytes, _closing.Token).ConfigureAwait(false);
+                if (closed)
                 {
-                    result = await _socket.ReceiveAsync(buffer.GetMemory(InitialReceiveBufferBytes), _closing.Token).ConfigureAwait(false);
-                    if (result.MessageType == WebSocketMessageType.Close)
-                    {
-                        // 回应关闭握手，宿主不必等超时才能放下这条连接。
-                        await CloseQuietlyAsync().ConfigureAwait(false);
-                        return;
-                    }
-                    buffer.Advance(result.Count);
-                    if (buffer.WrittenCount > MaxMessageBytes) throw new InvalidDataException("宿主消息超过上限。");
-                } while (!result.EndOfMessage);
-                // 直接从 UTF-8 缓冲按目标类型单遍反序列化，大快照不再建 25-50 MB 中间 JsonDocument 也不污染 ArrayPool LOH。
-                DispatchSpan(buffer.WrittenSpan);
-                // 收到超大快照/富媒体帧后释放 LOH 缓冲，常规中小帧仍零分配复用。
-                buffer = AdaptiveResourceProfile.RetainOrResetReceiveBuffer(buffer, InitialReceiveBufferBytes);
+                    // 回应关闭握手，宿主不必等超时才能放下这条连接。
+                    await CloseQuietlyAsync().ConfigureAwait(false);
+                    return;
+                }
+                DispatchSequence(payload);
             }
         }
         catch (OperationCanceledException) when (_closing.IsCancellationRequested) { }
@@ -169,7 +160,7 @@ public sealed class FumoHostClient : IAsyncDisposable
         }
     }
 
-    private void DispatchSpan(ReadOnlySpan<byte> utf8)
+    private void DispatchSequence(ReadOnlySequence<byte> utf8)
     {
         var reader = new Utf8JsonReader(utf8);
         if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)

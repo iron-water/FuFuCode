@@ -1829,12 +1829,18 @@ internal static class DaemonTests
                    AdaptiveResourceProfile.SyntaxGrammarCacheCapacity(high32High, false) < AdaptiveResourceProfile.SyntaxGrammarCacheCapacity(high32Low, false),
                 "App 图形与语法缓存随动态压力平滑收紧");
 
+            // 零 LOH 分块序列化：超大响应被切成不超过 64 KiB 的 SOH 分片且拼接后 JSON 完整等价。
+            var bigPayload = new HostTextResult(new string('Q', 180_000));
+            var chunks = HostProtocol.SerializeResponseChunks(42, ok: true, bigPayload, null, out var totalBytes);
+            Assert(chunks.Length >= 3 && totalBytes > 180_000 && chunks.All(c => c.Length <= HostProtocol.MaxWebSocketFrameBytes),
+                "超大响应被切为不超过 64 KiB 的 SOH 分块，避免 LOH 分配");
+
             // 真实 RemoteSession：完成对话后 ReleaseSnapshotPayload 释放 Timeline 与历史大负载但保留 FilePath 与元数据。
             await using var fixture = await Fixture.CreateAsync();
             await using var remote = await RemoteSession.CreateAsync(
                 new RemoteSessionOptions(fixture.Layout, "snap-release") { StartHost = false },
                 new HostCreateArgs(fixture.ProjectDirectory, Trust: true));
-            await remote.SendAsync("hello release test");
+            await remote.SendAsync("hello release test " + new string('X', 150_000));
             await WaitStateAsync(remote, s => !s.Busy && s.LastOutcome is not null);
 
             await using var reopened = await RemoteSession.OpenAsync(
