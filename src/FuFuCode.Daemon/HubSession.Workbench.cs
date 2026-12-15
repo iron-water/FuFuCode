@@ -4,7 +4,7 @@ using FuFuCode.Core.Hosting;
 
 namespace FuFuCode.Daemon;
 
-/// <summary>工作台操作：命名、压缩、内核指令、检查、自动标题、子代理控制与历史读取。</summary>
+/// <summary>工作台操作：命名、压缩、内核指令、检查、自动标题与历史读取。</summary>
 internal sealed partial class HubSession
 {
     /// <summary>命名不要求空闲（自动标题在回合刚落定时发起），只与其他工作台操作串行。</summary>
@@ -19,15 +19,15 @@ internal sealed partial class HubSession
             if (userSet)
             {
                 var metadata = _services.Manager.Metadata;
-                var presentation = SessionPresentation.Load(metadata, Info.Id);
-                SessionPresentation.Save(metadata, Info.Id, presentation with { NameUserSet = true, NameAutoAttempted = true });
+                var presentation = SessionNamingState.Load(metadata, Info.Id);
+                SessionNamingState.Save(metadata, Info.Id, presentation with { NameUserSet = true, NameAutoAttempted = true });
             }
             else if (clearUserSet)
             {
                 var metadata = _services.Manager.Metadata;
-                var presentation = SessionPresentation.Load(metadata, Info.Id);
+                var presentation = SessionNamingState.Load(metadata, Info.Id);
                 if (presentation.NameUserSet || !presentation.NameAutoAttempted)
-                    SessionPresentation.Save(metadata, Info.Id, presentation with { NameUserSet = false, NameAutoAttempted = true });
+                    SessionNamingState.Save(metadata, Info.Id, presentation with { NameUserSet = false, NameAutoAttempted = true });
             }
             Info = Describe(Session);
         }
@@ -108,9 +108,8 @@ internal sealed partial class HubSession
             : endpoint.ModelId;
         if (string.IsNullOrWhiteSpace(model)) return null;
 
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
-        timeout.CancelAfter(TimeSpan.FromSeconds(30));
-        var key = await _services.Credentials.ResolveAsync(endpoint.ApiKeyEnvironmentVariable, timeout.Token).ConfigureAwait(false);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
+        var key = await _services.Credentials.ResolveAsync(endpoint.ApiKeyEnvironmentVariable, linked.Token).ConfigureAwait(false);
         var client = ModelApi.CreateClient(endpoint.Api, endpoint.BaseUrl, key, model);
         try
         {
@@ -121,7 +120,7 @@ internal sealed partial class HubSession
             var user = new PureAgentMessage(PureAgentRole.User, string.IsNullOrWhiteSpace(reply)
                 ? $"对话内容：\n{prompt}"
                 : $"用户内容：\n{prompt}\n\n最新助手回复：\n{reply}");
-            var response = await client.GenerateAsync(new PureModelRequest([system, user], [], ModelId: model), timeout.Token)
+            var response = await client.GenerateAsync(new PureModelRequest([system, user], [], ModelId: model), linked.Token)
                 .ConfigureAwait(false);
             return response.Text;
         }
@@ -132,21 +131,6 @@ internal sealed partial class HubSession
             var trimmed = text.Trim();
             return trimmed.Length <= max ? trimmed : trimmed[..max];
         }
-    }
-
-    public async Task<NativeSubagentControlResult> StopSubagentAsync(string jobId, CancellationToken cancellationToken)
-    {
-        if (Session.Chat is not NativeCSharpChatSession native) return new(false, "当前会话不支持子代理控制。", jobId);
-        try { return await native.StopSubagentAsync(jobId, cancellationToken).ConfigureAwait(false); }
-        finally { RefreshState(); }
-    }
-
-    public async Task<NativeSubagentControlResult> ResumeSubagentAsync(string jobId, string? prompt,
-        CancellationToken cancellationToken)
-    {
-        if (Session.Chat is not NativeCSharpChatSession native) return new(false, "当前会话不支持子代理控制。", jobId);
-        try { return await native.ResumeSubagentAsync(jobId, prompt, background: true, cancellationToken).ConfigureAwait(false); }
-        finally { RefreshState(); }
     }
 
     public Task<HostHistory> HistoryAsync(CancellationToken cancellationToken) => ReadHistoryAsync(cancellationToken);
@@ -173,22 +157,7 @@ internal sealed partial class HubSession
             }
         }, cancellationToken);
 
-    /// <summary>移动到另一个项目；返回按新位置重新打开的同一会话，本实例随后由中枢卸载。</summary>
-    public Task<SessionMoveResult> MoveAsync(HostMoveArgs args, CancellationToken cancellationToken) =>
-        MaintainAsync(async () =>
-        {
-            try
-            {
-                return await _services.Manager.MoveSessionAsync(Session, args.TargetProjectId, args.TargetPath,
-                    args.CreateDirectory, cancellationToken).ConfigureAwait(false);
-            }
-            catch (ProjectTrustDecisionRequiredException e)
-            {
-                throw new InvalidOperationException($"目标项目尚未确认信任，请先以该项目启动或信任：{e.Status.ProjectPath}", e);
-            }
-        }, cancellationToken);
-
-    /// <summary>能力目录与诊断用的运行时事实：本轮声明的工具、扩展、技能、MCP、子代理、项目信任与诊断日志位置。</summary>
+    /// <summary>能力目录与诊断用的运行时事实：本轮声明的工具、扩展、技能、MCP、项目信任与诊断日志位置。</summary>
     public async Task<HostRuntimeFacts> RuntimeFactsAsync(CancellationToken cancellationToken)
     {
         var native = Session.Chat as NativeCSharpChatSession;
@@ -205,15 +174,12 @@ internal sealed partial class HubSession
                     server.Enabled, status.Connected, status.InFlight);
             }).ToArray(), mcp.ConfigErrors);
         }
-        var subagents = native?.Subagents is { IsActive: true } runtime ? runtime.Agents : [];
         return new(
             native?.DeclaredTools.Select(d => d.Name).ToArray(),
             extensions.Tools.ByExtension.Select(item => new HostExtensionTool(item.ExtensionId,
                 item.Capability.Descriptor.Definition.Name, item.Capability.Descriptor.Definition.Description)).ToArray(),
             native?.Skills?.All.Select(skill => new HostSkill(skill.Name, skill.Description, skill.DisableModelInvocation)).ToArray() ?? [],
             mcpFacts,
-            native?.Subagents is { IsActive: true },
-            subagents,
             HostExtension.From(extensions),
             extensions.Catalog.Errors,
             _services.Manager.GetProjectTrustStatus(Session.Project.Path),

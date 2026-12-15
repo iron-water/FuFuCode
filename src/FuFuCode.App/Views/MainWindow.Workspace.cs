@@ -27,7 +27,6 @@ public partial class MainWindow
     private Features.Plugins.PluginWorkspacePageHost? _pluginPageHost;
     private ITerminalWorkspacePage? _terminalPage;
     private bool _terminalPageVisible;
-    private readonly OverviewView _overview = new();
     private readonly Grid _parkedPages = new() { IsVisible = false };
     private IChatSession? _workspaceSession;
     private string? _layoutContext;
@@ -55,6 +54,7 @@ public partial class MainWindow
     internal double RightPreferenceForTesting => _dockLayout.RightWidth;
     internal WorkbenchLayoutState DockLayoutForTesting => _dockLayout;
     internal Control PageForTesting(string id) => _workbenchPages[id].Content;
+    private bool CanOpenDockPage(string id) => _workbenchPages.ContainsKey(id);
     internal bool PageAvailableForTesting(string id) => CanOpenDockPage(id);
 
     private void InitializeWorkspaceShell()
@@ -81,12 +81,6 @@ public partial class MainWindow
             Dock.BottomDockMotion.Dispose();
         };
         ShellGrid.Children.Add(_parkedPages);
-        // 唯一内建核心侧栏页：会话（与 FUI 统一使用 "sessions" ID）。
-        // 其余全部侧栏页（文件/变更/浏览器/本地审查/侧聊/通知/Graph面板/终端/信息/上下文/计划/代理/任务等）
-        // 均由扩展动态注册。
-        _workbenchPages.RegisterCore(WorkbenchLayoutState.CoreSessionsPageId, "会话", "AppsList", _overview);
-        _overview.DataContextChanged += (_, _) => RenderOverview();
-
         foreach (var dock in Dock.Docks())
         {
             dock.Catalog = _workbenchPages.Values.ToArray();

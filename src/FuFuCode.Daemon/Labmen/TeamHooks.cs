@@ -22,6 +22,11 @@ internal sealed class TeamHooks(Func<TeamSnapshot[]> list, Func<string, string, 
     internal Task SubscribeAsync(object owner, string window, string session, bool interactive) =>
         ChangeAsync(owner, window, session, interactive, false);
 
+    // Unlike unsubscribe, moving a window doesn't need the retained session's socket. The old and new
+    // memberships are compared in one transition, so moving between teammates never briefly closes a team.
+    internal Task MoveAsync(object owner, string window, string? session) =>
+        ChangeAsync(owner, window, session, session is not null, false);
+
     internal Task DisconnectAsync(object owner, string window, bool stopping = false) =>
         ChangeAsync(owner, window, null, false, stopping);
 
@@ -58,7 +63,7 @@ internal sealed class TeamHooks(Func<TeamSnapshot[]> list, Func<string, string, 
             }
             foreach (var team in teams)
             {
-                if (team.Headless) continue;
+                if (team.RunsWithoutWindow) continue;
                 bool Includes(string? id) => id != null && team.Members.Any(m => m.Id == id);
                 var left = Includes(previous?.Session);
                 var entered = interactive && Includes(session);
@@ -76,7 +81,12 @@ internal sealed class TeamHooks(Func<TeamSnapshot[]> list, Func<string, string, 
                 else if (team.Members.Any(m => m.State is "running" or "suspended"))
                 {
                     var multiple = _closed.Keys.Any(k => k.Team == team.Id && k.Window != window);
-                    await setLifetime(team.Id, multiple ? "suspend" : "cancel").ConfigureAwait(false);
+                    var decision = team.KeepAlive switch
+                    {
+                        "suspend" or "cancel" => team.KeepAlive,
+                        _ => multiple ? "suspend" : "cancel"
+                    };
+                    await setLifetime(team.Id, decision).ConfigureAwait(false);
                 }
             }
         }

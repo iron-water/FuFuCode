@@ -168,6 +168,7 @@ internal sealed class DockWorkspace(IMainWindowShell shell)
         if (_shell.Window.Bounds.Width < 1100 && _shell.DockLayout.Find(id) is { } drawer && drawer != DockZone.Bottom)
         { _shell.LeftDrawerOpen = drawer == DockZone.Left; _shell.RightDrawerOpen = drawer == DockZone.Right; }
         RenderDockPages(); SaveWorkspaceDimensions();
+        using var scope = _shell.PluginPages.WindowBridges?.Bindings.Enter();
         _shell.WorkbenchPages.TryGetWorkspacePage(id)?.Show();
     }
 
@@ -178,6 +179,7 @@ internal sealed class DockWorkspace(IMainWindowShell shell)
         if (_shell.Window.Bounds.Width < 1100 && target != DockZone.Bottom)
         { _shell.LeftDrawerOpen = target == DockZone.Left; _shell.RightDrawerOpen = target == DockZone.Right; }
         RenderDockPages(); SaveWorkspaceDimensions();
+        using var scope = _shell.PluginPages.WindowBridges?.Bindings.Enter();
         _shell.WorkbenchPages.TryGetWorkspacePage(id)?.Show();
     }
 
@@ -194,7 +196,10 @@ internal sealed class DockWorkspace(IMainWindowShell shell)
         var zone = _shell.DockLayout.Find(id);
         _shell.DockLayout.Close(id);
         if (_shell.DockLayout.Find(id) is null && _shell.DockLayout.FindFloating(id) is null)
+        {
+            using var scope = _shell.PluginPages.WindowBridges?.Bindings.Enter();
             _shell.WorkbenchPages.TryGetWorkspacePage(id)?.Hide();
+        }
         if (zone is not null && _shell.DockLayout.Pages.TryGetValue(zone.Value, out var pages) && pages.Count == 0) _shell.DockLayout.Hidden[zone.Value] = true;
         RenderDockPages(); SaveWorkspaceDimensions();
     }
@@ -294,9 +299,9 @@ internal sealed class DockWorkspace(IMainWindowShell shell)
         _shell.FloatingDock.RenderingDockPages = true;
         try
         {
-            _shell.DockLayout.Normalize(_shell.WorkbenchPages.KnownPageIds.Where(_shell.DockPageAllowedInMode));
+            _shell.DockLayout.Normalize(_shell.WorkbenchPages.KnownPageIds);
             _shell.FloatingDock.SynchronizeFloatingHosts();
-            foreach (var dock in _shell.FloatingDock.AllDockHosts()) dock.Catalog = _shell.ModePages.ToArray();
+            foreach (var dock in _shell.FloatingDock.AllDockHosts()) dock.Catalog = _shell.WorkbenchPages.Values.ToArray();
             foreach (var dock in _shell.FloatingDock.AllDockHosts()) dock.ReleasePages(_shell.DockLayout);
             foreach (var page in _shell.WorkbenchPages.Values)
             {
@@ -342,7 +347,7 @@ internal sealed class DockWorkspace(IMainWindowShell shell)
             var currentRightWidth = _shell.WorkspaceShell.ColumnDefinitions[2].ActualWidth;
             var currentBottomHeight = _shell.WorkspaceShell.RowDefinitions[2].ActualHeight;
             var width = _shell.Window.Bounds.Width > 0 ? _shell.Window.Bounds.Width : _shell.Window.Width;
-            var settings = _shell.ViewModel?.CurrentPage is AppPage.Settings or AppPage.Topology;
+            var settings = _shell.ViewModel?.CurrentPage == AppPage.Settings;
             var narrow = width < 1100;
 
             // 保持标准 Grid 空间划分：各区域各占一格，互不遮挡，绝不重叠穿模。
@@ -466,8 +471,6 @@ internal sealed class DockWorkspace(IMainWindowShell shell)
 
     internal void SaveWorkspaceDimensions()
     {
-        if (_shell.Graph.GraphEntryPending) return;
-        _shell.Graph.SaveWorkModeLayout();
         _shell.Customization?.SynchronizeLayout(_shell.DockLayout);
         if (_shell.Host is null) { _shell.LayoutStateText.Text = "演示布局 · 当前窗口"; return; }
         try { _shell.Host.Manager.Metadata.SetPreference(_shell.LayoutPreferenceKey(),_shell.DockLayout.Serialize()); _shell.LayoutStateText.Text = "布局已保存"; }

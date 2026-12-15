@@ -65,8 +65,8 @@ public sealed record WorkbenchAppearance
     public string UserName { get; init; } = "你";
     public string AssistantName { get; init; } = "FuFuCode";
     public bool UseNamesInPrompt { get; init; } = true;
-    /// <summary>会话自动取名方式：subagent（子代理）/ mechanical（截取首条 prompt）。</summary>
-    public string SessionNaming { get; init; } = "subagent";
+    /// <summary>会话自动取名方式：model（模型取名）/ mechanical（截取首条 prompt）。</summary>
+    public string SessionNaming { get; init; } = "model";
     // ---- 浏览器 (Browser Use / CDP) 偏好设置 ----
     public bool BrowserUseEnabled { get; init; }
     public string WebUrlOpenTarget { get; init; } = "builtin";
@@ -146,7 +146,7 @@ public sealed record WorkbenchAppearance
             MessageActions = Choose(MessageActions, "hover", "show", "hover", "hide"),
             Composer = Choose(Composer, "wide", "wide", "reading", "hidden"),
             UserName = Name(UserName, "你"), AssistantName = Name(AssistantName, "FuFuCode"),
-            SessionNaming = Choose(SessionNaming, "subagent", "subagent", "mechanical"),
+            SessionNaming = Choose(SessionNaming, "model", "model", "mechanical"),
             WebUrlOpenTarget = Choose(WebUrlOpenTarget, "builtin", "builtin", "system"),
             LocalUrlOpenTarget = Choose(LocalUrlOpenTarget, "builtin", "builtin", "system"),
             ScreenshotMode = Choose(ScreenshotMode, "on_demand", "always", "on_demand", "never"),
@@ -156,7 +156,7 @@ public sealed record WorkbenchAppearance
             // 这里只做结构规范化：插件页 ID 必须保留，真正的“页面是否还存在”
             // 由组合根在拥有注册表时（WorkbenchLayoutState.Restore(..., KnownPageIds)）裁剪。
             Layout = Layout is null ? null : WorkbenchLayoutState.Restore(
-                Layout.Serialize(), Layout.AllPageIds().Append(WorkbenchLayoutState.CoreSessionsPageId)),
+                Layout.Serialize(), Layout.AllPageIds()),
             Actions = (Actions ?? new()).Where(p => !string.IsNullOrWhiteSpace(p.Key) && p.Value is not null && Enum.IsDefined(p.Value.Position))
                 .ToDictionary(p => p.Key, p => p.Value with { Order = Math.Clamp(p.Value.Order, -1000, 1000) }, StringComparer.Ordinal)
         };

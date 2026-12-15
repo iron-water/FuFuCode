@@ -9,5 +9,6 @@
   "permissions": [
     "读取消息内 Draw.io XML 围栏或项目内 .drawio 文件"
   ],
+  "enabledByDefault": true,
   "fumo": "FuFuCode.Extensions.DiagramDrawio.dll"
 }

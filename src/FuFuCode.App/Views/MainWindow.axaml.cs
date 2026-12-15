@@ -32,12 +32,12 @@ public partial class MainWindow : Window
     private void Register(string id, string title, string group, string shortcut, string description,
         Func<Task> action, Func<string?>? disabled = null, bool hideWhenUnavailable = false) =>
         _actions.Register(new(id, title, group, shortcut, description, action,
-            () => ModeActionUnavailable(id) ?? disabled?.Invoke(), false,
-            hideWhenUnavailable || IsDockPageAction(id) || id.StartsWith("graph.", StringComparison.Ordinal) || id.StartsWith("session.", StringComparison.Ordinal)));
+            disabled, false,
+            hideWhenUnavailable || id.StartsWith("page.", StringComparison.Ordinal) || id.StartsWith("session.", StringComparison.Ordinal)));
     internal string? CurrentSessionId => _host?.Current.Session.Id;
     private string? Ready() => _vm is null ? "会话尚未就绪" : null;
     private string? NavigationReady() => _host is null ? "会话尚未就绪" : _switching || _restarting ? "正在切换会话" : null;
-    private string? IdleReal() => _host is null ? "Mock 没有持久 Pi 会话"
+    private string? IdleReal() => _host is null ? "Mock 没有持久对话"
         : _switching || _vm?.Input.IsTurnActive == true ? "请等待当前回合结束" : null;
     private WorkbenchCustomizationViewModel _customization = null!;
     internal WorkbenchCustomizationViewModel CustomizationForTesting => _customization;
@@ -61,7 +61,7 @@ public partial class MainWindow : Window
     private readonly List<RealSessionHost> _backgroundHosts = new();
     internal bool IsClosedForSharing => _closed;
 
-    /// <summary>同进程其它窗口改动会话元数据后刷新列表（来源窗口自己忽略）。</summary>
+    /// <summary>同进程其它窗口改动会话元数据后刷新对话标题（来源窗口自己忽略）。</summary>
     private void OnSessionMetadataChanged(object? source)
     {
         if (ReferenceEquals(source, this) || _closed || _host is null || _vm is null) return;
@@ -69,8 +69,7 @@ public partial class MainWindow : Window
         {
             if (_closed || _host is null || _vm is null) return;
             _vm.Settings.RefreshSharedSessionModel();
-            Sessions.RefreshSessionList();
-            RenderOverview();
+            RefreshConversationName();
         });
     }
     private ResourceDictionary? _micaOverrides;
@@ -89,9 +88,6 @@ public partial class MainWindow : Window
     // 页面视图常驻：导航往返不重建，保住时间线滚动位置与 InputBox 的 Tunnel/preedit 接线。
     private readonly Views.ChatPage _chatPage = new();
     private readonly Views.SettingsPage _settingsPage = new();
-    // 设置 → 已归档：项目与会话的归档管理控件（按数据根重建）。
-    private Features.Archive.ArchivePage? _archivePage;
-    private string? _archiveStorePath;
     private MainViewModel? _vm;
     // 已接扩展 UI 的会话对象与解除句柄：同一会话重复 AttachRealSession 时不再叠加订阅
     // （句柄用于替换视图模型时解除旧接线，引用比较作为第二道防线）。
@@ -146,6 +142,7 @@ public partial class MainWindow : Window
         // Mica：仅当系统实际启用了 Mica 才把页面/侧栏背景换为透明层，其余（含无头）保持实色。
         PropertyChanged += (_, args) =>
         {
+            if (args.Property == IsVisibleProperty || args.Property == WindowStateProperty) SyncConversationHook();
             if (args.Property == ActualTransparencyLevelProperty)
             {
                 ApplyMicaOverrides();
@@ -157,7 +154,7 @@ public partial class MainWindow : Window
         Title = windowTitle;
         if (options.Mode == AppSessionMode.Mock)
         {
-            AttachSession(new Mock.MockChatSession(), sessions: null, callbacks: null);
+            AttachSession(new Mock.MockChatSession());
         }
         else if (sharedHost is null)
         {
@@ -176,34 +173,29 @@ public partial class MainWindow : Window
         Activated += OnWindowActivatedSyncExternal;
         Closing += OnClosing;
         Closed += OnClosed;
-        // 同进程其它窗口改动会话元数据后刷新本窗口列表。
+        // 同进程其它窗口改动会话元数据后刷新本窗口标题。
         Integration.SessionChangeBus.Changed += OnSessionMetadataChanged;
         Tray.AttachBackgroundMode(EffectiveSettingsStore);
     }
 
-    private void AttachSession(IChatSession session, IReadOnlyList<SessionItemViewModel>? sessions,
-        SidebarViewModel.Callbacks? callbacks, IPromptSteering? steering = null, AppPage initialPage = AppPage.Chat)
+    private void AttachSession(IChatSession session, ConversationHeaderViewModel? conversation = null,
+        IPromptSteering? steering = null, AppPage initialPage = AppPage.Chat)
     {
-        // 同一会话对象重复挂接（mock 初始化、重启失败回切等）只需切回页面并刷新侧栏，不重建 VM：
+        // 同一会话对象重复挂接（mock 初始化、重启失败回切等）只需切回页面并刷新对话标题，不重建 VM：
         // 重建会再挂一份事件/输入订阅，导致重复回放与重复处理（内存与行为双膨胀）。
         if (_vm is { } existing && ReferenceEquals(existing.Session, session))
         {
             existing.CurrentPage = initialPage;
-            if (sessions is not null && callbacks is not null)
-                existing.Sidebar.UpdateSessions(sessions, callbacks.CurrentSessionId, callbacks.CurrentName);
+            if (conversation is not null) existing.Conversation.CurrentName = conversation.CurrentName;
             return;
         }
 
-        // Preserve the outgoing mode before attaching a VM whose layout filtering differs.
-        Graph.SaveWorkModeLayout();
-        Graph.ModeLayoutProject = null;
         Core.Diagnostics.StartupProbe.Mark("attach.vm.begin", "MainViewModel construction");
         var vm = new MainViewModel(
             session,
             new AvaloniaClipboardService(),
             new DispatcherRefreshScheduler(TimeSpan.FromMilliseconds(33)),
-            sessions,
-            callbacks);
+            conversation);
         Core.Diagnostics.StartupProbe.Mark("attach.vm.ctor", "MainViewModel constructed");
         // Set before binding PageHost; session rebuild must not briefly mount a different page.
         vm.CurrentPage = initialPage;
@@ -226,19 +218,11 @@ public partial class MainWindow : Window
             Drafts.DetachDraftPersistence();
             _vm.Input.Dispose();
             _vm.Timeline.Dispose();
-            _vm.Sidebar.Dispose();
         }
 
         _vm = vm;
         // 发送交互：乐观气泡与等待提示只依赖 UI 事件，所有后端表现一致。
         vm.Input.SubmissionStarted += vm.Timeline.BeginSubmission;
-        // 第一条用户消息发出时才把会话标记为已成立，列表随即出现该会话。
-        vm.Input.SubmissionStarted += _ =>
-        {
-            if (_host is null) return;
-            SessionPresence.MarkEstablished(_host.Manager.Metadata, _host.Current.Session.Id);
-            Dispatcher.UIThread.Post(() => { Sessions.RefreshSessionList(); RenderOverview(); });
-        };
         vm.Input.SubmissionFailed += vm.Timeline.FailSubmission;
         vm.NavigateRequested = NavigateWorkspaceAsync;
         vm.Timeline.ScrollToEndRequested += OnScrollToEndRequested;
@@ -260,8 +244,6 @@ public partial class MainWindow : Window
         Core.Diagnostics.StartupProbe.Mark("attach.workspace.done", "workspace context ready");
         Overlays.AttachGlobalContext(vm);
         Core.Diagnostics.StartupProbe.Mark("attach.global.done", "global context ready");
-        Sessions.InitializeSessionManagement();
-        Core.Diagnostics.StartupProbe.Mark("attach.session-mgmt", "session management ready");
         // 设置页只在显示时绑定：它不在可视树里时绑定整套设置 VM 约耗 0.2 秒，且启动从不落在设置页。
         // 换 VM 时先解除旧绑定，避免隐藏的设置页继续持有上一个会话的设置。
         BindSettingsPage(showing: vm.CurrentPage == AppPage.Settings);
@@ -277,7 +259,7 @@ public partial class MainWindow : Window
         vm.Input.SubmissionRejected += Overlays.Notifications.CancelSubmission;
     }
 
-    /// <summary>设置页上下文（W2）：真实模式用 host.Manager.Settings（单一存储，Pi 启动读它）；
+    /// <summary>设置页上下文（W2）：真实模式用 host.Manager.Settings（单一存储，宿主启动时读取）；
     /// mock 用 App.SettingsStore（它此后仅供启动读主题，不再写真实会话设置）。</summary>
     private void AttachSettingsContext(MainViewModel vm)
     {
@@ -286,33 +268,37 @@ public partial class MainWindow : Window
             ? SelfTestSettingsStore(selfTestRoot)
             : App.SettingsStore;
         var host = _host;
-        var projectManager = host?.Manager ?? Graph.ProjectOnlyManager;
+        var projectManager = host?.Manager;
         var layout = projectManager?.Layout;
+        // 捕获本次绑定的会话；切页之后尚未完成的模型请求不能作用到另一条对话。
+        var bound = host is { HasLiveSession: true } ? host.Current : null;
         var context = new SettingsPageViewModel.Context(
             Store: projectManager?.Settings ?? _settingsStore,
             IsMock: _options.Mode == AppSessionMode.Mock,
-            CurrentModel: () => host?.Chat.CurrentModel,
-            QueryModels: host is null
+            CurrentModel: () => bound?.Chat.CurrentModel,
+            CurrentThinkingLevel: () => bound?.Remote.State.ThinkingLevel,
+            SessionModelOnly: () => bound is not null && SessionModelOnly(_teamSnapshots, bound.Session.Id),
+            QueryModels: bound is null
                 ? null
-                : cancellationToken => host.Current.Coordinator.QueryAvailableModelsAsync(cancellationToken),
+                : cancellationToken => bound.Coordinator.QueryAvailableModelsAsync(cancellationToken),
             IsTurnActive: () => vm.Input.IsTurnActive,
-            SetModel: host is null || !host.HasLiveSession
+            SetModel: bound is null
                 ? null
                 : async (provider, modelId, ct) =>
                 {
-                    var response = await host.Current.Coordinator.SetModelAsync(provider, modelId, ct);
+                    var response = await bound.Coordinator.SetModelAsync(provider, modelId, ct);
                     if (response.Success) Integration.SessionChangeBus.Publish(null);
                     return response;
                 },
-            SetThinkingLevel: host is null || !host.HasLiveSession
+            SetThinkingLevel: bound is null
                 ? null
-                : (level, ct) => host.Current.Coordinator.SetThinkingLevelAsync(level, ct),
-            QueryThinkingLevels: host is null || !host.HasLiveSession
+                : (level, ct) => bound.Coordinator.SetThinkingLevelAsync(level, ct),
+            QueryThinkingLevels: bound is null
                 ? null
-                : ct => host.Current.Coordinator.QueryThinkingLevelsAsync(ct),
-            QueryState: host is null || !host.HasLiveSession
+                : ct => bound.Coordinator.QueryThinkingLevelsAsync(ct),
+            QueryState: bound is null
                 ? null
-                : ct => host.Current.Coordinator.QueryStateAsync(ct),
+                : ct => bound.Coordinator.QueryStateAsync(ct),
             RestartSession: () =>
             {
                 // 设置页发起的重启：成功后把已存 SelectedModel 应用到新会话（ApplySavedModelIfIdle）。
@@ -339,7 +325,7 @@ public partial class MainWindow : Window
             CopyText: text => Clipboard is { } clipboard
                 ? Avalonia.Input.Platform.ClipboardExtensions.SetTextAsync(clipboard, text)
                 : Task.CompletedTask,
-            UsesEndpointModelIds: host is { HasLiveSession: true } && host.Current.Session.Backend == BackendId.NativeCSharp);
+            UsesEndpointModelIds: bound?.Session.Backend == BackendId.NativeCSharp);
         vm.Settings.ExtensionRuntimeAccessor = () => _extensionHost?.Runtime;
         vm.Settings.Attach(context);
         // 后台常驻跟随真实设置存储（host.Manager.Settings）；设置页保存后立即生效。
@@ -404,11 +390,9 @@ public partial class MainWindow : Window
         {
             AppPage.Settings => _settingsPage,
             AppPage.Topology => LabmenPage,
-            AppPage.Graph => Graph.GraphEntryPending ? Graph.GraphEntryHost : Graph.GraphMainHost,
             _ => (object)_chatPage,
         };
-        Graph.ApplyWorkModeLayout(_vm.CurrentPage);
-        _vm.Sidebar.SetConversationVisible(_vm.IsChatPage);
+        SyncConversationHook();
     }
 
     private void BindSettingsPage(bool showing)
@@ -424,8 +408,21 @@ public partial class MainWindow : Window
         _host.NotifyFocused();
         if (_extensionHost is { } extHost)
             _ = extHost.SyncWithHostAsync(startHost: false);
-        try { Sessions.RefreshSessionList(); }
-        catch { }
+        RefreshConversationName();
+    }
+
+    private void RefreshConversationName()
+    {
+        if (_host is not { HasLiveSession: true } host || _vm?.Conversation is not { } header || header.Id != host.Current.Session.Id) return;
+        try
+        {
+            header.CurrentName = host.Manager.Metadata.GetSession(host.Current.Session.Id).Name ?? string.Empty;
+            RefreshIsland();
+        }
+        catch (Exception error) when (error is IOException or Microsoft.Data.Sqlite.SqliteException or KeyNotFoundException)
+        {
+            Trace.TraceWarning("刷新对话标题失败：" + error.Message);
+        }
     }
 
     private async void OnLoaded(object? sender, RoutedEventArgs e)
@@ -451,13 +448,24 @@ public partial class MainWindow : Window
                 catch (Exception error) { Startup.ShowStartup("打开会话视图失败：" + error.GetBaseException().Message, inProgress: false); }
                 return;
             }
-            // M3.1：无显式 --project 时回退到最近一个仍存在的项目；全部缺失则进入“选择项目”态。
+            // 显式恢复按会话索引定位项目，不能误用「最近项目」。
+            if (_options.ProjectPath is null && _options.SessionId is { Length: > 0 } id)
+            {
+                var metadata = new DesktopMetadataStore(_options.CreateAppDataLayout());
+                if (metadata.TryGetSession(id) is not { } record)
+                {
+                    Startup.ShowStartup("未找到指定对话：" + id, inProgress: false);
+                    StartupOpenOtherButton.IsVisible = true;
+                    return;
+                }
+                _options = _options with { ProjectPath = metadata.GetProject(record.ProjectId).Path };
+            }
+            // 无显式项目时回退到最近一个仍存在的项目。
             if (_options.ProjectPath is null)
             {
                 var metadata = new DesktopMetadataStore(_options.CreateAppDataLayout());
                 var recent = ProjectPreferences.LoadRecent(metadata)
-                    .Where(path => !ProjectArchive.IsArchivedPath(metadata, path) &&
-                        !ScratchWorkspace.Matches(_options.CreateAppDataLayout(), path))
+                    .Where(path => !ScratchWorkspace.Matches(_options.CreateAppDataLayout(), path))
                     .ToArray();
                 var resolved = ProjectPreferences.ResolveStartupProject(
                     _options.ProjectPath, recent, Directory.Exists);
@@ -488,7 +496,7 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// 真实组合根：启动 Pi 子进程、恢复（或新建）持久会话、回放历史，然后才接收新工作
+    /// 真实组合根：连接 FumoHost、恢复（或新建）持久会话、回放历史，然后才接收新工作
     /// （计划 §7.2）。失败时保留遮罩并给出可操作诊断，不静默退回 mock。
     /// </summary>
     private async Task BootstrapRealAsync()
@@ -501,7 +509,7 @@ public partial class MainWindow : Window
             var host = await ProjectTrustFlow.RunAsync(
                 () => OpenHostForTesting is { } testOpen
                     ? testOpen(_bootstrapCts.Token)
-                    : Task.Run(() => RealSessionHost.OpenAsync(_options, _bootstrapCts.Token, sessionToolProviders: Graph.GraphSessionTools), _bootstrapCts.Token),
+                    : Task.Run(() => RealSessionHost.OpenAsync(_options, _bootstrapCts.Token), _bootstrapCts.Token),
                 AskTrustAsync,
                 (status, decision) => RealSessionHost.SaveTrustDecision(_options, status, decision));
             Core.Diagnostics.StartupProbe.Mark("session.open.end", "RealSessionHost.OpenAsync returned");
@@ -521,16 +529,16 @@ public partial class MainWindow : Window
             ScrollToEnd();
             Core.Diagnostics.StartupProbe.Mark("session.ready", "startup overlay hidden, timeline scrolled");
             Program.Startup?.FinishAfterRender();
-            if (_options.StartGraph)
+            if (_options.StartTopology)
             {
-                _options = _options with { StartGraph = false };
+                _options = _options with { StartTopology = false };
                 await NavigateWorkspaceAsync(AppPage.Topology);
             }
-            // 由系统通知按钮启动的实例：会话就绪后应答那条审批（找不到对应请求就什么也不做）。
+            // 系统通知激活：会话和窗口级订阅就绪后再定位收件箱或处理审批请求。
             if (Program.StartupActivationPayload is { } startPayload)
             {
                 Program.StartupActivationPayload = null;
-                _ = Approvals.HandleApprovalPayloadAsync(startPayload);
+                _ = Approvals.HandleActivationPayloadAsync(startPayload);
             }
         }
         catch (OperationCanceledException)
@@ -557,17 +565,9 @@ public partial class MainWindow : Window
     // ── M3.1 项目选择与运行中切换 ──
 
     /// <summary>运行中切换项目（先开后放：新项目打开成功才释放旧 host，失败/放弃旧会话原样保留）。</summary>
-    private async Task SwitchProjectAsync(string path)
+    private async Task SwitchProjectAsync(string path, string? sessionId = null)
     {
         if (_switching || _restarting || _closed) return;
-        if (WorkMode == AppPage.Graph)
-        {
-            _switching = true;
-            try { await Graph.OpenProjectGraphAsync(path); }
-            catch (Exception error) { _vm?.Timeline.AddNotification("打开项目失败：" + error.Message); }
-            finally { _switching = false; }
-            return;
-        }
         if (_host is null) return;
 
         if (RealSessionHost.PathEquals(_host.ProjectPath, path))
@@ -587,9 +587,9 @@ public partial class MainWindow : Window
             // 旧 vm 的防抖 Tick 可能在 Dispose/打开的 await 间隙触发并写入新 host——先停掉。
             Drafts.Debounce?.Stop();
             Startup.ShowStartup("正在打开项目…", inProgress: true);
-            var newOptions = _options with { ProjectPath = path, SessionId = null };
+            var newOptions = _options with { ProjectPath = path, SessionId = sessionId, NewSession = false };
             var next = await ProjectTrustFlow.RunAsync(
-                () => Task.Run(() => RealSessionHost.OpenAsync(newOptions, _bootstrapCts.Token, sessionToolProviders: Graph.GraphSessionTools), _bootstrapCts.Token),
+                () => Task.Run(() => RealSessionHost.OpenAsync(newOptions, _bootstrapCts.Token), _bootstrapCts.Token),
                 AskTrustAsync,
                 (status, decision) => RealSessionHost.SaveTrustDecision(newOptions, status, decision));
             if (_closed)
@@ -674,27 +674,10 @@ public partial class MainWindow : Window
         // Read the current page at attachment time, so navigation during maintenance wins.
         var page = preservePage ? _vm?.CurrentPage ?? AppPage.Chat : AppPage.Chat;
         var current = host.Current.Session;
-        var callbacks = new SidebarViewModel.Callbacks(
-            SwitchRequested: id => SwitchSessionAsync(id),
-            NewSessionRequested: () => WorkMode == AppPage.Graph ? Graph.NewGraphAsync() : SwitchSessionAsync(sessionId: null),
-            RenameRequested: name => RenameSessionAsync(name),
-            ProjectText: host.ProjectPath,
-            CurrentName: current.Name ?? string.Empty,
-            CurrentSessionId: current.Id,
-            SwitchProjectRequested: path => SwitchProjectAsync(path),
-            OpenProjectRequested: () => OpenProjectAsync(),
-            // 独立工作区是内部目录，不作为“最近项目”展示。
-            RecentProjects: ProjectPreferences.LoadRecent(host.Manager.Metadata)
-                .Where(path => !ProjectArchive.IsArchivedPath(host.Manager.Metadata, path) &&
-                    !ScratchWorkspace.Matches(_options.CreateAppDataLayout(), path))
-                .ToArray());
-
-        AttachSession(host.Chat, BuildSessionItems(host), callbacks,
-            new RealPromptSteering(host), page);
+        StartLabmenClient();
+        var header = new ConversationHeaderViewModel(current.Id, current.Name, host.ProjectPath, RenameSessionAsync);
+        AttachSession(host.Chat, header, new RealPromptSteering(host), page);
         Core.Diagnostics.StartupProbe.Mark("session.viewmodel", "main view model attached");
-        // 概览不是进入会话的必要内容：放到空闲优先级，等首帧与布局队列排空后再计算。
-        Dispatcher.UIThread.Post(RenderOverview, DispatcherPriority.ApplicationIdle);
-        Core.Diagnostics.StartupProbe.Mark("session.overview", "overview queued");
         var vm = (MainViewModel)DataContext!;
         if (deferHistory) vm.Timeline.BeginHistoryLoad();
         else vm.Timeline.LoadLiveHistory(host.CurrentTranscriptSnapshot());
@@ -711,11 +694,9 @@ public partial class MainWindow : Window
 
         // 草稿按会话隔离恢复（M4；desktop.db drafts 表）。
         vm.Input.DraftText = host.LoadDraft() ?? string.Empty;
-        Graph.RestoreGraphDraft(vm.Input, current.Id);
         // 每个窗口拥有自己的输入视图；已提交内容由共享会话同步。
         Drafts.WireDraftPersistence(vm);
 
-        Graph.AttachGraphConversation(host.Current);
         Performance.Wiring?.AttachSession(host.Chat, current.Name ?? current.Id, host.Chat.CurrentModel, deferHistory ? [] : host.CurrentTranscript(), current.Id);
         _dialogHost!.Attach(host.Chat);
         if (!ReferenceEquals(_resyncWiredChat, host.Current.Chat))
@@ -729,7 +710,7 @@ public partial class MainWindow : Window
             {
                 if (_closed || !ReferenceEquals(_host, hostRef) || !ReferenceEquals(_vm, vmRef)) return;
                 vmRef.Timeline.LoadLiveHistory(hostRef.CurrentTranscriptSnapshot());
-                Sessions.RefreshSessionList();
+                RefreshConversationName();
             });
             chatRef.Resynced += _resyncHandler;
             _resyncWiredChat = chatRef;
@@ -744,7 +725,6 @@ public partial class MainWindow : Window
         }
 
         vm.Commands.Attach(new CommandCatalog(host.Current.Coordinator), FillCommand);
-        StartLabmenNoticePolling();
         Core.Diagnostics.StartupProbe.Mark("session.attach.end", "dialogs and commands wired");
     }
 
@@ -845,55 +825,6 @@ public partial class MainWindow : Window
         vm.CurrentPage = AppPage.Chat;
     }
 
-    internal static IReadOnlyList<SessionItemViewModel> BuildSessionItems(RealSessionHost host)
-    {
-        var currentId = host.Current.Session.Id;
-        var currentModel = host.Chat.CurrentModel;
-        var archivedProjects = ProjectArchive.LoadSet(host.Manager.Metadata);
-        // 还没发过第一条消息的空会话不进入列表（包括当前会话）：会话在第一次发送时才“成立”。
-        return host.Sessions.Where(record => SessionPresence.IsEstablished(host.Manager.Metadata, record))
-            .Where(record => record.Id == currentId ||
-                !SessionArchive.IsArchived(host.Manager.Metadata, record, archivedProjects))
-            .OrderByDescending(record => SessionPresentation.Load(host.Manager.Metadata, record.Id).Pinned).Select(record =>
-        {
-            var isCurrent = record.Id == currentId;
-            // 没有名字的会话显示「新会话」，不再显示一串 id。
-            var title = SessionTitles.Display(record);
-            var subtitle = BackendCapabilities.For(record.Backend).Name + " · " +
-                (isCurrent ? "当前活跃会话" : record.LastOpened.LocalDateTime.ToString("MM-dd HH:mm"));
-            var item = new SessionItemViewModel(
-                title: title,
-                subtitle: subtitle,
-                id: record.Id,
-                isCurrent: isCurrent,
-                isInterrupted: record.WasActive && !isCurrent,
-                modelName: isCurrent ? currentModel : null,
-                tokenSummary: null,
-                lastOpened: record.LastOpened);
-            item.MarkUnread(SessionPresentation.Load(host.Manager.Metadata, record.Id).Unread);
-            if (Integration.LiveSessionPool.Find(host.Manager, record.Id)?.Chat is { } live)
-                item.UpdateLiveState(live.Activity, live.LastOutcome, live.Connection);
-            return item;
-        }).ToArray();
-    }
-
-    /// <summary>
-    /// 当前项目里可复用的空会话：同一后端、既没有名字也没有用户消息、未归档，
-    /// 并且不是当前会话。找不到时返回 null，由调用方新建。
-    /// </summary>
-    private SessionRecord? FindReusableEmptySession()
-    {
-        if (_host is null) return null;
-        var metadata = _host.Manager.Metadata;
-        var archivedProjects = ProjectArchive.LoadSet(metadata);
-        return _host.Sessions.FirstOrDefault(record =>
-            record.Id != _host.Current.Session.Id &&
-            string.IsNullOrWhiteSpace(record.Name) &&
-            !SessionPresentation.Load(metadata, record.Id).HasUserMessage &&
-            !SessionArchive.IsArchived(metadata, record, archivedProjects) &&
-            !SessionPresence.HasUserMessage(metadata, record));
-    }
-
     /// <summary>切换（或新建）会话：先落当前草稿，换会话后整体重建视图模型。</summary>
     private async Task SwitchSessionAsync(string? sessionId)
     {
@@ -902,18 +833,31 @@ public partial class MainWindow : Window
             return;
         }
 
+        // Ctrl+K 和团队跟随可命中其他项目，按目标项目重新走信任流程，不能沿用原目录。
+        if (sessionId is not null)
+        {
+            try
+            {
+                var target = _host.Manager.Metadata.GetSession(sessionId);
+                if (target.ProjectId != _host.Current.Session.ProjectId)
+                {
+                    await SwitchProjectAsync(_host.Manager.Metadata.GetProject(target.ProjectId).Path, sessionId);
+                    return;
+                }
+            }
+            catch (Exception error)
+            {
+                _vm?.Timeline.AddNotification("无法定位目标对话：" + error.GetBaseException().Message);
+                return;
+            }
+        }
         var previousSessionId = _host.Current.Session.Id;
 
         _switching = true;
         NavigationProgress.IsVisible = true;
         try
         {
-            if (!await ConfirmLeaveSettingsAsync())
-            {
-                if (_vm is { } retained)
-                    retained.Sidebar.UpdateSessions(BuildSessionItems(_host), _host.Current.Session.Id, _host.Current.Session.Name ?? retained.Sidebar.CurrentName);
-                return;
-            }
+            if (!await ConfirmLeaveSettingsAsync()) return;
             if (DataContext is MainViewModel previous)
             {
                 _host.SaveDraft(previous.Input.ComposePrompt());
@@ -928,12 +872,7 @@ public partial class MainWindow : Window
                 {
                     if (sessionId is null)
                     {
-                        // 已经有一个还没发消息的空会话时直接复用它，
-                        // 避免归档后每次“新建”都在项目里堆一条空会话。
-                        if (FindReusableEmptySession() is { } empty)
-                            await _host!.SwitchToAsync(empty.Id, _bootstrapCts.Token);
-                        else
-                            await _host!.NewSessionAsync(cancellationToken: _bootstrapCts.Token);
+                        await _host!.NewSessionAsync(cancellationToken: _bootstrapCts.Token);
                     }
                     else
                     {
@@ -945,8 +884,6 @@ public partial class MainWindow : Window
                 AskTrustAsync,
                 (status, decision) => RealSessionHost.SaveTrustDecision(_options, status, decision));
 
-            var presentation = SessionPresentation.Load(_host.Manager.Metadata, _host.Current.Session.Id);
-            if (presentation.Unread) SessionPresentation.Save(_host.Manager.Metadata, _host.Current.Session.Id, presentation with { Unread = false });
             // 只更新本窗口的发现索引，其他窗口与旧回合均不受影响。
             Integration.SessionWindowRegistry.TryUnregisterOwner(previousSessionId, this);
             Integration.SessionWindowRegistry.RegisterOwner(_host.Current.Session.Id, _host, this);
@@ -993,13 +930,10 @@ public partial class MainWindow : Window
             var targetSession = targetHost.Current;
             var id = targetSession.Session.Id;
             await targetSession.RenameAsync(name);
-            // await 期间本窗口可能已经切换，名称和手动命名标记仍属于原目标会话。
-            var metadata = targetHost.Manager.Metadata;
-            SessionPresentation.Save(metadata, id,
-                SessionPresentation.Load(metadata, id) with { NameUserSet = true, NameAutoAttempted = true });
-            if (DataContext is MainViewModel vm)
+            if (_vm?.Conversation is { } header && header.Id == id)
             {
-                vm.Sidebar.UpdateSessions(BuildSessionItems(_host), _host.Current.Session.Id, _host.Current.Session.Name ?? string.Empty);
+                header.CurrentName = name;
+                RefreshIsland();
             }
             Integration.SessionChangeBus.Publish(this);
         }
@@ -1088,11 +1022,11 @@ public partial class MainWindow : Window
             PluginPages.DisposeBridges();
             await SideChat.CloseSideChatAsync();
             _bootstrapCts.Cancel();
+            await StopLabmenClientAsync();
 
             _dialogHost?.Detach();
             Drafts.Debounce?.Stop();
             Dock.SaveWorkspaceDimensions();
-            Graph.SaveWorkModeLayout();
             FloatingDock.DisposeFloatingDocks();
             _pluginPageHost?.Dispose();
             Performance.DisposePerformance();
@@ -1101,17 +1035,6 @@ public partial class MainWindow : Window
                 _extensionHost = null;
                 await extHostToRelease.ReleaseAsync();
             }
-            foreach (var subscription in Graph.GraphChatSubscriptions.Values) subscription.Session.Event -= subscription.Handler;
-            Graph.GraphChatSubscriptions.Clear();
-            foreach (var workspace in Graph.GraphProjects.Values)
-            {
-                workspace.Runtime.StopCoordinator();
-                try { await workspace.Service.StopAllAsync(); }
-                catch (Exception error) { System.Diagnostics.Trace.TraceWarning("Graph stop: " + error.Message); }
-                workspace.Model.Dispose();
-                workspace.Runtime.Dispose();
-            }
-            Graph.GraphProjects.Clear();
             _workbenchPages.Dispose();
             _actions.Changed -= Shortcuts.OnShortcutCapabilitiesChanged;
             Shortcuts.Manager.Changed -= Shortcuts.UpdateShortcutLabels;
@@ -1120,7 +1043,6 @@ public partial class MainWindow : Window
             Infrastructure.NoticeHub.Shared.CornerRequested -= Overlays.ShowCornerNotice;
             Overlays.Notifications.Dispose();
             if (_workspaceSession is not null) _workspaceSession.Event -= OnWorkspaceSessionEvent;
-            _vm?.Sidebar.Dispose();
             _vm?.Input.Dispose();
             if (DataContext is MainViewModel vm && _host is not null)
             {
@@ -1152,11 +1074,10 @@ public partial class MainWindow : Window
             var distinctHosts = releasingHosts.Distinct().ToList();
             if (stopOnExit)
             {
-                using var stopCts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
                 foreach (var releasing in distinctHosts)
                 {
-                    try { await releasing.StopRunningSessionsAsync(stopCts.Token); }
-                    catch { }
+                    try { await releasing.StopRunningSessionsAsync(CancellationToken.None); }
+                    catch (Exception error) { System.Diagnostics.Trace.TraceWarning("停止后台会话失败：" + error.Message); }
                 }
             }
             foreach (var releasing in distinctHosts)
@@ -1187,7 +1108,6 @@ public partial class MainWindow : Window
 
     private void OnClosed(object? sender, EventArgs e)
     {
-        StopLabmenNoticePolling();
         Integration.SessionChangeBus.Changed -= OnSessionMetadataChanged;
         if (_host is { } host)
             Integration.SessionWindowRegistry.TryUnregisterOwner(host.Current.Session.Id, this);

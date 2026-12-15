@@ -14,9 +14,6 @@ public static class CliSessionCommands
             throw new InvalidOperationException("Session belongs to another project.");
     }
 
-    public static Task ShowAsync(PersistentSession session, bool json, TextWriter output) =>
-        ShowCoreAsync(session.Session, session.Project, session.Chat.CurrentModel, session.History, json, output);
-
     public static Task ShowAsync(RemoteAppSession session, bool json, TextWriter output) =>
         ShowCoreAsync(session.Session, session.Project, session.Chat.CurrentModel, session.History, json, output);
 

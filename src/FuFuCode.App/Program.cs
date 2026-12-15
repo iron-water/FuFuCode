@@ -97,8 +97,12 @@ public static class Program
                 startupOptions.AppDataRootOverride);
             if (singleInstance == SingleInstanceAcquireResult.AlreadyRunning)
             {
-                // 系统通知按钮以协议激活启动第二个进程：先留下负载，已运行实例取走后再应答审批。
+                // 通知和 --resume 需要把目标一并交给已运行的窗口，而不只是把旧窗口唤到前台。
                 if (startupOptions.ActivationPayload is { } payload) Integration.ActivationInbox.Enqueue(payload);
+                else if (startupOptions.SessionId is { } id && Guid.TryParse(id, out _))
+                    Integration.ActivationInbox.Enqueue("resume:" + id);
+                else if (startupOptions.NewSession && startupOptions.ProjectPath is null)
+                    Integration.ActivationInbox.Enqueue("new-session");
                 SingleInstanceGuard.SignalExisting(null, startupOptions.AppDataRootOverride);
                 return;
             }

@@ -2,7 +2,7 @@
   <!--
     FUMO 标准编码底座与完整 SDK 聚合门面：
     包含工作区原语（Primitives/Reading/Shell）、影子 Git 与 ReFS 分叉工作区（Workspace）、
-    安全策略与写隔离沙箱（Security）、MCP/Skill 接入及前台子代理编排（Subagents），
+    安全策略与写隔离沙箱（Security）、MCP/Skill 接入及成员模板（Agents），
     并通过 TypeForwardedTo 聚合导出 Kernel / Protocols / Scripting 公开类型，保持既有宿主与扩展二进制兼容。
   -->
   <PropertyGroup>

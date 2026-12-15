@@ -20,13 +20,14 @@ public sealed record RuntimePackageStatus(
 /// </summary>
 public sealed class RuntimePackageService
 {
+    private static readonly HttpClient DownloadClient = new() { Timeout = Timeout.InfiniteTimeSpan };
     private readonly AppDataLayout _layout;
     private readonly HttpClient _http;
 
     public RuntimePackageService(AppDataLayout layout, HttpClient? http = null)
     {
         _layout = layout ?? throw new ArgumentNullException(nameof(layout));
-        _http = http ?? new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
+        _http = http ?? DownloadClient;
     }
 
     public string Root(string id)
@@ -70,6 +71,7 @@ public sealed class RuntimePackageService
         string id,
         CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         ArgumentException.ThrowIfNullOrWhiteSpace(source);
         ValidateId(id);
         if (expectedSha256 is not null)
@@ -94,22 +96,27 @@ public sealed class RuntimePackageService
             {
                 var local = Path.GetFullPath(source);
                 if (!File.Exists(local)) throw new FileNotFoundException("Runtime package not found.", local);
-                File.Copy(local, temporary, overwrite: true);
+                await using var input = File.OpenRead(local);
+                await using var file = File.Create(temporary);
+                await input.CopyToAsync(file, cancellationToken).ConfigureAwait(false);
             }
 
             if (expectedSha256 is not null)
             {
-                var actual = Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(temporary, cancellationToken)
-                    .ConfigureAwait(false))).ToLowerInvariant();
+                await using var package = File.OpenRead(temporary);
+                var actual = Convert.ToHexString(await SHA256.HashDataAsync(package, cancellationToken)
+                    .ConfigureAwait(false)).ToLowerInvariant();
                 if (!string.Equals(actual, expectedSha256, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException(
                         $"Runtime package SHA-256 mismatch. Expected {expectedSha256}, got {actual}.");
             }
 
-            ExtractSafely(temporary, staging);
+            await ExtractSafelyAsync(temporary, staging, cancellationToken).ConfigureAwait(false);
             if (!File.Exists(Path.Combine(staging, "runtime.json")))
                 throw new InvalidDataException("Runtime package is missing runtime.json.");
 
+            // 替换开始后必须完成提交或回滚，不在两次目录移动之间中断。
+            cancellationToken.ThrowIfCancellationRequested();
             var target = Root(id);
             var backup = target + ".backup-" + Guid.NewGuid().ToString("N");
             if (Directory.Exists(target)) Directory.Move(target, backup);
@@ -140,13 +147,15 @@ public sealed class RuntimePackageService
         if (Directory.Exists(target)) Directory.Delete(target, true);
     }
 
-    private static void ExtractSafely(string archivePath, string destination)
+    private static async Task ExtractSafelyAsync(string archivePath, string destination, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var root = Path.GetFullPath(destination) + Path.DirectorySeparatorChar;
         Directory.CreateDirectory(destination);
         using var archive = ZipFile.OpenRead(archivePath);
         foreach (var entry in archive.Entries)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var target = Path.GetFullPath(Path.Combine(destination, entry.FullName));
             if (!target.StartsWith(root, OperatingSystem.IsWindows()
                     ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
@@ -157,7 +166,7 @@ public sealed class RuntimePackageService
                 continue;
             }
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            entry.ExtractToFile(target, overwrite: true);
+            await entry.ExtractToFileAsync(target, overwrite: true, cancellationToken).ConfigureAwait(false);
         }
     }
 

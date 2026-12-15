@@ -116,7 +116,7 @@ internal sealed class FixedToolCallClient(PureToolCall call, string finalText = 
 }
 
 /// <summary>
-/// 连续多轮发出同一个工具调用，用于验证子代理运行内的只读结果去重。
+/// 连续多轮发出同样的工具调用，每轮使用独立调用 ID。
 /// 前 rounds 次请求返回同一调用，之后返回最终文本。
 /// </summary>
 internal sealed class RepeatingToolCallClient(PureToolCall call, int rounds, string finalText = "done")
@@ -188,7 +188,7 @@ internal sealed class CapturingTextClient(string text) : IPureModelClient
     }
 }
 
-/// <summary>记录工具调用并返回成功的调度器（子代理测试）。</summary>
+/// <summary>记录工具调用并返回成功的调度器。</summary>
 internal sealed class RecordingDispatcher : IPureToolDispatcher
 {
     public List<PureToolCall> Calls { get; } = new();

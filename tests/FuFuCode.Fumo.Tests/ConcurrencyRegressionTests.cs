@@ -6,7 +6,6 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
-using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -18,7 +17,7 @@ using FuFuCode.Core.Backend;
 namespace FuFuCode.Fumo.Tests;
 
 /// <summary>
-/// 并发回归验收：覆盖 FUMO 内核、时间线锁、工具超时与审批暂停、子代理信号量、
+/// 并发回归验收：覆盖 FUMO 内核、时间线锁、工具超时与审批暂停、挂起与容量归还、
 /// 协议客户端每请求状态隔离、会话终态与后台排干、引擎历史快照以及原子图片落盘。
 /// 全部离线运行，不触及用户真实会话目录。
 /// </summary>
@@ -34,7 +33,7 @@ internal static class ConcurrencyRegressionTests
         {
             await WorkspaceTimelineDoesNotSerializeLongActionsAsync(checks, scratch);
             await InvocationDeadlinePreArmAndSuspendTestsAsync(checks, scratch);
-            await SubagentConcurrencyStressTestsAsync(checks);
+            await SuspensionCapacityStressAsync(checks, scratch);
             await ProtocolClientConcurrencyTestsAsync(checks);
             await ChatSessionLifecycleAndEngineHistoryTestsAsync(checks, scratch);
         }
@@ -62,7 +61,7 @@ internal static class ConcurrencyRegressionTests
         var longEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseLong = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        // 模拟后台/慢速写入动作（如 shared_rw 子代理或被剥离的长命令）：暂停在 action 内部。
+        // 模拟后台/慢速写入动作（如 shared_rw 成员或后台长命令）：暂停在 action 内部。
         var longTask = timeline.RunTrackedAsync(
             new PureToolCall("long-1", "run_command", """{"command":"slow"}"""),
             async ct =>
@@ -255,93 +254,60 @@ internal static class ConcurrencyRegressionTests
             "ProductionToolDispatcher.DescribeTool(run_command) 预先提取 timeout_seconds 作为 DefaultTimeout");
     }
 
-    // 3. Bug #3：SubagentConcurrency DynamicGate 与 Slot.YieldWhileWaitingAsync 并发压测，无死锁不漏许可。
-    private static async Task SubagentConcurrencyStressTestsAsync(Checks checks)
+    // 3. 阻塞等待交给 K1 后，调度容量在挂起时就要归还，不能一直占到收到答复。
+    private static async Task SuspensionCapacityStressAsync(Checks checks, string scratch)
     {
-        var type = typeof(SubagentRuntime).Assembly.GetType("FuFuCode.Core.Backend.SubagentConcurrency")
-            ?? throw new InvalidOperationException("SubagentConcurrency type missing");
-        var enterMethod = type.GetMethod("EnterAsync", BindingFlags.Public | BindingFlags.Static)
-            ?? throw new InvalidOperationException("SubagentConcurrency.EnterAsync missing");
-        var slotType = type.GetNestedType("Slot", BindingFlags.NonPublic | BindingFlags.Public)
-            ?? throw new InvalidOperationException("SubagentConcurrency.Slot missing");
-        var yieldMethod = slotType.GetMethod("YieldWhileWaitingAsync", BindingFlags.Public | BindingFlags.Instance)
-            ?? throw new InvalidOperationException("Slot.YieldWhileWaitingAsync missing");
-        var yieldTask = yieldMethod.MakeGenericMethod(typeof(int));
-
-        static async Task<IAsyncDisposable> EnterAsync(MethodInfo m, int? limit, CancellationToken ct)
-        {
-            var task = (Task)m.Invoke(null, [limit, ct])!;
-            await task.ConfigureAwait(false);
-            return (IAsyncDisposable)task.GetType().GetProperty("Result")!.GetValue(task)!;
-        }
-
         const int limit = 3;
-        var errors = new ConcurrentQueue<Exception>();
-
-        // 3a. 高竞争获取 + 极短取消竞争 + 正常释放。
-        var workers = Enumerable.Range(0, 48).Select(i => Task.Run(async () =>
+        var pool = new CapacityClaim("member-wait-" + Guid.NewGuid().ToString("N"), limit);
+        var descriptor = CapabilityDescriptor.Meta(new("msg", "wait", "{}"), ToolEffect.Session) with
         {
+            Pools = [pool],
+            Suspendable = true,
+        };
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+        var held = new List<IDisposable>();
+        async Task<bool> WaitForReplyAsync(int index)
+        {
+            var token = index % 3 == 0 ? cancel.Token : deadline.Token;
+            var call = new PureToolCall($"ask-{index}", "msg", """{"action":"ask"}""");
+            var dispatcher = new DelegateDispatcher(_ => descriptor, (c, _) => Task.FromResult(
+                new PureToolResult(c.Id, true, "waiting") { Suspension = new("operator") }));
+            var loop = new NativeAgentLoop(new FixedToolCallClient(call), dispatcher);
+            var events = new KernelEventLog();
             try
             {
-                using var cts = new CancellationTokenSource();
-                if (i % 3 == 0) cts.CancelAfter((i % 5) + 1);
-                await using var slot = await EnterAsync(enterMethod, limit, cts.Token);
-                if (i % 4 == 1)
+                var turn = await loop.ExecuteLoopAsync([], ["msg"], "offline", new LoopOptions
                 {
-                    await (Task<int>)yieldTask.Invoke(slot, [(Func<Task<int>>)(async () =>
-                    {
-                        await Task.Delay(2);
-                        return i;
-                    }), CancellationToken.None])!;
-                }
-                else
-                {
-                    await Task.Delay(2);
-                }
+                    Workspace = scratch,
+                    Describe = _ => descriptor,
+                    RecordEvent = e => events.Append(e).Sequence,
+                }, cancellationToken: token);
+                return turn.Status == PureAgentTurnStatus.Suspended && events.PendingSuspensions.Single().Call?.Id == call.Id;
             }
-            catch (OperationCanceledException) { }
-            catch (Exception ex) { errors.Enqueue(ex); }
-        })).ToArray();
-
-        await Task.WhenAll(workers).WaitAsync(TimeSpan.FromSeconds(15));
-        checks.Equal(0, errors.Count, "SubagentConcurrency 48 并发获取/取消/让出零异常");
-
-        // 3b. YieldWhileWaitingAsync 与 DisposeAsync 刻意交错竞争（绝不能丢许可或双释放）。
-        for (var round = 0; round < 16; round++)
-        {
-            var slot = await EnterAsync(enterMethod, limit, CancellationToken.None);
-            var insideYield = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var finishYield = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-
-            var yieldRun = Task.Run(async () =>
-            {
-                await (Task<int>)yieldTask.Invoke(slot, [(Func<Task<int>>)(async () =>
-                {
-                    insideYield.TrySetResult();
-                    await finishYield.Task;
-                    return 1;
-                }), CancellationToken.None])!;
-            });
-
-            await insideYield.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            var disposeTask = Task.Run(async () => await slot.DisposeAsync());
-            finishYield.TrySetResult();
-            await Task.WhenAll(yieldRun, disposeTask).WaitAsync(TimeSpan.FromSeconds(5));
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { return false; }
         }
-
-        // 3c. 验证全部 limit 个许可都完整归还且可立即同时获取。
-        var held = new List<IAsyncDisposable>();
+        Task<bool>[] jobs;
         try
         {
-            using var drainCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            for (var i = 0; i < limit; i++)
-                held.Add(await EnterAsync(enterMethod, limit, drainCts.Token));
-            checks.Equal(limit, held.Count, "SubagentConcurrency 压测后全部 3 个许可完整归还、无泄漏");
+            for (var i = 0; i < limit; i++) held.Add(await ProcessCapacity.EnterAsync(pool, deadline.Token));
+            jobs = Enumerable.Range(0, 48).Select(WaitForReplyAsync).ToArray();
+            checks.Check(jobs.All(job => !job.IsCompleted), "all member schedulers contend for the same process capacity");
+            cancel.Cancel();
+            await Task.WhenAll(jobs.Where((_, i) => i % 3 == 0)).WaitAsync(deadline.Token);
+            checks.Check(jobs.Where((_, i) => i % 3 != 0).All(job => !job.IsCompleted),
+                "cancelling queued members does not release another member's lease");
         }
         finally
         {
-            foreach (var h in held) await h.DisposeAsync();
+            foreach (var lease in held) lease.Dispose();
         }
+        var results = await Task.WhenAll(jobs).WaitAsync(deadline.Token);
+        checks.Check(results.Select((suspended, i) => suspended == (i % 3 != 0)).All(match => match),
+            "queued cancellation and K1 suspension each settle exactly once");
+        var snapshot = ProcessCapacity.Snapshot().Single(p => p.Name == pool.Name);
+        checks.Check(snapshot.InUse == 0 && snapshot.Available == limit,
+            "pending operator replies hold no scheduler leases after contention");
     }
 
     // 4. Bug #4：四大协议客户端在共享实例并发请求下隔离每请求与每尝试状态，不互相污染。
@@ -479,7 +445,7 @@ internal static class ConcurrencyRegressionTests
             "GoogleGeminiModelClient 并发 thought_signature 降级不影响并发 google_search 请求");
     }
 
-    // 5. Bug #5/#6/#7：NativeCSharpChatSession 终态顺序 + StopAsync 排干后台剥离工具 + GetState/图片落盘并发安全。
+    // 5. Bug #5/#6/#7：NativeCSharpChatSession 终态顺序 + StopAsync 排干后台挂起命令 + GetState/图片落盘并发安全。
     private static async Task ChatSessionLifecycleAndEngineHistoryTestsAsync(Checks checks, string scratch)
     {
         // 5a. TurnSettled / PromptHandled 回调期仍持有回合所有权以便同步重入 SendAsync 安全排队，
@@ -522,17 +488,18 @@ internal static class ConcurrencyRegressionTests
                 "终态回调维持工作线程所有权以让同步重入 SendAsync 排队，结束后回落 Idle 且支持 CompactContextAsync");
         }
 
-        // 5b. 被 Steer 剥离到后台的长工具未退出时调用 StopAsync / DisposeAsync：
+        // 5b. 收到 Steer 后非阻塞挂起的长命令未退出时调用 StopAsync / DisposeAsync：
         //     必须等待后台观测完成，且绝不因提前 Dispose _backgroundToolsCts 抛 ObjectDisposedException。
         var startedTool = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var detachedObserved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var backgroundObserved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var cleanupCompleted = 0;
         var toolDesc = new CapabilityDescriptor(
-            new PureToolDefinition("run_command", "detachable", """{"type":"object"}"""),
-            ToolEffect.Write,
-            Detachable: true);
+            new PureToolDefinition("run_command", "background", """{"type":"object"}"""), ToolEffect.Write)
+        {
+            SuspendOnSteer = new("后台命令", Blocking: false),
+        };
 
-        var detachDispatcher = new DelegateDispatcher(
+        var commandDispatcher = new DelegateDispatcher(
             _ => toolDesc,
             async (call, ct) =>
             {
@@ -553,14 +520,14 @@ internal static class ConcurrencyRegressionTests
         var model5b = new ScriptedTurnModel(
             new PureToolCall("dc1", "run_command", """{"command":"slow"}"""),
             "steered-done");
-        var engine5b = new PureCSharpAgentEngine(detachDispatcher, model5b, maxIterations: 4);
+        var engine5b = new PureCSharpAgentEngine(commandDispatcher, model5b, maxIterations: 4);
         var sessionErrors = new ConcurrentQueue<string>();
         await using (var session5b = new NativeCSharpChatSession(engine5b, modelId: "m"))
         {
             var secondTurnStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             session5b.BackgroundCommandsChanged += (commands, _) =>
             {
-                if (commands.Count > 0) detachedObserved.TrySetResult();
+                if (commands.Count > 0) backgroundObserved.TrySetResult();
             };
             session5b.Event += (_, e) =>
             {
@@ -572,12 +539,18 @@ internal static class ConcurrencyRegressionTests
             await session5b.SendAsync("start-long");
             await startedTool.Task.WaitAsync(TimeSpan.FromSeconds(10));
             await session5b.SteerAsync("move-it-to-background");
-            await detachedObserved.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await backgroundObserved.Task.WaitAsync(TimeSpan.FromSeconds(10));
             await secondTurnStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
+            checks.Check(engine5b.Events.PendingSuspensions.Single().Call?.Id == "dc1" && !engine5b.Events.IsBlocked,
+                "Steer 只挂起当前命令，不阻塞会话继续处理插话");
             await session5b.StopAsync().WaitAsync(TimeSpan.FromSeconds(10));
             checks.Equal(1, Volatile.Read(ref cleanupCompleted),
-                "StopAsync 等待已剥离后台工具收敛结束且无 ObjectDisposedException");
+                "StopAsync 等待后台命令收敛结束且无 ObjectDisposedException");
+            checks.Check(engine5b.Events.PendingSuspensions.Count == 0 &&
+                         engine5b.Events.Read().Count(e => e.Kind == "resumed" && e.Call?.Id == "dc1" &&
+                             e.Inbound is { Delivery: InboundDelivery.Reply, External: true, InReplyTo: "dc1" }) == 1,
+                "StopAsync 排干前，后台命令仅以一次外部 Reply 解除原挂起");
             checks.Equal(0, sessionErrors.Count, "StopAsync 过程未产生会话错误");
         }
 

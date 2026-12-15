@@ -14,7 +14,6 @@ internal static class Program
         SessionPdfExportTests.Run(checks);
         StreamingRebuilderTests.Run(checks);
         Task.Run(() => ExternalBrowserBridgeAppTests.RunAsync(checks)).GetAwaiter().GetResult();
-        TestUiHost.PumpTask(ArchiveSelfTest.RunAsync(m => checks.Check(true, m), m => checks.Check(false, m)));
         TestUiHost.PumpTask(CrossGlobalSelfTest.RunAsync(m => checks.Check(true, m), m => checks.Check(false, m)));
         if (TestUiHost.PumpTask(StorageTests.RunAsync()) != 0) return 1;
 
@@ -23,7 +22,6 @@ internal static class Program
         {
             if (SettingsTests.Run() != 0) return 1;
         }
-        if (GraphUiTests.Run(args) != 0) return 1;
         ChatAttachmentsSelfTest.Run(m => checks.Check(true, m), m => checks.Check(false, m));
         DockInteractionSelfTest.Run(m => checks.Check(true, m), m => checks.Check(false, m));
         TestUiHost.PumpTask(TimelineHistorySelfTest.RunAsync(m => checks.Check(true, m), m => checks.Check(false, m)));

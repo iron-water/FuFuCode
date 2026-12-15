@@ -294,6 +294,12 @@ internal sealed partial class HubSession
         await _operations.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            // TurnSettled can be observed by a client before the worker releases its slot.
+            // Wait only for that handoff, never for an active model turn. ReserveIdle rechecks
+            // actual activity and the queue in case a new turn won the race.
+            Task settling;
+            lock (_gate) settling = _settling;
+            await settling.WaitAsync(cancellationToken).ConfigureAwait(false);
             using (ReserveIdle()) await operation().ConfigureAwait(false);
         }
         finally

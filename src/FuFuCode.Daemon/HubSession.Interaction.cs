@@ -8,7 +8,7 @@ namespace FuFuCode.Daemon;
 
 /// <summary>
 /// 审批与交互路由（§8 第 7 条）：待批项与待答交互指向发起当前回合的客户端；它不在线时改为发给全部订阅者，
-/// 先答者生效；没有任何订阅者时一直挂着，等有客户端订阅再从快照里看到。
+/// 先答者生效；没有窗口时，原生工具等待交给 K1，其他非工具交互保留至应答或显式取消。
 /// </summary>
 internal sealed partial class HubSession
 {
@@ -42,10 +42,12 @@ internal sealed partial class HubSession
             foreach (var request in ui.PendingExtensionUiRequests.Where(r => r.Method != "confirm"))
                 _dialogs[DialogId(request)] = new(request, Map(request, null));
         }
+        AttachHumanWaits();
     }
 
     private void DetachInteraction()
     {
+        DetachHumanWaits();
         if (_approvalGate is not null)
         {
             _approvalGate.Requested -= OnApprovalRequested;
@@ -103,7 +105,7 @@ internal sealed partial class HubSession
         });
         lock (_gate)
         {
-            if (_closed || _activity == SessionActivity.Cancelling || _subscribers.Count == 0)
+            if (_closed || _activity == SessionActivity.Cancelling || cancellationToken.IsCancellationRequested)
                 return false;
             var approval = new HostApproval(id, id, "external_browser_action", argsJson, title, AllowSession: false, TargetLocked());
             _approvals[id] = approval;
@@ -123,7 +125,7 @@ internal sealed partial class HubSession
             {
                 _relayApprovals.Remove(id);
                 if (_approvals.Remove(id))
-                    Emit(HostProtocol.Frames.ApprovalClosed, HostProtocol.ToElement(new HostApprovalClosed(id, false, false, "timeout", "审批已取消或超时。")));
+                    Emit(HostProtocol.Frames.ApprovalClosed, HostProtocol.ToElement(new HostApprovalClosed(id, false, false, "cancelled", "审批已取消。")));
             }
             _maybeIdle(this);
         }
@@ -157,6 +159,7 @@ internal sealed partial class HubSession
     {
         foreach (var approval in _approvals.Values.ToArray())
         {
+            if (TryTransferLocked(approval.ToolCallId)) continue;
             if (approval.Target is not { } target || IsOwnerOnlineLocked(target)) continue;
             var open = approval with { Target = null };
             _approvals[open.ApprovalId] = open;
@@ -164,6 +167,7 @@ internal sealed partial class HubSession
         }
         foreach (var (id, pending) in _dialogs.ToArray())
         {
+            if (TryTransferLocked(pending.Request.Id, question: pending.Request.Method == "ask_user")) continue;
             if (pending.Dialog.Target is not { } target || IsOwnerOnlineLocked(target)) continue;
             var open = pending with { Dialog = pending.Dialog with { Target = null } };
             _dialogs[id] = open;
@@ -175,7 +179,7 @@ internal sealed partial class HubSession
     {
         lock (_gate)
         {
-            if (_closed || _activity == SessionActivity.Cancelling) return;
+            if (_closed || _activity == SessionActivity.Cancelling || TryTransferLocked(request.ToolCallId)) return;
             var approval = Map(request, TargetLocked());
             _approvals[approval.ApprovalId] = approval;
             Emit(HostProtocol.Frames.Approval, HostProtocol.ToElement(approval));
@@ -203,7 +207,7 @@ internal sealed partial class HubSession
         }
         lock (_gate)
         {
-            if (_closed) return;
+            if (_closed || TryTransferLocked(request.Id, question: request.Method == "ask_user")) return;
             var pending = new PendingDialog(request, Map(request, TargetLocked()));
             _dialogs[pending.Dialog.DialogId] = pending;
             Emit(HostProtocol.Frames.Dialog, HostProtocol.ToElement(pending.Dialog));
@@ -241,11 +245,17 @@ internal sealed partial class HubSession
     public async Task<HostApprovalClosed> ApproveAsync(string client, string approvalId, string decision,
         CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (FindHumanWait(approvalId, approval: true) is { } wait)
+            return await DecideHumanApprovalAsync(wait, client, decision, cancellationToken).ConfigureAwait(false);
+
         TaskCompletionSource<bool>? relayTcs = null;
         lock (_gate)
         {
             if (_relayApprovals.TryGetValue(approvalId, out var pendingRelay))
             {
+                if (decision is not ("approve" or "deny")) throw new ArgumentException("只能批准本次操作或拒绝。");
+                if (!pendingRelay.TrySetResult(decision == "approve")) throw new InvalidOperationException("审批已失效。");
                 relayTcs = pendingRelay;
                 _relayApprovals.Remove(approvalId);
                 _approvals.Remove(approvalId);
@@ -253,8 +263,7 @@ internal sealed partial class HubSession
         }
         if (relayTcs is not null)
         {
-            var approved = decision is "approve" or "approve-session";
-            relayTcs.TrySetResult(approved);
+            var approved = decision == "approve";
             var closed = new HostApprovalClosed(approvalId, approved, Accepted: true, Source: client, Message: null);
             lock (_gate)
             {
@@ -280,6 +289,12 @@ internal sealed partial class HubSession
 
     public async Task RespondDialogAsync(HostDialogArgs args, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (FindHumanWait(args.DialogId, approval: false) is { } wait)
+        {
+            await RespondHumanDialogAsync(wait, args, cancellationToken).ConfigureAwait(false);
+            return;
+        }
         ExtensionUiRequest request;
         lock (_gate)
         {
@@ -288,7 +303,8 @@ internal sealed partial class HubSession
             Emit(HostProtocol.Frames.DialogClosed, HostProtocol.ToElement(new HostDialogClosed(
                 args.DialogId, Answered: true, Cancelled: args.Kind == PiExtensionUiResponseKind.Cancelled)));
         }
-        await _ui!.RespondToExtensionUiAsync(request, args.ToResponse(), cancellationToken).ConfigureAwait(false);
+        // The winner already consumed the dialog under the lock. A socket closing now must not orphan the waiter.
+        await _ui!.RespondToExtensionUiAsync(request, args.ToResponse(), CancellationToken.None).ConfigureAwait(false);
     }
 
     /// <summary>持锁调用：停止或回合落定时，剩下的待答交互一律失效（审批由审批通道自己关闭）。</summary>
@@ -296,9 +312,11 @@ internal sealed partial class HubSession
     {
         foreach (var id in _dialogs.Keys.ToArray())
         {
+            if (_humanWaits.ContainsKey(id)) continue;
             _dialogs.Remove(id);
             Emit(HostProtocol.Frames.DialogClosed, HostProtocol.ToElement(new HostDialogClosed(id)));
         }
+        RestoreHumanWaitsLocked();
     }
 
     private static string DialogId(ExtensionUiRequest request) => $"{request.Generation:N}:{request.Id}";

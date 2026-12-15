@@ -54,7 +54,6 @@ internal sealed class NotificationDeliveryModule(IMainWindowShell shell)
         {
             _shell.SetNotificationPromptVisible(_shell.Notifications.HasPrompt && (ViewModel.DeliversToToast ||
                 (ViewModel.DeliversToWindows && _shell.Notifications.LatestPrompt is { } latest && _windowsFallbackKeys.Contains(latest.Key))));
-            Avalonia.Automation.AutomationProperties.SetHelpText(_shell.CaptionNotifications, "切换对话 / 协作拓扑");
             _shell.NotificationsView.ShowChannelPrompt(ViewModel.DeliversToPage
                 ? _shell.Notifications.Items.FirstOrDefault(item => item.IsProactive && !item.IsRead && (!item.IsApproval || item.RequiresAction)) : null);
             _shell.PluginPages.WindowBridges?.NotifyNotificationsChanged();
@@ -113,7 +112,8 @@ internal sealed class NotificationDeliveryModule(IMainWindowShell shell)
             result = WindowsNoticeDeliveryForTesting is { } test ? await test(notice) : Program.SelfTestMode
                 ? new WindowsToastResult(false, "自测不投递系统通知，已回退应用内提醒")
                 : await WindowsToastService.SendAsync(notice.Key, notice.Title, ForwardableMessage(notice),
-                    _shell.Host is null ? null : Integration.SessionDeepLink.Create(notice.SessionId, _shell.Host.ProjectPath),
+                    notice.TeamId is { } team ? SessionDeepLink.CreateInbox(team, notice.SessionId) :
+                    _shell.Host is null ? null : SessionDeepLink.Create(notice.SessionId, _shell.Host.ProjectPath),
                     WindowsActionsFor(notice));
         }
         catch (Exception error) { result = new(false, "系统通知未送达，已回退应用内提示：" + error.GetBaseException().Message); }

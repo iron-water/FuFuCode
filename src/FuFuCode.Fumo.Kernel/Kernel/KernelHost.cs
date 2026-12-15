@@ -35,12 +35,12 @@ public sealed record KernelHost(string Identity, string Workspace, ToolEffect Al
     public AgentIdentity? Agent { get; init; }
     /// <summary>宿主实时解析的最新身份（例如普通根会话动态创建团队后的成员身份）；仅供宿主与内核边界读取。</summary>
     public Func<AgentIdentity?>? ResolveAgent { get; init; }
-    internal AgentIdentity? EffectiveAgent => ResolveAgent?.Invoke() ?? Agent;
-    /// <summary>只供宿主为当前会话签发协作能力，绝不交给子代理复用。</summary>
+    internal AgentIdentity? EffectiveAgent => ResolveAgent == null ? Agent : ResolveAgent() ?? throw new UnauthorizedAccessException("宿主无法确认成员身份。");
+    /// <summary>只供宿主为当前会话签发协作能力，绝不交给团队成员复用。</summary>
     public Func<IEnumerable<Capability>>? LabmenCapabilities { get; init; }
     public KernelBudget Budget { get; init; } = new();
     public WorkspaceIdentity? WorkspaceIdentity { get; init; }
-    /// <summary>是否为受管隔离工作树（如 Graph 执行副本或子代理 worktree）；为 true 时启用工作树读写边界墙。普通会话默认为 false。</summary>
+    /// <summary>是否为受管隔离工作树（如 团队成员 fork）；为 true 时启用工作树读写边界墙。普通会话默认为 false。</summary>
     public bool ManagedWorkspace { get; init; }
     public bool CheckpointPerRound { get; init; }
     public Action<string>? RoundCheckpoint { get; init; }
@@ -53,7 +53,7 @@ public sealed record KernelHost(string Identity, string Workspace, ToolEffect Al
     public IReadOnlyDictionary<string, string>? ProcessEnvironment { get; init; }
     public KernelPermissions Permissions { get; init; } = new();
     public ModelGrant GrantCeiling { get; init; } = ModelGrant.All;
-    public SubagentPolicy? Subagents { get; init; }
+    public DispatchPolicy? Dispatch { get; init; }
     public Services.KernelServices? ApplicationServices { get; init; }
     /// <summary>纯 C# 宿主代码按会话注入的受管能力提供者（不得覆盖内核内置原语或元工具，不开放给动态脚本或 ext/ 扩展）。</summary>
     public Func<IEnumerable<ICapabilityProvider>>? CapabilityProviders { get; init; }

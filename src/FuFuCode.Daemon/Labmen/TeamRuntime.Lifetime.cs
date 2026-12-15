@@ -16,14 +16,22 @@ internal sealed partial class TeamRuntime
         switch (action)
         {
             case "cancel":
-                await StopAsync(teamId, team.Members.Single(m => m.OperatorId == null).Id, null, token).ConfigureAwait(false);
-                break;
+                var root = team.Members.Single(m => m.OperatorId == null);
+                foreach (var child in team.Members.Where(m => m.OperatorId == root.Id))
+                    await StopAsync(teamId, child.Id, null, token).ConfigureAwait(false);
+                return;
             case "suspend":
             case "resume":
                 break;
             default: throw new ArgumentOutOfRangeException(nameof(action));
         }
 
+        if (action == "resume")
+        {
+            // A crash after settling a child can precede the K1 reply to its waiter. Re-check
+            // dependencies before replaying intents, without bypassing the window/unknown gate.
+            lock (_gate) WakeWaitersLocked(Get(teamId), [], deferAdmission: true);
+        }
         foreach (var candidate in team.Members)
         {
             if (action == "suspend" ? candidate.State != "running" : candidate.State != "suspended") continue;
@@ -31,6 +39,8 @@ internal sealed partial class TeamRuntime
             using (pin)
             {
                 if (session.Session.Chat is not NativeCSharpChatSession { KernelEvents: KernelEventLog log } native) continue;
+                var unowned = action == "resume" && HasUnownedEffects(session, native);
+                if (action == "resume" && !unowned && TryReconcileSettlement(teamId, candidate, session, log)) continue;
                 TeamNotice? wake = null;
                 var wakeups = new List<TeamNotice>();
                 lock (_gate)
@@ -50,9 +60,22 @@ internal sealed partial class TeamRuntime
                         continue;
                     }
 
+                    // A queued steer cannot get in front of the reply which releases a blocking K1.
+                    var waiting = _store.Pending(teamId).Where(n => n.To == member.Id && n.Delivery != "passive").ToArray();
+                    if (waiting.Length != 0 && !session.State.Busy)
+                    {
+                        // An unfinished turn may have consumed its wake before the host persisted the
+                        // receipt. It needs a continuation, not a duplicate input which cannot wake it.
+                        var consumed = log.Read().Select(e => e.ConsumedInboundId).OfType<string>().ToHashSet(StringComparer.Ordinal);
+                        foreach (var input in waiting.Where(n => consumed.Contains(n.DeliveryId)))
+                            current = Save(current, "delivered", input);
+                        waiting = waiting.Where(n => !consumed.Contains(n.DeliveryId)).ToArray();
+                    }
+                    var pending = waiting.OrderByDescending(n => n.Delivery == "reply" &&
+                        log.PendingSuspensions.Any(e => e.Call?.Id == n.InReplyTo)).FirstOrDefault();
                     if (action == "resume" && member.State == "suspended" && member.WaitCall == null &&
-                        member.WaitingFor == null && !session.State.Busy && !log.PendingSuspensions.Any(e => e.Call?.Name != LifetimeWait) &&
-                        native.TerminalFacts.Unknown.Count != 0)
+                        member.WaitingFor == null && !session.State.Busy &&
+                        (!log.IsBlocked || marker != null || pending?.Delivery == "reply") && unowned)
                     {
                         if (marker?.Call is { } blockedWait)
                             log.Append(new("resumed", Call: blockedWait, Detail: teamId, Result: new(blockedWait.Id, false, "unknown_terminal_facts")));
@@ -63,8 +86,8 @@ internal sealed partial class TeamRuntime
                     {
                         if (marker?.Call is { } wait)
                             log.Append(new("resumed", Call: wait, Detail: teamId, Result: new(wait.Id, true, action)));
-                        if (action == "cancel" || member.State != "suspended" || member.WaitCall != null ||
-                            member.WaitingFor != null || log.IsBlocked) continue;
+                        if (member.State != "suspended" || member.WaitCall != null || member.WaitingFor != null ||
+                            log.IsBlocked && pending?.Delivery != "reply") continue;
 
                         // A quick reopen merely disarms the barrier. The current turn will keep its original slot.
                         if (session.State.Busy && marker != null)
@@ -72,20 +95,25 @@ internal sealed partial class TeamRuntime
                             Save(Replace(current, member with { State = "running" }), "resumed");
                             continue;
                         }
-                        if (native.TerminalFacts.Unknown.Count != 0) continue;
+                        if (unowned) continue;
                         // A restart may leave an intent between the journal append and the receiver's durable receipt.
                         // Reuse the original ID in that case. Never submit the old task or repeat a tool call.
-                        wake = _store.Pending(teamId).FirstOrDefault(n => n.To == member.Id && n.Delivery == "wake" && n.From == "host");
+                        wake = pending;
                         if (wake == null)
                         {
-                            wake = new(Key(), "host", member.Id, "窗口已重开。请从已记录的进度继续，不要重复已完成的操作。",
+                            wake = new(Key(), "host", member.Id, "会话已恢复。请从已记录的进度继续，不要重复已完成的操作。",
                                 "wake", DateTimeOffset.UtcNow);
                             Save(current, "intent", wake);
                         }
                     }
                 }
                 foreach (var w in wakeups) Dispatch(teamId, w);
-                if (wake != null) await DeliverAsync(teamId, wake, token).ConfigureAwait(false);
+                if (wake != null)
+                {
+                    await DeliverAsync(teamId, wake, token).ConfigureAwait(false);
+                    foreach (var remaining in _store.Pending(teamId).Where(n => n.To == candidate.Id && n.DeliveryId != wake.DeliveryId))
+                        await DeliverAsync(teamId, remaining, token).ConfigureAwait(false);
+                }
             }
         }
     }

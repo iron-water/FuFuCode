@@ -416,15 +416,6 @@ internal static class IntegrationRenderWaveTests
 
     private static async Task TestOptionalDiagramExtensionsThroughRichRowsAsync()
     {
-        // 1. Catalog discovery: optional, NOT enabled by default!
-        var defaultCatalog = ExtensionCatalog.ScanDefault();
-        var pumlPkg = defaultCatalog.Find("diagram.plantuml");
-        var drawioPkg = defaultCatalog.Find("diagram.drawio");
-        Require(pumlPkg is { Manifest.EnabledByDefault: false },
-            "diagram.plantuml discovered in ExtensionCatalog with EnabledByDefault=false");
-        Require(drawioPkg is { Manifest.EnabledByDefault: false },
-            "diagram.drawio discovered in ExtensionCatalog with EnabledByDefault=false");
-
         var root = NewTempDir("int-extensions");
         try
         {
@@ -453,11 +444,11 @@ internal static class IntegrationRenderWaveTests
                     missingText.Contains("Alice -> Bob", StringComparison.Ordinal),
                 "disabled/missing PlantUML extension preserves fenced source without fabricated images");
 
-            // 2. Enable diagram extensions in isolated runtime and verify end-to-end RichRows fence + file rendering!
+            // Validate the manifests from this build, not an unrelated installation on the test machine.
             var activeData = root.CreateSubdirectory("active-data").FullName;
             var extRoot = root.CreateSubdirectory("ext").FullName;
-            CopyBuiltExtension(extRoot, "diagram-plantuml", "FuFuCode.Extensions.DiagramPlantUml");
-            CopyBuiltExtension(extRoot, "diagram-drawio", "FuFuCode.Extensions.DiagramDrawio");
+            DiagramPluginTests.CopyBuiltExtensionTo(extRoot, "diagram-plantuml", "FuFuCode.Extensions.DiagramPlantUml");
+            DiagramPluginTests.CopyBuiltExtensionTo(extRoot, "diagram-drawio", "FuFuCode.Extensions.DiagramDrawio");
 
             await using var activeRuntime = new ExtensionRuntime(new()
             {
@@ -467,8 +458,9 @@ internal static class IntegrationRenderWaveTests
                 WatchState = false,
             });
             await activeRuntime.StartAsync(projectPath: null);
-            await activeRuntime.SetEnabledAsync("diagram.plantuml", true);
-            await activeRuntime.SetEnabledAsync("diagram.drawio", true);
+            foreach (var id in new[] { "diagram.plantuml", "diagram.drawio" })
+                Require(activeRuntime.Status(id) is { Manifest.EnabledByDefault: true, ExplicitChoice: false, IsActive: true },
+                    $"{id} must be discovered and active by default");
             using var activeHost = new FuiDiagramHost(activeRuntime);
 
             var activeRows = new RichRows { DiagramHost = activeHost };
@@ -1004,42 +996,6 @@ internal static class IntegrationRenderWaveTests
         }
         using var data = bmp.Encode(SKEncodedImageFormat.Png, 90);
         return data.ToArray();
-    }
-
-    private static void CopyBuiltExtension(string extRoot, string slug, string assemblyName)
-    {
-        var dllName = assemblyName + ".dll";
-        var dir = FindBuiltExtensionDir(slug, assemblyName, dllName);
-        var dest = Directory.CreateDirectory(Path.Combine(extRoot, slug)).FullName;
-        File.Copy(Path.Combine(dir, dllName), Path.Combine(dest, dllName), overwrite: true);
-        File.Copy(Path.Combine(dir, "manifest.json"), Path.Combine(dest, "manifest.json"), overwrite: true);
-    }
-
-    private static string FindBuiltExtensionDir(string slug, string assemblyName, string dllName)
-    {
-        var candidates = new List<string>();
-        foreach (var start in new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() })
-        {
-            var d = new DirectoryInfo(start);
-            for (var depth = 0; depth < 10 && d is not null; depth++, d = d.Parent)
-            {
-                if (Directory.Exists(Path.Combine(d.FullName, "ext")) &&
-                    Directory.Exists(Path.Combine(d.FullName, "src", "FuFuCode.Fui")))
-                {
-                    candidates.Add(Path.Combine(d.FullName, "out", "ext", slug));
-                    candidates.Add(Path.Combine(d.FullName, "ext", slug, "bin", "Release", "net11.0"));
-                    candidates.Add(Path.Combine(d.FullName, "ext", slug, "bin", "Debug", "net11.0"));
-                    break;
-                }
-            }
-        }
-
-        foreach (var c in candidates)
-        {
-            if (File.Exists(Path.Combine(c, dllName)) && File.Exists(Path.Combine(c, "manifest.json")))
-                return c;
-        }
-        throw new FileNotFoundException($"Built extension payload not found for {slug} ({dllName}).");
     }
 
     private static DirectoryInfo NewTempDir(string prefix)

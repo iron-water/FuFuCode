@@ -18,7 +18,9 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
 {
     public SecurityPolicyStore Store => store;
     public string? ManagedWorkspaceRoot { get; init; }
-    /// <summary>本会话授权过的命令起始目录。为 null 时工作区外的起始目录一律拒绝（受管工作树、子代理工作树）。</summary>
+    /// <summary>宿主实时签发给模型的成员授权。独立 SDK 未绑定此回调时维持原行为。</summary>
+    public Func<AgentGrants>? AgentGrantsProvider { get; set; }
+    /// <summary>本会话授权过的命令起始目录。为 null 时工作区外的起始目录一律拒绝（受管工作树、团队成员工作树）。</summary>
     public CommandDirectoryGrants? CommandDirectories { get; init; }
     /// <summary>本会话授权过的写入隔离外执行简单命令前缀；为 null 时仅允许逐次人工审批。</summary>
     public CommandPrefixGrants? CommandPrefixes { get; init; }
@@ -114,6 +116,14 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
         var args = doc.RootElement;
         if (args.ValueKind != JsonValueKind.Object) return new(SecurityAction.Deny, "arguments", "工具参数必须是对象。");
         var descriptor = Describe(call.Name);
+        var actionName = args.TryGetProperty("action", out var actionElem) && actionElem.ValueKind == JsonValueKind.String
+            ? actionElem.GetString()?.Trim().ToLowerInvariant() : null;
+        var changesMcp = call.Name == McpGatewayDispatcher.ToolName && McpGatewayDispatcher.ChangesDefinition(actionName);
+        var changesSkill = call.Name == SkillRegistry.ToolName && SkillRegistry.ChangesDefinition(actionName);
+        if ((changesMcp || changesSkill || descriptor.Source == ToolSource.Script ||
+             call.Name == ScriptCatalog.ToolName && !ScriptCatalog.IsReadOnlyCall(call)) &&
+            AgentGrantsProvider?.Invoke().HasFlag(AgentGrants.DynamicTools) == false)
+            return MissingGrant(AgentGrants.DynamicTools);
         if (!s.Enabled && ManagedWorkspaceRoot is null)
         {
             if (descriptor.ChangesWorkspace && descriptor.PathArgument is { } writePathKey)
@@ -121,7 +131,7 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
                 foreach (var rawPath in ResolvePolicyPaths(args, writePathKey, descriptor.LineSelector, checkFilesArray: true))
                 {
                     if (FileAction(rawPath, "write", s) == SecurityAction.Deny)
-                        return new(SecurityAction.Deny, "kernel-data", DescribeFileDenial(rawPath, "write"));
+                        return FileDenial(rawPath, "write");
                 }
             }
             return new(SecurityAction.Allow, "policy", "安全中心已关闭。");
@@ -134,9 +144,8 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
             foreach (var path in ResolvePolicyPaths(args, pathKey, descriptor.LineSelector, checkFilesArray: descriptor.ChangesWorkspace))
             {
                 var action = FileAction(path, operation, s);
-                decisions.Add(new(action,
-                    action == SecurityAction.Deny && IsPrivateDataPath(path) ? "kernel-data" : "file",
-                    action == SecurityAction.Deny ? DescribeFileDenial(path, operation) : "文件访问规则"));
+                decisions.Add(action == SecurityAction.Deny
+                    ? FileDenial(path, operation) : new(action, "file", "文件访问规则"));
             }
         }
         if (!s.Enabled)
@@ -151,17 +160,12 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
         }
         if (!builtin)
         {
-            var action = args.TryGetProperty("action", out var actionElem) && actionElem.ValueKind == JsonValueKind.String
-                ? actionElem.GetString()?.Trim().ToLowerInvariant()
-                : null;
-            if (string.Equals(call.Name, McpGatewayDispatcher.ToolName, StringComparison.Ordinal) &&
-                action is "upsert_server" or "remove_server" or "toggle_server")
-                decisions.Add(new(SecurityAction.Ask, "mcp-config", $"修改 MCP 服务器配置（{action}）需要人工确认。"));
-            else if (string.Equals(call.Name, SkillRegistry.ToolName, StringComparison.Ordinal) &&
-                     action is "upsert" or "delete")
-                decisions.Add(new(SecurityAction.Ask, "skill-config", $"修改技能定义（{action}）需要人工确认。"));
+            if (changesMcp)
+                decisions.Add(new(SecurityAction.Ask, "mcp-config", $"修改 MCP 服务器配置（{actionName}）需要人工确认。"));
+            else if (changesSkill)
+                decisions.Add(new(SecurityAction.Ask, "skill-config", $"修改技能定义（{actionName}）需要人工确认。"));
             else
-                decisions.Add(new(SecurityAction.Ask, "external-tool", "插件、MCP、技能或子代理能力需要确认；同进程工具不受操作系统沙箱隔离。"));
+                decisions.Add(new(SecurityAction.Ask, "external-tool", "插件、MCP、技能或团队成员能力需要确认；同进程工具不受操作系统沙箱隔离。"));
         }
         foreach (var value in StringValues(args))
         {
@@ -263,6 +267,7 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
         var isPrivate = IsPrivateDataPath(path, full, real);
         // 内核私有数据目录的写/删始终拒绝（不可关底线，防止篡改策略与会话库）；关闭安全策略时放行读取。
         if (isPrivate && (settings.Enabled || operation is "write" or "delete")) return SecurityAction.Deny;
+        if (MissingFileGrant(full, real, operation) != AgentGrants.None) return SecurityAction.Deny;
         if (!settings.Enabled) return SecurityAction.Allow;
         // Both aliases and targets must pass; an alias cannot weaken a target rule.
         SecurityAction Match(string candidate)
@@ -283,16 +288,54 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
         return literal == SecurityAction.Ask || target == SecurityAction.Ask ? SecurityAction.Ask : SecurityAction.Allow;
     }
 
-    internal string DescribeFileDenial(string path, string operation)
+    private static SecurityDecision MissingGrant(AgentGrants grant) =>
+        new(SecurityAction.Deny, "member-grant", grant == AgentGrants.EditTemplates
+            ? "当前成员未获 EditTemplates 授权，不能修改角色模板。"
+            : "当前成员未获 DynamicTools 授权，不能修改动态工具定义或执行动态脚本。");
+
+    private AgentGrants MissingFileGrant(string full, string real, string operation)
+    {
+        if (operation is not ("write" or "delete") || AgentGrantsProvider is not { } provider) return AgentGrants.None;
+        var grants = provider();
+        if (!grants.HasFlag(AgentGrants.EditTemplates) && (AgentRegistry.IsTemplateFile(full) || AgentRegistry.IsTemplateFile(real)))
+            return AgentGrants.EditTemplates;
+        if (!grants.HasFlag(AgentGrants.DynamicTools) && (IsDynamicDefinition(full) || IsDynamicDefinition(real)))
+            return AgentGrants.DynamicTools;
+        return AgentGrants.None;
+    }
+
+    // 仅限制原生文件工具直接改写会被热加载的定义；不解析命令行，不干预用户管理入口或操作系统。
+    private static bool IsDynamicDefinition(string path)
+    {
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (Path.GetDirectoryName(path) is not { } directory) return false;
+        var name = Path.GetFileName(path);
+        var folder = Path.GetFileName(directory);
+        if (folder.Equals(".fumo", comparison) && name.Equals("mcp.json", comparison)) return true;
+        if (Path.GetDirectoryName(directory) is not { } parent) return false;
+        if (folder.Equals("tools", comparison) && Path.GetFileName(parent).Equals(".fumo", comparison) &&
+            name.EndsWith(".json", comparison)) return true;
+        if (!Path.GetFileName(parent).Equals("skills", comparison) || Path.GetDirectoryName(parent) is not { } source ||
+            !name.Equals("SKILL.md", comparison) && !name.Equals(folder + ".md", comparison)) return false;
+        var root = Path.GetFileName(source);
+        return root.Equals(".fumo", comparison) || root.Equals(".agents", comparison) || root.Equals(".claude", comparison);
+    }
+
+    internal string DescribeFileDenial(string path, string operation) => FileDenial(path, operation).Summary;
+
+    private SecurityDecision FileDenial(string path, string operation)
     {
         try
         {
-            if (IsPrivateDataPath(path))
-                return operation is "write" or "delete" ? "内核私有数据目录不可写入/删除。" : "内核私有数据目录受保护。";
+            var full = Path.GetFullPath(path, workspaceRoot);
+            var real = RealPath(full);
+            if (IsPrivateDataPath(path, full, real))
+                return new(SecurityAction.Deny, "kernel-data", operation is "write" or "delete"
+                    ? "内核私有数据目录不可写入/删除。" : "内核私有数据目录受保护。");
+            var missing = MissingFileGrant(full, real, operation);
+            if (missing != AgentGrants.None) return MissingGrant(missing);
             if (ManagedWorkspaceRoot is { } managed)
             {
-                var full = Path.GetFullPath(path, workspaceRoot);
-                var real = RealPath(full);
                 bool InManaged(string candidate)
                 {
                     var relative = Path.GetRelativePath(managed, candidate);
@@ -301,11 +344,11 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
                         !relative.Split(Path.DirectorySeparatorChar).Contains(".git", StringComparer.OrdinalIgnoreCase);
                 }
                 if (!InManaged(full) || !InManaged(real))
-                    return "受管工作树会话仅限访问工作树内文件。";
+                    return new(SecurityAction.Deny, "file", "受管工作树会话仅限访问工作树内文件。");
             }
         }
         catch { }
-        return "文件访问规则";
+        return new(SecurityAction.Deny, "file", "文件访问规则");
     }
 
     private bool IsPrivateDataPath(string path, string? resolvedFull = null, string? resolvedReal = null)

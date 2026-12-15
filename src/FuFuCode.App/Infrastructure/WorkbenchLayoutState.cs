@@ -24,21 +24,19 @@ public sealed class FloatingDockState
 
 public sealed class WorkbenchLayoutState
 {
-    public const string CoreSessionsPageId = "sessions";
-
     public Dictionary<DockZone, List<string>> Pages { get; set; } = new()
     {
-        [DockZone.Left] = [CoreSessionsPageId],
+        [DockZone.Left] = [],
         [DockZone.Right] = [],
         [DockZone.Bottom] = [],
     };
     public Dictionary<DockZone, string?> Selected { get; set; } = new()
     {
-        [DockZone.Left] = CoreSessionsPageId, [DockZone.Right] = null, [DockZone.Bottom] = null,
+        [DockZone.Left] = null, [DockZone.Right] = null, [DockZone.Bottom] = null,
     };
     public Dictionary<DockZone, bool> Hidden { get; set; } = new()
     {
-        [DockZone.Left] = false, [DockZone.Right] = true, [DockZone.Bottom] = true,
+        [DockZone.Left] = true, [DockZone.Right] = true, [DockZone.Bottom] = true,
     };
     public double LeftWidth { get; set; } = 232;
     public double RightWidth { get; set; } = 320;

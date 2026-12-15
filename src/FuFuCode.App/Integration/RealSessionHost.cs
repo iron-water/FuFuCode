@@ -11,7 +11,7 @@ using FuFuCode.Core.Hosting;
 namespace FuFuCode.App.Integration;
 
 /// <summary>
-/// 桌面端会话宿主代理（H3）：全部会话生命周期（创建、订阅、切换、分叉、移动、重命名、安全重启）
+/// 桌面端会话宿主代理（H3）：全部会话生命周期（创建、订阅、切换、分叉、重命名、安全重启）
 /// 统一经 <see cref="RemoteSession"/> 走 <c>FumoHost</c>；每个窗口拥有独立 <c>ClientId</c>
 /// 以支持 §8 第 7 条审批路由（只问发起窗口，断线后广播，先答者生效）。
 /// 关窗退订不中断宿主里的运行中回合（是否停止由退出策略决定）。
@@ -48,10 +48,8 @@ public sealed class RealSessionHost : IAsyncDisposable
 
     /// <summary>首次打开：--session 指定 id；否则恢复该项目最近会话（失败如实诊断并新建）；无会话则新建。</summary>
     public static async Task<RealSessionHost> OpenAsync(AppOptions options, CancellationToken cancellationToken,
-        AppDataLayout? layout = null,
-        Func<string, string, IReadOnlyList<FuFuCode.Core.Backend.ICapabilityProvider>>? sessionToolProviders = null)
+        AppDataLayout? layout = null)
     {
-        _ = sessionToolProviders;
         var projectPath = AppDataLayout.NormalizeProjectPath(options.ProjectPath ?? Environment.CurrentDirectory);
         var appDataLayout = layout ?? new AppDataLayout(options.AppDataRootOverride);
         FuFuCode.Core.Diagnostics.StartupProbe.Mark("host.project", projectPath);
@@ -75,7 +73,7 @@ public sealed class RealSessionHost : IAsyncDisposable
         var remoteOptions = new RemoteSessionOptions(appDataLayout, "app")
         {
             ClientId = clientId,
-            ConversationHook = true,
+            ConversationHook = false,
             StartHost = StartHostForTesting,
         };
 
@@ -95,12 +93,8 @@ public sealed class RealSessionHost : IAsyncDisposable
         }
         else
         {
-            var archivedProjects = ProjectArchive.LoadSet(manager.Metadata);
-            var presentations = SessionPresentation.LoadAll(manager.Metadata);
-            var existing = manager.Metadata.ListSessions(project.Id)
-                .Where(s => !SessionArchive.IsArchived(presentations, s, archivedProjects))
-                .ToArray();
-            if (existing.Length == 0)
+            var existing = manager.Metadata.ListSessions(project.Id).FirstOrDefault();
+            if (existing is null)
             {
                 session = await CreateRemoteAsync(manager, remoteOptions, projectPath, null, cancellationToken)
                     .ConfigureAwait(false);
@@ -109,7 +103,7 @@ public sealed class RealSessionHost : IAsyncDisposable
             {
                 try
                 {
-                    session = await OpenRemoteAsync(manager, remoteOptions, existing[0].Id, cancellationToken)
+                    session = await OpenRemoteAsync(manager, remoteOptions, existing.Id, cancellationToken)
                         .ConfigureAwait(false);
                 }
                 catch (Exception error) when (error is not ProjectTrustDecisionRequiredException
@@ -248,13 +242,6 @@ public sealed class RealSessionHost : IAsyncDisposable
         var result = await ForkSessionAsync(_current, entryId, cancellationToken).ConfigureAwait(false);
         await ReplaceAsync(result.Session).ConfigureAwait(false);
         return result;
-    }
-
-    /// <summary>经宿主移动当前会话到目标项目（文件与元数据原子更新并重装）。</summary>
-    public Task<HostMoved> MoveCurrentAsync(string targetProjectId, CancellationToken cancellationToken = default)
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        return _current.Remote.MoveAsync(targetProjectId, null, createDirectory: false, cancellationToken);
     }
 
     /// <summary>新建会话并切换过去；旧订阅保留到本窗口关闭，不取消后台回合。</summary>

@@ -1,16 +1,14 @@
 using System.Text.Json;
 using FuFuCode.Core.Extensions;
-using FuFuCode.Extensions.SidebarAgents;
 using FuFuCode.Extensions.SidebarContext;
 using FuFuCode.Extensions.SidebarInfo;
 using FuFuCode.Extensions.SidebarJobs;
 using FuFuCode.Extensions.SidebarPlan;
-using FuFuCode.Extensions.WorkspaceChanges;
 
 namespace FuFuCode.Fui.Tests;
 
 /// <summary>
-/// FUI 侧栏集成夹具：用真实的 6 个无头侧栏插件构造进程内 <see cref="ExtensionRuntime"/>，
+/// FUI 侧栏集成夹具：用真实的 4 个无头侧栏插件构造进程内 <see cref="ExtensionRuntime"/>，
 /// 供测试会话实现 <see cref="IFuiExtensionSession"/> 并端到端验证声明式侧栏管线。
 /// </summary>
 internal sealed class TestSidebarExtensionsFixture : IAsyncDisposable
@@ -44,9 +42,7 @@ internal sealed class TestSidebarExtensionsFixture : IAsyncDisposable
             ("sidebar.info", () => new SidebarInfoExtension()),
             ("sidebar.context", () => new SidebarContextExtension()),
             ("sidebar.plan", () => new SidebarPlanExtension()),
-            ("sidebar.agents", () => new SidebarAgentsExtension()),
             ("sidebar.jobs", () => new SidebarJobsExtension()),
-            ("workspace.changes", () => new WorkspaceChangesExtension()),
         };
 
         var factories = new Dictionary<string, Func<IReadOnlyList<IExtension>>>(StringComparer.OrdinalIgnoreCase);

@@ -30,7 +30,7 @@ public sealed partial class SettingsPageViewModel
         if (id is null) return;
         var category = FilteredCategories.FirstOrDefault(item => item.Id == id);
         // 目标不在一级侧栏（Other 层条目）：直接从目录构建选中，侧栏结构不动。
-        if (category is null && SettingsNavCatalog.Find(id) is { } definition && IsCategoryAvailable(definition.Id))
+        if (category is null && SettingsNavCatalog.Find(id) is { } definition)
             category = ToCategory(definition, _navStore.Current);
         if (category is not null) SelectedCategory = category;
     }
@@ -85,11 +85,10 @@ public sealed partial class SettingsPageViewModel
     /// Other 层的小功能收进末尾的「其他」占位项，点占位项在内容区列二级卡。
     /// </summary>
     internal static IEnumerable<SettingsCategoryViewModel> EnumerateSidebarItems(
-        SettingsNavPreference preference, Func<string, bool> isAvailable)
+        SettingsNavPreference preference)
     {
         foreach (var definition in SettingsNavCatalog.All)
         {
-            if (!isAvailable(definition.Id)) continue;
             var effective = preference.EffectiveTier(definition.Id);
             if (effective is SettingsNavTier.Basic or SettingsNavTier.Features)
                 yield return ToCategory(definition, preference);
@@ -105,7 +104,7 @@ public sealed partial class SettingsPageViewModel
     /// <summary>「其他」页右侧列出的小功能入口（当前生效 tier 仍为 Other 的条目）。</summary>
     public IReadOnlyList<SettingsCategoryViewModel> OtherHubItems =>
         SettingsNavCatalog.All
-            .Where(d => IsCategoryAvailable(d.Id) && _navStore.Current.EffectiveTier(d.Id) == SettingsNavTier.Other)
+            .Where(d => _navStore.Current.EffectiveTier(d.Id) == SettingsNavTier.Other)
             .Select(d => ToCategory(d, _navStore.Current))
             .ToArray();
 

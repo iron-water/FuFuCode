@@ -42,7 +42,7 @@ public sealed class SideChatExtension : IExtension
                     title: "新建侧聊",
                     group: "会话",
                     shortcut: "",
-                    description: "在右侧栏开启一条独立临时侧聊",
+                    description: "在当前对话旁开启临时侧聊",
                     execute: async () =>
                     {
                         dock?.OpenPage("sidechat", SidebarZone.Right);

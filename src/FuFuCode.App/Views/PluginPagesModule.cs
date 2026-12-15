@@ -37,7 +37,7 @@ internal sealed class PluginPagesModule(IMainWindowShell shell)
             dock.BadgeText = _windowBridges.GetBadge;
 
         _shell.PluginPageHost = new PluginWorkspacePageHost(_shell.WorkbenchPages,
-            () => _shell.Options.Mode == AppSessionMode.Mock, _shell.ExtensionHostState);
+            () => _shell.Options.Mode == AppSessionMode.Mock, _shell.ExtensionHostState, _windowBridges.Bindings);
         _shell.ChatPage.ComposerPluginHost = new PluginComposerHost(_shell.Owner);
         _shell.PluginPageHost.ComposerContributionsChanged += _shell.ChatPage.RefreshComposerPluginMenu;
         _shell.ExtensionHostState.Ui.Changed += OnUiExtensionsChanged;

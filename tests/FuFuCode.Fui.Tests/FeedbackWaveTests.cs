@@ -30,7 +30,6 @@ internal static class FeedbackWaveTests
         TimelinePreviewPagingScrollAndEscapeRestore();
         ToolCardGroupingAndDetailedBoxLayout();
         FumoHeaderOnlyOncePerTurn();
-        MoveCommandAliasAndDirectorySuggestions();
         await TierBConsolidationCoverageAsync();
     }
 
@@ -70,7 +69,7 @@ internal static class FeedbackWaveTests
             new("assistant", string.Join('\n', Enumerable.Range(1, 20).Select(i => $"回复 C-{i}")))
         };
         var store = FuiSettingsStore.CreateEphemeral();
-        store.Update(s => s with { HiddenSidePanelTabs = ["plan", "agents", "jobs", "changes"] });
+        store.Update(s => s with { HiddenSidePanelTabs = ["plan", "jobs"] });
         var ui = new TuiController(new WaveSession(lines), CancellationToken.None, settings: store);
         var layout = new TerminalLayout();
 
@@ -94,10 +93,9 @@ internal static class FeedbackWaveTests
 
         // Static-order bright tabs: verify coordinates DO NOT move when switching tabs, and inactive tabs are NOT Ink.Quiet.
         var zonesBefore = frame.Mouse.SidebarTabZones!.ToDictionary(z => z.Action, z => (z.Start, z.End));
-        Require(zonesBefore.ContainsKey("sessions") && zonesBefore.ContainsKey("info") && zonesBefore.ContainsKey("context"),
-            "default 3 tabs are present in static bar");
-        Require(zonesBefore["sessions"].Start < zonesBefore["info"].Start &&
-                zonesBefore["info"].Start < zonesBefore["context"].Start,
+        Require(zonesBefore.ContainsKey("info") && zonesBefore.ContainsKey("context"),
+            "configured tabs are present in static bar");
+        Require(zonesBefore["info"].Start < zonesBefore["context"].Start,
             "tabs stay in fixed catalog order");
         var tabRowSpans = frame.Rows[0].Spans!;
         Require(tabRowSpans.Any(s => s.Text.Contains("上下", StringComparison.Ordinal) && s.Ink != Ink.Quiet),
@@ -458,7 +456,7 @@ internal static class FeedbackWaveTests
         [
             "commands", "help", "panel", "quit",
             "settings", "extensions", "doctor",
-            "new", "resume", "fork", "move", "rename", "compact", "kernel",
+            "new", "resume", "fork", "team", "rename", "compact", "kernel",
             "model", "connect", "thinking", "capabilities",
             "mode", "steer", "queue", "stop", "retry", "jobs",
             "plan", "context", "attach", "paste", "diff", "transcript", "copy", "tools", "history"
@@ -476,7 +474,7 @@ internal static class FeedbackWaveTests
             "plugins", "plugin", "mcp", "skills", "agents", "outline", "links", "find",
             "stats", "usage", "info", "session", "export", "changes", "review",
             "preview", "detach", "expand", "collapse", "thoughts", "vim", "title-model",
-            "tree", "reload"
+            "move", "mv", "tree", "reload"
         ];
         Require(removedTierB.All(id => FuiCommands.Get(id) is null),
             "all removed legacy Tier B command ids are absent");
@@ -952,7 +950,7 @@ internal static class FeedbackWaveTests
         }
 
         var store = FuiSettingsStore.CreateEphemeral();
-        store.Update(s => s with { HiddenSidePanelTabs = ["plan", "agents", "jobs", "changes"] });
+        store.Update(s => s with { HiddenSidePanelTabs = ["plan", "jobs"] });
         var ui = new TuiController(new WaveSession(lines), CancellationToken.None, settings: store);
         var layout = new TerminalLayout();
         Type(ui, "/panel l info");
@@ -1124,49 +1122,6 @@ internal static class FeedbackWaveTests
         var compact = layout.Arrange(view with { CompactCards = false }, 96, 50);
         var compactHeaderCount = compact.Rows.Count(r => r.Text.StartsWith("FUMO › ", StringComparison.Ordinal));
         Eq(2, compactHeaderCount, "compact mode FUMO › label also appears only once per turn");
-    }
-
-    private static void MoveCommandAliasAndDirectorySuggestions()
-    {
-        Eq("move", FuiCommands.Get("move")?.Id, "/move command is registered");
-        Eq("move", FuiCommands.Get("mv")?.Id, "/mv aliases /move");
-
-        var baseDir = Environment.GetEnvironmentVariable("FUFUCODE_TEST_ROOT") ?? Path.GetTempPath();
-        var root = Directory.CreateDirectory(Path.Combine(baseDir, "fui-move-dir-" + Guid.NewGuid().ToString("N")));
-        try
-        {
-            var cur = root.CreateSubdirectory("cur-proj").FullName;
-            var siblingRegistered = root.CreateSubdirectory("alpha-registered").FullName;
-            var siblingFresh = root.CreateSubdirectory("beta-fresh").FullName;
-            var nested = Directory.CreateDirectory(Path.Combine(siblingFresh, "inner-sub")).FullName;
-
-            var baseChoices = new FuiChoice[]
-            {
-                FuiChoiceGroups.Header("分区 · 研发"),
-                new("project:p1", "Alpha项目", $"分区：研发 · 2 个会话 · {siblingRegistered}", SearchText: $"Alpha项目 研发 {siblingRegistered}")
-            };
-
-            // Typing "../" lists sibling folders and distinguishes registered projects from fresh folders.
-            var siblings = FuiMoveDirectorySource.BuildDynamicChoices("../", cur, baseChoices);
-            Require(siblings.Any(c => c.Value == "project:p1" && c.Label.Contains("alpha-registered/", StringComparison.Ordinal)),
-                "directory suggestions recognize existing registered project");
-            Require(siblings.Any(c => c.Value == "path:" + siblingFresh && c.Label.Contains("beta-fresh/", StringComparison.Ordinal)),
-                "directory suggestions expose unregistered sibling folder as path target");
-
-            // Typing exact unregistered folder path offers auto-create project + lists its child folders.
-            var freshList = FuiMoveDirectorySource.BuildDynamicChoices(siblingFresh, cur, baseChoices);
-            Require(freshList.Any(c => c.Value == "path:" + siblingFresh && c.Label.Contains("新建项目并移入", StringComparison.Ordinal)),
-                "exact unregistered folder offers 新建项目并移入");
-            Require(freshList.Any(c => c.Value == "path:" + nested && c.Label.Contains("inner-sub/", StringComparison.Ordinal)),
-                "exact folder query lists nested subdirectories for Tab drill-down");
-
-            // Typing nonexistent folder whose parent exists offers explicit mkdir confirmation entry.
-            var newFolder = Path.Combine(root.FullName, "gamma-new");
-            var missingList = FuiMoveDirectorySource.BuildDynamicChoices(newFolder, cur, baseChoices);
-            Require(missingList.Any(c => c.Value == "mkdir:" + newFolder && c.Label.Contains("创建目录并新建项目", StringComparison.Ordinal)),
-                "missing folder with existing parent offers explicit mkdir + auto-project choice");
-        }
-        finally { root.Delete(true); }
     }
 
     private static async Task TierBConsolidationCoverageAsync()

@@ -237,23 +237,22 @@ internal static class Ui1Tests
         try
         {
             var focusBorder = new FuFuCode.App.Views.ComposerFocusBorder();
-            var orbit = new FuFuCode.App.Views.SessionOrbit { Stroke = Brushes.DeepSkyBlue };
             var dots = new FuFuCode.App.Views.ActivityDots();
-            var animHost = new StackPanel { Children = { focusBorder, orbit, dots } };
+            var animHost = new StackPanel { Children = { focusBorder, dots } };
             grid.Children.Add(animHost);
             TestUiHost.PumpTicks(4);
-            Check((FuFuCode.App.Views.Motion.Reduced || focusBorder.IsPulseRunning) && orbit.IsAnimationRunning && dots.IsAnimationRunning,
-                $"GPU：正常窗口态下呼吸边框/轨迹/活动点动画正常运行（pulse={focusBorder.IsPulseRunning}, orbit={orbit.IsAnimationRunning}, dots={dots.IsAnimationRunning}）");
+            Check((FuFuCode.App.Views.Motion.Reduced || focusBorder.IsPulseRunning) && dots.IsAnimationRunning,
+                $"GPU：正常窗口态下呼吸边框/活动点动画正常运行（pulse={focusBorder.IsPulseRunning}, dots={dots.IsAnimationRunning}）");
 
             window.WindowState = WindowState.Minimized;
             TestUiHost.PumpTicks(4);
-            Check(!focusBorder.IsPulseRunning && !orbit.IsAnimationRunning && !dots.IsAnimationRunning,
-                $"GPU：窗口最小化后全部空闲动画计时器立即停表（pulse={focusBorder.IsPulseRunning}, orbit={orbit.IsAnimationRunning}, dots={dots.IsAnimationRunning}）");
+            Check(!focusBorder.IsPulseRunning && !dots.IsAnimationRunning,
+                $"GPU：窗口最小化后全部空闲动画计时器立即停表（pulse={focusBorder.IsPulseRunning}, dots={dots.IsAnimationRunning}）");
 
             window.WindowState = WindowState.Normal;
             TestUiHost.PumpTicks(4);
-            Check((FuFuCode.App.Views.Motion.Reduced || focusBorder.IsPulseRunning) && orbit.IsAnimationRunning && dots.IsAnimationRunning,
-                $"GPU：窗口恢复后动画计时器自动恢复（pulse={focusBorder.IsPulseRunning}, orbit={orbit.IsAnimationRunning}, dots={dots.IsAnimationRunning}）");
+            Check((FuFuCode.App.Views.Motion.Reduced || focusBorder.IsPulseRunning) && dots.IsAnimationRunning,
+                $"GPU：窗口恢复后动画计时器自动恢复（pulse={focusBorder.IsPulseRunning}, dots={dots.IsAnimationRunning}）");
             grid.Children.Remove(animHost);
         }
         finally

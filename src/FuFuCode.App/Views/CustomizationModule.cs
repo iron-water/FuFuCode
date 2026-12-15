@@ -36,7 +36,7 @@ internal sealed class CustomizationModule(IMainWindowShell shell)
         var root = Program.SelfTestMode ? Program.SelfTestDataRoot ?? Path.Combine(Path.GetTempPath(), "fufucode-selftest-appdata") : _shell.Options.CreateAppDataLayout().Root;
         _shell.Customization = new(new WorkbenchAppearanceStore(root));
         _shell.Customization.LayoutSnapshot = () => _shell.DockLayout;
-        _shell.Customization.PageCatalog = () => _shell.ModePages
+        _shell.Customization.PageCatalog = () => _shell.WorkbenchPages.Values
             .Select(page => new WorkbenchPageChoice(page.Id, page.Title)).ToArray();
         _shell.Customization.FeatureStatus = FeatureStatusFor;
         _shell.RegisterWorkbenchActions();
@@ -242,7 +242,7 @@ internal sealed class CustomizationModule(IMainWindowShell shell)
             var effective = placement.Position;
             if (menus.TryGetValue(effective, out var menu))
             {
-                var actionTitle = action.Id == "session.new" ? _shell.WorkMode == AppPage.Graph ? "新建图" : "新聊天" : action.Title;
+                var actionTitle = action.Id == "session.new" ? "新对话" : action.Title;
                 var item = new MenuItem { Header = actionTitle, Command = _shell.Actions.GetCommand(action.Id) };
                 item.Icon = Views.WorkbenchUi.IconButton(WorkbenchActionDefaults.Icon(action.Id), action.Title).Content;
                 // 菜单项本身已显示标题；说明与标题相同（绝大多数动作）时不挂悬浮提示，否则只是把同一句话再弹一遍。
@@ -303,7 +303,7 @@ internal sealed class CustomizationModule(IMainWindowShell shell)
             }
             else
             {
-                var title = action.Id == "session.new" ? _shell.WorkMode == AppPage.Graph ? "新建图" : "新聊天" : action.Title;
+                var title = action.Id == "session.new" ? "新对话" : action.Title;
                 var showToolTip = action.Id is not ("navigate.back" or "navigate.forward" or "session.new" or "settings");
                 var button = Views.WorkbenchUi.IconButton(WorkbenchActionDefaults.Icon(action.Id), title, 46, showToolTip);
                 button.Height = 32; button.MinHeight = 32; button.Classes.Add("captionSlot");
@@ -475,11 +475,6 @@ internal sealed class CustomizationModule(IMainWindowShell shell)
             ? new("未启用", "交互终端由 workspace.terminal 扩展提供；安装并启用后可在底部停靠区使用。", "marketplace", null, "前往扩展")
             : new("已启用", "终端扩展已就绪，可在底部停靠区打开项目终端。", null, "terminal", "打开终端"),
         "files" => new("内建", "文件与变更页由工作台内建提供，可在右栏打开并预览。", null, "files", "打开文件与变更"),
-        "automation" => !_shell.GraphEnabled
-            ? new("已停用", "自动开发已内建，Graph 模式已停用。", "automation", null, "打开自动开发设置")
-            : _shell.ActiveGraphWorkspace is null
-                ? new("内建", "打开项目后可使用 Graph 项目地图。")
-                : new("已启用", "自动开发已内建，Graph 项目地图已就绪。", null, "graph", "打开 Graph"),
         _ => new("未知", "宿主尚未提供该功能的运行状态。"),
     };
 
@@ -490,7 +485,7 @@ internal sealed class CustomizationModule(IMainWindowShell shell)
         "status.activity" => _shell.ViewModel?.StatusBar.ActivityText ?? "空闲",
         "status.tokens" => _shell.Host is null ? "Token：Mock" : "Token：" + (_shell.Host.Current.Coordinator.GetUsage().Session.TotalTokens.Value?.ToString() ?? "未知"),
         "status.duration" => "用时 " + (DateTimeOffset.UtcNow - TurnStarted).ToString(@"hh\:mm\:ss"),
-        "status.project" => _shell.ViewModel?.Sidebar.ProjectName ?? "FuFuCode",
+        "status.project" => _shell.ViewModel?.Conversation.ProjectName ?? "FuFuCode",
         "status.branch" => _shell.BranchLabel,
         _ => id
     };

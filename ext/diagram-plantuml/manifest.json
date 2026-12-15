@@ -10,5 +10,6 @@
     "读取消息内 PlantUML 围栏或项目内 .puml 文件",
     "可选调用本机 plantuml/java CLI"
   ],
+  "enabledByDefault": true,
   "fumo": "FuFuCode.Extensions.DiagramPlantUml.dll"
 }

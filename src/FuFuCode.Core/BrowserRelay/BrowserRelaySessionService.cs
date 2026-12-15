@@ -19,7 +19,6 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
 
     private readonly AppDataLayout _layout;
     private readonly DesktopMetadataStore _metadata;
-    private readonly PersistentSessionManager? _ownedManager;
     private readonly PersistentSessionManager _manager;
     private readonly ConcurrentDictionary<string, TrackedSession> _sessions = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<Guid, ChannelWriter<BrowserRelayStreamFrame>> _globalListeners = new();
@@ -34,16 +33,12 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
         Func<string?>? activeProjectPathAccessor = null)
     {
         _layout = layout ?? throw new ArgumentNullException(nameof(layout));
-        _metadata = new DesktopMetadataStore(_layout);
-        if (manager is null)
-        {
-            _ownedManager = new PersistentSessionManager(_layout);
-            _manager = _ownedManager;
-        }
-        else
-        {
-            _manager = manager;
-        }
+        // Daemon 注入 SessionHub 的管理器；独立网关测试可显式构造本服务。Native Messaging 不持有此服务。
+        _manager = manager ?? new PersistentSessionManager(layout);
+        if (!string.Equals(_manager.Layout.DatabasePath, layout.DatabasePath,
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+            throw new ArgumentException("会话管理器和浏览器网关的数据根不同。", nameof(manager));
+        _metadata = _manager.Metadata;
         ActiveSessionIdAccessor = activeSessionIdAccessor;
         HostSessionResolver = hostSessionResolver;
         ActiveProjectPathAccessor = activeProjectPathAccessor;
@@ -59,22 +54,20 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
     public Action<string, int>? SubscriberCountChangedObserver { get; set; }
     public Func<string, bool>? ShouldDeliverUiToExtension { get; set; }
 
+    private static string ProjectName(ProjectRecord project) =>
+        Path.GetFileName(Path.TrimEndingDirectorySeparator(project.Path)) is { Length: > 0 } name ? name : project.Path;
+
     public string WorkspaceTreeJson()
     {
-        var org = SessionOrganizationBridge.Load(_metadata);
-        var archivedProjects = ProjectArchive.LoadSet(_metadata);
         var activeSessionId = ActiveSessionIdAccessor?.Invoke();
         var projects = _metadata.ListProjects();
         var projectList = new List<object>(projects.Count);
         foreach (var project in projects)
         {
-            var info = SessionOrganizationBridge.DescribeProject(org, project);
             var sessions = _metadata.ListSessions(project.Id);
             var sessionList = new List<object>(sessions.Count);
             foreach (var s in sessions)
             {
-                var pres = SessionPresentation.Load(_metadata, s.Id);
-                var archived = pres.Archived || archivedProjects.Contains(project.Id);
                 var live = TryGetLive(s.Id);
                 var activity = live?.Session.Chat.Activity.ToString() ?? (s.WasActive ? "Running" : "Idle");
                 var pendingCount = live?.Approvals.Pending.Count ?? 0;
@@ -86,9 +79,10 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
                     backend = BackendCapabilities.StorageId(s.Backend),
                     backendName = BackendCapabilities.For(s.Backend).Name,
                     lastOpenedUtc = s.LastOpened,
-                    archived,
-                    pinned = pres.Pinned,
-                    established = SessionPresence.IsEstablished(_metadata, s),
+                    // v1 扩展仍要求这三个字段；所有索引记录均可见，不再读取展示偏好。
+                    archived = false,
+                    pinned = false,
+                    established = true,
                     activity,
                     isActiveHostSession = string.Equals(s.Id, activeSessionId, StringComparison.Ordinal),
                     pendingApprovals = pendingCount,
@@ -100,10 +94,7 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
             {
                 id = project.Id,
                 path = project.Path,
-                name = info.Name,
-                sectionId = info.SectionId,
-                sectionName = info.SectionName,
-                archived = archivedProjects.Contains(project.Id),
+                name = ProjectName(project),
                 sessions = sessionList
             });
         }
@@ -111,7 +102,7 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
         {
             activeSessionId,
             activeProjectPath = ActiveProjectPathAccessor?.Invoke(),
-            sections = org.Sections.Select(s => new { id = s.Id, name = s.Name }).ToArray(),
+            sections = Array.Empty<object>(),
             projects = projectList
         });
     }
@@ -119,39 +110,26 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
     public string PastSessionsJson(IReadOnlyList<string>? cwds)
     {
         var projects = _metadata.ListProjects();
-        var archivedProjects = ProjectArchive.LoadSet(_metadata);
         HashSet<string>? filter = cwds is { Count: > 0 }
             ? cwds.Where(p => !string.IsNullOrWhiteSpace(p))
                   .Select(AppDataLayout.NormalizeProjectPath)
                   .ToHashSet(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)
             : null;
-        var items = new List<object>();
-        foreach (var project in projects)
-        {
-            if (archivedProjects.Contains(project.Id)) continue;
-            if (filter is not null && !filter.Contains(project.Path)) continue;
-            var info = SessionOrganizationBridge.DescribeProject(_metadata, project);
-            foreach (var session in _metadata.ListSessions(project.Id))
+        var items = projects
+            .Where(project => filter is null || filter.Contains(project.Path))
+            .SelectMany(project => _metadata.ListSessions(project.Id).Select(session => new
             {
-                if (SessionArchive.IsArchived(_metadata, session, archivedProjects)) continue;
-                if (!SessionPresence.IsEstablished(_metadata, session)) continue;
-                items.Add(new
-                {
-                    id = session.Id,
-                    projectId = project.Id,
-                    cwd = project.Path,
-                    projectName = info.Name,
-                    title = string.IsNullOrWhiteSpace(session.Name) ? null : session.Name,
-                    backend = BackendCapabilities.StorageId(session.Backend),
-                    modified = session.LastOpened.ToUnixTimeMilliseconds()
-                });
-            }
-        }
-        return JsonSerializer.Serialize(items.OrderByDescending(i =>
-        {
-            var prop = i.GetType().GetProperty("modified")!;
-            return (long)prop.GetValue(i)!;
-        }).Take(40).ToArray());
+                id = session.Id,
+                projectId = project.Id,
+                cwd = project.Path,
+                projectName = ProjectName(project),
+                title = string.IsNullOrWhiteSpace(session.Name) ? null : session.Name,
+                backend = BackendCapabilities.StorageId(session.Backend),
+                modified = session.LastOpened.ToUnixTimeMilliseconds()
+            }))
+            .OrderByDescending(item => item.modified)
+            .Take(40);
+        return JsonSerializer.Serialize(items);
     }
 
     public string RegisterProjectJson(string projectPath)
@@ -160,14 +138,11 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
         if (!Directory.Exists(normalized))
             throw new DirectoryNotFoundException($"项目目录不存在：{normalized}");
         var project = _metadata.GetOrCreateProject(normalized);
-        var info = SessionOrganizationBridge.DescribeProject(_metadata, project);
         return JsonSerializer.Serialize(new
         {
             id = project.Id,
             path = project.Path,
-            name = info.Name,
-            sectionId = info.SectionId,
-            sectionName = info.SectionName
+            name = ProjectName(project)
         });
     }
 
@@ -186,22 +161,13 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
 
     public async Task<string> PatchSessionJsonAsync(string sessionId, string? name, bool? archived, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (archived is not null)
+            throw new ArgumentException("浏览器会话只支持重命名，不再支持归档。", nameof(archived));
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
         var tracked = await EnsureTrackedAsync(sessionId, cancellationToken).ConfigureAwait(false);
-        if (!string.IsNullOrWhiteSpace(name))
-        {
-            try { await tracked.Session.RenameAsync(name.Trim(), cancellationToken).ConfigureAwait(false); }
-            catch
-            {
-                _metadata.SetSessionName(sessionId, name.Trim());
-            }
-            var pres = SessionPresentation.Load(_metadata, sessionId);
-            SessionPresentation.Save(_metadata, sessionId, pres with { NameUserSet = true });
-        }
-        if (archived is { } arch)
-        {
-            var pres = SessionPresentation.Load(_metadata, sessionId);
-            SessionPresentation.Save(_metadata, sessionId, pres with { Archived = arch });
-        }
+        await tracked.Session.RenameAsync(name.Trim(), cancellationToken).ConfigureAwait(false);
+        SessionNamingState.Save(_metadata, sessionId, new(NameUserSet: true, NameAutoAttempted: true));
         return BuildSnapshotJson(tracked);
     }
 
@@ -247,7 +213,6 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
         var tracked = await EnsureTrackedAsync(sessionId, cancellationToken).ConfigureAwait(false);
         PromptSentObserver?.Invoke(sessionId, steer);
         var chat = tracked.Session.Chat;
-        SessionPresence.MarkEstablished(_metadata, sessionId);
         if (images is { Count: > 0 })
         {
             if (chat is not IChatAttachments attach || !attach.CanSendImages)
@@ -548,7 +513,7 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
                 id = s.Session.Id,
                 projectId = s.Project.Id,
                 projectPath = s.Project.Path,
-                projectName = SessionOrganizationBridge.DescribeProject(_metadata, s.Project).Name,
+                projectName = ProjectName(s.Project),
                 name = SessionTitles.Display(s.Session),
                 backend = BackendCapabilities.StorageId(s.Session.Backend),
                 backendName = BackendCapabilities.For(s.Session.Backend).Name,
@@ -783,7 +748,7 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
             {
                 sessionId = _session.Session.Id,
                 projectId = _session.Project.Id,
-                projectName = SessionOrganizationBridge.DescribeProject(_owner._metadata, _session.Project).Name,
+                projectName = ProjectName(_session.Project),
                 approvalId = req.ApprovalId,
                 summary = req.Summary ?? req.ToolName,
                 allowSession = req.AllowSession

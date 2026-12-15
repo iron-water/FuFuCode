@@ -185,52 +185,22 @@ internal sealed partial class TuiController
         });
     }
 
-    private void JobsCommand(string argument)
-    {
-        var trimmed = argument.Trim();
-        if (trimmed.Length == 0)
-        {
-            Jobs();
-            return;
-        }
-        var space = trimmed.IndexOfAny([' ', '\t']);
-        var verb = space < 0 ? trimmed : trimmed[..space];
-        var rest = space < 0 ? "" : trimmed[(space + 1)..].Trim();
-        if (verb.Equals("resume", StringComparison.OrdinalIgnoreCase))
-        {
-            if (rest.Length == 0) { Error("用法：/jobs resume <jobId> [补充说明]"); return; }
-            var idEnd = rest.IndexOfAny([' ', '\t']);
-            var jobId = idEnd < 0 ? rest : rest[..idEnd];
-            var prompt = idEnd < 0 ? null : rest[(idEnd + 1)..].Trim();
-            StartSubagentResume(jobId, prompt, closePickerOnSuccess: true);
-            return;
-        }
-        if (verb.Equals("stop", StringComparison.OrdinalIgnoreCase))
-        {
-            if (rest.Length == 0) { Error("用法：/jobs stop <jobId>"); return; }
-            var idEnd = rest.IndexOfAny([' ', '\t']);
-            var jobId = idEnd < 0 ? rest : rest[..idEnd];
-            StartSubagentStop(jobId, closePickerOnSuccess: false);
-            return;
-        }
-        Jobs(selectedJobId: trimmed);
-    }
+    private void JobsCommand(string argument) => Jobs(argument.Trim());
 
     private void Jobs(string? selectedJobId = null)
     {
-        var hasControl = _active is IFuiSubagentControlSession;
-        var title = hasControl ? FuiJobsWorkbench.ControllableTitle : FuiJobsWorkbench.Title;
-        var footer = hasControl ? FuiJobsWorkbench.ControllableFooter : FuiJobsWorkbench.Footer;
-        var choices = FuiJobsWorkbench.Choices(_agentActivity, _backgroundCommands);
+        const string title = FuiJobsWorkbench.Title;
+        const string footer = FuiJobsWorkbench.Footer;
+        var choices = FuiJobsWorkbench.Choices(_backgroundCommands);
         if (choices.Count == 0)
         {
             OpenEmptyPanel("jobs", title,
-                "尚无子代理或后台命令作业事实。", FuiOverlayKind.Jobs, footer);
+                "尚无正在运行的后台命令。", FuiOverlayKind.Jobs, footer);
             return;
         }
         _pickerAction = "jobs";
         _picker = new(title, choices, options: new(
-            Detail: choice => FuiJobsWorkbench.Detail(_agentActivity, choice.Value, _backgroundCommands, ResolveSubagentControl, hasControl),
+            Detail: choice => FuiJobsWorkbench.Detail(choice.Value, _backgroundCommands),
             GroupHeader: FuiChoiceGroups.IsGroup,
             PreserveOrder: true,
             Footer: footer,
@@ -239,7 +209,7 @@ internal sealed partial class TuiController
         {
             for (var i = 0; i < choices.Count; i++)
             {
-                if (string.Equals(choices[i].Value, selectedJobId, StringComparison.Ordinal))
+                if (string.Equals(choices[i].Value, FuiJobsWorkbench.BackgroundPrefix + selectedJobId, StringComparison.Ordinal))
                 {
                     _picker.SelectIndex(i);
                     break;
@@ -299,8 +269,7 @@ internal sealed partial class TuiController
 
     private void ShowJobDetail(FuiChoice choice)
     {
-        var hasControl = _active is IFuiSubagentControlSession;
-        if (FuiJobsWorkbench.Detail(_agentActivity, choice.Value, _backgroundCommands, ResolveSubagentControl, hasControl) is not { } detail)
+        if (FuiJobsWorkbench.Detail(choice.Value, _backgroundCommands) is not { } detail)
         {
             Error("该作业已不存在。");
             return;

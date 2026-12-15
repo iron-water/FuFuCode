@@ -77,6 +77,16 @@ internal static class LabmenIntegrationTests
             await WaitAsync(client, id);
             checks.Check(fixture.Model.Requests.Any(r => r.Contains("first-turn", StringComparison.Ordinal) &&
                 r.Contains("second-turn", StringComparison.Ordinal)), "followup reuses member history");
+            var (reader, lease) = await fixture.Runtime.Hub.AcquireAsync(child, default);
+            using (lease)
+            {
+                var events = ((NativeCSharpChatSession)reader.Session.Chat).KernelEvents.Read();
+                var reminder = events.Single(e => e.Inbound?.Id == $"board:{id}:1");
+                checks.Check(reminder.Inbound is { Delivery: InboundDelivery.Passive, Body: "共享事实板有 1 条新内容，可按需查看。" } &&
+                    events.Count(e => e.ConsumedInboundId == reminder.Inbound.Id) == 1 &&
+                    fixture.Model.Requests.All(r => !r.Contains("summary-741", StringComparison.Ordinal)),
+                    "next natural turn gets one passive count, not board content");
+            }
         }
 
         await fixture.RestartAsync();

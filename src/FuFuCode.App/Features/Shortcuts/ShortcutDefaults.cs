@@ -19,16 +19,13 @@ public static class ShortcutDefaults
         "terminal.copy-or-interrupt",
     };
 
-    /// <summary>动作 ID → 作用范围。未列出的动作默认全局范围。</summary>
+    /// <summary>动作 ID → 作用范围。未列出的动作先匹配命名空间，其余默认全局。</summary>
     private static readonly Dictionary<string, ShortcutScope> Scopes = new(StringComparer.Ordinal)
     {
         ["commands"] = ShortcutScope.Global,
         ["files"] = ShortcutScope.Global,
         ["toggle.bottom"] = ShortcutScope.Global,
         ["navigate.back"] = ShortcutScope.Global,
-        ["session.search"] = ShortcutScope.Chat,
-        ["session.new"] = ShortcutScope.Chat,
-        ["session.side"] = ShortcutScope.Chat,
         ["browser"] = ShortcutScope.Browser,
         ["terminal"] = ShortcutScope.Terminal,
         ["terminal.copy"] = ShortcutScope.Terminal,
@@ -65,6 +62,7 @@ public static class ShortcutDefaults
 
     public static ShortcutScope ScopeOf(string id) =>
         id.StartsWith("browser.", StringComparison.Ordinal) ? ShortcutScope.Browser :
+        id.StartsWith("session.", StringComparison.Ordinal) ? ShortcutScope.Chat :
         Scopes.TryGetValue(id, out var scope) ? scope : ShortcutScope.Global;
 
     public static IReadOnlyList<ShortcutGesture> DefaultGestures(string id, string? declaredShortcut = null)

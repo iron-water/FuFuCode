@@ -220,35 +220,25 @@ internal static class CliHostCommands
             }
         }
 
-        using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        wait.CancelAfter(TimeSpan.FromSeconds(15));
-        try
+        // 宿主自行完成排空。正常进程退出即完成；同进程测试或无进程查询权限时按端点世代确认。
+        if (pid != Environment.ProcessId)
         {
-            using var proc = Process.GetProcessById(pid);
-            if (!proc.HasExited)
-                await proc.WaitForExitAsync(wait.Token);
-        }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-        {
-            // 15 秒等待超时后仍再确认一次端点文件；不能把内部超时伪装成 Ctrl+C (exit 130)。
-        }
-        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Win32Exception)
-        {
-            // 普通权限客户端等待高权限宿主退出时可能抛出 Win32Exception，回退轮询端点文件。
-        }
-        while (!wait.IsCancellationRequested)
-        {
-            var current = HostEndpointFile.Read(layout);
-            if (current is null || current.Pid != pid || !string.Equals(current.Epoch, epoch, StringComparison.Ordinal))
+            try
+            {
+                using var proc = Process.GetProcessById(pid);
+                await proc.WaitForExitAsync(ct);
                 return new("stopped", pid);
-            try { await Task.Delay(80, wait.Token); }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { break; }
+            }
+            catch (ArgumentException) { return new("stopped", pid); }
+            catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
+            {
+                // 普通权限客户端等待高权限宿主时可能无权查询进程。
+            }
         }
-        ct.ThrowIfCancellationRequested();
-        var remaining = HostEndpointFile.Read(layout);
-        if (remaining is null || remaining.Pid != pid || !string.Equals(remaining.Epoch, epoch, StringComparison.Ordinal))
-            return new("stopped", pid);
-        throw new TimeoutException($"等待 FumoHost（PID={pid}）退出超时（15 秒）。");
+        while (HostEndpointFile.Read(layout) is { } current && current.Pid == pid &&
+               string.Equals(current.Epoch, epoch, StringComparison.Ordinal))
+            await Task.Delay(80, ct);
+        return new("stopped", pid);
     }
 
     private static async Task<int> LogAsync(AppDataLayout layout, string[] args, bool json, TextWriter output)

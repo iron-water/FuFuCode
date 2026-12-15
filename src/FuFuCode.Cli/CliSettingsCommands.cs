@@ -24,7 +24,7 @@ public static class CliSettingsCommands
         "selectedModel, thinkingLevel, theme, proxyUrl, endpoint, endpointCredential, " +
         "fumo.checkpoints, fumo.shell, fumo.shell-profile, fumo.command-timeout, fumo.allow-command-timeout-override, fumo.native-web-search, " +
         "fumo.write-isolation, fumo.disable-isolation-in-full, fumo.writable-roots, fumo.model-grants, " +
-        "fumo.subagents.*, security.enabled, security.high-risk-command, security.injection-protection, " +
+        "security.enabled, security.high-risk-command, security.injection-protection, " +
         "security.sensitive-data, security.audit, security.remote-http, security.local-http; " +
         "endpointCredentialConfigured is read-only";
 
@@ -100,15 +100,6 @@ public static class CliSettingsCommands
         throw new ArgumentException("Usage: settings get [key] | settings set <key> <value>.");
     }
 
-    public static async Task SetModelAsync(PersistentSession session, AppSettingsStore settings, string providerModel,
-        bool json, TextWriter output, CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(output);
-        var model = await SessionModelPreference.ApplyAsync(session, settings, providerModel, cancellationToken);
-        if (json) await output.WriteLineAsync(JsonSerializer.Serialize(new { model, saved = true }));
-        else await output.WriteLineAsync($"{model} (saved as application default)");
-    }
-
     public static async Task SetModelAsync(RemoteAppSession session, AppSettingsStore settings, string providerModel,
         bool json, TextWriter output, CancellationToken cancellationToken = default, string? thinkingLevel = null)
     {
@@ -119,27 +110,42 @@ public static class CliSettingsCommands
         var state = await session.Remote.SetModelAsync(providerModel, normalizedThinking, cancellationToken).ConfigureAwait(false);
         var confirmed = state.Model ?? providerModel;
         var confirmedThinking = normalizedThinking is null ? null : (state.ThinkingLevel ?? normalizedThinking);
-        settings.Update(current => current with
-        {
-            SelectedModel = confirmed,
-            Endpoint = current.Endpoint is { } ep ? ep with { ModelId = confirmed } : current.Endpoint,
-            ThinkingLevel = confirmedThinking ?? current.ThinkingLevel
-        });
+        var global = await SaveDefaultsAsync(settings, session.Session.Id, confirmed, confirmedThinking, cancellationToken);
         if (json)
         {
-            if (confirmedThinking is not null)
-                await output.WriteLineAsync(JsonSerializer.Serialize(new { model = confirmed, thinkingLevel = confirmedThinking, saved = true }));
-            else
-                await output.WriteLineAsync(JsonSerializer.Serialize(new { model = confirmed, saved = true }));
-        }
-        else if (confirmedThinking is not null)
-        {
-            await output.WriteLineAsync($"{confirmed} · {confirmedThinking} (saved as application default)");
+            var scope = global ? "application" : "session";
+            await output.WriteLineAsync(confirmedThinking is null
+                ? JsonSerializer.Serialize(new { model = confirmed, saved = true, scope })
+                : JsonSerializer.Serialize(new { model = confirmed, thinkingLevel = confirmedThinking, saved = true, scope }));
         }
         else
         {
-            await output.WriteLineAsync($"{confirmed} (saved as application default)");
+            var suffix = confirmedThinking is null ? "" : $" · {confirmedThinking}";
+            var saved = global ? "saved as application default" : "saved for this session";
+            await output.WriteLineAsync($"{confirmed}{suffix} ({saved})");
         }
+    }
+
+    internal static async Task<bool> SaveDefaultsAsync(AppSettingsStore settings, string sessionId,
+        string? model, string? thinking, CancellationToken ct)
+    {
+        // 会话刚刚已由宿主保存。与 FUI 一致，写应用默认前核对实时归属；不按会话来源或父子关系猜测。
+        var options = new RemoteSessionOptions(new AppDataLayout(settings.DataRoot), "cli-models") { StartHost = false };
+        var snapshot = await RemoteSession.QueryAsync<TeamResult>(options, HostProtocol.Ops.Team, new TeamCommand("list"), ct);
+        return SaveDefaultsIfIndependent(settings, snapshot, sessionId, model, thinking);
+    }
+
+    internal static bool SaveDefaultsIfIndependent(AppSettingsStore settings, TeamResult snapshot, string sessionId,
+        string? model, string? thinking)
+    {
+        if (snapshot.Teams.Any(t => t.Members.Any(m => m.Id == sessionId))) return false;
+        settings.Update(current => current with
+        {
+            SelectedModel = model ?? current.SelectedModel,
+            Endpoint = model != null && current.Endpoint is { } ep ? ep with { ModelId = model } : current.Endpoint,
+            ThinkingLevel = thinking ?? current.ThinkingLevel
+        });
+        return true;
     }
 
     private static async Task<Dictionary<string, object?>> ReadAsync(AppSettingsStore store, string? key,
@@ -220,7 +226,7 @@ public static class CliSettingsCommands
             SettingKeys.FumoCheckpoints => UpdateFumo(current, f => f with { Checkpoints = optional is null ? FumoSettings.CheckpointsAuto : FumoSettings.NormalizeCheckpointsMode(optional) }),
             FumoShellKey => UpdateFumo(current, f => f with { Shell = ParseShell(optional) }),
             FumoShellProfileKey => UpdateFumo(current, f => f with { LoadShellProfile = SecurityPolicyKeys.ParseBool(value, key) }),
-            FumoCommandTimeoutKey => UpdateFumo(current, f => f with { CommandTimeoutSeconds = SecurityPolicyKeys.ParseOptionalPositiveInt(value, key, FumoSettings.MaxCommandTimeoutSeconds) ?? new FumoSettings().CommandTimeoutSeconds }),
+            FumoCommandTimeoutKey => UpdateFumo(current, f => f with { CommandTimeoutSeconds = SecurityPolicyKeys.ParseOptionalPositiveInt(value, key) ?? new FumoSettings().CommandTimeoutSeconds }),
             FumoAllowCommandTimeoutOverrideKey => UpdateFumo(current, f => f with { AllowCommandTimeoutOverride = SecurityPolicyKeys.ParseBool(value, key) }),
             FumoNativeWebSearchKey => UpdateFumo(current, f => f with { NativeWebSearch = SecurityPolicyKeys.ParseBool(value, key) }),
             _ => throw new ArgumentException("Unsupported setting key.")

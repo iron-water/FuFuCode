@@ -65,25 +65,22 @@ foreach ($project in $projects) {
         Suite = $name; Slug = $name; Exe = $exe; Args = $extraArgs; WorkDir = $root; IsDotNet = $true
         ForceColor = ($name -eq 'FuFuCode.Fui.Tests'); NeedsHostExe = $true
     })
-}
-
-if ($Suite.Count -eq 0) {
-    if ($IsWindows) {
-        $autoDevExe = if ($ArtifactsPath) {
-            Join-Path ([IO.Path]::GetFullPath($ArtifactsPath)) "bin/FuFuCode.AutoDev.Tests/$($Configuration.ToLowerInvariant())/FuFuCode.AutoDev.Tests.exe"
-        } else {
-            Join-Path $root "tests/FuFuCode.AutoDev.Tests/bin/$Configuration/net11.0/FuFuCode.AutoDev.Tests.exe"
-        }
+    # Isolate the real Git, checkpoint and crash-recovery fixtures on every platform.
+    if ($name -eq 'FuFuCode.Host.Tests') {
         $jobs.Add([pscustomobject]@{
-            Suite = 'FuFuCode.AutoDev.Tests (--workspace)'; Slug = 'FuFuCode.AutoDev.Tests.Workspace'
-            Exe = $autoDevExe; Args = @('--workspace'); WorkDir = $root; IsDotNet = $true
+            Suite = "$name (--workspace)"; Slug = "$name.Workspace"
+            Exe = $exe; Args = @('--workspace'); WorkDir = $root; IsDotNet = $true
             ForceColor = $false; NeedsHostExe = $false
         })
     }
+}
+
+if ($Suite.Count -eq 0) {
     $scriptSuites = @(
         @{ Name = 'ext.fufu-magpie'; Tool = 'node'; Args = @('--test', 'ext/fufu-magpie/tests/fufucode.agent.test.js'); WorkDir = $root; Probe = (Join-Path $root 'ext/fufu-magpie/tests/fufucode.agent.test.js') },
         @{ Name = 'ext.browser-extension-src'; Tool = 'bun'; Args = @('test'); WorkDir = (Join-Path $root 'ext/browser-extension-src'); Probe = (Join-Path $root 'ext/browser-extension-src/package.json') },
         @{ Name = 'packaging.archive'; Tool = 'pwsh'; Args = @('-NoProfile', '-File', 'scripts/packaging/test-archive.ps1'); WorkDir = $root; Probe = (Join-Path $root 'scripts/packaging/test-archive.ps1') },
+        @{ Name = 'packaging.plugin-staging'; Tool = 'pwsh'; Args = @('-NoProfile', '-File', 'scripts/packaging/test-plugin-staging.ps1'); WorkDir = $root; Probe = (Join-Path $root 'scripts/packaging/test-plugin-staging.ps1') },
         @{ Name = 'packaging.collect-notices'; Tool = 'pwsh'; Args = @('-NoProfile', '-File', 'scripts/packaging/test-collect-notices.ps1'); WorkDir = $root; Probe = (Join-Path $root 'scripts/packaging/test-collect-notices.ps1') }
     )
     foreach ($entry in $scriptSuites) {
@@ -128,9 +125,8 @@ public sealed class FuFuCodeOfflinePipeCapture
 '@
 }
 $priority = @{
-    'FuFuCode.AutoDev.Tests' = 0
     'FuFuCode.Fumo.Tests' = 1
-    'FuFuCode.AutoDev.Tests (--workspace)' = 2
+    'FuFuCode.Host.Tests (--workspace)' = 2
     'FuFuCode.App.Tests' = 3
     'FuFuCode.Fui.Tests' = 4
     'FuFuCode.Host.Tests' = 5

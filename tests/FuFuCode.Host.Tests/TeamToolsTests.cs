@@ -21,6 +21,9 @@ internal static class TeamToolsTests
             var d = capability.Descriptor;
             using var schema = JsonDocument.Parse(d.Definition.ParametersJsonSchema);
             var properties = schema.RootElement.GetProperty("properties");
+            if (d.Name == "team")
+                checks.Check(!properties.GetProperty("policy").GetProperty("properties").TryGetProperty("transferable", out _),
+                    "model schema does not advertise the human-only transfer mask");
             checks.Check(d.Source == ToolSource.Meta && d.Trust == TrustTier.Kernel &&
                 d.Suspendable == (d.Name != "board") && !schema.RootElement.GetProperty("additionalProperties").GetBoolean() &&
                 !properties.TryGetProperty("from", out _) && !properties.TryGetProperty("authority", out _),
@@ -30,6 +33,12 @@ internal static class TeamToolsTests
         static TeamCommand Parse(string tool, string args) => TeamTools.Parse(new("call-1", tool, args), tool);
         checks.Throws<ArgumentException>(() => Parse("team", """{"action":"post"}"""), "reject action outside tool");
         checks.Throws<ArgumentException>(() => Parse("team", """{"action":"summon","memberId":"other"}"""), "reject operator override");
+        checks.Throws<ArgumentException>(() => Parse("team", """{"action":"policy","memberId":"child","policy":{"transferable":"None"}}"""),
+            "even narrowing the transfer mask is human-only");
+        checks.Throws<ArgumentException>(() => Parse("team", """{"action":"policy","memberId":"child","policy":{"transferable":null,"allowFork":false}}"""),
+            "reject a null transfer mask alongside an otherwise valid patch");
+        checks.Throws<ArgumentException>(() => Parse("team", """{"action":"policy","memberId":"child","policy":{"restore":"Tools, Transferable"}}"""),
+            "restore cannot bypass the human-only transfer mask");
         checks.Throws<ArgumentException>(() => Parse("msg", """{"action":"ask","id":"spoof"}"""), "reject forged call id");
         checks.Throws<ArgumentException>(() => Parse("board", """{"action":"post","from":"human"}"""), "reject forged sender");
         checks.Throws<JsonException>(() => Parse("team", """{"action":"list","action":"summon"}"""), "reject duplicate action");

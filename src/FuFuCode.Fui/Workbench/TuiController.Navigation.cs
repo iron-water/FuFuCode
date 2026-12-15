@@ -9,7 +9,7 @@ namespace FuFuCode.Fui;
 internal sealed partial class TuiController
 {
     private const string ExtensionPanelActionPrefix = "ext-panel-action:";
-    private readonly SidebarPanelRegistry _fallbackSidebarRegistry = FuiSidePanelCatalog.CreateCoreRegistry();
+    private readonly SidebarPanelRegistry _fallbackSidebarRegistry = new();
     private readonly ConcurrentDictionary<string, HostExtensionPanelSnapshot> _hostPanelSnapshots = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, Task> _hostPanelFetches = new(StringComparer.OrdinalIgnoreCase);
 
@@ -21,7 +21,7 @@ internal sealed partial class TuiController
     private bool _sidePanelOpen;
     private bool _sidePanelFocused;
     private bool _sidePanelZoomed;
-    private string _sidePanelId = FuiSidePanelCatalog.SessionsId;
+    private string _sidePanelId = FuiSidePanelCatalog.DefaultId;
     private double _sidePanelRatio = FuiSidePanelCatalog.DefaultRatio;
     private bool _sidePanelTimeline = true;
     private int _sidePanelScroll;
@@ -34,7 +34,7 @@ internal sealed partial class TuiController
     private bool _rightPanelOpen;
     private bool _rightPanelFocused;
     private bool _rightPanelZoomed;
-    private string _rightPanelId = FuiSidePanelCatalog.SessionsId;
+    private string _rightPanelId = FuiSidePanelCatalog.DefaultId;
     private double _rightPanelRatio = FuiSidePanelCatalog.DefaultRightRatio;
     private bool _rightPanelTimeline = true;
 
@@ -390,7 +390,7 @@ internal sealed partial class TuiController
             }
             choices.Add(new("l:timeline", $"[左栏] 会话刻度：{(_sidePanelTimeline ? "已展开" : "已收起")}", "切换左侧栏内会话刻度"));
             choices.Add(new("r:timeline", $"[右栏] 会话刻度：{(_rightPanelTimeline ? "已展开" : "已收起")}", "切换右侧栏内会话刻度"));
-            choices.Add(new("tabs", "☰ 管理侧栏可见页签（勾选显示/隐藏）", "默认仅内置会话侧栏，其余全部通过扩展提供并按需勾选"));
+            choices.Add(new("tabs", "☰ 管理侧栏可见页签（勾选显示/隐藏）", "按需勾选已启用的侧栏扩展"));
             choices.Add(new("layout", $"{FuiGlyphs.Settings} 界面与双侧栏交互调优（滑条 / 开关 / 实时预览）", "打开 GUI 调优弹窗 (/panel layout)"));
             OpenPicker("panel", "左右侧栏面板 (panel l / r)", choices, options: new(PreserveOrder: true));
             return;
@@ -674,7 +674,12 @@ internal sealed partial class TuiController
 
     private void OpenSidePanel(string id, bool focus, FuiSidePanelSide side = FuiSidePanelSide.Left)
     {
-        var desc = SidebarRegistry.Find(id) ?? SidebarRegistry.Find(FuiSidePanelCatalog.SessionsId) ?? FuiSidePanelCatalog.SessionsDescriptor;
+        var desc = SidebarRegistry.Find(id) ?? SidebarRegistry.Find(FuiSidePanelCatalog.DefaultId) ?? SidebarRegistry.All.FirstOrDefault();
+        if (desc is null)
+        {
+            Error("尚未启用侧栏扩展，请使用 /extensions。");
+            return;
+        }
         var otherOpen = side == FuiSidePanelSide.Left ? _rightPanelOpen : _sidePanelOpen;
         var minCols = otherOpen ? FuiSidePanelCatalog.MinDualTotalColumns : FuiSidePanelCatalog.MinTotalColumns;
         if (_lastTerminalWidth > 0 && _lastTerminalWidth < minCols)
@@ -771,10 +776,6 @@ internal sealed partial class TuiController
         ref var panelScroll = ref (inPreview
             ? ref (isLeft ? ref _sidePanelPreviewScroll : ref _rightPanelPreviewScroll)
             : ref (isLeft ? ref _sidePanelScroll : ref _rightPanelScroll));
-
-        if (!inPreview && activeTabId == "sessions" &&
-            HandleSessionsSidebarKey(key, side, ref panelScroll, maxPanelScroll))
-            return true;
 
         switch (key.Key)
         {
@@ -988,6 +989,7 @@ internal sealed partial class TuiController
     {
         var currentId = side == FuiSidePanelSide.Left ? _sidePanelId : _rightPanelId;
         var visible = FuiSidePanelCatalog.ResolveVisible(SidebarRegistry, _settings.HiddenSidePanelTabs, currentId);
+        if (visible.Count == 0) return;
         var current = 0;
         for (var i = 0; i < visible.Count; i++)
         {
@@ -1041,9 +1043,6 @@ internal sealed partial class TuiController
 
     private void EnsureSidebarPanelData()
     {
-        if ((_sidePanelOpen && _sidePanelId == FuiSidePanelCatalog.SessionsId) ||
-            (_rightPanelOpen && _rightPanelId == FuiSidePanelCatalog.SessionsId))
-            RefreshSidebarSessions(force: false);
         if ((_sidePanelOpen && _sidePanelId == "context") || (_rightPanelOpen && _rightPanelId == "context"))
             RefreshSidebarContext(force: false);
         if (_sidePanelOpen && SidebarRegistry.Find(_sidePanelId) is { Source: SidebarPanelSource.HostExtension } leftHost)
@@ -1054,12 +1053,6 @@ internal sealed partial class TuiController
 
     private void RefreshActiveSidePanel(string panelId)
     {
-        if (string.Equals(panelId, FuiSidePanelCatalog.SessionsId, StringComparison.OrdinalIgnoreCase))
-        {
-            RefreshSidebarSessions(force: true);
-            _status = "正在刷新会话列表…";
-            return;
-        }
         if (string.Equals(panelId, "context", StringComparison.OrdinalIgnoreCase))
         {
             RefreshSidebarContext(force: true);
@@ -1147,7 +1140,6 @@ internal sealed partial class TuiController
 
     private void ObserveSidebarTasks()
     {
-        ObserveSidebarSessionsTask();
         if (_sidebarChangesTask is { IsCompleted: true } changesTask)
         {
             _sidebarChangesTask = null;
@@ -1207,36 +1199,16 @@ internal sealed partial class TuiController
         _picker.ReplaceChoices(BuildToolsHubChoices());
     }
 
-    private int EstimateSidebarBodyWidth(bool isLeft)
-    {
-        var panelW = isLeft ? _lastSidebarWidth : _lastRightSidebarWidth;
-        if (panelW <= 0)
-        {
-            var termW = _lastTerminalWidth > 0 ? _lastTerminalWidth : 120;
-            panelW = FuiSidePanelCatalog.ComputeWidth(termW,
-                isLeft ? _sidePanelRatio : _rightPanelRatio,
-                isLeft ? _sidePanelZoomed : _rightPanelZoomed);
-        }
-        if (panelW <= 0) panelW = FuiSidePanelCatalog.MinPanelColumns;
-        var showTimeline = (isLeft ? _sidePanelTimeline : _rightPanelTimeline) && panelW >= 18;
-        var contentW = Math.Max(1, panelW - (showTimeline ? FuiSidePanelCatalog.TimelineColumns : 0));
-        return Math.Max(16, contentW - 2);
-    }
-
     private FuiSidePanelView? BuildSidePanelView()
     {
         if (!_sidePanelOpen) return null;
         var tabs = BuildSidePanelTabs(_sidePanelId);
         var (lines, actions, zones) = _sidePanelTimelinePreview
             ? ((IReadOnlyList<ScreenRow>)[], (IReadOnlyList<string?>?)null, (IReadOnlyList<MouseZone[]?>?)null)
-            : BuildSidePanelLines(_sidePanelId, EstimateSidebarBodyWidth(isLeft: true));
+            : BuildSidePanelLines(_sidePanelId);
         var leftKey = FuiKeyBindingCatalog.Format(_settings, FuiKeyBindingCatalog.ToggleLeftPanel);
         var hint = _sidePanelFocused
-            ? (_sidePanelId == "sessions"
-                ? (_selectedSidebarSessionId is not null
-                    ? "再点标题/Enter打开 · R改名 · P置顶 · U未读 · F分叉 · A归档 · Esc收起"
-                    : "↑↓选 · Enter展开 · /筛选 · N新建 · ←→切页 · Esc返")
-                : "←→切页 · Esc返回 · t刻度 · +/-宽")
+            ? "←→切页 · Esc返回 · t刻度 · +/-宽"
             : $"{leftKey} 开关 · 拖边调宽";
         var scroll = _sidePanelTimelinePreview ? _sidePanelPreviewScroll : _sidePanelScroll;
         return new(_sidePanelId, _sidePanelFocused, _sidePanelZoomed, _sidePanelRatio, scroll, tabs, lines, hint,
@@ -1255,14 +1227,10 @@ internal sealed partial class TuiController
         var tabs = BuildSidePanelTabs(_rightPanelId);
         var (lines, actions, zones) = _rightPanelTimelinePreview
             ? ((IReadOnlyList<ScreenRow>)[], (IReadOnlyList<string?>?)null, (IReadOnlyList<MouseZone[]?>?)null)
-            : BuildSidePanelLines(_rightPanelId, EstimateSidebarBodyWidth(isLeft: false));
+            : BuildSidePanelLines(_rightPanelId);
         var rightKey = FuiKeyBindingCatalog.Format(_settings, FuiKeyBindingCatalog.ToggleRightPanel);
         var hint = _rightPanelFocused
-            ? (_rightPanelId == "sessions"
-                ? (_selectedSidebarSessionId is not null
-                    ? "再点标题/Enter打开 · R改名 · P置顶 · U未读 · F分叉 · A归档 · Esc收起"
-                    : "↑↓选 · Enter展开 · /筛选 · N新建 · ←→切页 · Esc返")
-                : "←→切页 · Esc返回 · t刻度 · +/-宽")
+            ? "←→切页 · Esc返回 · t刻度 · +/-宽"
             : $"{rightKey} 开关 · 拖边调宽";
         var scroll = _rightPanelTimelinePreview ? _rightPanelPreviewScroll : _rightPanelScroll;
         return new(_rightPanelId, _rightPanelFocused, _rightPanelZoomed, _rightPanelRatio, scroll, tabs, lines, hint,

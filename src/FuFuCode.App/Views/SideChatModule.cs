@@ -51,8 +51,7 @@ internal sealed class SideChatModule(IMainWindowShell shell)
         {
             try
             {
-                if (_shell.WorkMode == AppPage.Graph) await _shell.StartGraphSideChatAsync();
-                else await StartSideChatAsync();
+                await StartSideChatAsync();
             }
             catch (Exception error) { _sideStatus.Text = "启动失败：" + error.Message; }
         };
@@ -119,20 +118,21 @@ internal sealed class SideChatModule(IMainWindowShell shell)
     {
         DialogHost?.Detach();
         _sideProject = session.Project.Path;
-        MainViewModel vm = null!;
-        var callbacks = new SidebarViewModel.Callbacks(_ => Task.CompletedTask, StartSideChatAsync, async name =>
+        ConversationHeaderViewModel header = null!;
+        header = new ConversationHeaderViewModel(session.Session.Id, session.Session.Name ?? "侧聊", session.Project.Path, async name =>
         {
             await session.RenameAsync(name);
-            vm.Sidebar.UpdateSessions([new SessionItemViewModel(name, "侧聊", session.Session.Id, true)], session.Session.Id, name);
-        }, session.Project.Path, session.Session.Name ?? "侧聊", session.Session.Id);
-        vm = new MainViewModel(session.Chat, new AvaloniaClipboardService(), new DispatcherRefreshScheduler(TimeSpan.FromMilliseconds(33)),
-            [new SessionItemViewModel(session.Session.Name ?? "侧聊", "侧聊", session.Session.Id, true)], callbacks);
+            header.CurrentName = name;
+        });
+        var vm = new MainViewModel(session.Chat, new AvaloniaClipboardService(), new DispatcherRefreshScheduler(TimeSpan.FromMilliseconds(33)), header);
         vm.Input.Steering = new RealPromptSteering(session.Coordinator);
         vm.Settings.Customization = _shell.Customization;
         if (_shell.ViewModel?.Settings.AttachedContext is { } context)
             vm.Settings.Attach(context with
             {
                 CurrentModel = () => session.Chat.CurrentModel,
+                CurrentThinkingLevel = () => session.Remote.State.ThinkingLevel,
+                SessionModelOnly = () => true,
                 QueryModels = ct => session.Coordinator.QueryAvailableModelsAsync(ct),
                 IsTurnActive = () => vm.Input.IsTurnActive,
                 SetModel = (provider, model, ct) => session.Coordinator.SetModelAsync(provider, model, ct),
@@ -147,7 +147,6 @@ internal sealed class SideChatModule(IMainWindowShell shell)
         _sideEmpty.IsVisible = false; Page.IsVisible = true;
         vm.Input.IdentityContext = _shell.ViewModel?.Input.IdentityContext ?? "";
         vm.Input.DraftText = _shell.Host?.Manager.Metadata.GetDraft(session.Session.Id) ?? "";
-        _shell.RestoreGraphDraft(vm.Input, session.Session.Id);
         vm.Timeline.LoadHistory(MessageBlockMapper.MapTranscript(session.History.CurrentBranchMessages, session.Chat.CurrentModel));
         Page.ApplyAppearance(_shell.Customization.Current);
         if (_shell.Host is not null)
@@ -156,7 +155,6 @@ internal sealed class SideChatModule(IMainWindowShell shell)
         DialogHost = new ExtensionUiDialogHost(_shell.Window);
         DialogHost.Attach(session.Chat);
         _sideExtensionUiWiring = SessionUiWiring.AttachExtensionUi(session.Chat, vm.Timeline, vm.Input, vm.StatusBar, _ => { });
-        _shell.AttachGraphConversation(session, main: false);
     }
 
     internal async Task PromoteSideChatAsync()
@@ -178,8 +176,6 @@ internal sealed class SideChatModule(IMainWindowShell shell)
             Integration.SessionWindowRegistry.RegisterOwner(side.Session.Id, host, _shell.Owner);
             await _shell.AttachRealSessionLoadedAsync();
             await _shell.NavigateWorkspaceAsync(AppPage.Chat);
-            if (host.Manager.Metadata.GetPreference("graph-session-link:" + side.Session.Id) is not null)
-                _shell.OpenDockPage("graph-minimap", DockZone.Right);
             _shell.ChatPage.Input.Focus();
             Integration.SessionChangeBus.Publish(_shell.Window);
         }
@@ -188,7 +184,6 @@ internal sealed class SideChatModule(IMainWindowShell shell)
 
     internal async Task CloseSideChatAsync(bool releaseSession = true)
     {
-        if (Session is { } linked) _shell.DetachGraphConversation(linked.Session.Id);
         DialogHost?.Detach(); DialogHost = null;
         _sideExtensionUiWiring?.Dispose(); _sideExtensionUiWiring = null;
         if (_page is { } page)
@@ -199,7 +194,6 @@ internal sealed class SideChatModule(IMainWindowShell shell)
                 // 侧聊换会话/关闭：解除旧时间线的会话订阅与工具组订阅，避免旧会话继续驱动。
                 vm.Input.Dispose();
                 vm.Timeline.Dispose();
-                vm.Sidebar.Dispose();
             }
             page.DataContext = null;
             page.IsVisible = false;

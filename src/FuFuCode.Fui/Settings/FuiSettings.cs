@@ -112,15 +112,14 @@ internal sealed record FuiSettings
     public bool ShowWelcome { get; init; } = true;
     public string EnterScheme { get; init; } = FuiEnterProfiles.IdleNewlineId;
     public bool SidePanelOpen { get; init; }
-    public string SidePanelId { get; init; } = FuiSidePanelCatalog.SessionsId;
+    public string SidePanelId { get; init; } = FuiSidePanelCatalog.DefaultId;
     public double SidePanelRatio { get; init; } = FuiSidePanelCatalog.DefaultRatio;
     public bool SidePanelTimeline { get; init; } = true;
     public bool RightPanelOpen { get; init; }
-    public string RightPanelId { get; init; } = FuiSidePanelCatalog.SessionsId;
+    public string RightPanelId { get; init; } = FuiSidePanelCatalog.DefaultId;
     public double RightPanelRatio { get; init; } = FuiSidePanelCatalog.DefaultRightRatio;
     public bool RightPanelTimeline { get; init; } = true;
     public IReadOnlyList<string> HiddenSidePanelTabs { get; init; } = [];
-    public string SessionOpenMode { get; init; } = "terminal-tab";
     private string _autoTitleMode = "first";
     public string AutoTitleMode { get => _autoTitleMode; init => _autoTitleMode = value; }
     // Legacy bool compatibility: true => "first", false => "off".
@@ -392,8 +391,6 @@ internal sealed class FuiSettingsStore
                     hiddenSidePanelTabs.Add(id);
             }
         }
-        var sessionOpenMode = ReadString(root, "sessionOpenMode", "terminal-tab");
-        RequireOneOf(sessionOpenMode, "sessionOpenMode", FuiSettingCatalog.SessionOpenModeValues);
 
         var keybindings = new Dictionary<string, string>(StringComparer.Ordinal);
         if (root.TryGetProperty("keybindings", out var keyNode))
@@ -402,6 +399,7 @@ internal sealed class FuiSettingsStore
                 throw new InvalidDataException("keybindings 必须是 JSON 对象。");
             foreach (var property in keyNode.EnumerateObject())
             {
+                if (property.Name == "move-session") continue; // 兼容旧配置，保留其余自定义热键。
                 if (property.Value.ValueKind != JsonValueKind.String)
                     throw new InvalidDataException($"keybindings.{property.Name} 必须是字符串。");
                 keybindings[property.Name] = property.Value.GetString()!;
@@ -482,15 +480,14 @@ internal sealed class FuiSettingsStore
             ShowWelcome = ReadBool(root, "showWelcome", true),
             EnterScheme = enterScheme,
             SidePanelOpen = ReadBool(root, "sidePanelOpen", false),
-            SidePanelId = FuiSidePanelCatalog.NormalizeStoredId(ReadString(root, "sidePanelId", FuiSidePanelCatalog.SessionsId)),
+            SidePanelId = FuiSidePanelCatalog.NormalizeStoredId(ReadString(root, "sidePanelId", FuiSidePanelCatalog.DefaultId)),
             SidePanelRatio = ReadDouble(root, "sidePanelRatio", FuiSidePanelCatalog.DefaultRatio),
             SidePanelTimeline = ReadBool(root, "sidePanelTimeline", true),
             RightPanelOpen = ReadBool(root, "rightPanelOpen", false),
-            RightPanelId = FuiSidePanelCatalog.NormalizeStoredId(ReadString(root, "rightPanelId", FuiSidePanelCatalog.SessionsId)),
+            RightPanelId = FuiSidePanelCatalog.NormalizeStoredId(ReadString(root, "rightPanelId", FuiSidePanelCatalog.DefaultId)),
             RightPanelRatio = ReadDouble(root, "rightPanelRatio", FuiSidePanelCatalog.DefaultRightRatio),
             RightPanelTimeline = ReadBool(root, "rightPanelTimeline", true),
             HiddenSidePanelTabs = hiddenSidePanelTabs,
-            SessionOpenMode = sessionOpenMode,
             AutoTitleMode = autoTitleMode,
             AutoTitleInterval = autoTitleInterval,
             TitleModel = ReadString(root, "titleModel", ""),
@@ -520,7 +517,7 @@ internal sealed class FuiSettingsStore
         "largePasteLines", "maxDraftRows", "emojiAutocomplete", "vimMode", "composerShape",
         "showWelcome", "enterScheme", "sidePanelOpen", "sidePanelId", "sidePanelRatio",
         "sidePanelTimeline", "rightPanelOpen", "rightPanelId", "rightPanelRatio",
-        "rightPanelTimeline", "hiddenSidePanelTabs", "sessionOpenMode", "autoTitle", "autoTitleMode", "autoTitleInterval", "titleModel", "exitWhileRunning", "mathSyntax", "inlineMathMode",
+        "rightPanelTimeline", "hiddenSidePanelTabs", "autoTitle", "autoTitleMode", "autoTitleInterval", "titleModel", "exitWhileRunning", "mathSyntax", "inlineMathMode",
         "mathColorMode", "mathScale", "mathBrightness", "tikzRenderer", "graphicsMode",
         "terminalProgress", "keyboardProtocol",
         "markdownTypographer", "markdownNumberedHeadings", "markdownCodeLineNumbers", "keybindings"
@@ -569,8 +566,6 @@ internal sealed class FuiSettingsStore
             throw new ArgumentException($"无效自动命名模式：{settings.AutoTitleMode}。");
         if (!FuiSettingCatalog.ExitWhileRunningValues.Contains(settings.ExitWhileRunning, StringComparer.Ordinal))
             throw new ArgumentException($"无效退出策略：{settings.ExitWhileRunning}。");
-        if (!FuiSettingCatalog.SessionOpenModeValues.Contains(settings.SessionOpenMode, StringComparer.Ordinal))
-            throw new ArgumentException($"无效会话打开方式：{settings.SessionOpenMode}。");
         if (!FuiAudioPlayer.TryNormalizeId(settings.SoundOnComplete, out var normComplete))
             throw new ArgumentException($"无效完成提示音：{settings.SoundOnComplete}。");
         if (!FuiAudioPlayer.TryNormalizeId(settings.SoundOnAttention, out var normAttention))
@@ -618,7 +613,6 @@ internal sealed class FuiSettingsStore
             RightPanelRatio = Math.Clamp(double.IsFinite(settings.RightPanelRatio) ? settings.RightPanelRatio : FuiSidePanelCatalog.DefaultRightRatio,
                 FuiSidePanelCatalog.MinRatio, FuiSidePanelCatalog.MaxRatio),
             HiddenSidePanelTabs = hiddenTabs,
-            SessionOpenMode = settings.SessionOpenMode,
             AutoTitleMode = normalizedAutoTitleMode,
             AutoTitleInterval = Math.Clamp(settings.AutoTitleInterval, 1, 20),
             TitleModel = (settings.TitleModel ?? "").Trim(),
@@ -681,7 +675,6 @@ internal sealed class FuiSettingsStore
             writer.WriteStartArray("hiddenSidePanelTabs");
             foreach (var tab in settings.HiddenSidePanelTabs) writer.WriteStringValue(tab);
             writer.WriteEndArray();
-            writer.WriteString("sessionOpenMode", settings.SessionOpenMode);
             writer.WriteBoolean("autoTitle", settings.AutoTitle);
             writer.WriteString("autoTitleMode", settings.AutoTitleMode);
             writer.WriteNumber("autoTitleInterval", settings.AutoTitleInterval);

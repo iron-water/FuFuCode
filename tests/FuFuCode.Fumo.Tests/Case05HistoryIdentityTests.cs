@@ -13,9 +13,13 @@ internal static class Case05HistoryIdentityTests
     {
         await WirePrefixTests.RunAsync(check);
         await GenerationPolicy(check);
+        await CheckpointBackendTests.RunAsync(check);
         var temp = TestTemp.Create("dual-log");
+        var previous = Environment.GetEnvironmentVariable(CheckpointBackends.EnvironmentVariable);
         try
         {
+            // 下方专测 Git 忽略规则、嵌套仓库降级和 Git 还原，不依赖新会话的默认后端。
+            Environment.SetEnvironmentVariable(CheckpointBackends.EnvironmentVariable, CheckpointBackends.ShadowGit);
             var root = Directory.CreateDirectory(Path.Combine(temp, "work")).FullName;
             var data = new AppDataLayout(Path.Combine(temp, "data"));
             await ReversibleCompaction(check, root, data.Root);
@@ -79,7 +83,11 @@ internal static class Case05HistoryIdentityTests
             await DegradedTimelineChecksAsync(check, temp);
             await SlimEventPayloadsAndPrunedGenerationViewsAsync(check, temp);
         }
-        finally { TestTemp.Delete(temp); }
+        finally
+        {
+            Environment.SetEnvironmentVariable(CheckpointBackends.EnvironmentVariable, previous);
+            TestTemp.Delete(temp);
+        }
     }
 
     private static async Task SlimEventPayloadsAndPrunedGenerationViewsAsync(Checks check, string temp)

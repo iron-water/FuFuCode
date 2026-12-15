@@ -7,7 +7,7 @@
   "category": "workspace",
   "author": "FuFuCode",
   "permissions": [],
-  "enabledByDefault": false,
+  "enabledByDefault": true,
   "fumo": "FuFuCode.Extensions.SidebarInfo.dll",
   "faces": {
     "fui": "FuFuCode.Extensions.SidebarInfo.dll",

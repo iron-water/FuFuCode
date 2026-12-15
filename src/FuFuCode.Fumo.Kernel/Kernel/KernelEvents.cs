@@ -39,7 +39,12 @@ public interface IKernelEventLog
     IReadOnlyList<KernelEvent> ReadFull(long after = 0) => Read(after);
     IAsyncEnumerable<KernelEvent> Subscribe(long after = 0, CancellationToken token = default);
 }
-public interface IContextRenderer { IReadOnlyList<PureAgentMessage> Render(IReadOnlyList<KernelEvent> events); }
+public interface IContextRenderer
+{
+    IReadOnlyList<PureAgentMessage> Render(IReadOnlyList<KernelEvent> events);
+    /// <summary>只投影入站正文。角色、来源、权威标签、关联和附件由内核封装，重放使用落盘消息。</summary>
+    string RenderInbound(KernelInbound input) => input.Body;
+}
 
 /// <summary>订阅从指定序号无缝追到实时尾部；不依赖宿主拉取进度才允许内核继续。</summary>
 public sealed partial class KernelEventLog : IKernelEventLog

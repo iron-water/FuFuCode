@@ -3,7 +3,6 @@ namespace FuFuCode.Fui;
 internal sealed partial class TuiController
 {
     private string _browseFilter = "";
-    private IReadOnlyList<FuiChoice>? _moveBaseChoices;
     private int _pickerDetailScroll;
     private bool _pickerDetailAutoReveal;
     private void Commands() => OpenPicker("commands", "命令",
@@ -19,9 +18,7 @@ internal sealed partial class TuiController
         _pickerAction = id;
         _pickerDetailScroll = 0;
         _pickerDetailAutoReveal = false;
-        _moveBaseChoices = id == "move" ? choices : null;
-        _picker = new(title, choices, query, currentTreeSession: id == "tree" ? _active.Id : null, options);
-        if (id == "move" && !string.IsNullOrWhiteSpace(query)) RefreshMovePickerChoices();
+        _picker = new(title, choices, query, options);
         if (!string.IsNullOrWhiteSpace(selectedValue))
         {
             var visibleChoices = _picker.View.Items;
@@ -45,7 +42,6 @@ internal sealed partial class TuiController
         _pickerDetailScroll = 0;
         _pickerDetailAutoReveal = false;
         _helpScroll = 0;
-        _moveBaseChoices = null;
         _outlineGeneration = -1;
         _pendingLargePasteToken = null;
         ClearModelEffortPreview();
@@ -160,32 +156,6 @@ internal sealed partial class TuiController
                 RefreshTranscript(force: true);
                 return true;
             }
-            if (_pickerAction == "jobs" && _active is IFuiSubagentControlSession)
-            {
-                if ((key.Key == ConsoleKey.F2 && key.Modifiers == 0) ||
-                    (ctrl && key.Key == ConsoleKey.R))
-                {
-                    TriggerSelectedJobResume();
-                    return true;
-                }
-                if ((key.Key == ConsoleKey.F3 && key.Modifiers == 0) ||
-                    (ctrl && key.Key == ConsoleKey.X))
-                {
-                    TriggerSelectedJobStop();
-                    return true;
-                }
-            }
-            if (_pickerAction == "move" && key.Key == ConsoleKey.Tab && key.Modifiers == 0)
-            {
-                if (_picker.Current is { } current && FuiMoveDirectorySource.TryExtractDrillPath(current) is { Length: > 0 } dir)
-                {
-                    var sep = Path.DirectorySeparatorChar;
-                    var nextQuery = dir.EndsWith(sep) ? dir : dir + sep;
-                    _picker.SetQuery(nextQuery);
-                    RefreshMovePickerChoices();
-                }
-                return true;
-            }
             var pickerMods = FuiKeyChord.Normalize(key.Modifiers);
             if ((pickerMods == ConsoleModifiers.Alt || pickerMods == ConsoleModifiers.Shift) &&
                 key.Key is ConsoleKey.UpArrow or ConsoleKey.DownArrow or ConsoleKey.PageUp or ConsoleKey.PageDown)
@@ -248,7 +218,7 @@ internal sealed partial class TuiController
             }
             else
             {
-                var beforeQuery = _pickerAction is "move" or "settings" ? _picker.View.Query : null;
+                var beforeQuery = _pickerAction == "settings" ? _picker.View.Query : null;
                 var beforeSelected = _picker.View.Selected;
                 _picker.Edit(key, Math.Max(1, pageSize));
                 if (_picker.View.Selected != beforeSelected)
@@ -256,9 +226,7 @@ internal sealed partial class TuiController
                     _pickerDetailScroll = 0;
                     _pickerDetailAutoReveal = false;
                 }
-                if (_pickerAction == "move" && _picker.View.Query != beforeQuery)
-                    RefreshMovePickerChoices();
-                else if (_pickerAction == "settings" && _settingsCategory is null && beforeQuery is not null &&
+                if (_pickerAction == "settings" && _settingsCategory is null && beforeQuery is not null &&
                          (beforeQuery.Length == 0) != (_picker.View.Query.Length == 0))
                     RefreshSettingsRootChoices();
                 else if (_pickerAction is { Length: > 0 } soundAct2 &&
@@ -346,12 +314,6 @@ internal sealed partial class TuiController
         {
             if (_job is not null) return true;
             if (FuiCommands.Get("new") is { } cmd && CanRun(cmd)) Run(cmd, "");
-            return true;
-        }
-        if (FuiKeyBindingCatalog.Matches(_settings, key, FuiKeyBindingCatalog.MoveSession))
-        {
-            if (_job is not null) return true;
-            if (FuiCommands.Get("move") is { } cmd && CanRun(cmd)) Run(cmd, "");
             return true;
         }
         if (FuiKeyBindingCatalog.Matches(_settings, key, FuiKeyBindingCatalog.OpenSettings))
@@ -535,24 +497,6 @@ internal sealed partial class TuiController
             case "copy": CopyChoice(choice); return;
             case "detach": RunDetach(choice.Value); return;
             case "preview": RunPreview(choice.Value); return;
-            case "tree":
-                RunTreeSwitch(choice.Value);
-                return;
-            case "session-fork":
-                AcceptSessionForkChoice(choice.Value);
-                return;
-            case "session-project":
-                AcceptSessionProjectChoice(choice.Value);
-                return;
-            case "session-section":
-                AcceptSessionSectionChoice(choice.Value);
-                return;
-            case "project-menu":
-                AcceptProjectMenuChoice(choice.Value);
-                return;
-            case "project-section":
-                AcceptProjectSectionChoice(choice.Value);
-                return;
             case "resume-all":
                 if (FuiCommands.Get("resume") is { } resumeCmd)
                 {
@@ -637,31 +581,12 @@ internal sealed partial class TuiController
         }
     }
 
-    private void RefreshMovePickerChoices()
-    {
-        if (_picker is null || _pickerAction != "move" || _moveBaseChoices is null) return;
-        var dynamicChoices = FuiMoveDirectorySource.BuildDynamicChoices(
-            _picker.View.Query, _active.Project, _moveBaseChoices);
-        _picker.ReplaceChoices(dynamicChoices);
-        Dirty = true;
-    }
-
     private bool AcceptPickerCurrent()
     {
         if (_picker is null) return false;
         var id = _pickerAction!;
         var current = _picker.Current;
-        if (current is null)
-        {
-            if (id == "move" && !string.IsNullOrWhiteSpace(_picker.View.Query))
-            {
-                var typedPath = _picker.View.Query.Trim();
-                ClosePicker();
-                Accept(id, new FuiChoice(typedPath, typedPath), typedPath);
-                return true;
-            }
-            return false;
-        }
+        if (current is null) return false;
         var mention = _mentionStart;
         var pasteToken = _pendingLargePasteToken;
         var query = id is "settings" or "capabilities" ? _picker.View.Query : "";

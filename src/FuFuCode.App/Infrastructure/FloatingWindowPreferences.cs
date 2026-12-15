@@ -36,7 +36,7 @@ public sealed record FloatingWindowPreferences(
     public bool HasPosition => double.IsFinite(Left) && double.IsFinite(Top);
 }
 
-/// <summary>应用自有偏好；不改动 Pi 设置，也不写会话记录。</summary>
+/// <summary>应用自有偏好；不改动 内核设置，也不写会话记录。</summary>
 public sealed class FloatingWindowPreferencesStore
 {
     private readonly string _path;

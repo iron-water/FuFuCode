@@ -7,9 +7,6 @@ using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using FuFuCode.App.Abstractions;
-using FuFuCode.App.Abstractions.Graph;
-using FuFuCode.AutoDev.Graph;
-using FuFuCode.App.Integration;
 using FuFuCode.App.Streaming;
 using FuFuCode.Core;
 using FuFuCode.Core.Backend;
@@ -69,7 +66,6 @@ internal static class DaemonTests
                 new SessionEvent.ConnectionChanged(SessionConnection.Connected),
                 new SessionEvent.QueueChanged(2, ["a", "b"]) { Steering = [true, false] },
                 new SessionEvent.QueueCleared(["a"]),
-                new SessionEvent.SubagentUpdated("job-1", "explore", "progress", "half", "job-0"),
             ];
             var declared = typeof(SessionEvent).GetNestedTypes(BindingFlags.Public).Count(t => t.IsSubclassOf(typeof(SessionEvent)));
             Assert(samples.Select(s => s.GetType()).Distinct().Count() == declared, $"样例覆盖全部 {declared} 种事件");
@@ -87,9 +83,22 @@ internal static class DaemonTests
             return Task.CompletedTask;
         });
 
-        await Case("labmen: store and tools", () => { TeamStoreTests.Run(); TeamToolsTests.Run(); return Task.CompletedTask; });
+        await Case("labmen: store and tools", () => { TeamStoreTests.Run(); TeamToolsTests.Run(); TeamPolicyTests.Run(); TeamOutputTests.Run(); LabmenBackgroundTests.Run(); LabmenSubscriptionTests.Run(); TeamRoutingTests.Run(); return Task.CompletedTask; });
+        await Case("labmen: scheduling script", TeamRoutingTests.SchedulingAsync);
+        await Case("labmen: recovery at the durable settlement boundary", LabmenRecoveryTests.ReconcileAsync);
+        await Case("labmen: recovery excludes live background commands", LabmenRecoveryTests.ReplyDuringCommandAsync);
         await Case("labmen: CLI and MCP", LabmenCliTests.RunAsync);
         await Case("labmen: workspace", LabmenWorkspaceTests.RunAsync);
+        await Case("labmen: retirement and window lifetime", LabmenRetirementTests.RunAsync);
+        await Case("labmen: publication verification", LabmenPublishCheckTests.RunAsync);
+        await Case("labmen: conflict watch and revocation", LabmenConflictTests.RunAsync);
+        await Case("labmen: opt-in board scribe", LabmenScribeTests.RunAsync);
+        await Case("labmen: workspace lifecycle", LabmenWorkspaceLifecycleTests.RunAsync);
+        await Case("labmen: deferred workspace", DeferredWorkspaceTests.RunAsync);
+        await Case("labmen: headless human interactions", HumanInteractionTests.RunAsync);
+        await Case("labmen: team frame wire and hook migration", TeamFrameTests.WireAndMigrationAsync);
+        await Case("labmen: team stream reconnect and read-only observers", TeamClientTests.StreamAndReconnectAsync);
+        await Case("labmen: external channel separation", TeamClientTests.ExternalChannelAsync);
         await Case("labmen: conversation hooks and five-minute lifetime", TeamHookTests.LifecycleAsync);
         await Case("labmen: parallel members are distinct, resumable host sessions", LabmenIntegrationTests.ParallelMembersAsync);
         await Case("labmen: board, recipient boundaries and restart", LabmenIntegrationTests.BoardAndRoutingAsync);
@@ -435,7 +444,7 @@ internal static class DaemonTests
             await WaitIdleAsync(a, info.Id);
             var renamed = await a.RequestAsync<HostSessionInfo>(HostProtocol.Ops.Rename, new HostRenameArgs(info.Id, "Renamed", true));
             Assert(renamed.Name == "Renamed", "应答带回新名称");
-            var presentation = SessionPresentation.Load(fixture.Runtime.Hub.Manager.Metadata, info.Id);
+            var presentation = SessionNamingState.Load(fixture.Runtime.Hub.Manager.Metadata, info.Id);
             Assert(presentation.NameUserSet && presentation.NameAutoAttempted, "用户命名后不再自动起名");
             var stateFrames = await ReadUntilAsync(a, info.Id, f => f.Type == HostProtocol.Frames.State &&
                 HostProtocol.Read<HostSessionState>(f.Payload).Title == "Renamed");
@@ -1665,99 +1674,6 @@ internal static class DaemonTests
             }
         });
 
-        await Case("closure-autodev: GraphNativeExecutor & blind review run via FumoHost, account in H6 pool, stream live & support 3rd-party backends", async () =>
-        {
-            await using var fixture = await Fixture.CreateAsync();
-
-            // 1. Initialize a real git repo in fixture.ProjectDirectory so Graph WorkspaceService forks a real view.
-            static async Task GitAsync(string cwd, params string[] gitArgs)
-            {
-                var psi = new ProcessStartInfo("git")
-                {
-                    WorkingDirectory = cwd,
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                };
-                foreach (var a in new[] { "-c", "user.name=Test", "-c", "user.email=test@localhost" }.Concat(gitArgs))
-                    psi.ArgumentList.Add(a);
-                using var proc = Process.Start(psi)!;
-                var err = await proc.StandardError.ReadToEndAsync();
-                await proc.WaitForExitAsync();
-                if (proc.ExitCode != 0) throw new InvalidOperationException("git failed: " + err);
-            }
-
-            File.WriteAllText(Path.Combine(fixture.ProjectDirectory, "README.md"), "# demo\n");
-            await GitAsync(fixture.ProjectDirectory, "init");
-            await GitAsync(fixture.ProjectDirectory, "add", ".");
-            await GitAsync(fixture.ProjectDirectory, "commit", "-m", "init");
-
-            var metadata = new DesktopMetadataStore(fixture.Layout);
-            var project = metadata.GetOrCreateProject(fixture.ProjectDirectory);
-            GraphProjectService? graphService = null;
-            var executor = new GraphNativeExecutor(
-                fixture.Layout,
-                req => new GraphToolHandler(graphService!, req.ProjectPath, req.Identity))
-            {
-                StartHostForTesting = false,
-            };
-            using var service = new GraphProjectService(fixture.Layout.Root, executor);
-            graphService = service;
-            service.SetProject(project.Id, fixture.ProjectDirectory);
-            service.SetPurpose("Verify Graph execution via FumoHost");
-            var ticket = service.CreateTicket("graph-via-host", "inspect graph and write artifact", [], ["artifact written"]);
-
-            // Queue a delegated graph_read tool call, then a write_file in the isolated view, then hold final reply so FUI/App can observe live!
-            var holdGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            fixture.Model.ToolCalls.Enqueue(("graph_read", """{"full":false}"""));
-            fixture.Model.ToolCalls.Enqueue(("write_file", JsonSerializer.Serialize(new { path = "graph-host-out.txt", content = "from-fumohost" })));
-            fixture.Model.Chunks = ["graph-", "via-", "fumohost"];
-            fixture.Model.Hold = holdGate.Task;
-
-            var runTask = service.RunTicketAsync(ticket.Id, CancellationToken.None);
-
-            // 2. While the Graph ticket is running inside FumoHost, a second FUI/App client discovers it in host.status and observes live frames!
-            await using var watcher = await fixture.ConnectAsync("fui-graph-watcher");
-            HostLiveSession? liveGraphSession = null;
-            for (var i = 0; i < 120 && liveGraphSession is null; i++)
-            {
-                var status = await watcher.RequestAsync<HostStatus>(HostProtocol.Ops.Status, null);
-                liveGraphSession = status.Sessions.FirstOrDefault(s => s.Busy);
-                if (liveGraphSession is null) await Task.Delay(50);
-            }
-            Assert(liveGraphSession is not null, "FUI/App 应能在 host.status 中实时看到运行中的 Graph 工单会话");
-            await Subscribe(watcher, liveGraphSession!.Id);
-            holdGate.TrySetResult();
-            fixture.Model.Hold = null;
-
-            var watchedFrames = await ReadUntilSettledAsync(watcher, liveGraphSession.Id);
-            Assert(watchedFrames.Any(f => Kind(f) == nameof(SessionEvent.TextAppended)),
-                "旁观端应实时收到 Graph 工单的流式输出帧");
-
-            await runTask;
-            await service.WaitForIdleAsync(CancellationToken.None);
-
-            var snap = service.ReadSnapshot();
-            var lastRun = snap.Runs.Last(r => r.TicketId == ticket.Id);
-            Assert(lastRun.Status == "Completed" && lastRun.SessionId == liveGraphSession.Id,
-                $"Graph 工单应经 FumoHost 完成并记录真实宿主会话 ID（status={lastRun.Status}, detail={lastRun.Detail}）");
-            var receiptEntry = snap.Entries.Last(e => e.TicketId == ticket.Id && e.Kind == "run-result");
-            using (var receiptDoc = JsonDocument.Parse(receiptEntry.Text))
-            {
-                Assert(receiptDoc.RootElement.TryGetProperty("candidateManifestPath", out var cp) &&
-                       cp.ValueKind == JsonValueKind.String && File.Exists(cp.GetString()),
-                    $"Graph 工单经 FumoHost 执行后应生成真实候选清单（receipt={receiptEntry.Text}）");
-            }
-            Assert(snap.Entries.Any(e => e.Kind == "workspace-checkpoint"),
-                "Graph 工单应经 FumoHost Checkpoint 帧实时记录工作区每轮检查点");
-
-            // 3. Verify H6 global resource pool accurately accounts for the Graph ticket turn & tokens.
-            var poolSnap = await watcher.RequestAsync<HostResourceSnapshot>(HostProtocol.Ops.Resources, null);
-            Assert(poolSnap.PeakConcurrentTurns >= 1 && poolSnap.TotalInputTokens > 0 && poolSnap.TotalOutputTokens > 0,
-                $"Graph 工单回合应真实计入 H6 全局并发与 Token 池（peak={poolSnap.PeakConcurrentTurns}, in={poolSnap.TotalInputTokens}, out={poolSnap.TotalOutputTokens}）");
-        });
-
         await Case("process: client starts FumoHost on demand and stops it", async () =>
         {
             var executable = Path.Combine(AppContext.BaseDirectory,
@@ -2195,9 +2111,10 @@ internal sealed class Fixture : IAsyncDisposable
 
     public Task StopAsync() => Runtime.DisposeAsync().AsTask();
 
-    public async Task RestartAsync()
+    public async Task RestartAsync(Action? afterStop = null)
     {
         await StopAsync();
+        afterStop?.Invoke();
         await StartAsync();
     }
 

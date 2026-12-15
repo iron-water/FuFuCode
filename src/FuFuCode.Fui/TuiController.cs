@@ -148,9 +148,9 @@ internal sealed partial class TuiController
         InitSlashCommandUsage();
         InitNavigationSettings(_settings);
         _active = session;
-        SeedAgentActivityFromSession(session);
         AttachExtensionInteraction(session);
         InitTabs();
+        ObserveLabmen();
         CheckHostElevationMismatch();
     }
 
@@ -163,7 +163,7 @@ internal sealed partial class TuiController
     internal ChannelReader<TuiEvent> ActiveEvents => _active.Events;
     internal bool HasPendingBackgroundWork =>
         _job is not null || _send is not null || _stop is not null || _reply is not null ||
-        _busyPrompt is not null || _subagentControlTask is not null || _sidebarChangesTask is not null ||
+        _busyPrompt is not null || _sidebarChangesTask is not null ||
         _sidebarContextTask is not null || _versionCheckTask is not null || _autoTitleTask is not null || _remoteImageDirty || _shellDockDirty || HasBackgroundTabWork;
     internal FuiTranscriptSelection? TranscriptSelection => _transcriptSelection;
     internal string PlanDockMode => _planDockMode;
@@ -379,8 +379,16 @@ internal sealed partial class TuiController
 
     public void InvalidateApprovalFrame() => _canApprove = false;
 
+    private long _observedDiagramGeneration;
+
     public void Update()
     {
+        var diagrams = FuiDiagramHost.Default.Generation;
+        if (_observedDiagramGeneration != diagrams)
+        {
+            _observedDiagramGeneration = diagrams;
+            Dirty = true;
+        }
         if (_remoteImageDirty)
         {
             _remoteImageDirty = false;
@@ -394,14 +402,13 @@ internal sealed partial class TuiController
         DrainActiveSessionEvents();
         ObserveSend();
         ObserveBusyPrompt();
-        ObserveSubagentControl();
         Observe(ref _stop, () => { _stopping = false; _status = "停止失败"; });
         Observe(ref _reply, () => _answeredApproval = null);
         DrainBackgroundTabs();
         DrainExtensionUiEvents();
         // There may still be an approval behind a large batch of streaming events.
         if (!_active.Events.TryPeek(out _)) UpdateWorkbench();
-        RefreshLabmen();
+        ObserveLabmen();
         ObserveSidebarTasks();
         ObserveAutoTitle();
         RefreshOpenTranscriptPanels();
@@ -463,7 +470,7 @@ internal sealed partial class TuiController
                     _backgroundCommands.Clear();
                     _backgroundCommands.AddRange(bg.Commands);
                     if (!_drainingBackgroundTab && _pickerAction == "jobs")
-                        _picker?.ReplaceChoices(FuiJobsWorkbench.Choices(_agentActivity, _backgroundCommands));
+                        _picker?.ReplaceChoices(FuiJobsWorkbench.Choices(_backgroundCommands));
                     if (!string.IsNullOrWhiteSpace(bg.Notice))
                     {
                         AppendLine("info", bg.Notice);
@@ -499,21 +506,6 @@ internal sealed partial class TuiController
                     break;
                 case TuiEvent.DialogClosed dc:
                     DismissExtensionDialog(dc.Id);
-                    break;
-                case TuiEvent.AgentsChanged a:
-                    var prevRunning = _agentActivity.RunningCount;
-                    if (_drainingBackgroundTab) _agentActivity = a.Snapshot;
-                    else UpdateAgentActivity(a.Snapshot);
-                    if (prevRunning > 0 && a.Snapshot.RunningCount < prevRunning)
-                    {
-                        var finished = a.Snapshot.Jobs.FirstOrDefault(j =>
-                            j.State is FuiAgentState.Completed or FuiAgentState.Failed);
-                        var kind = finished?.State == FuiAgentState.Failed
-                            ? FuiNotificationEventKind.Error
-                            : FuiNotificationEventKind.Background;
-                        var label = finished is not null ? $"子代理 {finished.Agent} 已结束" : "子代理任务已结束";
-                        NotifyEvent(kind, $"{ProjectShortName()} · {label}");
-                    }
                     break;
                 case TuiEvent.TurnFinished turn:
                     FlushPendingDeltas();
@@ -626,9 +618,7 @@ internal sealed partial class TuiController
                     }
                     else
                     {
-                        _liveWorkingLabel = string.Equals(tool.Name, SubagentNotificationParser.SubagentToolName, StringComparison.Ordinal)
-                            ? "处理子代理结果"
-                            : "整理工具结果";
+                        _liveWorkingLabel = "整理工具结果";
                     }
                 }
             }
@@ -1765,7 +1755,7 @@ internal sealed partial class TuiController
             OpenSettings();
             return;
         }
-        if (action is not ("model" or "thinking" or "mode" or "info" or "plan" or "agents" or "jobs" or "usage" or "context" or "changes" or "queue" or "doctor"))
+        if (action is not ("model" or "thinking" or "mode" or "info" or "plan" or "jobs" or "usage" or "context" or "changes" or "queue" or "doctor"))
             return;
         TriggerUiAction(action);
     }
@@ -1804,7 +1794,7 @@ internal sealed partial class TuiController
             case "host-elevation":
                 if (_job is null) OpenHostElevationDialog();
                 return;
-            case "move" or "resume" or "model" or "team":
+            case "resume" or "model" or "team":
                 if (_job is null && FuiCommands.Get(action) is { } cmd && CanRun(cmd)) Run(cmd, "");
                 return;
         }
@@ -1884,7 +1874,7 @@ internal sealed partial class TuiController
                 return;
             case "working":
                 if (_job is not null) return;
-                var target = CurrentPlan.HasItems ? "plan" : _agentActivity.Jobs.Count > 0 ? "agents" : "stats";
+                var target = CurrentPlan.HasItems ? "plan" : _backgroundCommands.Count > 0 ? "jobs" : "stats";
                 TriggerUiAction(target);
                 return;
         }
@@ -1905,7 +1895,6 @@ internal sealed partial class TuiController
 
     private void ActivateSidebarBodyAction(string action)
     {
-        if (HandleSessionsSidebarAction(action)) return;
         if (action.StartsWith(ExtensionPanelActionPrefix, StringComparison.Ordinal))
         {
             var payload = action[ExtensionPanelActionPrefix.Length..];
@@ -2387,7 +2376,7 @@ internal sealed partial class TuiController
             CancelPendingBusyPrompt();
             CancelAutoTitle();
             var finishJob = _job is { } job ? FinishJobAsync(job) : Task.CompletedTask;
-            await Task.WhenAll(new[] { finishJob, _reply, _send?.Acknowledged, _busyPrompt, _stop, _release, (Task?)_subagentControlTask }.OfType<Task>());
+            await Task.WhenAll(new[] { finishJob, _reply, _send?.Acknowledged, _busyPrompt, _stop, _release }.OfType<Task>());
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         finally
@@ -2398,6 +2387,7 @@ internal sealed partial class TuiController
             _busyPromptCts?.Dispose();
             _busyPromptCts = null;
             _job?.Lifetime.Dispose();
+            await StopLabmenFeedAsync();
             await DisposeAllTabsAsync();
         }
     }

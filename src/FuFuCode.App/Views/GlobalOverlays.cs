@@ -58,6 +58,7 @@ internal sealed class GlobalOverlays(IMainWindowShell shell)
         Palette.CloseRequested += () => CloseGlobalOverlay("commands");
         Notifications.CloseRequested += () => _shell.CloseDockPage("notifications");
         NotificationsView.Focusable = true;
+        Notifications.TeamRequested += async (team, member) => await _shell.OpenTeamInboxAsync(team, member);
         Notifications.SessionRequested += async id =>
         {
             if (_shell.Host is not null && _shell.Host.Current.Session.Id != id) await _shell.SwitchSessionAsync(id);
@@ -90,9 +91,11 @@ internal sealed class GlobalOverlays(IMainWindowShell shell)
             () => _shell.TerminalPage?.HasRunningTab == true ? null : "没有运行中的终端");
         _shell.Register("terminal.new", "新建终端", "终端", "", "在当前项目新增独立终端", () => { if (_shell.TerminalPage is { } page) { page.CreateTerminal(); _shell.OpenDockPage(page.PageId, DockZone.Bottom); } return Task.CompletedTask; },
             () => _shell.TerminalPage is null ? "未安装或未启用交互终端扩展" : null);
-        _shell.Graph.RegisterGraphActions();
-        _shell.CaptionCommands.Command = _shell.Actions.GetCommand("commands");
-        _shell.CaptionNotifications.Command = _shell.Actions.GetCommand("workspace.mode");
+        _shell.Register("workspace.mode", "切换对话 / 协作拓扑", "Labmen", "F6", "查看团队与收件箱",
+            () => _shell.NavigateWorkspaceAsync(_shell.ViewModel?.CurrentPage == AppPage.Topology ? AppPage.Chat : AppPage.Topology),
+            SessionUnavailable, hideWhenUnavailable: true);
+        _shell.Register("topology", "Labmen 协作拓扑", "Labmen", "", "查看成员与连接",
+            () => _shell.NavigateWorkspaceAsync(AppPage.Topology), SessionUnavailable, hideWhenUnavailable: true);
         _shell.Window.Activated += (_, _) => Notifications.SetWindowFocused(true);
         _shell.Window.Deactivated += (_, _) => Dispatcher.UIThread.Post(_shell.NoticeDelivery.RefreshNotificationFocus);
         _shell.Window.SizeChanged += (_, _) => ResizeGlobalOverlay();
@@ -100,17 +103,19 @@ internal sealed class GlobalOverlays(IMainWindowShell shell)
     }
 
 
-    /// <summary>命令面板的会话结果：只列当前项目内仍在会话列表中的条目。</summary>
+    /// <summary>搜索与恢复直接按持久索引定位，不依赖当前页或会话树。只在打开面板时取一次快照。</summary>
     private IReadOnlyList<CommandPaletteItemViewModel> PaletteSessions()
     {
-        if (_shell.ViewModel is null) return Array.Empty<CommandPaletteItemViewModel>();
-        return _shell.ViewModel.Sidebar.Sessions
-            .Where(item => item.HasId)
+        if (_shell.Host is not { HasLiveSession: true } host) return [];
+        var metadata = host.Manager.Metadata;
+        var projects = metadata.ListProjects().ToDictionary(p => p.Id, p => p.Path);
+        return metadata.ListAllSessions()
             .Select(item => new CommandPaletteItemViewModel(
-                item.Id!, item.Title, "会话", item.Subtitle, string.Empty,
+                item.Id, FuFuCode.Core.SessionTitles.Display(item), "对话",
+                $"{projects.GetValueOrDefault(item.ProjectId)} · {item.LastOpened.LocalDateTime:MM-dd HH:mm}", string.Empty,
                 null, false, false, CommandPaletteItemKind.Session)
             {
-                SearchText = item.Subtitle + " " + item.StatusDescription,
+                SearchText = "--resume " + item.Id + " 恢复会话",
             })
             .ToArray();
     }
@@ -197,7 +202,6 @@ internal sealed class GlobalOverlays(IMainWindowShell shell)
     internal void GlobalScrim_Click(object? sender, RoutedEventArgs e) => CloseGlobalOverlay();
     private void OnNotificationPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        Avalonia.Automation.AutomationProperties.SetHelpText(_shell.CaptionNotifications, "切换对话 / 协作拓扑");
         _shell.NotificationPrompt.DataContext = Notifications.LatestPrompt;
         // 浮层只在用户选择该渠道时出现；关掉浮层渠道后浮窗仍按原策略提醒。
         if (_shell.NoticeDelivery.ViewModel is not null) _shell.NoticeDelivery.RefreshNotificationChannel();

@@ -1,5 +1,4 @@
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using System.Threading.Channels;
 using FuFuCode.Core.Backend;
 using FuFuCode.Core.Extensions;
@@ -21,8 +20,7 @@ public sealed partial class PersistentSessionManager
         MigrateChatViews();
         _settings = new AppSettingsStore(_layout);
         _credentials = credentialResolver ?? new LocalMagpieCredentialResolver(_layout);
-        // 索引与磁盘不一致时先收养再对外提供服务：否则侧栏里那些历史会话永远点不开，
-        // 而文件其实完好。幂等、只扫描几个目录，构造期成本可忽略。
+        // 收养未入索引的历史文件，确保能按项目和会话 ID 检索、恢复。
         Adopted = SessionAdoption.Reconcile(_layout, _metadata);
     }
 
@@ -356,7 +354,6 @@ public sealed class PersistentSession : IAsyncDisposable
     private bool _observedActive;
     private bool _recordedActive;
     private bool _disposed;
-    private bool _relocated;
 
     internal PersistentSession(SessionRecord session, ProjectRecord project, ISessionCoordinator coordinator,
         SessionHistory history, DesktopMetadataStore metadata, SessionLease lease, string sessionFile,
@@ -390,17 +387,6 @@ public sealed class PersistentSession : IAsyncDisposable
 
     internal DiagnosticLog Diagnostics => _diagnosticLog;
     public string DiagnosticFilePath => _diagnosticLog.FilePath;
-
-    /// <summary>标记会话文件与索引已迁移至新项目：旧实例释放时不再回写旧路径或活跃位。</summary>
-    internal void MarkRelocated()
-    {
-        lock (_metadataLock)
-        {
-            _relocated = true;
-            _fileRecorded = true;
-        }
-        Coordinator.SnapshotChanged -= OnSnapshot;
-    }
 
     public async Task RenameAsync(string name, CancellationToken cancellationToken = default)
     {
@@ -444,7 +430,7 @@ public sealed class PersistentSession : IAsyncDisposable
     {
         lock (_metadataLock)
         {
-            if (_relocated || _fileRecorded || !File.Exists(_sessionFile)) return;
+            if (_fileRecorded || !File.Exists(_sessionFile)) return;
             _metadata.UpdateSessionFile(Session.Id, _sessionFile);
             Session = Session with { FilePath = _sessionFile };
             _fileRecorded = true;

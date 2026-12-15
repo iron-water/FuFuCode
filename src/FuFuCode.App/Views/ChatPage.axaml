@@ -17,18 +17,18 @@
           <Grid ColumnDefinitions="*,Auto">
             <!-- 统一字阶：会话标题 15 归入 16。 -->
             <TextBlock x:Name="ConversationTitle" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                       Text="{Binding Sidebar.SelectedSession.Title, FallbackValue='会话'}"
-                       IsVisible="{Binding !Sidebar.IsRenaming}"/>
+                       Text="{Binding Conversation.Title, FallbackValue='会话'}"
+                       IsVisible="{Binding !Conversation.IsRenaming}"/>
             <!-- 图标已表达重命名动作，去掉重复提示，名称保留给无障碍读取。 -->
-            <Button Grid.Column="1" Classes="iconButton" Command="{Binding Sidebar.BeginRenameCommand}"
-                    IsVisible="{Binding Sidebar.IsReal}" AutomationProperties.Name="重命名会话">
+            <Button Grid.Column="1" Classes="iconButton" Command="{Binding Conversation.BeginRenameCommand}"
+                    IsVisible="{Binding Conversation.CanRename}" AutomationProperties.Name="重命名会话">
               <PathIcon Data="{StaticResource Icon.Edit}" Width="16" Height="16" Foreground="{DynamicResource AppAccent}"/>
             </Button>
             <TextBox x:Name="RenameBox" Grid.ColumnSpan="2" MaxWidth="360" HorizontalAlignment="Stretch"
-                     Text="{Binding Sidebar.RenameDraft}" IsVisible="{Binding Sidebar.IsRenaming}" KeyDown="RenameBox_KeyDown"/>
+                     Text="{Binding Conversation.RenameDraft}" IsVisible="{Binding Conversation.IsRenaming}" KeyDown="RenameBox_KeyDown"/>
           </Grid>
           <Grid Grid.Row="1" ColumnDefinitions="*,Auto" ColumnSpacing="8">
-            <TextBlock Classes="caption" Text="{Binding Sidebar.ProjectName}" IsVisible="{Binding Sidebar.HasProject}"/>
+            <TextBlock Classes="caption" Text="{Binding Conversation.ProjectName}" IsVisible="{Binding Conversation.HasProject}"/>
             <TextBlock Grid.Column="1" Classes="caption" Text="{Binding StatusBar.ActivityText}"/>
           </Grid>
         </Grid>
@@ -759,15 +759,14 @@
             <Button x:Name="AttachContextButton" Grid.Column="2" Classes="iconButton">
               <PathIcon Data="{StaticResource Icon.Attach}" Width="14" Height="14"/>
             </Button>
-            <!-- 会话所属项目：底部工具行靠左（+、命令、附件之后）；新会话发送第一条前可改。 -->
+            <!-- 会话所属项目：底部工具行靠左（+、命令、附件之后）；打开文件夹不移动当前对话。 -->
             <StackPanel x:Name="SessionContextBar" Grid.Column="3" Orientation="Horizontal" Spacing="4"
                         VerticalAlignment="Center" IsVisible="False">
               <Button x:Name="SessionProjectChip" Classes="iconButton" Width="32" Height="32"
 
-                      AutomationProperties.Name="更改此会话的项目">
+                      AutomationProperties.Name="打开其他项目文件夹">
                 <PathIcon Data="{StaticResource Icon.Folder}" Width="14" Height="14"/>
               </Button>
-              <TextBlock x:Name="SessionProjectChipText" IsVisible="False"/>
             </StackPanel>
             <WrapPanel x:Name="ComposerModes" Grid.Column="4" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right">
               <!-- 模型选择器：宽度固定，不随模型名长度变化；点开后可搜索、可按供应商跳转。 -->

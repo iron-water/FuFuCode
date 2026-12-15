@@ -190,7 +190,8 @@ internal sealed partial class RichRows
                text.Contains("uml", StringComparison.OrdinalIgnoreCase) ||
                text.Contains("drawio", StringComparison.OrdinalIgnoreCase) ||
                text.Contains("mxgraph", StringComparison.OrdinalIgnoreCase) ||
-               text.Contains("diagrams.net", StringComparison.OrdinalIgnoreCase);
+               text.Contains("diagrams.net", StringComparison.OrdinalIgnoreCase) ||
+               FuiDiagramHost.Default.MayContainRegisteredFence(text);
     }
 
     private static bool ContainsFencePrefix(string text, string lang)
@@ -219,7 +220,8 @@ internal sealed partial class RichRows
         (text.Contains(".drawio", StringComparison.OrdinalIgnoreCase) ||
          text.Contains(".puml", StringComparison.OrdinalIgnoreCase) ||
          text.Contains(".plantuml", StringComparison.OrdinalIgnoreCase) ||
-         text.Contains(".pu", StringComparison.OrdinalIgnoreCase));
+         text.Contains(".pu", StringComparison.OrdinalIgnoreCase) ||
+         FuiDiagramHost.Default.MayContainRegisteredSuffix(text));
 
     internal void Project(
         string rawText,

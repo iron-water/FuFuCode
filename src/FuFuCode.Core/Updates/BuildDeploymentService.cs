@@ -39,7 +39,7 @@ public sealed class BuildDeploymentService
 
     /// <summary>
     /// 找到最新的本地构建目录。候选：环境变量 FUFUCODE_UPDATE_SOURCE_DIR、
-    /// %LOCALAPPDATA%\FuFuCode\updates\local、应用目录向上找的 out/app 与 out/build/app。
+    /// 当前数据根下的 updates/local、应用目录向上找的 out/app 与 out/build/app。
     /// 排除当前正在运行的目录、审阅构建与发布渠道构建。
     /// </summary>
     public BuildInfo? FindLatestBuild(out string? directory)
@@ -288,13 +288,13 @@ public sealed class BuildDeploymentService
         }
     }
 
-    private static IEnumerable<string> EnumerateLocalBuildDirectories()
+    private IEnumerable<string> EnumerateLocalBuildDirectories()
     {
         var overrideDir = Environment.GetEnvironmentVariable("FUFUCODE_UPDATE_SOURCE_DIR");
         if (!string.IsNullOrWhiteSpace(overrideDir) && Directory.Exists(overrideDir))
             yield return Path.GetFullPath(overrideDir);
 
-        var userLocal = Path.Combine(AppDataLayout.DefaultRoot(), "updates", "local");
+        var userLocal = Path.Combine(_layout.UpdatesDirectory, "local");
         if (Directory.Exists(userLocal)) yield return userLocal;
 
         var directory = new DirectoryInfo(AppContext.BaseDirectory);

@@ -64,7 +64,7 @@ internal static class FuiCommandDocs
                 "l / r：指定操作左侧栏或右侧栏（省略时默认操作当前活动侧栏或左侧栏）。",
                 "toggle / focus / zoom：开关侧栏、移动键盘焦点到侧栏、或最大化/还原侧栏宽度。",
                 "timeline：切换侧栏中的 1:1 会话时间刻度预览。",
-                "页签名称：直接切到 信息(info) / 计划(plan) / 代理(agents) / 作业(jobs) / 上下文(context) / 变更(diff) 等页签。"
+                "页签名称：直接切到 信息(info) / 计划(plan) / 作业(jobs) / 上下文(context) 等页签。"
             ],
             ["/panel", "/panel l toggle", "/panel r info", "/panel l timeline", "/panel zoom"],
             Shortcut: "Ctrl+Alt+L（左侧栏）· Ctrl+Alt+R（右侧栏）· Ctrl+L（聚焦）"),
@@ -129,11 +129,12 @@ internal static class FuiCommandDocs
             "/extensions [关键词|enable|disable|reset|retry|rescan|info] [id]",
             [
                 "不带参数：打开扩展管理面板，查看每个扩展的状态、能力与报错。",
-                "enable <id> / disable <id>：启用或禁用指定扩展（如 diagram.plantuml、diagram.drawio）。",
+                "enable <id> / disable <id>：启用或禁用扩展。请将示例中的 example.renderer 换成列表中的实际 ID。",
                 "info <id>：查看单个扩展的详细信息与工具列表。",
-                "retry / rescan / reset：重试失败的扩展、重新扫描磁盘扩展目录或重置状态。"
+                "retry <id> / reset <id>：重试加载失败的扩展，或恢复其默认启用状态。",
+                "rescan：重新扫描扩展目录。默认安装位置为 <安装目录>/ext/<扩展目录>/，其中应包含 manifest.json。"
             ],
-            ["/extensions", "/extensions enable diagram.plantuml", "/extensions rescan", "/ext info"],
+            ["/extensions", "/extensions enable example.renderer", "/extensions rescan", "/ext info example.renderer"],
             Aliases: "/ext"),
 
         ["doctor"] = new(
@@ -184,19 +185,19 @@ internal static class FuiCommandDocs
             "打开 Labmen 协作拓扑、收件箱和用量。",
             "/team [summon 目标]",
             ["左右切换团队，上下选择成员，Enter 跟随对话，Tab 切换收件箱。",
-             "N 调集，S 发送，I 插话，X 再按一次确认停止，R 刷新，Esc 返回对话。"],
+             "N 调集，S 发送，I 插话，P 发布分叉，X 再按一次确认停止，R 刷新，Esc 返回对话。",
+                "收件箱选中发给人类的提问按 Enter 回复；审批须前往原会话处理。"],
             ["/team", "/team summon 检查本项目的测试覆盖"]),
 
         ["resume"] = new(
-            "浏览并恢复历史会话，或查看当前会话的分支树。",
-            "/resume [ID|all|tree]",
+            "跨项目搜索并恢复历史会话。",
+            "/resume [ID|all]",
             [
-                "不带参数：打开当前项目的历史会话选择器（按时间倒序，支持模糊搜索）。",
-                "all：跨所有项目浏览与恢复历史会话（在选择器内也可按 Tab 切换当前项目/全部项目）。",
-                "tree：以树状层级浏览当前会话的对话分支与分叉节点。",
+                "不带参数：优先列出当前项目，按标题、消息预览、路径或 ID 模糊搜索。",
+                "all：也列出空会话与不可读记录；可在选择器中按 Tab 切换。",
                 "ID：直接按会话 ID（或前缀）恢复目标会话。"
             ],
-            ["/resume", "/resume all", "/resume tree"],
+            ["/resume", "/resume all"],
             Shortcut: "Ctrl+Alt+O"),
 
         ["fork"] = new(
@@ -205,20 +206,9 @@ internal static class FuiCommandDocs
             [
                 "不带参数：打开消息节点选择器，选定任意历史消息作为分叉起点。",
                 "节点：按节点 ID 直接分叉。",
-                "分叉后原分支保持不变，可随时用 /resume tree 在分支之间来回切换。"
+                "分叉后原分支保持不变，可随时用 /resume 在分支之间来回切换。"
             ],
             ["/fork"]),
-
-        ["move"] = new(
-            "把当前会话移动到另一个项目目录或新建文件夹。",
-            "/move [项目或路径]",
-            [
-                "不带参数：打开项目与目录浏览器（支持 Tab 钻入子目录、模糊搜索）。",
-                "项目或路径：直接切换到目标工作目录，后续文件操作与命令都在新目录执行。"
-            ],
-            ["/move", "/move C:\\Projects\\OtherRepo"],
-            Aliases: "/mv",
-            Shortcut: "Ctrl+Alt+G"),
 
         ["rename"] = new(
             "重命名当前会话标题，或让 AI 根据对话自动总结标题。",
@@ -345,14 +335,10 @@ internal static class FuiCommandDocs
             ["/retry"]),
 
         ["jobs"] = new(
-            "查看并管理当前会话派生的子代理与后台异步作业。",
-            "/jobs [resume <jobId> [说明]|stop <jobId>]",
-            [
-                "不带参数：打开作业工作台，实时查看子代理与后台命令的运行状态与最近事件。",
-                "在工作台中可按 F2 / Ctrl+R 恢复子代理，按 F3 / Ctrl+X 停止指定作业。",
-                "resume / stop：按 jobId 直接恢复或终止对应作业。"
-            ],
-            ["/jobs", "/jobs stop bg-1"]),
+            "查看当前会话中正在运行的后台 Shell 命令。",
+            "/jobs [命令 ID]",
+            ["输入关键词搜索，按 Enter 查看命令和已运行时间。"],
+            ["/jobs", "/jobs bg-1"]),
 
         ["plan"] = new(
             "控制输入框上方的计划 / 待办清单底栏（Plan Dock）显示状态。",

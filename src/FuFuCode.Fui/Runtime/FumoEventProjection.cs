@@ -34,7 +34,6 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
         public long? DurationMs { get; set; }
     }
     private readonly Dictionary<string, Draft> _messages = new(StringComparer.Ordinal);
-    private readonly FuiAgentActivityTracker _agents = new();
     private readonly object _gate = new();
     private string? _lastError;
     private IReadOnlyList<TuiImage>? _nextUserImages;
@@ -55,14 +54,6 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
     public void ExpectUserImages(IReadOnlyList<TuiImage>? images)
     {
         lock (_gate) _nextUserImages = images is { Count: > 0 } ? images : null;
-    }
-
-    public void SeedAgents(IReadOnlyList<NativeSubagentJobSnapshot> snapshots)
-    {
-        if (snapshots.Count == 0) return;
-        FuiAgentActivitySnapshot seeded;
-        lock (_gate) seeded = _agents.Seed(snapshots);
-        writer.TryWrite(new TuiEvent.AgentsChanged(seeded));
     }
 
     /// <summary>订阅时的状态：活动与队列从这里接着按事件跟踪；仍在流式输出的消息补成可续写的行。</summary>
@@ -226,13 +217,15 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
                 {
                     case PiTextBlock text:
                         if (kind is "user" or "info" &&
-                            SubagentNotificationParser.TrySplit(text.Text, out var notificationSegments))
+                            BackgroundCommandNotificationParser.TrySplit(text.Text, out var notificationSegments))
                         {
+                            var hasUserSeg = notificationSegments.Any(s => s.Kind == "user");
                             foreach (var seg in notificationSegments)
                             {
-                                if (seg.Kind == "user" && images is { Count: > 0 })
+                                if (images is { Count: > 0 } && (seg.Kind == "user" || (!hasUserSeg && seg.Kind == "tool")))
                                 {
-                                    Add(new("user", WithImages(seg.Text, images.Count), Images: images), entry.Id);
+                                    Add(new(seg.Kind, seg.Kind == "user" ? WithImages(seg.Text, images.Count) : seg.Text,
+                                        seg.Tool, Images: images), entry.Id);
                                     images = null;
                                 }
                                 else
@@ -445,9 +438,6 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
                     writer.TryWrite(new TuiEvent.QueueUpdated([]));
                     foreach (var text in queue.ClearedTexts) Notice("info", "已取消排队：" + text);
                     break;
-                case SessionEvent.SubagentUpdated subagent:
-                    writer.TryWrite(new TuiEvent.AgentsChanged(_agents.Apply(subagent)));
-                    break;
             }
         }
     }
@@ -472,16 +462,18 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
         IReadOnlyList<TuiImage>? images, bool isFinal, out IReadOnlyList<TuiImage>? remainingImages)
     {
         remainingImages = images;
-        if (SubagentNotificationParser.TrySplit(text, out var segments))
+        if (BackgroundCommandNotificationParser.TrySplit(text, out var segments))
         {
+            var hasUserSeg = segments.Any(s => s.Kind == "user");
             for (var k = 0; k < segments.Count; k++)
             {
                 var key = k == 0 ? $"{messageId}:{contentIndex}" : $"{messageId}:{contentIndex}:n{k}";
                 var seg = segments[k];
-                if (seg.Kind == "user" && remainingImages is { Count: > 0 })
+                if (remainingImages is { Count: > 0 } && (seg.Kind == "user" || (!hasUserSeg && seg.Kind == "tool")))
                 {
-                    writer.TryWrite(new TuiEvent.Message(key, "user",
-                        WithImages(seg.Text, remainingImages.Count), Append: false, Images: remainingImages));
+                    writer.TryWrite(new TuiEvent.Message(key, seg.Kind,
+                        seg.Kind == "user" ? WithImages(seg.Text, remainingImages.Count) : seg.Text,
+                        Append: false, Tool: seg.Tool, Images: remainingImages));
                     remainingImages = null;
                 }
                 else
@@ -491,7 +483,7 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
             }
             return true;
         }
-        return !isFinal && SubagentNotificationParser.StartsWithOpeningTag(text);
+        return !isFinal && BackgroundCommandNotificationParser.StartsWithOpeningTag(text);
     }
 
     private void Row(string message, int index, string kind, string text, bool append = false,

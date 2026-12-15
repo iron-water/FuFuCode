@@ -43,7 +43,6 @@ public sealed partial class AppExtensionHost : IAsyncDisposable
     private readonly SwitchableAppActionHostService _actionHost = new();
     private readonly SwitchableSideChatHostService _sideChatHost = new();
     private readonly SwitchableNotificationHostService _notificationHost = new();
-    private readonly SwitchableGraphPanelsHostService _graphPanelsHost = new();
     private readonly BrowserBridgeAttachmentAdapter _browserBridgeAttach;
     private readonly RemoteHostClient _hostClient;
     private readonly RemoteScheduleStore _remoteSchedules;
@@ -143,16 +142,6 @@ public sealed partial class AppExtensionHost : IAsyncDisposable
         Runtime.Register(Contents);
         Runtime.Register(Composers);
         Runtime.Register(Ui);
-        Runtime.SidebarPanels.Register(new SidebarPanelDescriptor(
-            Id: WorkbenchLayoutState.CoreSessionsPageId,
-            Title: "会话",
-            ShortTitle: "会",
-            Icon: "☰",
-            AppIconKey: "AppsList",
-            DefaultZone: SidebarZone.Left,
-            Order: 10,
-            Source: SidebarPanelSource.Core,
-            ExtensionId: null));
         Pages.Changed += SyncAppLocalSidebarPanels;
         Runtime.Panels.Changed += SyncAppLocalSidebarPanels;
         Runtime.Changed += () => StateChanged?.Invoke();
@@ -217,7 +206,6 @@ public sealed partial class AppExtensionHost : IAsyncDisposable
             _provided.Add(await Runtime.ProvideAsync<BrowserSettingsHost>(BrowserSettings, cancellationToken).ConfigureAwait(false));
             _provided.Add(await Runtime.ProvideAsync<ISideChatHostService>(_sideChatHost, cancellationToken).ConfigureAwait(false));
             _provided.Add(await Runtime.ProvideAsync<INotificationHostService>(_notificationHost, cancellationToken).ConfigureAwait(false));
-            _provided.Add(await Runtime.ProvideAsync<IGraphPanelsHostService>(_graphPanelsHost, cancellationToken).ConfigureAwait(false));
             _started = true;
             await Runtime.StartAsync(projectPath, cancellationToken).ConfigureAwait(false);
         }

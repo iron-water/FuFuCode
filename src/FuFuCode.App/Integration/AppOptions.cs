@@ -19,13 +19,13 @@ public sealed record AppOptions(
     // 并行审阅：允许多个实例同时运行，并用标签区分窗口；不影响正常产品启动。
     bool ParallelReview = false,
     string? ReviewLabel = null,
-    // 系统通知按钮的协议激活负载（fufucode-approval://...）；普通启动为 null。
+    // 系统通知的协议激活负载（审批按钮或团队收件箱）；普通启动为 null。
     string? ActivationPayload = null,
     // 新窗口专用：忽略该项目最近会话，直接新建一条会话。
     bool NewSession = false,
     // 新窗口专用：与原窗口同时订阅 FumoHost 中的同一会话。
     bool ShareSession = false,
-    bool StartGraph = false)
+    bool StartTopology = false)
 {
     public static readonly AppOptions Mock = new(AppSessionMode.Mock, null, null);
 
@@ -35,7 +35,7 @@ public sealed record AppOptions(
     /// <summary>
     /// 支持开关：--mock（演示会话）、--project &lt;路径&gt;（工作目录；缺省回退最近项目，
     /// 仍无则进入“选择项目”态，不再以当前目录作缺省）、
-    /// --session &lt;id&gt;（恢复指定会话，缺省恢复该项目最近会话）。
+    /// --resume / --session &lt;id&gt;（恢复指定对话）；--new-session 始终新建；--topology 打开协作拓扑。
     /// </summary>
     public static AppOptions Parse(string[] args)
     {
@@ -43,7 +43,7 @@ public sealed record AppOptions(
         string? project = null, session = null, dataRoot = null;
         var parallelReview = false;
         var newSession = false;
-        var startGraph = false;
+        var startTopology = false;
         string? reviewLabel = null;
         string? activation = null;
         for (var i = 0; i < args.Length; i++)
@@ -57,6 +57,11 @@ public sealed record AppOptions(
             }
             if (args[i].StartsWith(ProductLinks.SessionScheme + ":", System.StringComparison.OrdinalIgnoreCase))
             {
+                if (SessionDeepLink.TryParseInbox(args[i], out _, out _))
+                {
+                    activation = args[i];
+                    continue;
+                }
                 if (!SessionDeepLink.TryParse(args[i], out session, out project))
                     throw new System.ArgumentException("无效的 FuFuCode 会话链接");
                 continue;
@@ -69,14 +74,15 @@ public sealed record AppOptions(
                 case "--project" when i + 1 < args.Length:
                     project = args[++i];
                     break;
+                case "--resume" when i + 1 < args.Length:
                 case "--session" when i + 1 < args.Length:
                     session = args[++i];
                     break;
                 case "--data-root" when i + 1 < args.Length:
                     dataRoot = System.IO.Path.GetFullPath(args[++i]);
                     break;
-                case "--graph":
-                    startGraph = true;
+                case "--topology":
+                    startTopology = true;
                     break;
                 case "--new-session":
                     newSession = true;
@@ -91,7 +97,7 @@ public sealed record AppOptions(
             }
         }
 
-        return new AppOptions(mode, project, session, dataRoot,
-            parallelReview, reviewLabel, activation, newSession, StartGraph: startGraph);
+        return new AppOptions(mode, project, newSession ? null : session, dataRoot,
+            parallelReview, reviewLabel, activation, newSession, StartTopology: startTopology);
     }
 }

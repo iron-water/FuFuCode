@@ -8,7 +8,7 @@ public enum CompletionNotificationPolicy { Never, Unfocused, Always }
 public sealed record NotificationPreferences(CompletionNotificationPolicy CompletionPolicy = CompletionNotificationPolicy.Unfocused,
     bool NotifyApprovals = true);
 
-/// <summary>App-owned preferences; never changes Pi settings or conversation records.</summary>
+/// <summary>App-owned preferences; never changes kernel settings or conversation records.</summary>
 public sealed class NotificationPreferencesStore
 {
     private readonly string _path;

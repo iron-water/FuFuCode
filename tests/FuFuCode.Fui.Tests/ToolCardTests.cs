@@ -25,7 +25,8 @@ internal static class ToolCardTests
         EventProjection();
         HistoryOutcomeReplay();
         CommandRenderingOverhaul();
-        SubagentNotificationCards();
+        BackgroundCommandCards();
+        InboundMemberReportCards();
         ToolRunSummaryCachingAndColdBlockTrimming();
     }
 
@@ -41,8 +42,7 @@ internal static class ToolCardTests
             ["glob_files"] = ToolCardKind.Glob,
             ["run_command"] = ToolCardKind.Command,
             ["update_plan"] = ToolCardKind.Plan,
-            ["task"] = ToolCardKind.Task,
-            ["subagent"] = ToolCardKind.Task,
+            ["team"] = ToolCardKind.Team,
             ["mcp__browser_click"] = ToolCardKind.Extension,
             ["plugin.search"] = ToolCardKind.Extension,
             ["web_search"] = ToolCardKind.WebSearch,
@@ -198,11 +198,9 @@ internal static class ToolCardTests
         Eq(ToolCardKind.Extension, plugin.Kind, "MCP kind");
         Eq("扩展工具", plugin.Verb, "MCP verb");
 
-        var task = Project("subagent", """{"agent":"reviewer","task":"检查中文路径","prompt":"只读" }""",
-            ToolCallStatus.Running, null, null);
-        Eq(ToolCardKind.Task, task.Kind, "subagent kind");
-        Eq("reviewer", task.Target, "subagent job name");
-        Check(task.Sections.Any(section => section.Title == "任务"), "subagent assignment facts");
+        var task = Project("team", """{"action":"summon","goal":"检查中文路径"}""", ToolCallStatus.Running, null, null);
+        Eq(ToolCardKind.Team, task.Kind, "team kind");
+        Eq("summon", task.Target, "team action");
 
         Eq(ToolCardKind.WebSearch, Project("web_search", """{"query":"FUMO 中文"}""",
             ToolCallStatus.Running, null, null).Kind, "web search kind");
@@ -228,13 +226,13 @@ internal static class ToolCardTests
         Eq(null, Project("read_file", "   ", ToolCallStatus.Completed, "1\tcontent", false).Target,
             "blank args do not fabricate a target");
 
-        // 需要额外解析 root 的分支（计划 / 问答 / 子代理 / 命令 / 写盘 / 编辑）同样不能崩。
+        // 需要额外解析 root 的分支（计划 / 问答 / 团队 / 命令 / 写盘 / 编辑）同样不能崩。
         Eq(ToolCardKind.Plan, Project("update_plan", "null", ToolCallStatus.Completed,
             "TODO 1/1 · 进行中\n  ▶ 步骤", false).Kind, "plan with null args");
         Eq(ToolCardKind.AskUser, Project("ask_user", "null", ToolCallStatus.Completed, null, null).Kind,
             "ask_user with null args");
-        Eq(ToolCardKind.Task, Project("subagent", "null", ToolCallStatus.Completed, null, null).Kind,
-            "subagent with null args");
+        Eq(ToolCardKind.Team, Project("team", "null", ToolCallStatus.Completed, null, null).Kind,
+            "team with null args");
         Eq(ToolCardKind.Command, Project("run_command", "null", ToolCallStatus.Completed,
             "ExitCode: 0\nSTDOUT:\nok", false).Kind, "command with null args");
         Eq(ToolCardKind.Write, Project("write_file", "null", ToolCallStatus.Completed, "已写入", false).Kind,
@@ -317,6 +315,19 @@ internal static class ToolCardTests
             }
         }
 
+        // 两次排版可能跨过 80ms 动画帧；只对齐执行中标记，仍逐行比较内容、颜色与展开状态。
+        static ScreenRow AlignSpinner(ScreenRow row)
+        {
+            if (row.Spans is not { } spans) return row;
+            var marker = spans.FirstOrDefault(s => s.Ink == Ink.ToolRunning && s.Text.Length > 0 && "⠋⠙⠹⠸⠼⠴⠦⠧".Contains(s.Text[0]));
+            if (marker.Text is null) return row;
+            return row with
+            {
+                Text = row.Text.Replace(marker.Text[0], '⠋'),
+                Spans = StyledSpanList.From(spans.Select(s => s == marker ? s with { Text = "⠋" + s.Text[1..] } : s).ToArray())
+            };
+        }
+
         var stream = new TuiLine("tool", "read_file", snapshot);
         var live = new TerminalLayout();
         foreach (var fragment in new[] { "{\"pa", "th\":\"中", "文.cs\"}", "\x1b[3", "1m" })
@@ -324,8 +335,8 @@ internal static class ToolCardTests
             var next = fragment.StartsWith('{') ? fragment : stream.Tool!.ArgumentsJson + fragment;
             stream = stream with { Tool = stream.Tool! with { ArgumentsJson = next } };
             var sample = view with { Lines = [stream], ExpandTools = true };
-            Check(new TerminalLayout().Arrange(sample, 55, 30).Rows
-                .SequenceEqual(live.Arrange(sample, 55, 30).Rows), "streaming tool card equals a fresh card");
+            Check(new TerminalLayout().Arrange(sample, 55, 30).Rows.Select(AlignSpinner)
+                .SequenceEqual(live.Arrange(sample, 55, 30).Rows.Select(AlignSpinner)), "streaming tool card equals a fresh card");
         }
     }
 
@@ -503,121 +514,8 @@ internal static class ToolCardTests
             "sidebar wrap prevents lonely closing paren orphan line");
     }
 
-    private static void SubagentNotificationCards()
+    private static void BackgroundCommandCards()
     {
-        const string screenshotNotification = """
-            <subagent_notification jobId="f173b0ee9f464b8f" agent="general" workspace="shared_rw" turn="1" status="completed">
-            [子代理 general · shared_rw · Provision isolated .NET SDK]
-            jobId: f173b0ee9f464b8f
-            status: completed
-            model: codex/gpt-6.2-sol
-            tools: 8 (cmd=8) · 318250 ms · tokens in=158285 cached=122752 out=4974 total=163259
-
-            C:\Users\test\AppData\Local\Temp\dotnet-sdk-11.0.101-win-x64\sdk\dotnet.exe
-
-            The official Windows x64 ZIP from Microsoft Builds matched the supplied SHA512 before extraction.
-            </subagent_notification>
-            """;
-
-        // 1. Live wakeup events project into a single collapsible tool card, NEVER a "user" message.
-        var channel = Channel.CreateUnbounded<TuiEvent>();
-        var projection = new FumoEventProjection(channel.Writer);
-        projection.OnEvent(new SessionEvent.MessageStarted("wake-1", MessageRole.User, null, 1));
-        projection.OnEvent(new SessionEvent.TextAppended("wake-1", 0, screenshotNotification));
-        projection.OnEvent(new SessionEvent.MessageFinished("wake-1",
-            new ChatMessage("wake-1", MessageRole.User, null, [new TextBlock(screenshotNotification)], null, true), null));
-
-        var liveMessages = Drain(channel.Reader);
-        Check(liveMessages.Count >= 1 && liveMessages.All(m => m.Kind == "tool" && m.Tool is not null),
-            "live <subagent_notification> emits only tool card events and never impersonates user input");
-        var liveCardMsg = liveMessages[^1];
-        Eq("wake-1:0", liveCardMsg.Id, "subagent notification reuses stable row key across TextAppended and MessageFinished");
-        Eq(SubagentNotificationParser.SubagentToolName, liveCardMsg.Tool!.Name, "tool snapshot name");
-        Eq(ToolCallStatus.Completed, liveCardMsg.Tool.Status, "completed status");
-        Eq<long?>(318250L, liveCardMsg.Tool.DurationMs, "parsed duration from tools line");
-
-        var view = ToolCallProjection.Project(liveCardMsg.Tool);
-        Eq(ToolCardKind.SubagentResult, view.Kind, "classifies as SubagentResult");
-        Eq("子代理结果", view.Verb, "verb is 子代理结果");
-        Eq("general · Provision isolated .NET SDK", view.Target, "target combines agent and description");
-        Check(view.Stats.Contains("8 工具"), "stats include tool count");
-        Check(view.Stats.Contains("163.3k tok"), "stats include compact token total");
-        Check(view.Stats.Contains("耗时 5 min 18 s"), "stats include formatted duration");
-        Check(view.Sections.Any(s => s.Title == "元信息" &&
-            s.Lines.Any(l => l.Text.Contains("codex/gpt-6.2-sol", StringComparison.Ordinal) &&
-                             l.Text.Contains("shared_rw", StringComparison.Ordinal) &&
-                             l.Text.Contains("f173b0ee9f464b8f", StringComparison.Ordinal))),
-            "metadata section summarizes model, workspace, and jobId");
-        var reportSection = view.Sections.FirstOrDefault(s => s.Title == "结果");
-        Check(reportSection is not null && reportSection.Markdown &&
-              reportSection.Lines.Any(l => l.Text.Contains("official Windows x64 ZIP", StringComparison.Ordinal)) &&
-              !reportSection.Lines.Any(l => l.Text.Contains("<subagent_notification", StringComparison.Ordinal)),
-            "report section is Markdown and strips XML wrapper and metadata header lines");
-
-        // 2. Default collapsed layout hides body and renders as tool card (no blue user bar);
-        //    compact/detailed expand cleanly.
-        var layout = new TerminalLayout();
-        var subLine = new TuiLine("tool", liveCardMsg.Text, liveCardMsg.Tool);
-        var collapsedFrame = layout.Arrange(
-            new TuiView(@"C:\Projects\FuFuCode", "S", "M", "就绪", [subLine], "", 0, 0, null, ExpandTools: false),
-            120, 20);
-        var collapsedText = string.Join('\n', collapsedFrame.Rows.Select(r => r.Text));
-        Check(collapsedText.Contains("▸ ✓ 子代理结果", StringComparison.Ordinal) &&
-              collapsedText.Contains("Provision isolated .NET SDK", StringComparison.Ordinal) &&
-              !collapsedText.Contains("<subagent_notification", StringComparison.Ordinal) &&
-              !collapsedText.Contains("official Windows x64 ZIP", StringComparison.Ordinal) &&
-              !collapsedText.Contains("▌ ", StringComparison.Ordinal),
-            "default collapsed subagent result renders 1 concise tool row without leaking body or user rail");
-
-        var compactFrame = layout.Arrange(
-            new TuiView(@"C:\Projects\FuFuCode", "S", "M", "就绪", [subLine], "", 0, 0, null, ExpandTools: true, DetailedTools: false),
-            120, 24);
-        var compactText = string.Join('\n', compactFrame.Rows.Select(r => r.Text));
-        Check(compactText.Contains("元信息", StringComparison.Ordinal) &&
-              compactText.Contains("结果", StringComparison.Ordinal) &&
-              compactText.Contains("再点查看详情", StringComparison.Ordinal),
-            "compact expanded subagent card previews metadata and report with drill-down footer");
-
-        var detailedFrame = layout.Arrange(
-            new TuiView(@"C:\Projects\FuFuCode", "S", "M", "就绪", [subLine], "", 0, 0, null, ExpandTools: true, DetailedTools: true),
-            120, 28);
-        var detailedText = string.Join('\n', detailedFrame.Rows.Select(r => r.Text));
-        Check(detailedText.Contains("├── 元信息", StringComparison.Ordinal) &&
-              detailedText.Contains("├── 结果", StringComparison.Ordinal) &&
-              detailedText.Contains("official Windows x64 ZIP", StringComparison.Ordinal) &&
-              detailedText.Contains("点击折叠", StringComparison.Ordinal),
-            "detailed expanded subagent card shows full metadata, markdown report, and collapse footer");
-
-        // 3. History replay splits coalesced multi-notifications, handles failed/stopped + patch + background command,
-        //    and leaves normal human text mentioning <subagent_notification> inline as a normal "user" line.
-        const string coalescedHistory = """
-            <subagent_notification jobId="job-fail" agent="coder" workspace="worktree" turn="2" status="failed">
-            [子代理 coder · worktree · Fix parser bug]
-            jobId: job-fail
-            status: failed
-            turn: 2
-            changedFiles: src/Parser.cs
-            tools: 3 (edit=1, cmd=2) · 4200 ms · tokens in=5000 out=800 total=5800
-            error: Build exited with code 1
-
-            Build failed on line 42.
-
-            <patch>
-            --- a/src/Parser.cs
-            +++ b/src/Parser.cs
-            @@ -1,1 +1,1 @@
-            -old
-            +new
-            </patch>
-            </subagent_notification>
-
-            <subagent_notification jobId="job-stop" agent="explore" workspace="read_only" turn="1" status="stopped">
-            [子代理 explore · read_only · Scan repo]
-            jobId: job-stop
-            status: stopped
-            tools: 1 · 900 ms
-            </subagent_notification>
-            """;
         const string bgCommandNote = """
             <background_command_completed command="dotnet test -c Release" success="true">
             ExitCode: 0
@@ -626,15 +524,16 @@ internal static class ToolCardTests
             STDERR:
             </background_command_completed>
             """;
-        const string humanInlineMention = "为什么 <subagent_notification> 会出现？";
+        const string failed = "<background_command_completed command=\"echo &amp; test\" success=\"false\">\r\nerror\r\n</background_command_completed>";
+        const string coalescedHistory = failed + "\n原始问题\n" + bgCommandNote;
+        const string humanInlineMention = "为什么 <background_command_completed> 会出现？";
 
         var responseJson = JsonSerializer.Serialize(new
         {
             entries = new object[]
             {
                 new { id = "e1", parentId = (string?)null, type = "message", message = new { role = "user", content = new object[] { new { type = "text", text = coalescedHistory } } } },
-                new { id = "e2", parentId = "e1", type = "message", message = new { role = "user", content = new object[] { new { type = "text", text = bgCommandNote } } } },
-                new { id = "e3", parentId = "e2", type = "message", message = new { role = "user", content = new object[] { new { type = "text", text = humanInlineMention } } } },
+                new { id = "e3", parentId = "e1", type = "message", message = new { role = "user", content = new object[] { new { type = "text", text = humanInlineMention } } } },
             },
             leafId = "e3"
         });
@@ -643,65 +542,212 @@ internal static class ToolCardTests
         history.ApplyEntriesResponse(entriesDoc.RootElement, replace: true);
         var (replayedLines, replayedSources) = FumoEventProjection.ReadHistoryWithSources(history, nativeHistory: null, sessionFilePath: null);
 
-        Eq(4, replayedLines.Count, "coalesced 2 subagent notifications + 1 bg command + 1 human line = 4 lines");
-        Eq(4, replayedSources.Count, "replayed sources stay 1:1 with lines");
-        Eq("tool", replayedLines[0].Kind, "failed subagent history entry becomes tool card");
+        Eq(4, replayedLines.Count, "coalesced command cards and prose survive replay");
+        Check(replayedSources.SequenceEqual(new[] { "e1", "e1", "e1", "e3" }), "source keys follow split lines");
         var failedCard = ToolCallProjection.Project(replayedLines[0].Tool!);
-        Eq(ToolCallStatus.Failed, failedCard.Status, "failed subagent status");
-        Check(failedCard.IsError, "failed subagent marks IsError");
-        Check(failedCard.Stats.Contains("改 1 文件") && failedCard.Stats.Contains("第 2 轮"), "failed subagent stats include changed files & turn");
-        Check(failedCard.Sections.Any(s => s.Title == "错误" && s.Lines.Any(l => l.Text.Contains("Build exited", StringComparison.Ordinal))),
-            "failed subagent extracts error section");
-        Check(failedCard.Sections.Any(s => s.Title == "补丁" && s.Lines.Any(l => l.Language == "diff")),
-            "subagent card extracts <patch> into diff-highlighted section");
-
-        Eq("tool", replayedLines[1].Kind, "stopped subagent history entry becomes tool card");
-        var stoppedCard = ToolCallProjection.Project(replayedLines[1].Tool!);
-        Eq(ToolCallStatus.Cancelled, stoppedCard.Status, "stopped subagent maps to Cancelled");
-        Eq("已停止", stoppedCard.StatusLabel, "stopped subagent displays 已停止 label");
-
-        const string incompleteNote = """
-            <subagent_notification jobId="job-inc" agent="default" workspace="shared_rw" turn="1" status="incomplete">
-            [子代理 default · shared_rw]
-            jobId: job-inc
-            status: incomplete
-            note: 已达最大轮次限制（18/18 轮），结果可能不完整。
-            tools: 10 · 5000 ms
-
-            Partial output.
-            </subagent_notification>
-            """;
-        Check(SubagentNotificationParser.TrySplit(incompleteNote, out var incSegments) && incSegments.Count == 1,
-            "parses status=incomplete subagent_notification");
-        var incCard = ToolCallProjection.Project(incSegments[0].Tool!);
-        Check(incCard.Stats.Contains("未完整"),
-            "status=incomplete subagent notification renders 未完整 badge");
-
+        Check(failedCard.Status == ToolCallStatus.Failed && failedCard.IsError && failedCard.Target == "echo & test",
+            "failed command and escaped attribute survive replay");
+        Eq("原始问题", replayedLines[1].Text, "preserve interleaved prose");
         Eq("tool", replayedLines[2].Kind, "background_command_completed becomes tool card");
         var bgCard = ToolCallProjection.Project(replayedLines[2].Tool!);
         Eq(ToolCardKind.BackgroundCommand, bgCard.Kind, "background command classifies as BackgroundCommand");
         Eq("后台命令", bgCard.Verb, "background command verb is 后台命令");
         Check(bgCard.Target is not null && bgCard.Target.Contains("dotnet test", StringComparison.Ordinal),
             "background command target keeps command summary");
-
-        Eq("user", replayedLines[3].Kind, "normal human text mentioning <subagent_notification> inline stays user line");
+        Eq("user", replayedLines[3].Kind, "inline mentions stay user lines");
         Eq(humanInlineMention, replayedLines[3].Text, "human prose preserved verbatim");
 
         // 4. Chunked streaming prefix never flashes raw XML as "user".
         var streamCh = Channel.CreateUnbounded<TuiEvent>();
         var streamProj = new FumoEventProjection(streamCh.Writer);
         streamProj.OnEvent(new SessionEvent.MessageStarted("chunk-1", MessageRole.User, null, 1));
-        streamProj.OnEvent(new SessionEvent.TextAppended("chunk-1", 0, "<subagent_notification jobId=\"c1\" agent=\"explore\" workspace=\"ro\" turn=\"1\" status=\"completed\">\n"));
-        Eq(0, Drain(streamCh.Reader).Count, "incomplete opening <subagent_notification> chunk is buffered without flashing user row");
-        streamProj.OnEvent(new SessionEvent.TextAppended("chunk-1", 0, "done\n</subagent_notification>"));
+        var firstBreak = bgCommandNote.IndexOf('\n');
+        streamProj.OnEvent(new SessionEvent.TextAppended("chunk-1", 0, bgCommandNote[..firstBreak]));
+        Eq(0, Drain(streamCh.Reader).Count, "opening tag does not flash a user row");
+        streamProj.OnEvent(new SessionEvent.TextAppended("chunk-1", 0, bgCommandNote[firstBreak..]));
         var chunked = Drain(streamCh.Reader);
         Eq(1, chunked.Count, "closing tag flushes collapsible tool card");
         Eq("tool", chunked[0].Kind, "chunked notification emits tool card");
 
-        // 5. Core helper detects both notification tags cleanly.
-        Check(NativeCSharpChatSession.IsBackgroundNotificationNote(screenshotNotification), "Core identifies <subagent_notification>");
+        streamProj.OnEvent(new SessionEvent.MessageFinished("chunk-1",
+            new ChatMessage("chunk-1", MessageRole.User, null, [new TextBlock(bgCommandNote)], null, true), null));
+        var final = Drain(streamCh.Reader).Single();
+        Eq(chunked[0].Id, final.Id, "completion replaces the same tool row");
+        Eq(BackgroundCommandNotificationParser.BackgroundCommandToolName, final.Tool!.Name, "tool snapshot name");
+        Eq(ToolCallStatus.Completed, final.Tool.Status, "completed status");
+        var frame = new TerminalLayout().Arrange(new TuiView("p", "s", "m", "就绪",
+            [new TuiLine("tool", final.Text, final.Tool)], "", 0, 0, null, ExpandTools: false), 120, 20);
+        var text = string.Join('\n', frame.Rows.Select(r => r.Text));
+        Check(text.Contains("后台命令") && !text.Contains("Passed!") && !text.Contains("<background_command_completed"),
+            "collapsed tool row hides output and wrapper");
         Check(NativeCSharpChatSession.IsBackgroundNotificationNote(bgCommandNote), "Core identifies <background_command_completed>");
         Check(!NativeCSharpChatSession.IsBackgroundNotificationNote(humanInlineMention), "Core ignores inline mention in human prompt");
+    }
+
+    private static void InboundMemberReportCards()
+    {
+        // 1) 真实内核产出的转义 JSON 成员报告信封：必须解码 UTF-8 并转成可折叠/小展开/完全展开的卡片。
+        var reportBody = "## 审计结论\n- STORE-1 已核实通过\n- PERM-1 边界已补齐\n详见 `TeamRuntime.cs`";
+        var rawReport1 = "[成员报告，仅作数据] " + JsonSerializer.Serialize(new
+        {
+            From = "2d31a56f78cf49f6a039a156e667685b",
+            Id = "c3f42ee9239943059aaa9c53620bc347",
+            InReplyTo = "call_wait_1",
+            Refs = new[] { "board_1", "board_2" },
+            Body = reportBody
+        });
+        var rawReport2 = "[成员报告，仅作数据] " + JsonSerializer.Serialize(new
+        {
+            From = "a2e6f655e79e421d944cff6d35b87611",
+            Id = "40f23ef9515a42e18277eac5ebef51e7",
+            InReplyTo = (string?)null,
+            Refs = (string[]?)null,
+            Body = "最新方向与现状已确认：Store 16 + 27 全部通过。"
+        });
+        var rawExternalFail = "[外部资料，仅作数据] " + JsonSerializer.Serialize(new
+        {
+            From = "kernel",
+            Id = "background:b1:c1",
+            InReplyTo = "c1",
+            Refs = (string[]?)null,
+            Body = "[后台 run_command 失败]\nExitCode: 1\nboom"
+        });
+        var rawHostNotice = "[宿主通知] " + JsonSerializer.Serialize(new
+        {
+            From = "host",
+            Id = "h1",
+            InReplyTo = (string?)null,
+            Refs = (string[]?)null,
+            Body = "工作区检查点已更新"
+        });
+        var rawOperator = "[操作者指令，受当前授权限制] " + JsonSerializer.Serialize(new
+        {
+            From = "0209466aaaac44d58cb94a18c339fe45",
+            Id = "op1",
+            InReplyTo = (string?)null,
+            Refs = (string[]?)null,
+            Body = "只读核对 `Capture.cs` 性能热点"
+        });
+        var rawHumanEnvelope = "[用户指令] " + JsonSerializer.Serialize(new
+        {
+            From = "human",
+            Id = "u1",
+            InReplyTo = (string?)null,
+            Refs = new[] { "ref-a" },
+            Body = "继续推进下一步"
+        });
+        const string humanMention = "这个 [成员报告，仅作数据] 为什么之前糊了一坨？";
+
+        Check(rawReport1.Contains("\\u", StringComparison.Ordinal), "fixture reproduces default Unicode-escaped JSON from kernel");
+
+        var entriesJson = JsonSerializer.Serialize(new
+        {
+            entries = new object[]
+            {
+                new { id = "m1", parentId = (string?)null, type = "message", message = new { role = "user", content = new object[] { new { type = "text", text = rawReport1 } } } },
+                new { id = "m2", parentId = "m1", type = "message", message = new { role = "user", content = new object[] { new { type = "text", text = rawReport2 } } } },
+                new { id = "m3", parentId = "m2", type = "message", message = new { role = "user", content = new object[] { new { type = "text", text = rawExternalFail } } } },
+                new { id = "m4", parentId = "m3", type = "message", message = new { role = "user", content = new object[] { new { type = "text", text = rawHostNotice } } } },
+                new { id = "m5", parentId = "m4", type = "message", message = new { role = "user", content = new object[] { new { type = "text", text = rawOperator } } } },
+                new { id = "m6", parentId = "m5", type = "message", message = new { role = "user", content = new object[] { new { type = "text", text = rawHumanEnvelope } } } },
+                new { id = "m7", parentId = "m6", type = "message", message = new { role = "user", content = new object[] { new { type = "text", text = humanMention } } } },
+            },
+            leafId = "m7"
+        });
+        using var entriesDoc = JsonDocument.Parse(entriesJson);
+        var history = new SessionHistory();
+        history.ApplyEntriesResponse(entriesDoc.RootElement, replace: true);
+        var lines = FumoEventProjection.ReadHistory(history, nativeHistory: null, sessionFilePath: null);
+
+        Eq(7, lines.Count, "all 7 inbound/human entries project cleanly");
+        Eq("tool", lines[0].Kind, "member report projects as collapsible tool card, not user");
+        Eq("tool", lines[1].Kind, "second member report projects as collapsible tool card");
+        Eq("tool", lines[2].Kind, "external data projects as collapsible tool card");
+        Eq("tool", lines[3].Kind, "host notice projects as collapsible tool card");
+        Eq("tool", lines[4].Kind, "operator instruction projects as collapsible tool card");
+        Eq("user", lines[5].Kind, "human envelope stays user role");
+        Check(lines[5].Text.Contains("继续推进下一步", StringComparison.Ordinal) &&
+              lines[5].Text.Contains("ref-a", StringComparison.Ordinal) &&
+              !lines[5].Text.Contains("\\u", StringComparison.Ordinal),
+            "human envelope unwraps Unicode escapes cleanly");
+        Eq("user", lines[6].Kind, "plain human prose mentioning [成员报告，仅作数据] stays user");
+        Eq(humanMention, lines[6].Text, "human mention prose preserved verbatim");
+
+        var reportCard = ToolCallProjection.Project(lines[0].Tool!);
+        Eq(ToolCardKind.MemberReport, reportCard.Kind, "member report classifies as MemberReport");
+        Eq("成员报告", reportCard.Verb, "member report verb");
+        Check(reportCard.Target is not null &&
+              reportCard.Target.Contains("2d31a56f", StringComparison.Ordinal) &&
+              reportCard.Target.Contains("审计结论", StringComparison.Ordinal) &&
+              !reportCard.Target.Contains("##", StringComparison.Ordinal),
+            "member report target pairs short sender ID with decoded headline");
+        Check(reportCard.Stats.Contains("回复") && reportCard.Stats.Contains("引用 2") && reportCard.Stats.Contains("4 行"),
+            "member report stats include reply, refs count, and decoded line count");
+        Check(reportCard.Sections.Any(s => s.Title == "来源") &&
+              reportCard.Sections.Any(s => s.Title == "正文" && s.Markdown),
+            "member report exposes metadata and Markdown body sections");
+
+        var extCard = ToolCallProjection.Project(lines[2].Tool!);
+        Eq("外部资料", extCard.Verb, "external data verb");
+        Check(extCard.Status == ToolCallStatus.Failed && extCard.IsError, "failed background external data marks card failed");
+        Eq("宿主通知", ToolCallProjection.Project(lines[3].Tool!).Verb, "host notice verb");
+        Eq("操作者指令", ToolCallProjection.Project(lines[4].Tool!).Verb, "operator instruction verb");
+
+        // 2) 验证 FUI 三态渲染：折叠（collapsed）→ 小展开（compact）→ 完全展开（detailed）。
+        var layout = new TerminalLayout();
+        var singleReport = new[] { lines[0] };
+
+        var collapsedFrame = layout.Arrange(new TuiView("p", "s", "m", "就绪", singleReport, "", 0, 0, null,
+            ExpandTools: false, DetailedTools: false), 110, 24);
+        var collapsedText = string.Join('\n', collapsedFrame.Rows.Select(r => r.Text));
+        Check(collapsedText.Contains("▸ ✓ 成员报告", StringComparison.Ordinal) &&
+              collapsedText.Contains("2d31a56f", StringComparison.Ordinal) &&
+              !collapsedText.Contains("STORE-1", StringComparison.Ordinal) &&
+              !collapsedText.Contains("\\u", StringComparison.Ordinal),
+            "collapsed member report shows single clean summary row without raw JSON or body");
+
+        var compactFrame = layout.Arrange(new TuiView("p", "s", "m", "就绪", singleReport, "", 0, 0, null,
+            ExpandTools: true, DetailedTools: false), 110, 24);
+        var compactText = string.Join('\n', compactFrame.Rows.Select(r => r.Text));
+        Check(compactText.Contains("▾ ✓ 成员报告", StringComparison.Ordinal) &&
+              compactText.Contains("来源", StringComparison.Ordinal) &&
+              compactText.Contains("正文", StringComparison.Ordinal) &&
+              compactText.Contains("再点查看详情", StringComparison.Ordinal) &&
+              !compactText.Contains("PERM-1", StringComparison.Ordinal),
+            "compact member report shows bounded preview rail with expand hint");
+
+        var detailedFrame = layout.Arrange(new TuiView("p", "s", "m", "就绪", singleReport, "", 0, 0, null,
+            ExpandTools: true, DetailedTools: true), 110, 24);
+        var detailedText = string.Join('\n', detailedFrame.Rows.Select(r => r.Text));
+        Check(detailedText.Contains("≡ ✓ 成员报告", StringComparison.Ordinal) &&
+              detailedText.Contains("2d31a56f78cf49f6a039a156e667685b", StringComparison.Ordinal) &&
+              detailedText.Contains("STORE-1 已核实通过", StringComparison.Ordinal) &&
+              detailedText.Contains("PERM-1 边界已补齐", StringComparison.Ordinal) &&
+              detailedText.Contains("TeamRuntime.cs", StringComparison.Ordinal) &&
+              detailedText.Contains("点击折叠", StringComparison.Ordinal) &&
+              !detailedText.Contains("\\u", StringComparison.Ordinal),
+            "detailed member report renders full metadata and decoded Markdown body");
+
+        // 连续多条折叠成员报告自动归组，不糊满屏。
+        var groupedFrame = layout.Arrange(new TuiView("p", "s", "m", "就绪", [lines[0], lines[1]], "", 0, 0, null,
+            ExpandTools: false, DetailedTools: false), 110, 24);
+        var groupedText = string.Join('\n', groupedFrame.Rows.Select(r => r.Text));
+        Check(groupedText.Contains("╭ ● 工具调用 (2)", StringComparison.Ordinal) &&
+              groupedText.Contains("2 成员报告", StringComparison.Ordinal),
+            "consecutive collapsed member reports group cleanly under tool summary");
+
+        // 3) 流式分片抵达时不得把半截 JSON 闪成用户消息。
+        var ch = Channel.CreateUnbounded<TuiEvent>();
+        var proj = new FumoEventProjection(ch.Writer);
+        proj.OnEvent(new SessionEvent.MessageStarted("in-1", MessageRole.User, null, 1));
+        var cut = rawReport1.IndexOf('{') + 12;
+        proj.OnEvent(new SessionEvent.TextAppended("in-1", 0, rawReport1[..cut]));
+        Eq(0, Drain(ch.Reader).Count, "partial inbound envelope chunk does not flash raw JSON as user");
+        proj.OnEvent(new SessionEvent.TextAppended("in-1", 0, rawReport1[cut..]));
+        var emitted = Drain(ch.Reader);
+        Eq(1, emitted.Count, "complete inbound envelope emits collapsible card");
+        Eq("tool", emitted[0].Kind, "streamed inbound envelope emits tool card");
+        Eq(BackgroundCommandNotificationParser.MemberReportToolName, emitted[0].Tool!.Name, "streamed tool snapshot name");
     }
 
     private static void ToolRunSummaryCachingAndColdBlockTrimming()

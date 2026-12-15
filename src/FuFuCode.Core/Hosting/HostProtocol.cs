@@ -18,7 +18,7 @@ namespace FuFuCode.Core.Hosting;
 public static class HostProtocol
 {
     /// <summary>双方必须一致；不一致直接拒绝连接。</summary>
-    public const int Version = 2;
+    public const int Version = 3;
 
     /// <summary>WebSocket 升级路径。</summary>
     public const string Path = "/fumohost/v1";
@@ -30,8 +30,13 @@ public static class HostProtocol
         public const string Hello = "hello";
         public const string Status = "host.status";
         public const string Shutdown = "host.shutdown";
+        public const string ProjectTrust = "host.project.trust";
         public const string List = "sessions.list";
         public const string Team = "team.command";
+        public const string TeamExternal = "team.external";
+        public const string TeamSubscribe = "team.subscribe";
+        public const string TeamUnsubscribe = "team.unsubscribe";
+        public const string TeamHook = "team.hook";
         public const string Create = "session.create";
         public const string Subscribe = "session.subscribe";
         public const string Unsubscribe = "session.unsubscribe";
@@ -39,7 +44,6 @@ public static class HostProtocol
         public const string Stop = "session.stop";
         public const string ForkPoints = "session.forkPoints";
         public const string Fork = "session.fork";
-        public const string Move = "session.move";
         public const string Approve = "session.approve";
         public const string RespondDialog = "session.respondDialog";
         public const string DequeueLast = "session.dequeueLast";
@@ -58,8 +62,6 @@ public static class HostProtocol
         public const string Kernel = "session.kernel";
         public const string Inspect = "session.inspect";
         public const string GenerateTitle = "session.generateTitle";
-        public const string StopSubagent = "session.stopSubagent";
-        public const string ResumeSubagent = "session.resumeSubagent";
         public const string Runtime = "session.runtime";
         public const string ManageDynamic = "session.dynamic.manage";
         public const string SetProjectTrust = "session.project.trust";
@@ -105,6 +107,8 @@ public static class HostProtocol
 
     public static class Frames
     {
+        /// <summary>完整的可见 <see cref="TeamResult"/>。不占会话帧序号，也不挂钩对话。</summary>
+        public const string Team = "team";
         /// <summary>载荷是 <see cref="SessionEvent"/>。</summary>
         public const string Event = "event";
         /// <summary>载荷是 <see cref="HostSessionState"/>，任一状态项变化后整份发出。</summary>
@@ -181,6 +185,19 @@ public static class HostProtocol
         using var stream = new MemoryStream(capacity: 4096);
         JsonSerializer.Serialize(stream, value, Json);
         return stream.ToArray();
+    }
+
+    // 与 HostMessage / HostFrame 同形；直接序列化 TeamResult，不经过 JsonElement。
+    private sealed record TeamFrameMessage(string T, TeamFrame Frame);
+    private sealed record TeamFrame(string Session, string Epoch, long Seq, string Type, TeamResult Payload);
+
+    /// <summary>团队投影可能包含多个团队的历史结果，直接写入帧信封，避免中间 JsonDocument 和巨型连续缓冲。</summary>
+    public static ReadOnlyMemory<byte>[] SerializeTeamFrameChunks(string epoch, long seq, TeamResult payload)
+    {
+        using var stream = new ChunkedWriteStream(initialCapacity: 4096);
+        var message = new TeamFrameMessage(HostMessage.FrameKind, new(string.Empty, epoch, seq, Frames.Team, payload));
+        JsonSerializer.Serialize(stream, message, Json);
+        return stream.ToChunks();
     }
 
     /// <summary>单遍直接序列化响应信封为 64 KiB SOH 分块，消除大快照的中间 JsonDocument、MemoryStream 倍增与 LOH 分配。</summary>
@@ -475,7 +492,7 @@ public sealed record HostMessage(string T)
     public const string FrameKind = "frame";
 }
 
-/// <summary>会话帧。同一会话装载内 <see cref="Seq"/> 从 1 起单调递增、无空洞。</summary>
+/// <summary>会话帧按装载编号；团队帧的 Session 为空，按订阅编号。每个 Epoch 内 Seq 从 1 起递增。</summary>
 public sealed record HostFrame(string Session, string Epoch, long Seq, string Type, JsonElement Payload);
 
 public sealed record HostHello(int Protocol, string Client);
@@ -557,6 +574,9 @@ public sealed record HostKernelArgs(string SessionId, string Command);
 public sealed record HostRestoreCheckpointArgs(string SessionId, string CheckpointId);
 public sealed record HostManageDynamicArgs(string SessionId, DynamicCapabilityKind Kind, DynamicCapabilityAction Action,
     string Name, string Scope);
+/// <summary>尚未打开会话时按项目路径保存显式信任决定。缺失 Decision 不能默认为枚举零值 Trust。</summary>
+public sealed record HostProjectTrustArgs([property: JsonRequired] string ProjectPath,
+    [property: JsonRequired] ProjectTrustDecision Decision);
 public sealed record HostSetProjectTrustArgs(string SessionId, ProjectTrustDecision Decision);
 
 /// <summary><see cref="Kind"/> 与 <see cref="PiExtensionUiResponse"/> 一一对应。</summary>
@@ -578,15 +598,14 @@ public sealed record HostApprovalsListArgs(string? SessionId = null);
 
 public sealed record HostMaxIterationsArgs(string SessionId, int? MaxIterations);
 
-public sealed record HostMoveArgs(string SessionId, string? TargetProjectId, string? TargetPath, bool CreateDirectory);
-
 public sealed record HostReconnectArgs(string SessionId, CompatibleEndpoint Endpoint);
 
 public sealed record HostCompactArgs(string SessionId, bool Aggressive);
 
 public sealed record HostTitleArgs(string SessionId, string UserPrompt, string AssistantReply, string? PreferredModel = null);
 
-public sealed record HostSubagentArgs(string SessionId, string JobId, string? Prompt = null);
+/// <summary>团队订阅先返回完整投影；同一 Epoch 的后续帧可合并变更，始终整份替换。重连新订阅，不重放命令。</summary>
+public sealed record HostTeamSubscription(string Epoch, long Seq, TeamResult Snapshot);
 
 /// <summary><see cref="EntryId"/> 取自 <see cref="HostProtocol.Ops.ForkPoints"/> 的结果。</summary>
 public sealed record HostForkArgs(string SessionId, string EntryId);

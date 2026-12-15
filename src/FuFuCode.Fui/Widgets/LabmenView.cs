@@ -10,7 +10,29 @@ internal sealed record LabmenView(TeamSnapshot[] Teams, string? TeamId = null, s
 {
     internal TeamSnapshot? Team => Teams.FirstOrDefault(x => x.Id == TeamId) ?? Teams.FirstOrDefault();
     internal TeamMember? Member => Team?.Members.FirstOrDefault(x => x.Id == MemberId) ?? Team?.Members.FirstOrDefault();
-    internal TeamNotice? Notice => Team?.Inbox.FirstOrDefault(x => x.Id == NoticeId) ?? Team?.Inbox.FirstOrDefault();
+    internal TeamNotice? Notice => Team?.Inbox.FirstOrDefault(x => x.DeliveryId == NoticeId) ?? Team?.Inbox.FirstOrDefault();
+
+    internal TeamCommand? ReplyCommand => Notice is { Delivery: "ask", To: "human" } question && Team is { } team
+        ? new("reply", team.Id, question.From, InReplyTo: question.DeliveryId) : null;
+
+    internal static HashSet<(string Team, string Id)> NoticeKeys(IEnumerable<TeamSnapshot> teams) =>
+        teams.SelectMany(t => t.Inbox.Where(n => n.To == "human" || n.Delivery == "result")
+            .Select(n => (t.Id, n.DeliveryId))).ToHashSet();
+
+    internal static TeamSnapshot[] MergeTeams(TeamSnapshot[] current, TeamSnapshot[] changes) =>
+        changes.Concat(current).GroupBy(t => t.Id).Select(group => group.MaxBy(t => t.Updated)!).ToArray();
+
+    internal LabmenView Refresh(TeamSnapshot[] teams, string? focus)
+    {
+        var next = new LabmenView(teams.OrderByDescending(t => t.Updated).ToArray(), focus);
+        if (next.Team is null || next.Team.Id != Team?.Id) return next;
+        next = next with { MemberId = Member?.Id, NoticeId = Notice?.DeliveryId, Inbox = Inbox, Message = Message };
+        return next with
+        {
+            ConfirmStop = next.Member?.Id == Member?.Id && ConfirmStop,
+            DetailOffset = next.Notice?.DeliveryId == Notice?.DeliveryId ? DetailOffset : 0
+        };
+    }
 
     internal LabmenView Move(int delta, bool teams = false)
     {
@@ -21,7 +43,7 @@ internal sealed record LabmenView(TeamSnapshot[] Teams, string? TeamId = null, s
         }
         if (teams) return new(Teams, Next(Teams.Select(x => x.Id), Team?.Id, delta));
         if (Team is not { } t) return this;
-        return Inbox ? this with { NoticeId = Next(t.Inbox.Select(x => x.Id), Notice?.Id, delta), DetailOffset = 0 }
+        return Inbox ? this with { NoticeId = Next(t.Inbox.Select(x => x.DeliveryId), Notice?.DeliveryId, delta), DetailOffset = 0 }
             : this with { MemberId = Next(t.Members.Select(x => x.Id), Member?.Id, delta), ConfirmStop = false };
     }
 
@@ -93,18 +115,18 @@ internal sealed record LabmenView(TeamSnapshot[] Teams, string? TeamId = null, s
                     !Inbox && m.Id == member?.Id ? Ink.Selection : ink, "member:" + m.Id);
             }
             Draw(2, graph, sidebar, $"│ 收件箱 ({t.Inbox.Length})", Inbox ? Ink.PanelTitle : Ink.Quiet, "inbox");
-            center = Array.FindIndex(t.Inbox, n => n.Id == notice?.Id);
+            center = Array.FindIndex(t.Inbox, n => n.DeliveryId == notice?.DeliveryId);
             start = Math.Clamp(center - count / 2, 0, Math.Max(0, t.Inbox.Length - count));
             for (var i = start; i < Math.Min(start + count, t.Inbox.Length); ++i)
             {
                 var n = t.Inbox[i];
                 Draw(3 + i - start, graph, sidebar, $"│ {Name(n.From)} · {n.Body}",
-                    Inbox && n.Id == notice?.Id ? Ink.Selection : Ink.Quiet, "notice:" + n.Id);
+                    Inbox && n.DeliveryId == notice?.DeliveryId ? Ink.Selection : Ink.Quiet, "notice:" + n.DeliveryId);
             }
             if (height >= 8)
             {
                 var b = t.Bill;
-                Draw(height - 5, 0, cols, $"{b.Tokens:N0} tokens · {b.EffectiveParallelism:F2}× 并行 · {b.WallSeconds:F1}s · 等待 {b.WaitSeconds:F1}s · 失败 {b.Failures} · 提问 {b.Questions}", Ink.Quiet);
+                Draw(height - 5, 0, cols, $"槽 {t.ActiveSlots} · {b.Tokens:N0} tokens · {b.EffectiveParallelism:F2}× 并行 · {b.WallSeconds:F1}s · 等待 {b.WaitSeconds:F1}s · 失败 {b.Failures} · 提问 {b.Questions}", Ink.Quiet);
                 if (Inbox && notice != null)
                 {
                     var lines = new List<TerminalText.Slice>();
@@ -123,8 +145,10 @@ internal sealed record LabmenView(TeamSnapshot[] Teams, string? TeamId = null, s
                 Draw(height - 2, 0, cols, ConfirmStop ? $"再次按 X 停止 {member?.Name}" : Message ?? "Esc 返回对话", ConfirmStop ? Ink.Approval : Ink.Quiet);
                 if (Inbox)
                 {
-                    if (notice?.Delivery == "ask")
+                    if (ReplyCommand != null)
                         Bar(height - 1, ("[Enter 回复提问]", "Enter"), ("[Tab 拓扑]", "Tab"));
+                    else if (notice is { Delivery: "approval", To: "human" })
+                        Bar(height - 1, ("[Enter 前往审批]", "Enter"), ("[Tab 拓扑]", "Tab"));
                     else
                         Bar(height - 1, ("[Tab 拓扑]", "Tab"));
                 }

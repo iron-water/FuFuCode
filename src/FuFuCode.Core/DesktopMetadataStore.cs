@@ -13,14 +13,14 @@ public sealed record SessionRecord(string Id, string ProjectId, string? FilePath
 }
 
 /// <summary>索引改挂的结果；FileClaimed 与 NotFound 必须区分，否则收养会把悬空行当成已修复。</summary>
-public enum SessionRepointOutcome
+internal enum SessionRepointOutcome
 {
     Repointed,
     NotFound,
     FileClaimed,
 }
 
-/// <summary>Only desktop metadata lives here. Pi JSONL remains the sole conversation history.</summary>
+/// <summary>项目与会话索引、草稿和通用偏好。对话历史以事件日志为准，不依赖旧版展示偏好。</summary>
 public sealed class DesktopMetadataStore
 {
     public const int SchemaVersion = 5;
@@ -182,7 +182,7 @@ public sealed class DesktopMetadataStore
     /// 把已有会话行改挂到另一个项目并更新其文件路径（收养搬迁用）。
     /// 目标路径已被另一行占用时不做改动：宁可留着旧行，也不制造两条指向同一文件的记录。
     /// </summary>
-    public SessionRepointOutcome TryRepointSession(string sessionId, string projectId, string filePath)
+    internal SessionRepointOutcome TryRepointSession(string sessionId, string projectId, string filePath)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
@@ -210,7 +210,7 @@ public sealed class DesktopMetadataStore
     /// 目标路径是否已经属于另一条会话行。收养搬迁前先查，避免先把文件搬过去
     /// 再发现索引被占用，留下指向已搬走文件的悬挂行。
     /// </summary>
-    public bool IsSessionFileRegisteredToAnother(string filePath, string sessionId)
+    internal bool IsSessionFileRegisteredToAnother(string filePath, string sessionId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
@@ -470,21 +470,6 @@ public sealed class DesktopMetadataStore
         using var command = connection.CreateCommand();
         command.CommandText = "UPDATE sessions SET was_active=$active WHERE id=$id";
         command.Parameters.AddWithValue("$active", active ? 1 : 0);
-        command.Parameters.AddWithValue("$id", sessionId);
-        if (command.ExecuteNonQuery() != 1) throw new KeyNotFoundException(sessionId);
-    }
-
-    /// <summary>
-    /// Moves a session row to another project. Only allowed while the backend cannot have
-    /// written history yet (no file); the caller moves any persisted file first.
-    /// </summary>
-    public void MoveSession(string sessionId, string projectId, string? filePath)
-    {
-        using var connection = Open();
-        using var command = connection.CreateCommand();
-        command.CommandText = "UPDATE sessions SET project_id=$project, file_path=$path WHERE id=$id";
-        command.Parameters.AddWithValue("$project", projectId);
-        command.Parameters.AddWithValue("$path", (object?)filePath ?? DBNull.Value);
         command.Parameters.AddWithValue("$id", sessionId);
         if (command.ExecuteNonQuery() != 1) throw new KeyNotFoundException(sessionId);
     }

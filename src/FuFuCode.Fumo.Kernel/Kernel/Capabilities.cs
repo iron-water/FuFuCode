@@ -21,7 +21,6 @@ public static class CapabilityNames
     public const string KernelRollback = "kernel_rollback";
     public const string Skill = "skill";
     public const string Mcp = "mcp";
-    public const string Subagent = "subagent";
     public const string Team = "team";
     public const string Msg = "msg";
     public const string Board = "board";
@@ -36,7 +35,6 @@ public static class CapabilityNames
         KernelRollback,
         Skill,
         Mcp,
-        Subagent,
         Team,
         Msg,
         Board,
@@ -47,9 +45,12 @@ public static class CapabilityNames
 
 /// <summary>名字只作路由键；授权、并发和检查点都读同一份元数据。</summary>
 public sealed record CapabilityDescriptor(PureToolDefinition Definition, ToolEffect Effects, TrustTier Trust = TrustTier.Kernel,
-    string? PathArgument = null, bool Detachable = false, bool LineSelector = false)
+    string? PathArgument = null, bool LineSelector = false)
 {
+    /// <summary>工具自身能否请求挂起，与审批前等待、调度器在插话时挂起在途任务相互独立。</summary>
     public bool Suspendable { get; init; }
+    /// <summary>有实时插话时把在途任务作为非阻塞挂起，最终结果由同批次的 resumed 事件交付。</summary>
+    public ToolSuspension? SuspendOnSteer { get; init; }
     public string Name => Definition.Name;
     public ToolSource Source { get; init; } = ToolSource.Primitive;
     public string? Origin { get; init; }
@@ -63,7 +64,7 @@ public sealed record CapabilityDescriptor(PureToolDefinition Definition, ToolEff
     public IReadOnlyList<CapacityClaim> Pools { get; init; } = [];
     /// <summary>工具级结果字符上限；null 表示沿用内核全局 ToolHeadChars + ToolTailChars。</summary>
     public int? MaxResultChars { get; init; }
-    /// <summary>按单次调用参数动态声明资源锁（如 subagent 仅对 shared_rw/apply 设屏障）。</summary>
+    /// <summary>按单次调用参数动态声明资源锁。</summary>
     public Func<PureToolCall, string, ResourceClaim>? CustomClaim { get; init; }
     /// <summary>按单次调用参数动态声明多个资源锁（如多文件 edit_file / write_file）；null 时退回单数 <see cref="Claim"/>。</summary>
     public Func<PureToolCall, string, IReadOnlyList<ResourceClaim>>? CustomClaims { get; init; }
@@ -135,16 +136,19 @@ public sealed class CapabilityBus(Func<IEnumerable<Capability>> routes, KernelHo
         if (capability is null) return new(call.Id, false, $"工具未注册或不在当前角色授权内：{call.Name}");
         var markerCall = SlimCall(call);
         Observe?.Invoke(new("dispatched", Call: markerCall, ExternalEffects: capability.Descriptor.ExternalEffects) { Effects=capability.Descriptor.Effects });
+        KernelScheduler.MarkDispatched(call);
         try
         {
             var result = await capability.Execute(call, cancellationToken).ConfigureAwait(false);
-            // 完整参数与工具输出由随后的 result 与 message 事件落盘；executed 仅保留终态核验所需元数据，消除日志与内存双倍冗余。
-            Observe?.Invoke(new("executed", Call: markerCall, Result: SlimResult(result), ExternalEffects: capability.Descriptor.ExternalEffects));
+            // 挂起不是完成；插话移交的在途任务也只能由 resumed 宣告终态。
+            if (KernelScheduler.TryFinishDispatch(call) && result.Suspension is null)
+                Observe?.Invoke(new("executed", Call: markerCall, Result: SlimResult(result), ExternalEffects: capability.Descriptor.ExternalEffects));
             return result;
         }
         catch
         {
-            Observe?.Invoke(new("interrupted", Call: markerCall, ExternalEffects: capability.Descriptor.ExternalEffects));
+            if (KernelScheduler.TryFinishDispatch(call))
+                Observe?.Invoke(new("interrupted", Call: markerCall, ExternalEffects: capability.Descriptor.ExternalEffects));
             throw;
         }
     }
@@ -157,7 +161,6 @@ public sealed class CapabilityBus(Func<IEnumerable<Capability>> routes, KernelHo
             ? result
             : new(result.Id, result.Success, "")
             {
-                Detached = result.Detached,
                 Cancelled = result.Cancelled,
                 ExitCode = result.ExitCode
             };

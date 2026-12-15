@@ -5,9 +5,9 @@ namespace FuFuCode.Daemon;
 
 internal sealed partial class TeamRuntime
 {
-    private readonly Dictionary<(string Team, string Sender), Queue<long>> _routeTimes = [];
+    private readonly Dictionary<(string Team, string Sender, string Receiver), Queue<long>> _routeTimes = [];
 
-    private Task<TeamResult> RouteAsync(string teamId, TeamCommand command, string? actor, CancellationToken token)
+    private Task<TeamResult> RouteAsync(string teamId, TeamCommand command, string? actor, CancellationToken token, bool external = false)
     {
         var body = Require(command.Body);
         var ask = command.Action == "ask";
@@ -18,13 +18,15 @@ internal sealed partial class TeamRuntime
             token.ThrowIfCancellationRequested();
             team = Get(teamId);
             var sender = actor == null ? null : Member(team, actor);
-            var from = sender?.Id ?? "human";
+            var from = external ? "mcp" : sender?.Id ?? "human";
             TeamNotice? question = null;
             if (command.Action == "reply")
             {
                 var callId = Require(command.InReplyTo);
-                question = team.Inbox.FirstOrDefault(n => n.Delivery == "ask" && n.Id == callId)
-                    ?? throw new InvalidOperationException("问题不存在或已答复。");
+                var matches = team.Inbox.Where(n => n.Delivery == "ask" && (n.Id == callId || n.ReceiptId == callId) &&
+                    (command.MemberId == null || n.From == command.MemberId)).Take(2).ToArray();
+                if (matches.Length != 1) throw new InvalidOperationException(matches.Length == 0 ? "问题不存在或已答复。" : "调用编号不唯一，请指定问题的 receiptId。");
+                question = matches[0];
                 if (actor != null && actor != question.To || command.MemberId != null && command.MemberId != question.From)
                     throw new UnauthorizedAccessException("答复与原问题的收发方不符。");
             }
@@ -35,31 +37,29 @@ internal sealed partial class TeamRuntime
                 to = upstream;
             var target = to == "human" ? null : Member(team, to);
             if (from == to) throw new InvalidOperationException("不能向自己发送消息。");
-            if (sender?.State is "ended" or "canceled" || target?.State is "ended" or "canceled")
+            if (sender?.State is "ended" or "canceled" or "failed" || target?.State is "ended" or "canceled" or "failed")
                 throw new InvalidOperationException("成员已结束。");
             if (sender != null && !CanRoute(team, sender, target))
                 throw new UnauthorizedAccessException("没有有效的通讯连接。");
 
             var id = ask ? Require(command.Id) : Key();
-            notice = new(id, from, to, body, command.Action, DateTimeOffset.UtcNow, question?.Id, command.Refs);
+            notice = new(id, from, to, body, command.Action, DateTimeOffset.UtcNow, question?.Id, command.Refs, ReceiptId: ask ? Key() : null);
             if (ask)
             {
                 if (sender == null) throw new ArgumentException("ask 需要成员的内核调用。");
-                if (team.Inbox.Any(n => n.Id == id)) throw new InvalidOperationException("问题编号重复。");
+                if (team.Inbox.Any(n => n.Delivery == "ask" && n.Id == id && n.From == from)) throw new InvalidOperationException("问题编号重复。");
                 // Both kinds suspend a kernel call, but only a blocking ask creates a wait edge.
                 if (command.Blocking)
                 {
                     if (sender.WaitCall != null || sender.WaitingFor != null)
                         throw new InvalidOperationException("成员已有阻塞等待。");
-                    var seen = new HashSet<string> { from };
-                    for (var next = to; next != null && next != "human"; next = Member(team, next).WaitingFor)
-                        if (!seen.Add(next)) throw new InvalidOperationException("提问会形成循环等待。");
+                    if (WouldDeadlock(team, from, [to])) throw Deadlock(teamId, from, to);
                     team = Replace(team, sender with { State = "suspended", WaitCall = id, WaitingFor = to });
                 }
             }
             if (question != null)
             {
-                team = team with { Inbox = team.Inbox.Where(n => n.Id != question.Id).ToArray() };
+                team = team with { Inbox = team.Inbox.Where(n => n.DeliveryId != question.DeliveryId).ToArray() };
                 if (target != null && target.WaitCall == question.Id)
                     target = target with { WaitCall = null, WaitingFor = null };
             }
@@ -67,7 +67,8 @@ internal sealed partial class TeamRuntime
             if (target != null && target.WaitCall == null)
                 team = Replace(team, target with { State = "running" });
 
-            if (!_routeTimes.TryGetValue((teamId, from), out var times)) _routeTimes[(teamId, from)] = times = new();
+            var route = (teamId, from, to);
+            if (!_routeTimes.TryGetValue(route, out var times)) _routeTimes[route] = times = new();
             var now = TimeProvider.System.GetTimestamp();
             while (times.TryPeek(out var first) && TimeProvider.System.GetElapsedTime(first, now) >= TimeSpan.FromMinutes(1))
                 times.Dequeue();
@@ -83,11 +84,14 @@ internal sealed partial class TeamRuntime
 
     private static bool CanRoute(TeamSnapshot team, TeamMember sender, TeamMember? target)
     {
-        var edges = sender.Identity?.Permissions.Edges ?? AgentEdges.All;
+        var edges = sender.Identity?.Permissions.Edges ?? AgentEdges.None;
         if (target == null) return edges.HasFlag(AgentEdges.Host);
-        if (!Linked(team, sender.Id, target.Id)) return false;
-        var kind = sender.OperatorId == target.Id || target.OperatorId == sender.Id
-            ? AgentEdges.Operator : AgentEdges.Introduction;
-        return edges.HasFlag(kind);
+        var now = DateTimeOffset.UtcNow;
+        return team.Edges.Any(e => Joins(e, sender.Id, target.Id, now) && edges.HasFlag(e.Kind switch
+        {
+            "operator" => AgentEdges.Operator,
+            "peer" => AgentEdges.Peer,
+            _ => AgentEdges.Introduction
+        }));
     }
 }

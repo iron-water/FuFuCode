@@ -112,8 +112,6 @@ internal static class WorkbenchSessionTests
             Check(metadata.GetSession(parent.Id).Name == "我的本地讨论", "rename not persisted");
             var list = await parent.ChoicesAsync("resume", ct);
             Check(list.Count == 1 && list[0] is { Label: "我的本地讨论" } && list[0].Value == parent.Id && list[0].Detail!.Contains("当前"), "list leaked foreign session or lost name");
-            var rootChoice = (await parent.ChoicesAsync("tree", ct)).Single();
-            Check(rootChoice.Value == parent.Id && rootChoice.ParentSessionId is null, "tree leaked foreign/other-backend sessions or invented a parent");
             var modes = await parent.ChoicesAsync("mode", ct);
             Check(modes.Select(choice => choice.Value).ToHashSet().SetEquals(["manual", "auto", "full", "plan"]),
                 "execution mode catalogue is incomplete");
@@ -127,9 +125,7 @@ internal static class WorkbenchSessionTests
                 "plan mode picker still advertised mutating capabilities");
             await parent.ExecuteAsync("mode", "manual", ct);
             Check(parent.ExecutionMode == "manual", "manual mode was not restored");
-            await Reject<InvalidOperationException>(() => parent.ExecuteAsync("tree", foreign.Id, ct));
-            await Reject<KeyNotFoundException>(() => parent.ExecuteAsync("tree", "absent-id", ct));
-            Check((await parent.ExecuteAsync("tree", parent.Id, ct)).Replacement is null, "tree reacquired the current lease");
+            await Reject<KeyNotFoundException>(() => parent.ExecuteAsync("resume", "absent-id", ct));
             var foreignCross = await Replace(parent, "resume", foreign.Id);
             Check(foreignCross.Id == foreign.Id && foreignCross.Project == other,
                 "cross-project /resume did not switch cleanly to the foreign FUMO session");
@@ -169,8 +165,7 @@ internal static class WorkbenchSessionTests
             await parent.SendAsync("first", ct);
             await Until(parent, e => e is TuiEvent.Message { Kind: "assistant", Text: "live", Append: true }, ct);
             Check((await parent.ChoicesAsync("resume", ct)).Single().Detail!.Contains("运行中"), "live session not shown active");
-            Check((await parent.ChoicesAsync("tree", ct)).Single().Detail!.Contains("运行中"), "tree cannot be browsed during a real turn");
-            await Reject<InvalidOperationException>(() => parent.ExecuteAsync("tree", parent.Id, ct));
+            await Reject<InvalidOperationException>(() => parent.ExecuteAsync("resume", parent.Id, ct));
             var midTurn = (await parent.ExecuteAsync("usage", "", ct)).Notice!;
             Check(midTurn.Contains("运行中") && midTurn.Contains("输入 未提供"), "in-flight tokens fabricated or not labelled");
             await Reject<InvalidOperationException>(() => parent.ExecuteAsync("new", "", ct));
@@ -237,12 +232,17 @@ internal static class WorkbenchSessionTests
             Check(original.SequenceEqual(SHA256.HashData(File.ReadAllBytes(originalFile))), "child mutated parent during its turn");
             var childEntry = (await branch.ChoicesAsync("fork", ct)).Single(c => c.Label == "child only");
             var grandchild = await Replace(branch, "fork", childEntry.Value);
-            var family = (await grandchild.ChoicesAsync("tree", ct)).ToDictionary(c => c.Value);
-            Check(family.Count == 4 && family[parent.Id].ParentSessionId is null &&
-                family[branch.Id].ParentSessionId == parent.Id && family[sibling.Id].ParentSessionId == parent.Id &&
-                family[grandchild.Id].ParentSessionId == branch.Id, "persisted native fork relationships or project scope lost");
-            await NavigateNativeTreeAsync(grandchild, branch.Id, parent.Id, sibling.Id, layout.Root, ct);
-            var reopened = await Replace(branch, "tree", grandchild.Id);
+            var family = await grandchild.ChoicesAsync("resume", ct);
+            Check(metadata.GetSession(grandchild.Id).ParentSessionId == branch.Id, "nested fork lost its parent");
+            Check(family.FirstOrDefault()?.Value == grandchild.Id, "flat resume must show the current fork first");
+            foreach (var session in new[] { parent, sibling, branch, grandchild })
+            {
+                var choice = family.SingleOrDefault(c => c.Value == session.Id);
+                Check(choice?.SearchText?.Contains(session.Project, StringComparison.Ordinal) == true,
+                    $"flat resume omitted session {session.Id} or its workspace path {session.Project} from search");
+            }
+            await NavigateResumeAsync(grandchild, branch.Id, sibling.Id, layout.Root, ct);
+            var reopened = await Replace(branch, "resume", grandchild.Id);
             Check(reopened.Id == grandchild.Id && reopened.History.Any(l => l == new TuiLine("user", "child only")),
                 "switch did not release the prior lease or reopened the wrong transcript");
             await reopened.DisposeAsync();
@@ -334,125 +334,6 @@ internal static class WorkbenchSessionTests
             try { await nextLaunch.ExecuteAsync("model", "vendor/multi-model persistent", ct); }
             catch (ArgumentException) { badEffortRejected = true; }
             Check(badEffortRejected, "/model rejects effort not declared by target model");
-
-            // --- /move: existing session (with history + .assets) -> existing sectioned project & new folder auto-project ---
-            var sectionedDir = root.CreateSubdirectory("sectioned-proj").FullName;
-            var brandNewDir = root.CreateSubdirectory("brand-new-folder").FullName;
-            var sectionedProj = metadata.GetOrCreateProject(sectionedDir);
-            var scratchDir = SessionOrganizationBridge.ScratchWorkspacePath(layout);
-            Directory.CreateDirectory(scratchDir);
-            var scratchProject = metadata.GetOrCreateProject(scratchDir);
-
-            // Seed App's 3-tier organization: Section "核心研发" -> Project "核心引擎" (sectionedProj).
-            var sectionId = "sec-core";
-            var seededOrg = new SessionOrganizationSnapshot
-            {
-                Sections = [new(sectionId, "核心研发")],
-                Projects = new Dictionary<string, SessionProjectOptionsRecord>(StringComparer.Ordinal)
-                {
-                    [sectionedProj.Id] = new("核心引擎", sectionedDir, sectionId)
-                },
-                Sessions = new Dictionary<string, SessionPlacementRecord>(StringComparer.Ordinal)
-                {
-                    // Stale loose section placement to verify /move cleanly clears old placement.
-                    [planBranch.Id] = new(null, sectionId)
-                }
-            };
-            metadata.SetPreference(SessionOrganizationBridge.OrganizationKey, JsonSerializer.Serialize(seededOrg));
-
-            // Attach a real externalized .assets image onto planBranch before moving.
-            var origBranchFile = metadata.GetSession(planBranch.Id).FilePath!;
-            var origAssetsDir = origBranchFile + ".assets";
-            Directory.CreateDirectory(origAssetsDir);
-            var origAssetPath = Path.Combine(origAssetsDir, "TESTASSET01.png");
-            File.WriteAllBytes(origAssetPath, [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
-            var branchJournal = new KernelEventLog(); branchJournal.Bind(origBranchFile);
-            branchJournal.Append(new("message", Message: new(PureAgentRole.User, "asset", Images: [new("", "image/png", origAssetPath)])));
-            var bytesBeforeMove = File.ReadAllBytes(origBranchFile);
-
-            // 1) /move picker reflects App's 3-tier hierarchy (分区 -> 项目) and hides ScratchWorkspace.
-            var moveChoices = await planBranch.ChoicesAsync("move", ct);
-            Check(moveChoices.Any(c => FuiChoiceGroups.IsGroup(c) && c.Label.Contains("分区 · 核心研发", StringComparison.Ordinal)),
-                "/move picker groups projects under App sections");
-            Check(moveChoices.Any(c => c.Value == "project:" + sectionedProj.Id &&
-                                       c.Label.Contains("核心引擎", StringComparison.Ordinal) &&
-                                       (c.Detail?.Contains("分区：核心研发", StringComparison.Ordinal) ?? false)),
-                "/move picker uses App custom project display name and section");
-            Check(moveChoices.All(c => c.Value != "project:" + scratchProject.Id),
-                "/move picker excludes App ScratchWorkspace");
-
-            // 2) Turn lock held by another client refuses move without touching disk.
-            var origFumoDir = Path.GetDirectoryName(origBranchFile)!;
-            Check(SessionTurnLock.TryAcquire(origFumoDir, planBranch.Id, "app", out var foreignLock, out _),
-                "foreign turn lock acquired for negative test");
-            try
-            {
-                await Reject<InvalidOperationException>(() => planBranch.ExecuteAsync("move", "project:" + sectionedProj.Id, ct));
-                Check(File.Exists(origBranchFile) && File.Exists(origAssetPath),
-                    "refused move while locked leaves source file and assets untouched");
-            }
-            finally { foreignLock?.Dispose(); }
-
-            // 3) Direct move to nonexistent folder fails safely without creating directories.
-            var missingDir = Path.Combine(root.FullName, "does-not-exist-dir");
-            await Reject<InvalidOperationException>(() => planBranch.ExecuteAsync("move", missingDir, ct));
-            Check(!Directory.Exists(missingDir), "direct /move to missing path does not create directory silently");
-
-            // 4) Move existing session (with history + .assets) to existing sectioned project.
-            var moveToSectioned = await planBranch.ExecuteAsync("move", "project:" + sectionedProj.Id, ct);
-            var movedSession = (FumoTuiSession)moveToSectioned.Replacement!;
-            active.Add(movedSession);
-            Check(moveToSectioned.Notice!.Contains("核心引擎", StringComparison.Ordinal) &&
-                  moveToSectioned.Notice.Contains("分区：核心研发", StringComparison.Ordinal) &&
-                  moveToSectioned.Notice.Contains("1 张图片资产", StringComparison.Ordinal),
-                "move notice reports project name, section, and relocated image assets");
-            Check(movedSession.Id == planBranch.Id &&
-                  string.Equals(movedSession.Project, sectionedDir, StringComparison.OrdinalIgnoreCase) &&
-                  movedSession.History.Any(l => l.Text.Contains("first", StringComparison.Ordinal)),
-                "moved session keeps same ID and full transcript under new project");
-            var movedRow = metadata.GetSession(planBranch.Id);
-            Check(movedRow.ProjectId == sectionedProj.Id &&
-                  !File.Exists(origBranchFile) && !Directory.Exists(origAssetsDir) &&
-                  File.Exists(movedRow.FilePath!) && File.Exists(Path.Combine(movedRow.FilePath! + ".assets", "TESTASSET01.png")),
-                "session JSON and .assets relocated cleanly to target project");
-            var image = PersistentSessionManager.LoadNativeMessages(movedRow.FilePath!)!.Messages.SelectMany(m => m.Images ?? []).Single();
-            Check(File.ReadAllBytes(movedRow.FilePath!).AsSpan().StartsWith(bytesBeforeMove) && image.FilePath == Path.Combine(movedRow.FilePath! + ".assets", "TESTASSET01.png"),
-                "移动不重写历史前缀，图片引用绑定到新资产目录");
-            var orgAfterFirstMove = SessionOrganizationBridge.Load(metadata);
-            Check(orgAfterFirstMove.Sessions.TryGetValue(planBranch.Id, out var firstPlacement) &&
-                  firstPlacement.ProjectId == sectionedProj.Id && firstPlacement.SectionId is null,
-                "3-tier organization placement updated to target project (inheriting project's section in App)");
-            await planBranch.DisposeAsync();
-            active.Remove(planBranch);
-
-            // 5) Move SAME session into a brand-new folder -> auto-creates a Project + adoption marker + ProjectOrder!
-            Check(metadata.TryGetProject(brandNewDir) is null, "brand-new folder has no project yet");
-            var moveToNewFolder = await movedSession.ExecuteAsync("move", brandNewDir, ct);
-            var autoProjectSession = (FumoTuiSession)moveToNewFolder.Replacement!;
-            active.Add(autoProjectSession);
-            Check(moveToNewFolder.Notice!.Contains("已自动新建项目", StringComparison.Ordinal) &&
-                  moveToNewFolder.Notice.Contains("brand-new-folder", StringComparison.Ordinal),
-                "moving into unregistered folder reports auto-created project");
-            var createdProj = metadata.TryGetProject(brandNewDir);
-            Check(createdProj is not null &&
-                  autoProjectSession.Id == planBranch.Id &&
-                  string.Equals(autoProjectSession.Project, brandNewDir, StringComparison.OrdinalIgnoreCase) &&
-                  File.Exists(SessionAdoption.MarkerPath(layout, createdProj.Id)),
-                "moving into new folder auto-registers project, writes adoption marker, and switches session cwd");
-            var orderedProjects = SessionOrganizationBridge.OrderProjects(metadata, metadata.ListProjects());
-            Check(orderedProjects[0].Id == createdProj!.Id,
-                "auto-created project is promoted to the top of App ProjectOrder");
-            var orgAfterAuto = SessionOrganizationBridge.Load(metadata);
-            Check(orgAfterAuto.Sessions.TryGetValue(planBranch.Id, out var autoPlacement) &&
-                  autoPlacement.ProjectId == createdProj.Id && autoPlacement.SectionId is null,
-                "3-tier organization synced to auto-created project");
-            var finalRow = metadata.GetSession(planBranch.Id);
-            Check(finalRow.ProjectId == createdProj.Id &&
-                  File.Exists(Path.Combine(finalRow.FilePath! + ".assets", "TESTASSET01.png")),
-                "second move into auto-created project preserves relocated .assets cleanly");
-            await Reject<InvalidOperationException>(() => autoProjectSession.ExecuteAsync("move", brandNewDir, ct));
-            await movedSession.DisposeAsync();
-            active.Remove(movedSession);
         }
         finally
         {
@@ -466,7 +347,7 @@ internal static class WorkbenchSessionTests
         }
     }
 
-    private static async Task NavigateNativeTreeAsync(FumoTuiSession grandchild, string branch, string root,
+    private static async Task NavigateResumeAsync(FumoTuiSession grandchild, string branch,
         string sibling, string dataRoot, CancellationToken ct)
     {
         var ui = new TuiController(grandchild, ct, dataRoot);
@@ -481,77 +362,38 @@ internal static class WorkbenchSessionTests
                 await Task.Delay(5, ct);
             }
         }
-        async Task OpenTree()
-        {
-            Type("/resume tree"); Press(ConsoleKey.Enter, ctrl: true);
-            await WaitFor(v => v.Overlay?.Title == "会话分支树");
-        }
         string Selected() { var panel = ui.View().Overlay!; return panel.Items[panel.Selected].Value; }
         try
         {
-            await OpenTree();
-            Check(Selected() == grandchild.Id && ui.View().Overlay!.Items.Count == 4, "native tree did not reveal its current grandchild and siblings");
-            Press(ConsoleKey.LeftArrow);
-            Check(Selected() == branch, "native tree left did not target the correct parent");
+            Type("/resume"); Press(ConsoleKey.Enter, ctrl: true);
+            await WaitFor(v => v.Overlay?.Title == "恢复会话");
+            Type(branch);
+            Check(Selected() == branch, "full ID selects the parent branch");
             Press(ConsoleKey.Enter);
-            // Cooperative shared FUMO session: switching to an idle sibling/parent held by another client succeeds cleanly.
             await WaitFor(v => v.Session == branch);
-            Check(ui.View().Lines.Contains(new TuiLine("user", "child only")), "tree switch did not load branch history");
-
-            await OpenTree();
-            Press(ConsoleKey.LeftArrow); Press(ConsoleKey.LeftArrow);
-            Press(ConsoleKey.LeftArrow); Press(ConsoleKey.LeftArrow);
-            Check(ui.View().Overlay!.Items.Single().Value == root, "collapsing the root left hidden descendants selectable");
+            Check(ui.View().Lines.Contains(new TuiLine("user", "child only")), "resume loads branch history");
+            Type("/resume"); Press(ConsoleKey.Enter, ctrl: true);
+            await WaitFor(v => v.Overlay?.Title == "恢复会话");
             Type(sibling);
-            Check(Selected() == sibling && ui.View().Overlay!.Items.Count == 1, "full ID did not find a folded sibling");
+            Check(Selected() == sibling && ui.View().Overlay!.Items.Count == 1, "full ID did not find a sibling");
             Press(ConsoleKey.Enter);
             await WaitFor(v => v.Session == sibling);
             Check(ui.View().Lines.Contains(new TuiLine("user", "first")) && ui.View().Lines.All(l => l.Text != "child only"),
                 "Enter resumed the wrong same-name branch or transcript");
 
-            // Archive all other sessions in this store -> /resume automatically surfaces readable archived sessions
-            // under a group header and skips the group header with Up/Down arrows + supports Tab toggle to /resume all.
             var metadata = new DesktopMetadataStore(new AppDataLayout(dataRoot));
-            var archivedIds = new List<string>();
-            foreach (var rec in metadata.ListAllSessions())
-            {
-                if (rec.Id == ui.View().Session) continue;
-                archivedIds.Add(rec.Id);
-                SessionPresentation.Save(metadata, rec.Id,
-                    SessionPresentation.Load(metadata, rec.Id) with { Archived = true });
-            }
-            try
-            {
-                Type("/resume"); Press(ConsoleKey.Enter, ctrl: true);
-                await WaitFor(v => v.Overlay?.Title == "恢复会话与分支树");
-                var resumePanel = ui.View().Overlay!;
-                Check(resumePanel.Items.Any(i => FuiChoiceGroups.IsGroup(i) && i.Label.Contains("已归档会话", StringComparison.Ordinal)),
-                    "/resume surfaces archived sessions automatically when no other active session exists");
-                Check(Selected() != ui.View().Session && !FuiChoiceGroups.IsGroup(resumePanel.Items[resumePanel.Selected]),
-                    "/resume auto-selects the first selectable archived session instead of getting stuck on current or header");
-                var beforeUp = Selected();
-                Press(ConsoleKey.UpArrow);
-                Check(Selected() == ui.View().Session && Selected() != beforeUp,
-                    "UpArrow in /resume moves cleanly past the archived group header to current session");
-                Press(ConsoleKey.DownArrow);
-                Check(Selected() == beforeUp,
-                    "DownArrow in /resume skips the archived group header back to the archived session");
-                Press(ConsoleKey.Tab);
-                await WaitFor(v => v.Overlay?.Title == "恢复会话（全部项目含空/归档）");
-                Press(ConsoleKey.Tab);
-                await WaitFor(v => v.Overlay?.Title == "恢复会话与分支树");
-                Press(ConsoleKey.Escape);
-            }
-            finally
-            {
-                foreach (var recId in archivedIds)
-                    SessionPresentation.Save(metadata, recId,
-                        SessionPresentation.Load(metadata, recId) with { Archived = false });
-            }
+            Type("/resume"); Press(ConsoleKey.Enter, ctrl: true);
+            await WaitFor(v => v.Overlay?.Title == "恢复会话");
+            Check(Selected() != ui.View().Session, "resume auto-selects the first other conversation");
+            Press(ConsoleKey.Tab);
+            await WaitFor(v => v.Overlay?.Title == "恢复会话（含空会话与不可读记录）");
+            Press(ConsoleKey.Tab);
+            await WaitFor(v => v.Overlay?.Title == "恢复会话");
+            Press(ConsoleKey.Escape);
 
             // Cached /resume summary invalidates cleanly when a session log grows or becomes corrupted.
             Type("/resume"); Press(ConsoleKey.Enter, ctrl: true);
-            await WaitFor(v => v.Overlay?.Title == "恢复会话与分支树");
+            await WaitFor(v => v.Overlay?.Title == "恢复会话");
             var beforeCountChoice = ui.View().Overlay!.Items.First(i => i.Value == grandchild.Id);
             Check(beforeCountChoice.Detail is not null && beforeCountChoice.Detail.Contains("条消息", StringComparison.Ordinal),
                 "/resume fast inspector reports message count for valid session");
@@ -563,7 +405,7 @@ internal static class WorkbenchSessionTests
             {
                 File.AppendAllText(grandchildPath, "{ corrupt tail\n");
                 Type("/resume all"); Press(ConsoleKey.Enter, ctrl: true);
-                await WaitFor(v => v.Overlay?.Title == "恢复会话（全部项目含空/归档）");
+                await WaitFor(v => v.Overlay?.Title == "恢复会话（含空会话与不可读记录）");
                 var corruptedChoice = ui.View().Overlay!.Items.First(i => i.Value == grandchild.Id);
                 Check(corruptedChoice.Detail is not null && corruptedChoice.Detail.Contains("历史不可读", StringComparison.Ordinal),
                     "/resume summary cache invalidates when underlying log changes and still flags corruption");

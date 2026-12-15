@@ -211,7 +211,7 @@ public sealed class RemoteSession : IAsyncDisposable
         {
             var subscribed = await client.RequestAsync<HostSubscribeResult>(HostProtocol.Ops.Subscribe,
                 new HostSubscribeArgs(sessionId, Environment: environment, CheckpointsMode: options.CheckpointsMode)
-                    { ConversationHook = options.ConversationHook },
+                    { ConversationHook = options.ConversationHook, ConversationWindow = options.ConversationHook ? options.ConversationWindow : null },
                 cancellationToken).ConfigureAwait(false);
             var session = new RemoteSession(options, environment, client, subscribed);
             session._driver = Task.Run(session.DriveAsync);
@@ -246,7 +246,7 @@ public sealed class RemoteSession : IAsyncDisposable
         return await client.RequestAsync<T>(op, args, cancellationToken).ConfigureAwait(false);
     }
 
-    private static Task<FumoHostClient> ConnectAsync(RemoteSessionOptions options, CancellationToken cancellationToken) =>
+    internal static Task<FumoHostClient> ConnectAsync(RemoteSessionOptions options, CancellationToken cancellationToken) =>
         options.StartHost
             ? HostLauncher.ConnectOrStartAsync(options.Layout, options.ClientName, options.HostExecutable,
                 cancellationToken: cancellationToken)
@@ -401,7 +401,8 @@ public sealed class RemoteSession : IAsyncDisposable
                 lock (_gate) (epoch, since) = (_epoch, _seq);
                 var result = await _client.RequestAsync<HostSubscribeResult>(HostProtocol.Ops.Subscribe,
                     new HostSubscribeArgs(Id, epoch, since, _environment, _options.CheckpointsMode)
-                        { ConversationHook = _options.ConversationHook }, token).ConfigureAwait(false);
+                        { ConversationHook = _options.ConversationHook, ConversationWindow = _options.ConversationHook ? _options.ConversationWindow : null },
+                    token).ConfigureAwait(false);
                 if (result.Snapshot is { } snapshot)
                 {
                     lock (_gate)
@@ -570,14 +571,6 @@ public sealed class RemoteSession : IAsyncDisposable
         return result.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined ? null : HostProtocol.Read<HostTextResult>(result).Text;
     }
 
-    public Task<NativeSubagentControlResult> StopSubagentAsync(string jobId, CancellationToken cancellationToken = default) =>
-        Request<NativeSubagentControlResult>(HostProtocol.Ops.StopSubagent, new HostSubagentArgs(Id, jobId), cancellationToken);
-
-    public Task<NativeSubagentControlResult> ResumeSubagentAsync(string jobId, string? prompt,
-        CancellationToken cancellationToken = default) =>
-        Request<NativeSubagentControlResult>(HostProtocol.Ops.ResumeSubagent, new HostSubagentArgs(Id, jobId, prompt),
-            cancellationToken);
-
     public Task<IReadOnlyList<SessionForkPoint>> ForkPointsAsync(CancellationToken cancellationToken = default) =>
         Request<IReadOnlyList<SessionForkPoint>>(HostProtocol.Ops.ForkPoints, new HostSessionArgs(Id), cancellationToken);
 
@@ -585,20 +578,13 @@ public sealed class RemoteSession : IAsyncDisposable
     public Task<HostForkResult> ForkAsync(string entryId, CancellationToken cancellationToken = default) =>
         Request<HostForkResult>(HostProtocol.Ops.Fork, new HostForkArgs(Id, entryId), cancellationToken);
 
-    /// <summary>移动后同一会话 ID 在新位置重新装载；本代理随后会收到一次 <see cref="RemoteUpdate.Resynced"/>。</summary>
-    public Task<HostMoved> MoveAsync(string? targetProjectId, string? targetPath, bool createDirectory,
-        CancellationToken cancellationToken = default) =>
-        Request<HostMoved>(HostProtocol.Ops.Move, new HostMoveArgs(Id, targetProjectId, targetPath, createDirectory),
-            cancellationToken);
-
     /// <summary>退订并断开。对话窗口同时解除挂钩，团队存活由宿主决定。</summary>
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         try
         {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-            await _client.RequestAsync(HostProtocol.Ops.Unsubscribe, new HostSessionArgs(Id), timeout.Token).ConfigureAwait(false);
+            await _client.RequestAsync(HostProtocol.Ops.Unsubscribe, new HostSessionArgs(Id), _lifetime.Token).ConfigureAwait(false);
         }
         catch (Exception e) when (e is HostUnavailableException or HostRequestException or OperationCanceledException) { }
         await _lifetime.CancelAsync().ConfigureAwait(false);

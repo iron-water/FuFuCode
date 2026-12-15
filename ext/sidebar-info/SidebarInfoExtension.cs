@@ -51,27 +51,24 @@ public sealed class SidebarInfoExtension : IExtension
         Line("会话", SidebarPanelTone.Header);
         Line($"标题：{title}", SidebarPanelTone.Plain, "rename");
         Line($"ID：{shortId}", SidebarPanelTone.Quiet, "resume");
-        Line($"目录：{dirName}", SidebarPanelTone.Info, "move");
+        Line($"目录：{dirName}", SidebarPanelTone.Info);
         Line($"模型：{model}{effort}", SidebarPanelTone.Accent, "model");
         Line($"权限：{snap.ExecutionMode}", SidebarPanelTone.Warning, "mode");
         Line($"运行：{(snap.IsBusy ? "运行中" : (string.IsNullOrWhiteSpace(snap.StatusText) ? "就绪" : snap.StatusText))}",
-            snap.IsBusy ? SidebarPanelTone.Warning : SidebarPanelTone.Info,
-            snap.IsBusy ? "stop" : "stats");
+            snap.IsBusy ? SidebarPanelTone.Warning : SidebarPanelTone.Info, "stats");
 
         metrics.Add(new("会话", title));
         metrics.Add(new("模型", model + effort));
         metrics.Add(new("权限", snap.ExecutionMode));
 
-        var compactionPoint = snap.ContextWindow is > 0
-            ? (long)Math.Round(snap.ContextWindow.Value * Math.Clamp(snap.CompactionThreshold, 0.1, 1.0))
-            : (long?)null;
-        if (snap.ContextWindow is > 0 || snap.ContextTokens is >= 0)
+        var window = snap.ContextWindow ?? snap.Round?.Request?.CapacityTokens;
+        var used = snap.Round?.PromptTokens ?? snap.ContextTokens;
+        if (window is > 0 || used is >= 0)
         {
-            var usedText = snap.ContextTokens is >= 0 ? FormatTokens(snap.ContextTokens.Value) : "-";
-            var limitText = compactionPoint is > 0 ? FormatTokens(compactionPoint.Value)
-                : snap.ContextWindow is > 0 ? FormatTokens(snap.ContextWindow.Value) : "?";
-            var pctText = snap.ContextTokens is >= 0 && snap.ContextWindow is > 0
-                ? $" ({snap.ContextTokens.Value * 100.0 / snap.ContextWindow.Value:0.1}%)"
+            var usedText = used is >= 0 ? FormatTokens(used.Value) : "-";
+            var limitText = window is > 0 ? FormatTokens(window.Value) : "?";
+            var pctText = used is >= 0 && window is > 0
+                ? $" ({used.Value * 100.0 / window.Value:0.#}%)"
                 : "";
             Line($"上下文：{usedText}/{limitText}{pctText}", SidebarPanelTone.Info, "context");
             metrics.Add(new("上下文", $"{usedText}/{limitText}{pctText}"));
@@ -88,7 +85,7 @@ public sealed class SidebarInfoExtension : IExtension
         }
 
         if (snap.BackgroundCommands.Count > 0)
-            Line($"后台命令：{snap.BackgroundCommands.Count} 个运行中", SidebarPanelTone.Warning, "bg");
+            Line($"后台命令：{snap.BackgroundCommands.Count} 个运行中", SidebarPanelTone.Warning, "jobs");
 
         Line("");
         Line("环境与健康", SidebarPanelTone.Header, "doctor");

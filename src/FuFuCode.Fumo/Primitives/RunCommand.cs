@@ -52,8 +52,9 @@ public sealed partial class ProductionToolDispatcher
             """);
     }
 
-    private static readonly Primitive RunCommand = new(new(RunCommandDefinitionWithTimeout, ToolEffect.Execute, Detachable: true)
+    private static readonly Primitive RunCommand = new(new(RunCommandDefinitionWithTimeout, ToolEffect.Execute)
         {
+            SuspendOnSteer = new("后台命令", Blocking: false),
             MaxResultChars = RunCommandMaxResultChars,
             DefaultTimeout = static call => ResolveDefaultCommandTimeout(call, null),
         },

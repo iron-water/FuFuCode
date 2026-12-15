@@ -1,5 +1,6 @@
 using System.Text;
 using FuFuCode.Core.Extensions;
+using FuFuCode.Core.Hosting;
 
 namespace FuFuCode.Fui;
 
@@ -28,8 +29,7 @@ internal sealed record DiagramHostResult(
 }
 
 /// <summary>
-/// FUI 图表渲染宿主：直接读取 <see cref="ExtensionRuntime.Diagrams"/> 挂载点中已激活扩展贡献的
-/// <see cref="DiagramRenderer"/>，不再自建加载上下文、不再写死具体扩展 ID。
+/// 汇合 FUI 端部件与 FumoHost 声明的图表渲染器。无头渲染仅经宿主 RPC，终端只负责排版与栅格化。
 /// </summary>
 internal sealed class FuiDiagramHost : IDisposable
 {
@@ -37,6 +37,7 @@ internal sealed class FuiDiagramHost : IDisposable
 
     private readonly object _gate = new();
     private ExtensionRuntime? _attached;
+    private FuiRemoteDiagrams? _remote;
     private readonly bool _ownsRuntime;
     private long _generation;
 
@@ -65,8 +66,22 @@ internal sealed class FuiDiagramHost : IDisposable
                 return;
             }
             if (_attached is not null) _attached.Changed -= OnRuntimeChanged;
+            _remote?.Dispose();
+            _remote = null;
             _attached = runtime;
             _attached.Changed += OnRuntimeChanged;
+            Interlocked.Increment(ref _generation);
+        }
+    }
+
+    internal void SetHostRenderers(ExtensionRuntime owner, IReadOnlyList<HostDiagramRendererInfo> formats,
+        Func<HostDiagramRenderArgs, CancellationToken, Task<HostDiagramRenderResult>> render)
+    {
+        lock (_gate)
+        {
+            if (!ReferenceEquals(_attached, owner)) return;
+            _remote?.Dispose();
+            _remote = formats.Count == 0 ? null : new(formats, render, OnRuntimeChanged);
             Interlocked.Increment(ref _generation);
         }
     }
@@ -80,6 +95,8 @@ internal sealed class FuiDiagramHost : IDisposable
             {
                 _attached.Changed -= OnRuntimeChanged;
                 _attached = null;
+                _remote?.Dispose();
+                _remote = null;
                 Interlocked.Increment(ref _generation);
             }
         }
@@ -87,9 +104,17 @@ internal sealed class FuiDiagramHost : IDisposable
 
     private IReadOnlyList<(string ExtensionId, DiagramRenderer Renderer)> ActiveRenderers()
     {
-        ExtensionRuntime? runtime;
-        lock (_gate) runtime = _attached;
-        return runtime?.Diagrams.Entries ?? [];
+        lock (_gate)
+        {
+            var local = _attached?.Diagrams.Entries ?? [];
+            if (_remote is null) return local;
+            return local.Count == 0 ? _remote.Renderers : [.. local, .. _remote.Renderers];
+        }
+    }
+
+    internal void BeginLayout()
+    {
+        lock (_gate) _remote?.BeginLayout();
     }
 
     internal static bool IsDarkBackground(int rgb)
@@ -101,6 +126,11 @@ internal sealed class FuiDiagramHost : IDisposable
     }
 
     internal bool HasActiveRenderers => ActiveRenderers().Count > 0;
+
+    internal bool HasRenderer(string id) => ActiveRenderers().Any(r => r.ExtensionId.Equals(id, StringComparison.OrdinalIgnoreCase));
+
+    internal bool MayContainRegisteredFence(string text) => ActiveRenderers().Any(r =>
+        r.Renderer.Fences.Any(f => !string.IsNullOrEmpty(f) && text.Contains(f, StringComparison.OrdinalIgnoreCase)));
 
     internal string GetActiveRendererSummary()
     {
@@ -284,6 +314,7 @@ internal sealed class FuiDiagramHost : IDisposable
         try
         {
             var outcome = renderer.Render(request);
+            if (ReferenceEquals(outcome, FuiRemoteDiagrams.Pending)) return DiagramHostResult.NotApplicable;
             if (!outcome.Ok || outcome.Data.Length == 0)
             {
                 var err = string.IsNullOrWhiteSpace(outcome.Error)
@@ -382,6 +413,8 @@ internal sealed class FuiDiagramHost : IDisposable
             if (_ownsRuntime)
                 toDispose = _attached;
             _attached = null;
+            _remote?.Dispose();
+            _remote = null;
             Interlocked.Increment(ref _generation);
         }
         toDispose?.DisposeAsync().AsTask().GetAwaiter().GetResult();

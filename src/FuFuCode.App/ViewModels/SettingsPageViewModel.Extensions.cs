@@ -155,6 +155,21 @@ public sealed partial class SettingsPageViewModel
 
     internal Func<ExtensionRuntime?>? ExtensionRuntimeAccessor { get; set; }
 
+    /// <summary>设置页按清单 ID 的末级名称查找本端的唯一扩展，停用项仍可见；同名时不擅自切换任一扩展。</summary>
+    internal PluginItemViewModel? FindSettingsPageOwner(string pageId)
+    {
+        PluginItemViewModel? owner = null;
+        foreach (var item in MarketplacePlugins)
+        {
+            if (!item.IsOffered) continue;
+            var name = item.Id.AsSpan(item.Id.LastIndexOf('.') + 1);
+            if (!name.Equals(pageId.AsSpan(), StringComparison.OrdinalIgnoreCase)) continue;
+            if (owner is not null) return null;
+            owner = item;
+        }
+        return owner;
+    }
+
     /// <summary>扩展管理首页（一级）：状态与分类入口卡。</summary>
     public bool ShowMarketplace => SelectedCategory?.Id == "marketplace" && CurrentPageId.Length == 0;
     /// <summary>扩展管理二级页：单个分类的扩展列表。</summary>

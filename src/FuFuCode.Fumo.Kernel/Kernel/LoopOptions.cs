@@ -13,17 +13,17 @@ public sealed record LoopOptions
     internal Func<bool, PureAgentMessage?>? TakeInbound { get; init; }
     internal Func<bool>? IsBlocked { get; init; }
     internal Func<string, bool>? IsPending { get; init; }
-    public Func<string?>? TakeSteering { get; init; }
+    internal string? BatchId { get; init; }
+    internal bool Guarded { get; init; }
     public string? ReasoningEffort { get; init; }
     public bool NativeWebSearch { get; init; }
     public Func<CancellationToken, Task>? PrepareRequest { get; init; }
     public Action<PureUsage>? OnModelUsage { get; init; }
     public Func<CancellationToken, Task<bool>>? RecoverFromContextOverflow { get; init; }
     public Func<PermissionMode>? CurrentMode { get; init; }
-    public Func<PureAgentMessage?>? TakeSteeringMessage { get; init; }
     public Func<CancellationToken, Task>? WaitForSteering { get; init; }
     public Func<PureToolCall, CancellationToken>? ToolCancellationProvider { get; init; }
-    public Action<PureToolCall, Task<PureToolResult>>? OnToolDetachedToBackground { get; init; }
+    internal Action<string, PureToolCall, Task<PureToolResult>, int?>? ResumeBackground { get; init; }
     public Func<string?, bool?>? ImageInput { get; init; }
     public Func<string, CapabilityDescriptor> Describe { get; init; } = KernelToolDefaults.Describe;
     public string Workspace { get; init; } = Environment.CurrentDirectory;

@@ -4,15 +4,16 @@ using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Controls;
-using Avalonia.Threading;
 using FuFuCode.App.Features.Extensions;
 using FuFuCode.Core.Extensions;
 
 namespace FuFuCode.Extensions.Notifications;
 
-/// <summary>通知中心停靠侧栏扩展：承载通知中心页并同步未读徽标与快捷键命令。</summary>
+/// <summary>收件箱与通知共用一个宿主视图、未读计数、可见性观察器和插件开关。</summary>
 public sealed class NotificationsExtension : IExtension
 {
+    private const string Page = "notifications";
+
     public IReadOnlyList<Type> Optional =>
     [
         typeof(INotificationHostService),
@@ -23,18 +24,24 @@ public sealed class NotificationsExtension : IExtension
     public Task ActivateAsync(IExtensionScope scope, CancellationToken cancellationToken)
     {
         var notifications = scope.Get<INotificationHostService>();
-        var dock = scope.Get<IWorkspaceDockService>();
-        var actions = scope.Get<IAppActionHostService>();
+        if (notifications is null) return Task.CompletedTask;
 
-        if (notifications is null)
-            return Task.CompletedTask;
+        scope.AddPage(new ExtensionPage(
+            PageId: Page,
+            Title: "收件箱与通知",
+            IconKey: "Alert",
+            Create: () => new NotificationDockPage(notifications),
+            DefaultZone: SidebarZone.Right,
+            Order: 80,
+            ShortTitle: "通"));
+
+        var dock = scope.Get<IWorkspaceDockService>();
+        if (dock is null) return Task.CompletedTask;
 
         void SyncBadge()
         {
-            if (dock is null) return;
             var count = notifications.UnreadCount;
-            var badge = count > 0 ? (count > 99 ? "99+" : count.ToString(CultureInfo.InvariantCulture)) : null;
-            Dispatcher.UIThread.Post(() => dock.SetBadge("notifications", badge));
+            dock.SetBadge(Page, count > 0 ? (count > 99 ? "99+" : count.ToString(CultureInfo.InvariantCulture)) : null);
         }
 
         notifications.Changed += SyncBadge;
@@ -42,49 +49,36 @@ public sealed class NotificationsExtension : IExtension
         {
             notifications.Changed -= SyncBadge;
             notifications.SetVisibilityObserver(null);
+            dock.SetBadge(Page, null);
         });
-
-        if (dock is not null)
-            notifications.SetVisibilityObserver(() => dock.IsPageOpen("notifications"));
-
-        scope.AddPage(new ExtensionPage(
-            PageId: "notifications",
-            Title: "通知",
-            IconKey: "Alert",
-            Create: () => new NotificationDockPage(notifications),
-            DefaultZone: SidebarZone.Right,
-            Order: 80,
-            ShortTitle: "通"));
-
-        if (actions is not null && dock is not null)
-        {
-            var reg = actions.RegisterAction(
-                id: "notifications",
-                title: "通知中心",
-                group: "工作区",
-                shortcut: "",
-                description: "打开或关闭通知中心侧栏页",
-                execute: () =>
-                {
-                    if (dock.IsPageOpen("notifications")) dock.ClosePage("notifications");
-                    else
-                    {
-                        dock.OpenPage("notifications", SidebarZone.Right);
-                        notifications.MarkOpened();
-                    }
-                    return Task.CompletedTask;
-                });
-            scope.OnDispose(reg.Dispose);
-        }
-
+        notifications.SetVisibilityObserver(() => dock.IsPageOpen(Page));
         SyncBadge();
+
+        if (scope.Get<IAppActionHostService>() is { } actions)
+        {
+            Task OpenAsync()
+            {
+                if (!dock.IsPageOpen(Page)) dock.OpenPage(Page, SidebarZone.Right);
+                notifications.MarkOpened();
+                return Task.CompletedTask;
+            }
+
+            // 保留原 notifications 开关；从收件箱入口跳转时不反向关闭已打开的面板。
+            scope.OnDispose(actions.RegisterAction(Page, "收件箱与通知", "工作区", "", "打开或关闭收件箱与通知", () =>
+            {
+                if (!dock.IsPageOpen(Page)) return OpenAsync();
+                dock.ClosePage(Page);
+                return Task.CompletedTask;
+            }).Dispose);
+            scope.OnDispose(actions.RegisterAction("inbox", "打开收件箱", "工作区", "", "查看收件箱与通知", OpenAsync).Dispose);
+        }
         return Task.CompletedTask;
     }
 
     private sealed class NotificationDockPage(INotificationHostService host) : IWorkspacePage
     {
         private readonly Control _view = host.CreateView();
-        public string PageId => "notifications";
+        public string PageId => Page;
         public Control View => _view;
         public bool IsVisible { get; private set; } = true;
         public event EventHandler? StateChanged { add { } remove { } }

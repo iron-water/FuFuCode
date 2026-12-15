@@ -69,28 +69,7 @@ internal static class FuiSidePanelCatalog
     internal const double MinRatio = 0.16;
     internal const double MaxRatio = 0.55;
 
-    internal const string SessionsId = "sessions";
-
-    /// <summary>唯一内置核心侧栏：会话管理（与桌面端 App 对齐）。其余侧栏全部通过扩展注册。</summary>
-    internal static readonly SidebarPanelDescriptor SessionsDescriptor = new(
-        Id: SessionsId,
-        Title: "会话",
-        ShortTitle: "会",
-        Icon: "☰",
-        AppIconKey: "AppsList",
-        DefaultZone: SidebarZone.Left,
-        Order: 0,
-        Source: SidebarPanelSource.Core,
-        ExtensionId: null,
-        FullscreenCommand: "resume",
-        Aliases: ["session", "list"]);
-
-    internal static SidebarPanelRegistry CreateCoreRegistry()
-    {
-        var registry = new SidebarPanelRegistry();
-        registry.Register(SessionsDescriptor);
-        return registry;
-    }
+    internal const string DefaultId = "info";
 
     internal static FuiSettings ToggleVisibleTab(FuiSettings settings, ISidebarPanelRegistry registry, string id)
     {
@@ -113,7 +92,7 @@ internal static class FuiSidePanelCatalog
         string? activeId = null)
     {
         var all = registry.All;
-        if (all.Count == 0) return [SessionsDescriptor];
+        if (all.Count == 0) return [];
         var hidden = hiddenIds is { Count: > 0 }
             ? new HashSet<string>(hiddenIds, StringComparer.OrdinalIgnoreCase)
             : null;
@@ -121,7 +100,7 @@ internal static class FuiSidePanelCatalog
             ? all.ToList()
             : all.Where(d => !hidden.Contains(d.Id)).ToList();
         if (list.Count == 0)
-            list.Add(registry.Find(SessionsId) ?? all[0]);
+            list.Add(registry.Find(DefaultId) ?? all[0]);
         if (registry.Find(activeId) is { } active &&
             !list.Any(d => d.Id.Equals(active.Id, StringComparison.OrdinalIgnoreCase)))
             list.Add(active);
@@ -129,10 +108,10 @@ internal static class FuiSidePanelCatalog
     }
 
     internal static string NormalizeId(ISidebarPanelRegistry registry, string? id) =>
-        registry.Find(id)?.Id ?? registry.Find(SessionsId)?.Id ?? (registry.All.Count > 0 ? registry.All[0].Id : SessionsId);
+        registry.Find(id)?.Id ?? registry.Find(DefaultId)?.Id ?? (registry.All.Count > 0 ? registry.All[0].Id : DefaultId);
 
     internal static string NormalizeStoredId(string? id) =>
-        string.IsNullOrWhiteSpace(id) ? SessionsId : id.Trim();
+        string.IsNullOrWhiteSpace(id) || id.Trim().Equals("sessions", StringComparison.OrdinalIgnoreCase) ? DefaultId : id.Trim();
 
     internal static int ComputeWidth(int totalColumns, double ratio, bool zoomed)
     {

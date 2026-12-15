@@ -17,11 +17,9 @@ using Avalonia.Themes.Fluent;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Avalonia;
-using FuFuCode.App.Abstractions.Graph;
 using FuFuCode.App.Abstractions;
 using FuFuCode.App.Features.Extensions;
 using FuFuCode.App.Features.ExternalBrowser;
-using FuFuCode.App.Features.Graph;
 using FuFuCode.App.Features.Performance;
 using FuFuCode.App.Features.Plugins;
 using FuFuCode.App.Features.SettingsExperience;
@@ -32,9 +30,6 @@ using FuFuCode.App.Infrastructure;
 using FuFuCode.App.Integration;
 using FuFuCode.App.ViewModels;
 using FuFuCode.App.Views;
-using FuFuCode.AutoDev.Graph;
-using FuFuCode.AutoDev;
-using FuFuCode.Core.Automation;
 using FuFuCode.Core.Backend;
 using FuFuCode.Core.BrowserRelay;
 using FuFuCode.Core.Diagnostics.Perf;
@@ -62,19 +57,14 @@ namespace FuFuCode.App.Views;
 internal interface IMainWindowShell
 {
     AppActionRegistry Actions { get; }
-    GraphWorkMode.GraphWorkspace? ActiveGraphWorkspace { get; }
     string? ActiveScheduledId { get; }
     ISpeechService? ActiveSpeech { get; }
     bool AnimateNextLayout { get; set; }
     CustomizationModule Appearance { get; }
     void ApplyWorkspaceLayout(bool snap = false);
-    Features.Archive.ArchivePage? ArchivePage { get; }
     Task<ProjectTrustDecision?> AskTrustAsync(ProjectTrustStatus status);
     void AttachComputerCursorOverlay();
-    void AttachGraphConversation(RemoteAppSession session, bool main = true);
     Task AttachRealSessionLoadedAsync(bool preservePage = false);
-    void AttachSession(IChatSession session, IReadOnlyList<SessionItemViewModel>? sessions,
-        SidebarViewModel.Callbacks? callbacks, IPromptSteering? steering = null, AppPage initialPage = AppPage.Chat);
     void AttachWorkspaceContext(MainViewModel vm);
     List<RealSessionHost> BackgroundHosts { get; }
     CancellationTokenSource BootstrapCts { get; }
@@ -86,8 +76,6 @@ internal interface IMainWindowShell
     void BuildActionSurfaces(WorkbenchAppearance settings);
     void BuildSessionIsland();
     bool CanOpenDockPage(string id);
-    Button CaptionCommands { get; }
-    Button CaptionNotifications { get; }
     Views.ChatPage ChatPage { get; }
     void CheckSchedules(object? sender, EventArgs e);
     Grid ChromeRoot { get; }
@@ -105,12 +93,10 @@ internal interface IMainWindowShell
     StackPanel CustomTopLeft { get; }
     StackPanel CustomTopRight { get; }
     WorkbenchCustomizationViewModel Customization { get; set; }
-    void DetachGraphConversation(string sessionId);
     ExtensionUiDialogHost? DialogHost { get; }
     DockWorkspace Dock { get; }
     int DockContentFreezeGeneration { get; set; }
     WorkbenchLayoutState DockLayout { get; set; }
-    bool DockPageAllowedInMode(string id);
     DockZone? DockTargetAtScreen(PixelPoint screen);
     DockRegionView[] Docks();
     DispatcherTimer? DraftDebounce { get; }
@@ -125,8 +111,6 @@ internal interface IMainWindowShell
     Grid GlobalOverlay { get; }
     ContentControl GlobalOverlayHost { get; }
     PropertyChangedEventHandler? GlobalVmPropertyChanged { get; set; }
-    GraphWorkMode Graph { get; }
-    bool GraphEnabled { get; }
     void HideStartupOverlay();
     RealSessionHost? Host { get; set; }
     string? IdleReal();
@@ -141,8 +125,8 @@ internal interface IMainWindowShell
     DockRegionView LeftDock { get; }
     bool LeftDrawerOpen { get; set; }
     DeadZoneGridSplitter LeftPanelSplitter { get; }
-    IEnumerable<Views.WorkbenchPage> ModePages { get; }
     void MoveDockPage(string id, DockZone target);
+    Task OpenTeamInboxAsync(string teamId, string memberId);
     Task NameSessionAfterFirstTurnAsync(MainViewModel vm);
     Task NavigateWorkspaceAsync(AppPage page);
     bool NavigationPending { get; }
@@ -160,7 +144,6 @@ internal interface IMainWindowShell
     Task OpenProjectAsync();
     AppOptions Options { get; set; }
     GlobalOverlays Overlays { get; }
-    OverviewView OverviewView { get; }
     MainWindow Owner { get; }
     TransitioningContentControl PageHost { get; }
     Grid ParkedPages { get; }
@@ -172,17 +155,14 @@ internal interface IMainWindowShell
     void RecordNavigation();
     void RefreshIsland();
     void RefreshNotificationFocus();
-    void RefreshWorkModeSurfaces();
     void Register(string id, string title, string group, string shortcut, string description,
         Func<Task> action, Func<string?>? disabled = null, bool hideWhenUnavailable = false);
     void RegisterWorkbenchActions();
     void RenderDockPages();
-    void RenderOverview();
     void ResetDockLayout();
     bool ResizingDock { get; set; }
     bool Restarting { get; }
     void RestoreFocus(Control? control);
-    void RestoreGraphDraft(InputViewModel input, string sessionId);
     DockRegionView RightDock { get; }
     bool RightDrawerOpen { get; set; }
     Button RightDrawerScrim { get; }
@@ -191,8 +171,6 @@ internal interface IMainWindowShell
     bool RouteConfiguredShortcut(KeyEventArgs e, Control? focused);
     void SaveWorkspaceDimensions();
     ScheduleCenter Schedules { get; }
-    SessionManagementCommands Sessions { get; }
-    SessionOverview SessionsOverview { get; }
     void SetFullView(string pageId, bool full);
     void SetBrowserOcclusion(bool value);
     void SetNotificationPromptVisible(bool visible);
@@ -212,7 +190,6 @@ internal interface IMainWindowShell
     Border SidebarBorder { get; }
     ISpeechService Speech { get; }
     bool SpeechInstalled { get; }
-    Task StartGraphSideChatAsync();
     StartupScreen Startup { get; }
     Image StartupArt { get; }
     Border StartupCard { get; }
@@ -242,7 +219,6 @@ internal interface IMainWindowShell
     void UpdateShortcutLabels();
     MainViewModel? ViewModel { get; }
     Window Window { get; }
-    AppPage WorkMode { get; }
     WorkbenchPageRegistry WorkbenchPages { get; }
     Grid WorkspaceShell { get; }
 }

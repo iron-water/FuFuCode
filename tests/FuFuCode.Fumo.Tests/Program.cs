@@ -11,8 +11,6 @@ internal static class Program
         if (args is ["--bench-grep"]) return await NativeTaskBench.MeasureGrepAsync();
         if (args is ["--bench-grep-tree", var benchRoot, var benchArgs])
             return await NativeTaskBench.MeasureGrepTreeAsync(benchRoot, benchArgs);
-        if (args is ["--live-subagent-handoff", var routerModel])
-            return await SubagentHandoffLiveProbe.RunAsync(routerModel);
         if (args is ["--live-task-bench", var model, var sample] && int.TryParse(sample, out var seed) && seed >= 0)
             return await NativeTaskBench.RunLiveAsync(model, seed);
         if (args.Length >= 2 && args[0] == "--live-sse")
@@ -31,7 +29,7 @@ internal static class Program
             "01", "02", "03", "04", "05", "06", "07", "08", "09", "10",
             "11", "12", "13", "14", "15", "16", "17", "18", "19", "20",
             "shared", "kernel", "services", "scheduler", "scripts", "csharp",
-            "sandbox", "read", "output", "sources", "microkernel",
+            "sandbox", "read", "output", "sources", "microkernel", "kernel-events", "core-session-index", "kernel-locks", "team-grants", "checkpoint-backend",
             "security", "gitsnapshot", "contracts", "protocols", "sse",
             "loop", "shell", "longhorizon", "context", "catalog", "streaming", "concurrency", "inbound-wake", "kernel-inbound", "overnight",
         ];
@@ -95,7 +93,7 @@ internal static class Program
         "15" => Case15BatchEditTests.RunAsync(checks),
         "16" => Case16ReasoningTests.RunAsync(checks),
         "17" => Case17GrepEvidenceTests.RunAsync(checks),
-        "18" => Case18SubagentEvidenceTests.RunAsync(checks),
+        "18" => Case18MemberEvidenceTests.RunAsync(checks),
         "19" => Case19CommandDirectoryTests.RunAsync(checks),
         "20" => Case20CacheRecordTests.RunAsync(checks),
         "shared" => Task.Run(() => GroupBoundaryTests.Run(checks)),
@@ -109,6 +107,11 @@ internal static class Program
         "output" => OutputToolsTests.RunAsync(checks),
         "sources" => DynamicSourcesTests.RunAsync(checks),
         "microkernel" => KernelMicrokernelBoundaryTests.RunAsync(checks),
+        "team-grants" => TeamGrantTests.RunAsync(checks),
+        "kernel-locks" => KernelApprovalLockTests.RunAsync(checks),
+        "checkpoint-backend" => CheckpointBackendTests.RunAsync(checks),
+        "kernel-events" => KernelEventLifecycleTests.RunAsync(checks),
+        "core-session-index" => CoreSessionIndexTests.RunAsync(checks),
         "security" => SecurityTests.RunAsync(checks),
         "gitsnapshot" => GitSnapshotTests.RunAsync(checks),
         "contracts" => PureCSharpContractTests.RunAsync(checks),

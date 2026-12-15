@@ -29,7 +29,6 @@ public sealed record SettingsCategoryViewModel(string Id, string Title, string S
 {
     /// <summary>基础类固定，不参与升降级。</summary>
     public bool CanMoveTier => OriginTier != SettingsNavTier.Basic;
-    public bool IsAutoDev => Id == "automation";
 
     /// <summary>当前在「其他」时显示升级文案，否则显示收纳文案。</summary>
     public string TierActionLabel => Tier == SettingsNavTier.Other ? "升级到一级侧栏" : "收纳进「其他」";
@@ -224,7 +223,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
     public string WorkbenchSectionId => SelectedCategory?.Id switch
     {
         "functions" => "functions", "config" => "config", "browser" => "browser",
-        "terminal" or "files" or "automation" => SelectedCategory.Id,
+        "terminal" or "files" => SelectedCategory.Id,
         _ => "appearance",
     };
 
@@ -265,13 +264,6 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
     partial void OnPerformancePluginAvailableChanged(bool value) => OnPropertyChanged(nameof(ShowPerformanceHint));
     partial void OnPerformanceDiagnosticChanged(string? value) => OnPropertyChanged(nameof(PerformanceHintText));
 
-    public bool ShowArchive => SelectedCategory?.Id == "storage" && CurrentPageId == "storage.archive";
-    [RelayCommand] public void OpenArchivePage() => OpenPage("storage.archive");
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(ShowArchiveEmpty))]
-    private Avalonia.Controls.Control? _archiveContent;
-    public bool ShowArchiveEmpty => ShowArchive && ArchiveContent is null;
-
     public bool ShowOtherHub => SelectedCategory?.Id == OtherHubId;
     public bool ShowModelRow => ShowModels && MatchesOption("模型与思考 模型 默认 model");
     public bool ShowThinkingRow => ShowModels && MatchesOption("模型与思考 思考 等级 默认 thinking");
@@ -305,14 +297,14 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
         FilteredCategories.Clear();
         if (term.Length == 0)
         {
-            foreach (var item in EnumerateSidebarItems(_navStore.Current, IsCategoryAvailable))
+            foreach (var item in EnumerateSidebarItems(_navStore.Current))
                 FilteredCategories.Add(item);
         }
         else
         {
             foreach (var definition in SettingsNavCatalog.All)
             {
-                if (!IsCategoryAvailable(definition.Id) || !SettingsNavLayout.Matches(definition, term)) continue;
+                if (!SettingsNavLayout.Matches(definition, term)) continue;
                 FilteredCategories.Add(ToCategory(definition, _navStore.Current));
             }
         }
@@ -332,12 +324,12 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
         foreach (var name in new[]
                  {
                      nameof(CategoryTitle), nameof(ShowAppearance), nameof(ShowFunctions), nameof(ShowConfigSection),
-                     nameof(ShowWorkbenchSection), nameof(ShowGraphSettings), nameof(WorkbenchSectionId),
+                     nameof(ShowWorkbenchSection), nameof(WorkbenchSectionId),
                      nameof(ShowModels), nameof(ShowProviderList), nameof(ShowProviderEditor), nameof(ShowPresetPicker),
                      nameof(IsProviderPageOpen), nameof(ProviderSummary), nameof(ShowSecurity), nameof(ShowAdvanced),
                      nameof(ShowAgentMemory), nameof(ShowNetwork), nameof(ShowNotifications), nameof(ShowBackground),
                      nameof(ShowAbout), nameof(ShowStorage), nameof(ShowPerformanceMemory),
-                     nameof(ShowPerformance), nameof(ShowPerformanceHint), nameof(ShowArchive), nameof(ShowArchiveEmpty),
+                     nameof(ShowPerformance), nameof(ShowPerformanceHint),
                      nameof(ShowShortcuts), nameof(ShowOtherHub), nameof(OtherHubItems), nameof(ShowModelRow),
                      nameof(ShowThinkingRow), nameof(ShowProxyRow), nameof(ShowEndpointRow), nameof(ShowEndpointForm),
                      nameof(ShowMarketplace), nameof(ShowMarketplaceGroup), nameof(ShowExtensionDetail),
@@ -381,7 +373,15 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
         Action<string, string>? SaveCredential = null,
         Func<string, ValueTask<string?>>? ResolveCredential = null,
         Action<string?>? ModelApplied = null,
-        bool UsesEndpointModelIds = false);
+        bool UsesEndpointModelIds = false,
+        Func<bool>? SessionModelOnly = null,
+        Func<string?>? CurrentThinkingLevel = null)
+    {
+        // 实时判断，不能在构造设置页时缓存：当前对话可以随后被调集为团队操作者。
+        internal bool RuntimeOnly => SessionModelOnly?.Invoke() == true;
+        internal string? ModelSelection => RuntimeOnly ? CurrentModel() : Store.Current.SelectedModel;
+        internal string? ThinkingSelection => RuntimeOnly ? CurrentThinkingLevel?.Invoke() : Store.Current.ThinkingLevel;
+    }
 
     // ── 外观主题 ──
     [ObservableProperty] private int _themeIndex;

@@ -68,9 +68,9 @@ if ($isWindowsTarget) {
     if (Test-Path -LiteralPath $publishedAppHost) { Remove-Item -LiteralPath $publishedAppHost -Force }
 }
 
-# 默认随包分发的对话增强插件（ext/chat.interactive-ui）与性能监控插件（ext/performance.monitor）
-# 统一经 stage-plugins.ps1 从 plugins-catalog.psd1 编译与裁剪。
-& (Join-Path $PSScriptRoot 'stage-plugins.ps1') -AppStageDir $packageRoot -BundledOnly `
+# 只构建一次标准插件图；本步取默认随包载荷，步骤 7 从同一输出映射取独立分发包。
+$pluginMap = Join-Path $ArtifactsPath 'native-plugins.txt'
+& (Join-Path $PSScriptRoot 'stage-plugins.ps1') -AppStageDir $packageRoot -BundledOnly -PluginOutputMapFile $pluginMap `
     -Configuration Release -RuntimeIdentifier $RuntimeIdentifier -ArtifactsPath $ArtifactsPath -AppVersion $AppVersion -DisableSourceLink:$false
 if ($LASTEXITCODE -ne 0) { throw 'Bundled plugin staging failed.' }
 
@@ -184,7 +184,7 @@ if (-not $isWindowsTarget) {
     if ($LASTEXITCODE -ne 0) { throw 'chmod failed.' }
 }
 
-# --- 分离符号文件（PDB）与 SDK 开发文档（XML），不随用户默认安装包发布 ---
+# --- 分离符号文件（PDB），不随用户默认安装包发布 ---
 $symbolsSuffix = if ($FrameworkDependent) { '-Slim' } else { '' }
 $symbolsDir = Join-Path $root "out/symbols$symbolsSuffix"
 if (Test-Path -LiteralPath $symbolsDir) { Remove-Item -LiteralPath $symbolsDir -Recurse -Force }
@@ -203,27 +203,10 @@ foreach ($pdb in $pdbFiles) {
 Compress-Archive -Path (Join-Path $symbolsDir '*') -DestinationPath $symbolsZip -Force
 Write-Host "Symbols archive created: $symbolsZip ($([Math]::Round((Get-Item $symbolsZip).Length / 1MB, 2)) MB)"
 
-# 移除 SDK 开发说明 XML（如 WebView2.Core.xml 0.584MB，非运行必需）
-$docXmls = @('Microsoft.Web.WebView2.Core.xml')
-foreach ($xml in $docXmls) {
-    $targetXml = Join-Path $appPayload $xml
-    if (Test-Path -LiteralPath $targetXml) {
-        Remove-Item -LiteralPath $targetXml -Force
-    }
-}
-
-# 零代价清理（不改变任何运行时能力）：
-# - PDB 已单独归档，DiaSymReader 只服务于 PDB 符号读取；
-# - DesignerSupport 只服务于 XAML 设计器；
-# - WebView2Loader 在 runtimes/<rid>/native 已有 deps.json 指向的唯一副本。
+# PDB 已独立归档；XAML 设计器也无需进入运行期。
 foreach ($name in @('Microsoft.DiaSymReader.Native.amd64.dll', 'Avalonia.DesignerSupport.dll')) {
     $target = Join-Path $appPayload $name
     if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Force }
-}
-$rootLoader = Join-Path $appPayload 'WebView2Loader.dll'
-$ridLoader = Join-Path $appPayload "runtimes/$RuntimeIdentifier/native/WebView2Loader.dll"
-if ((Test-Path -LiteralPath $rootLoader) -and (Test-Path -LiteralPath $ridLoader)) {
-    Remove-Item -LiteralPath $rootLoader -Force
 }
 
 # --- 2. 原生包不得包含任何 Node/Pi 载荷 ---
@@ -235,49 +218,8 @@ foreach ($name in $forbidden) {
     }
 }
 
-# 验证：默认核心 App 包中严禁静态包含未安装插件的实现程序集（真实物理剥离）。
-# performance.monitor 与 chat.interactive-ui 是唯一两个默认随包插件，不在此列：
-# 它们在顶层 ext 下作为独立载荷存在，不是 App 的静态依赖。
-$forbiddenPluginDlls = @(
-    # 已隔离的外部后端适配器：任何渠道都不得带回。
-    'FuFuCode.Extensions.Pi.dll',
-    # 可选功能扩展。
-    'FuFuCode.Extensions.BrowserUse.dll',
-    'FuFuCode.Extensions.ComputerUse.dll',
-    'FuFuCode.Extensions.Speech.dll',
-    'FuFuCode.Extensions.CronSchedules.dll',
-    'FuFuCode.Extensions.Terminal.dll',
-    'FuFuCode.Extensions.LayerFs.dll',
-    'FuFuCode.Extensions.LayerFs.Avalonia.dll',
-    'FuFuCode.Extensions.ReverseLab.dll',
-    'FuFuCode.Extensions.SidebarInfo.dll',
-    'FuFuCode.Extensions.SidebarContext.dll',
-    'FuFuCode.Extensions.SidebarPlan.dll',
-    'FuFuCode.Extensions.SidebarAgents.dll',
-    'FuFuCode.Extensions.SidebarJobs.dll',
-    'FuFuCode.Extensions.WorkspaceChanges.dll',
-    'FuFuCode.Extensions.WorkspaceChanges.Avalonia.dll',
-    'FuFuCode.Extensions.LocalReview.dll',
-    'FuFuCode.Extensions.LocalReview.Avalonia.dll',
-    'FuFuCode.Extensions.DesktopBrowser.dll',
-    'Microsoft.Web.WebView2.Core.dll',
-    'FuFuCode.Extensions.WorkspaceFiles.dll',
-    'FuFuCode.Extensions.SideChat.dll',
-    'FuFuCode.Extensions.Notifications.dll',
-    'FuFuCode.Extensions.GraphPanels.dll'
-)
-foreach ($dll in $forbiddenPluginDlls) {
-    if ((Test-Path -LiteralPath (Join-Path $appDir $dll)) -or
-        (Test-Path -LiteralPath (Join-Path $appPayload $dll))) {
-        throw "Default app package must not contain uninstalled plugin assembly '$dll'."
-    }
-}
-# 默认插件必须有真实载荷，否则"默认安装"是假的。
-foreach ($required in @('ext/chat.interactive-ui/manifest.json', 'ext/performance.monitor/manifest.json')) {
-    if (-not (Test-Path -LiteralPath (Join-Path $packageRoot $required))) {
-        throw "Package is missing the bundled plugin payload '$required'."
-    }
-}
+# 联合校验所有宿主与 ext/ 实际载荷，而非仅核对 App 根目录的旧黑名单。
+& (Join-Path $PSScriptRoot 'assert-native-plugins.ps1') -PackageRoot $packageRoot
 
 # --- 3. 原生启动器与说明（Windows 包才写 cmd/ps1 入口） ---
 if ($RuntimeIdentifier -like 'win-*') {
@@ -356,8 +298,6 @@ Data is written to ~/.local/share/FuFuCode (or `$XDG_DATA_HOME/FuFuCode); set FU
 another folder. The desktop app needs an X11 or Wayland (XWayland) session.
 Upgrading from 1.x? Back up the data directory first. FUMO 2.x starts a new event log;
 it does not migrate old FUMO .json session snapshots. Install Git for workspace checkpoints.
-Windows-only features are reported as unavailable: LayerFS, Win32 screen capture and input,
-and the embedded WebView2 browser.
 "@
 } else {
 Set-Content -Path (Join-Path $packageRoot 'README.txt') -Value @"
@@ -393,8 +333,6 @@ from 1.x? Back up this directory first. FUMO 2.x does not migrate old .json sess
 snapshots. Keep the old version and a copy of the data if you need to read them.
 
 The installer is unsigned. Compare your download with SHA256SUMS.txt on the release page.
-The embedded browser requires Microsoft Edge WebView2 Runtime on the target machine.
-If unavailable, the app reports the missing runtime and offers an external-browser fallback.
 "@
 }
 
@@ -469,12 +407,15 @@ if ($RuntimeIdentifier -like 'win-*') {
 
 # --- 7. 独立发布可选插件分发包（out/ext，由 plugins-catalog.psd1 统一驱动） ---
 $distRoot = Join-Path $root 'out/ext'
-if (Test-Path -LiteralPath $distRoot) { Remove-Item -LiteralPath $distRoot -Recurse -Force }
 New-Item -ItemType Directory -Force $distRoot | Out-Null
+# out/ext 也供开发期加载；仅清理旧发布 zip，不整树删除本机私有插件。
+$previousZips = @(Get-ChildItem -LiteralPath $distRoot -File -Filter '*.zip')
+if ($previousZips.Name -like '*.local*') { throw 'Private zip in release directory. Move it before packaging.' }
+$previousZips | Remove-Item -Force
 
 & (Join-Path $PSScriptRoot 'stage-plugins.ps1') -DistRoot $distRoot -DistOnly `
     -Configuration Release -RuntimeIdentifier $RuntimeIdentifier -ArtifactsPath $ArtifactsPath -AppVersion $AppVersion `
-    -NoRestore -CreateZips -DisableSourceLink:$false
+    -NoBuild -PluginOutputMapFile $pluginMap -CreateZips -DisableSourceLink:$false
 if ($LASTEXITCODE -ne 0) { throw 'Plugin dist staging failed.' }
 
 # --- 8. 生成官方主程序更新清单（仅默认自包含渠道） ---

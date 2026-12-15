@@ -37,13 +37,12 @@ public static class GitWorktreeService
         destination = Path.GetFullPath(destination);
         if (Directory.Exists(destination) || File.Exists(destination))
             throw new InvalidOperationException("The worktree destination already exists.");
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromMinutes(2));
-        var root = (await GitAsync(projectPath, ["rev-parse", "--show-toplevel"], timeout.Token)).Trim();
-        var commit = (await GitAsync(root, ["rev-parse", "--verify", "HEAD"], timeout.Token)).Trim();
+        cancellationToken.ThrowIfCancellationRequested();
+        var root = (await GitAsync(projectPath, ["rev-parse", "--show-toplevel"], cancellationToken)).Trim();
+        var commit = (await GitAsync(root, ["rev-parse", "--verify", "HEAD"], cancellationToken)).Trim();
         var branch = "codex/chat-" + Guid.NewGuid().ToString("N");
         Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-        await GitAsync(root, ["worktree", "add", "-b", branch, destination, commit], timeout.Token);
+        await GitAsync(root, ["worktree", "add", "-b", branch, destination, commit], cancellationToken);
         return new(destination, branch, commit);
     }
 

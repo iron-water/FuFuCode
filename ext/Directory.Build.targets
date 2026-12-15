@@ -6,7 +6,11 @@
     开发态的 App / FUI / CLI 与测试按 ExtensionCatalog 默认根找到它们。部署时同一布局装进 <安装根>/ext。
   -->
   <PropertyGroup>
-    <ExtensionManifestDirectory>$([MSBuild]::GetDirectoryNameOfFileAbove('$(MSBuildProjectDirectory)', 'manifest.json'))</ExtensionManifestDirectory>
+    <!-- future 是冷归档，手动打开其中的工程也不能向运行期 out/ext 登记载荷。 -->
+    <_ArchivedExtensionsRoot>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', 'future'))</_ArchivedExtensionsRoot>
+    <ExtensionManifestDirectory Condition="!$(MSBuildProjectDirectory.StartsWith('$(_ArchivedExtensionsRoot)'))">$([MSBuild]::GetDirectoryNameOfFileAbove('$(MSBuildProjectDirectory)', 'manifest.json'))</ExtensionManifestDirectory>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(ExtensionManifestDirectory)' != ''">
     <ExtensionSlug>$([System.IO.Path]::GetFileName('$(ExtensionManifestDirectory)'))</ExtensionSlug>
     <ExtensionStageDirectory>$(MSBuildThisFileDirectory)../out/ext/$(ExtensionSlug)/</ExtensionStageDirectory>
   </PropertyGroup>

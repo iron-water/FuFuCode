@@ -19,8 +19,10 @@ internal sealed partial class TuiController
 
         public ValueTask<string> ExecuteActionAsync(string actionId, CancellationToken cancellationToken = default)
         {
-            if (string.IsNullOrWhiteSpace(actionId)) return ValueTask.FromResult(string.Empty);
-            controller.ActivateSidebarBodyAction(actionId);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!IsSidebarCommand(actionId)) return ValueTask.FromResult("此操作不属于可用的侧栏命令。");
+            controller._pendingInteractionUi.Enqueue(new InteractionUiPendingEvent.Sidebar(controller._active, actionId));
+            controller._wake?.Invoke();
             return ValueTask.FromResult(string.Empty);
         }
     }
@@ -40,8 +42,6 @@ internal sealed partial class TuiController
 
     private string? ResolveSidePanelBadge(SidebarPanelDescriptor descriptor)
     {
-        if (string.Equals(descriptor.Id, FuiSidePanelCatalog.SessionsId, StringComparison.OrdinalIgnoreCase))
-            return null;
         if (descriptor.Source == SidebarPanelSource.LocalExtension &&
             TryFindLocalExtensionPanel(descriptor.Id) is { } local)
         {
@@ -55,11 +55,8 @@ internal sealed partial class TuiController
     }
 
     private (IReadOnlyList<ScreenRow> Lines, IReadOnlyList<string?> Actions, IReadOnlyList<MouseZone[]?>? Zones)
-        BuildSidePanelLines(string id, int bodyWidth)
+        BuildSidePanelLines(string id)
     {
-        if (string.Equals(id, FuiSidePanelCatalog.SessionsId, StringComparison.OrdinalIgnoreCase))
-            return BuildSessionsSidebarContent(bodyWidth);
-
         var desc = SidebarRegistry.Find(id);
         if (desc is null)
             return ([new("该侧栏面板当前未启用。", Ink.Quiet), new("可在 /extensions 中启用对应侧栏扩展。", Ink.Quiet)],
@@ -219,9 +216,18 @@ internal sealed partial class TuiController
         _hostPanelFetches[key] = task;
     }
 
+    internal static bool IsSidebarCommand(string actionId) =>
+        actionId is "doctor" or "update-check" or "context-refresh" or "compact" or "plan" or "jobs";
+
     private void RunExtensionSidebarAction(string extensionId, string panelId, string actionId)
     {
         if (_active is not IFuiExtensionSession extSession) return;
+        // 这些动作需要操作当前窗口，不能在扩展或无窗口宿主的后台线程执行。
+        if (IsSidebarCommand(actionId) && SidebarRegistry.Find(panelId)?.ExtensionId == extensionId)
+        {
+            ActivateSidebarBodyAction(actionId);
+            return;
+        }
         if (TryFindLocalExtensionPanel(panelId) is { } local &&
             string.Equals(local.ExtensionId, extensionId, StringComparison.OrdinalIgnoreCase))
         {
@@ -280,7 +286,7 @@ internal sealed partial class TuiController
             string.Equals(_sidebarContextInfo.Id, _active.Id, StringComparison.Ordinal)
             ? _sidebarContextInfo
             : null;
-        var stats = FuiStats.From(_lines, _attachments, _agentActivity, CurrentExecutionMode);
+        var stats = FuiStats.From(_lines, _attachments, CurrentExecutionMode);
 
         var realUserTurns = 0;
         var historyImageCount = 0;
@@ -324,29 +330,12 @@ internal sealed partial class TuiController
                 })).ToArray()
             : [];
 
-        var agentJobs = _agentActivity.Jobs.Select(job => new SidebarAgentJob(
-            job.JobId,
-            job.Agent,
-            job.State switch
-            {
-                FuiAgentState.Running => SidebarAgentState.Running,
-                FuiAgentState.Completed => SidebarAgentState.Completed,
-                FuiAgentState.Failed => SidebarAgentState.Failed,
-                FuiAgentState.Cancelled => SidebarAgentState.Cancelled,
-                FuiAgentState.Truncated => SidebarAgentState.Truncated,
-                _ => SidebarAgentState.Unknown,
-            },
-            job.ToolCompleted,
-            job.ToolStarted,
-            job.EventCount,
-            job.LastDetail)).ToArray();
-
         var bgCmds = _backgroundCommands.Select(b => new SidebarBackgroundCommand(b.Command)).ToArray();
         var workspace = CurrentWorkspaceStatus();
         int activeExt = 0, totalExt = 0, failedExt = 0;
         if (_active is IFuiExtensionSession extSession)
         {
-            var extList = extSession.Extensions.List();
+            var extList = FuiExtensionsWorkbench.Statuses(extSession).ToList();
             totalExt = extList.Count;
             activeExt = extList.Count(e => e.Phase == ExtensionPhase.Active);
             failedExt = extList.Count(e => e.Phase == ExtensionPhase.Failed) + extSession.Extensions.Catalog.Errors.Count;
@@ -388,7 +377,6 @@ internal sealed partial class TuiController
             Attachments = _attachments.Select(a => new SidebarAttachmentItem(a.Path, a.MimeType, a.ByteCount)).ToArray(),
             PlanItems = planItems,
             PlanNotes = plan.Notes,
-            AgentJobs = agentJobs,
             BackgroundCommands = bgCmds,
             BuildLabel = CurrentBuildLabel(),
             LatestBuildLabel = LatestBuildLabel(),

@@ -14,6 +14,7 @@ using FuFuCode.App.Abstractions;
 using FuFuCode.App.Infrastructure;
 using FuFuCode.App.Integration;
 using FuFuCode.Core;
+using FuFuCode.Core.Hosting;
 
 namespace FuFuCode.App.ViewModels;
 
@@ -30,6 +31,7 @@ public sealed partial class NotificationItemViewModel : ViewModelBase
     }
     public string Key { get; }
     public string SessionId { get; }
+    public string? TeamId { get; init; }
     /// <summary>工具审批对应的工具名；空表示不是可直接应答的工具审批。</summary>
     public string ToolName { get; init; } = string.Empty;
     /// <summary>系统通知上的“允许/始终允许/拒绝”只对工具审批有意义。</summary>
@@ -41,7 +43,7 @@ public sealed partial class NotificationItemViewModel : ViewModelBase
     public string Message { get; }
     public string? RequestId { get; }
     public bool IsProactive { get; }
-    public DateTimeOffset ReceivedAt { get; }
+    public DateTimeOffset ReceivedAt { get; init; }
     public string TimeText => ReceivedAt.ToString("HH:mm");
     public bool IsFailed => Kind == AppNotificationKind.Failed;
     public bool IsCompleted => Kind == AppNotificationKind.Completed;
@@ -49,7 +51,7 @@ public sealed partial class NotificationItemViewModel : ViewModelBase
     public string Glyph => Kind switch { AppNotificationKind.Completed => "✓", AppNotificationKind.Failed => "!", _ => "?" };
     [ObservableProperty] private bool _isRead;
     [ObservableProperty] private bool _requiresAction;
-    public string RouteLabel => RequiresAction ? "返回会话处理" : "返回所属会话";
+    public string RouteLabel => TeamId is not null ? (RequiresAction ? "前往收件箱处理" : "查看团队") : RequiresAction ? "返回会话处理" : "返回所属会话";
     partial void OnRequiresActionChanged(bool value) => OnPropertyChanged(nameof(RouteLabel));
 }
 
@@ -163,21 +165,65 @@ public sealed partial class NotificationCenterViewModel : ViewModelBase, IDispos
     public bool HasDroppedNotices => Volatile.Read(ref _dropped) != 0;
     public string DroppedNoticeText => HasDroppedNotices ? "部分提醒未显示，请以会话状态为准。" : string.Empty;
     public event Action<string>? SessionRequested;
+    public event Action<string, string>? TeamRequested;
+    private HashSet<string> _inboxKeys = new(StringComparer.Ordinal);
     public event Action? CloseRequested;
     partial void OnLatestPromptChanged(NotificationItemViewModel? value) => OnPropertyChanged(nameof(HasPrompt));
 
-    internal void ObserveTeamNotice(string key, string memberId, bool question)
+    /// <summary>窗口级完整收件箱投影。首包也投递；相同快照、重连及用户已清除的记录不重复提示。</summary>
+    internal void SyncTeamInbox(TeamSnapshot[] teams)
     {
-        if (Items.Any(item => item.Key == key)) return;
-        var proactive = question ? Preferences.NotifyApprovals && !_windowFocused :
-            Preferences.CompletionPolicy == CompletionNotificationPolicy.Always ||
-            Preferences.CompletionPolicy == CompletionNotificationPolicy.Unfocused && !_windowFocused;
-        var row = new NotificationItemViewModel(key, memberId, Guid.Empty, 0,
-            question ? AppNotificationKind.Approval : AppNotificationKind.Completed,
-            question ? "Labmen 有新的提问" : "Labmen 有新的结果", "按 F6 打开协作拓扑，在收件箱中查看。", null, proactive);
-        Items.Insert(0, row);
-        while (Items.Count > 128) Items.RemoveAt(Items.Count - 1);
-        if (proactive) LatestPrompt = row;
+        if (_disposed) return;
+        var current = new HashSet<string>(StringComparer.Ordinal);
+        var arrivals = new List<NotificationItemViewModel>();
+        foreach (var team in teams)
+        foreach (var notice in team.Inbox)
+        {
+            var pending = notice.Delivery is "ask" or "approval";
+            if (notice.Delivery != "result" && notice.To != "human") continue;
+            var key = $"labmen/{team.Id}/{notice.DeliveryId}";
+            if (!current.Add(key) || _inboxKeys.Contains(key)) continue;
+            var member = team.Members.FirstOrDefault(m => m.Id == notice.From);
+            if (member is null) continue;
+            var proactive = pending ? Preferences.NotifyApprovals && !_windowFocused :
+                Preferences.CompletionPolicy == CompletionNotificationPolicy.Always ||
+                Preferences.CompletionPolicy == CompletionNotificationPolicy.Unfocused && !_windowFocused;
+            var label = notice.Delivery switch
+            {
+                "ask" => "提问", "approval" => "待审批", "result" => "成员报告", _ => "新消息",
+            };
+            arrivals.Add(new(key, notice.From, Guid.Empty, 0,
+                pending ? AppNotificationKind.Approval : AppNotificationKind.Completed,
+                $"{label} · {member.Name} · {team.Goal}", notice.Body, null, proactive)
+            {
+                TeamId = team.Id,
+                ReceivedAt = notice.Time.ToLocalTime(),
+            });
+        }
+        _inboxKeys = current;
+        foreach (var row in Items.Where(i => i.TeamId is not null && i.RequiresAction && !current.Contains(i.Key)))
+        {
+            row.RequiresAction = false;
+            row.IsRead = true;
+            if (ReferenceEquals(LatestPrompt, row)) LatestPrompt = null;
+        }
+        foreach (var row in arrivals.OrderByDescending(r => r.RequiresAction).ThenByDescending(r => r.ReceivedAt).Take(128).Reverse())
+        {
+            Items.Insert(0, row);
+            TrimHistory();
+        }
+        if (arrivals.Where(row => row.IsProactive).OrderByDescending(row => row.ReceivedAt).FirstOrDefault() is { } latest)
+            LatestPrompt = latest;
+    }
+
+    private void TrimHistory()
+    {
+        while (Items.Count > 128)
+        {
+            var oldest = Items.LastOrDefault(row => !row.RequiresAction) ?? Items[^1];
+            Items.Remove(oldest);
+            if (ReferenceEquals(LatestPrompt, oldest)) LatestPrompt = null;
+        }
     }
 
     public void SetWindowFocused(bool focused)
@@ -221,8 +267,8 @@ public sealed partial class NotificationCenterViewModel : ViewModelBase, IDispos
         }
         void ClearExpiredActions()
         {
-            foreach (var item in Items.Where(item => item.SessionId == context.SessionId && item.Generation == context.Generation)) item.RequiresAction = false;
-            if (LatestPrompt is { IsApproval: true } latest && latest.SessionId == context.SessionId && latest.Generation == context.Generation)
+            foreach (var item in Items.Where(item => item.TeamId is null && item.SessionId == context.SessionId && item.Generation == context.Generation)) item.RequiresAction = false;
+            if (LatestPrompt is { IsApproval: true, TeamId: null } latest && latest.SessionId == context.SessionId && latest.Generation == context.Generation)
                 LatestPrompt = null;
             NotifyCounts();
         }
@@ -349,7 +395,7 @@ public sealed partial class NotificationCenterViewModel : ViewModelBase, IDispos
             : Preferences.CompletionPolicy == CompletionNotificationPolicy.Always || Preferences.CompletionPolicy == CompletionNotificationPolicy.Unfocused && !notice.WasFocused;
         var row = new NotificationItemViewModel(notice.Key, notice.Context.SessionId, notice.Context.Generation, notice.Run,
             notice.Kind, notice.Title, notice.Message, notice.RequestId, proactive) { ToolName = notice.ToolName };
-        Items.Insert(0, row); while (Items.Count > 128) Items.RemoveAt(Items.Count - 1);
+        Items.Insert(0, row); TrimHistory();
         if (proactive) LatestPrompt = row;
         NotifyCounts();
     }
@@ -406,7 +452,9 @@ public sealed partial class NotificationCenterViewModel : ViewModelBase, IDispos
     private void Activate(NotificationItemViewModel? item)
     {
         if (item is null) return;
-        item.IsRead = true; LatestPrompt = null; Close(); NotifyCounts(); SessionRequested?.Invoke(item.SessionId);
+        item.IsRead = true; LatestPrompt = null; Close(); NotifyCounts();
+        if (item.TeamId is { } team) TeamRequested?.Invoke(team, item.SessionId);
+        else SessionRequested?.Invoke(item.SessionId);
     }
     /// <summary>用户从列表里移除一条通知记录；只影响本页历史，不改变会话状态。</summary>
     [RelayCommand]

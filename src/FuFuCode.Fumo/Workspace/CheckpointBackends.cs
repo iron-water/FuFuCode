@@ -3,7 +3,7 @@ using System.Text.Json;
 
 namespace FuFuCode.Core.Backend;
 
-/// <summary>工作区检查点后端。<c>shadow-git</c> 是默认值；<c>refs</c> 与 <c>dual</c> 只能显式 opt-in。</summary>
+/// <summary>工作区检查点后端。新会话优先使用 FuFuReFS.Store；<c>dual</c> 仅显式启用。</summary>
 public enum CheckpointBackend
 {
     ShadowGit,
@@ -12,9 +12,9 @@ public enum CheckpointBackend
 }
 
 /// <summary>
-/// 检查点后台选择：显式参数 &gt; 进程环境变量 <c>FUFUCODE_CHECKPOINT_BACKEND</c> &gt; 项目
-/// <c>.fumo/workspace.json</c> 的 <c>checkpointBackend</c> &gt; 默认影子 Git。
-/// 未知取值回退默认并给出说明，绝不因为开关写错而中断会话。
+/// 检查点后端选择：显式参数 &gt; 进程环境变量 <c>FUFUCODE_CHECKPOINT_BACKEND</c> &gt; 项目
+/// <c>.fumo/workspace.json</c> 的 <c>history</c>（兼容 <c>checkpointBackend</c>）&gt; 默认 refs。
+/// 未知取值仍回退影子 Git 并给出说明；已有时间线保留原检查点格式。
 /// </summary>
 public static class CheckpointBackends
 {
@@ -27,12 +27,13 @@ public static class CheckpointBackends
     internal static string StorePathFor(string root, string dataRoot) => Path.Combine(
         Path.GetFullPath(dataRoot), "workspace-history-refs", WorkspaceFiles.Hash(WorkspaceFiles.Key(root)));
 
-    public static string Default => ShadowGit;
+    private const CheckpointBackend DefaultBackend = CheckpointBackend.Refs;
+    public static string Default => Name(DefaultBackend);
     public static IReadOnlyList<string> Modes { get; } = [ShadowGit, Refs, Dual];
 
     public static bool TryParse(string? value, out CheckpointBackend backend, out string? error)
     {
-        backend = CheckpointBackend.ShadowGit;
+        backend = DefaultBackend;
         error = null;
         if (string.IsNullOrWhiteSpace(value)) return true;
         switch (value.Trim().ToLowerInvariant())
@@ -47,6 +48,7 @@ public static class CheckpointBackends
                 backend = CheckpointBackend.Dual;
                 return true;
             default:
+                backend = CheckpointBackend.ShadowGit;
                 error = $"未知的检查点后端 '{value.Trim()}'；可选 shadow-git、refs、dual。";
                 return false;
         }
@@ -60,7 +62,10 @@ public static class CheckpointBackends
     };
 
     /// <summary>解析本次会话使用的后端；显式参数由宿主/测试传入，正常会话读环境变量与项目配置。</summary>
-    public static CheckpointBackend Resolve(string workspaceRoot, string projectRoot, string? explicitValue, out string? notice)
+    public static CheckpointBackend Resolve(string workspaceRoot, string projectRoot, string? explicitValue, out string? notice) =>
+        ResolveConfigured(workspaceRoot, projectRoot, explicitValue, out notice) ?? DefaultBackend;
+
+    private static CheckpointBackend? ResolveConfigured(string workspaceRoot, string projectRoot, string? explicitValue, out string? notice)
     {
         notice = null;
         if (!string.IsNullOrWhiteSpace(explicitValue))
@@ -70,7 +75,7 @@ public static class CheckpointBackends
             return ParseOrFallback(environment, "环境变量 " + EnvironmentVariable, ref notice);
         if (ProjectValue(workspaceRoot, projectRoot) is { } project && !string.IsNullOrWhiteSpace(project))
             return ParseOrFallback(project, "项目 " + ProjectKey, ref notice);
-        return CheckpointBackend.ShadowGit;
+        return null;
     }
 
     private static CheckpointBackend ParseOrFallback(string value, string source, ref string? notice)
@@ -107,15 +112,13 @@ public static class CheckpointBackends
     public sealed record HistorySetup(IWorkspaceHistory? History, ShadowGitHistory? Shadow, string Backend,
         string? UnavailableReason, string? Notice);
 
-    /// <summary>按开关与体量上限构建检查点后端；只有显式 opt-in 才会离开影子 Git。</summary>
+    /// <summary>按开关与体量上限构建检查点后端。只有新时间线可在 Store 不可用时回退到影子 Git。</summary>
     public static HistorySetup Create(string workspaceRoot, string projectRoot, string dataRoot,
         string? globalMode, string? hostOverrideMode, WorkspaceService? workspaces,
         Action<string>? report = null, string? backendOverride = null, string? currentCheckpoint = null)
     {
-        var mode = Resolve(workspaceRoot, projectRoot, backendOverride, out var notice);
-        if (!ShadowGitHistory.TryResolveConfiguredLimits(workspaceRoot, projectRoot, globalMode, hostOverrideMode,
-            out var limits, out var unavailableReason))
-            return new(null, null, Name(mode), unavailableReason, notice);
+        var configured = ResolveConfigured(workspaceRoot, projectRoot, backendOverride, out var notice);
+        var mode = configured ?? DefaultBackend;
 
         // Keep a persisted timeline in its original ID space when settings change between launches.
         bool needsStore = Guid.TryParseExact(currentCheckpoint, "N", out _) || workspaces?.Lookup(workspaceRoot)?.HistoryStoreKey != null;
@@ -123,8 +126,14 @@ public static class CheckpointBackends
         else if (currentCheckpoint?.Length is 40 or 64 && mode == CheckpointBackend.Refs)
         {
             mode = CheckpointBackend.ShadowGit;
-            notice = Join(notice, "已有会话使用 Git 检查点，保留影子 Git。新会话可使用 refs。");
+            // 正常重开旧 Git 会话不应每次向日志追加一次“配置冲突”。
+            if (configured.HasValue) notice = Join(notice, "已有会话使用 Git 检查点，保留影子 Git。新会话可使用 refs。");
         }
+
+        // 关闭检查点时也应报告原时间线的后端，不初始化任何存储。
+        if (!ShadowGitHistory.TryResolveConfiguredLimits(workspaceRoot, projectRoot, globalMode, hostOverrideMode,
+            out var limits, out var unavailableReason))
+            return new(null, null, Name(mode), unavailableReason, notice);
 #if !FUFUREFS_STORE
         if (needsStore) return new(null, null, Refs, "恢复已有分代历史需要包含 FuFuReFS.Store 的构建。", notice);
         if (mode != CheckpointBackend.ShadowGit) notice = Join(notice, "当前构建未包含 FuFuReFS.Store，使用影子 Git。");

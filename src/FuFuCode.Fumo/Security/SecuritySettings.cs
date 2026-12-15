@@ -26,10 +26,16 @@ public sealed record SecuritySettings
         new FileSecurityRule("**/.fumo/**")
     ]);
 
+    // 项目授权和派发边界由宿主掌握。成员预填值只能在这些边界内生效。
     public Backend.ModelGrant ModelGrants { get; init; } = Backend.ModelGrant.Defaults;
     public IReadOnlyDictionary<string, Backend.ModelGrant> ProjectModelGrants { get; init; } = new Dictionary<string, Backend.ModelGrant>();
-    public Backend.ModelGrant GrantsFor(string workspace) => ProjectModelGrants.GetValueOrDefault(Path.TrimEndingDirectorySeparator(Path.GetFullPath(workspace)), ModelGrants);
-    public Backend.SubagentPolicy Subagents { get; init; } = new();
+    public Backend.ModelGrant GrantsFor(string workspace) => ProjectModelGrants.GetValueOrDefault(ProjectKey(workspace), ModelGrants);
+    private static string ProjectKey(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+    public Backend.DispatchPolicy Dispatch { get; init; } = new();
+    /// <summary>签发成员时的建议值和锁。默认继承所有可传递权限，不额外加锁。</summary>
+    public Backend.AgentPermissions MemberDefaults { get; init; } = Backend.AgentPermissions.UnrestrictedTemplate;
+    /// <summary>未指定继承上游，空列表不分配工具。锁由 MemberDefaults.Locks 中的 Tools 控制。</summary>
+    public IReadOnlyList<string>? MemberTools { get; init; }
     public bool Enabled { get; init; }
     public bool WriteIsolation { get; init; }
     public bool DisableIsolationInFullMode { get; init; }
@@ -61,6 +67,11 @@ public sealed record SecuritySettings
         if ((ModelGrants & ~Backend.ModelGrant.All) != 0 || ProjectModelGrants is null ||
             ProjectModelGrants.Any(p => !Path.IsPathFullyQualified(p.Key) || (p.Value & ~Backend.ModelGrant.All) != 0))
             throw new ArgumentException("模型授权表无效。");
+        var projects = new Dictionary<string, Backend.ModelGrant>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        foreach (var entry in ProjectModelGrants)
+            if (!projects.TryAdd(ProjectKey(entry.Key), entry.Value)) throw new ArgumentException("项目授权路径重复。");
+        if (MemberDefaults is null || MemberTools?.Any(string.IsNullOrWhiteSpace) == true)
+            throw new ArgumentException("成员预填权限无效。");
         if (!Enum.IsDefined(RemoteHttpAction) || !Enum.IsDefined(LocalHttpAction))
             throw new ArgumentException("Invalid security action.");
         if (FileRules is null || CommandRules is null || NetworkRules is null || BlockedPrograms is null ||
@@ -79,11 +90,14 @@ public sealed record SecuritySettings
             if (r is null || !ValidPattern(r.Name) || !ValidPattern(r.Pattern)) throw new ArgumentException("Invalid secret rule.");
             _ = new Regex(r.Pattern, RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
         }
-        if (Subagents is null) throw new ArgumentException("子代理策略不能为 null。");
-        var validatedSubagents = Subagents.Validate();
+        if (Dispatch is null) throw new ArgumentException("团队成员策略不能为 null。");
+        var validatedDispatch = Dispatch.Validate();
         return this with
         {
-            Subagents = validatedSubagents,
+            Dispatch = validatedDispatch,
+            ProjectModelGrants = projects.AsReadOnly(),
+            MemberDefaults = MemberDefaults.Validate(),
+            MemberTools = MemberTools is null ? null : Array.AsReadOnly(MemberTools.Distinct(StringComparer.Ordinal).ToArray()),
             FileRules = Array.AsReadOnly(FileRules.ToArray()), CommandRules = Array.AsReadOnly(CommandRules.ToArray()),
             NetworkRules = Array.AsReadOnly(NetworkRules.ToArray()), BlockedPrograms = Array.AsReadOnly(BlockedPrograms.ToArray()),
             ReviewInstructions = Array.AsReadOnly(ReviewInstructions.ToArray()), SecretRules = Array.AsReadOnly(SecretRules.ToArray())

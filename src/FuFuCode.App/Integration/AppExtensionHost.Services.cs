@@ -14,13 +14,27 @@ namespace FuFuCode.App.Integration;
 
 public sealed partial class AppExtensionHost
 {
+    // 扩展运行时按数据根共享，但面板、通知和动作属于创建它们的窗口。
+    // Scope 随构建快照的 Task.Run 传播，不能用“最后打开的窗口”代替动作来源。
+    internal sealed record WindowBindings(ISidebarSessionStateProvider Sidebar, IWorkspaceDockService Dock,
+        IWorkspaceSessionBridge Session, INotificationHostService Notifications, ISideChatHostService SideChat)
+    {
+        private static readonly AsyncLocal<WindowBindings?> Scope = new();
+        internal static WindowBindings? Current => Scope.Value;
+        internal IDisposable Enter()
+        {
+            var previous = Scope.Value;
+            Scope.Value = this;
+            return new DetachHandle(() => Scope.Value = previous);
+        }
+    }
+
     public IDisposable AttachSidebarStateProvider(ISidebarSessionStateProvider provider) => _sidebarState.Attach(provider);
     public IDisposable AttachWorkspaceDockService(IWorkspaceDockService service) => _dockService.Attach(service);
     public IDisposable AttachWorkspaceSessionBridge(IWorkspaceSessionBridge bridge) => _sessionBridge.Attach(bridge);
     public IDisposable AttachAppActionHostService(IAppActionHostService service) => _actionHost.Attach(service);
     public IDisposable AttachSideChatHostService(ISideChatHostService service) => _sideChatHost.Attach(service);
     public IDisposable AttachNotificationHostService(INotificationHostService service) => _notificationHost.Attach(service);
-    public IDisposable AttachGraphPanelsHostService(IGraphPanelsHostService service) => _graphPanelsHost.Attach(service);
 
     public ValueTask<string> ExecuteSidebarActionAsync(string actionId, CancellationToken ct = default) =>
         _sidebarState.ExecuteActionAsync(actionId, ct);
@@ -104,13 +118,17 @@ public sealed partial class AppExtensionHost
 
         private ISidebarSessionStateProvider? Active()
         {
-            lock (_gate) return _stack.Count > 0 ? _stack[^1] : null;
+            lock (_gate)
+            {
+                if (WindowBindings.Current?.Sidebar is { } owner) return _stack.Contains(owner) ? owner : null;
+                return _stack.Count > 0 ? _stack[^1] : null;
+            }
         }
 
         public SidebarSessionSnapshot ReadSnapshot() => Active()?.ReadSnapshot() ?? SidebarSessionSnapshot.Empty;
 
         public ValueTask<string> ExecuteActionAsync(string actionId, CancellationToken cancellationToken = default) =>
-            Active()?.ExecuteActionAsync(actionId, cancellationToken) ?? ValueTask.FromResult(string.Empty);
+            Active()?.ExecuteActionAsync(actionId, cancellationToken) ?? ValueTask.FromResult("侧栏所属窗口已关闭。");
     }
 
     private sealed class SwitchableWorkspaceDockService : IWorkspaceDockService
@@ -122,7 +140,14 @@ public sealed partial class AppExtensionHost
             lock (_gate) _stack.Add(service);
             return new DetachHandle(() => { lock (_gate) _stack.Remove(service); });
         }
-        private IWorkspaceDockService? Active() { lock (_gate) return _stack.Count > 0 ? _stack[^1] : null; }
+        private IWorkspaceDockService? Active()
+        {
+            lock (_gate)
+            {
+                if (WindowBindings.Current?.Dock is { } owner) return _stack.Contains(owner) ? owner : null;
+                return _stack.Count > 0 ? _stack[^1] : null;
+            }
+        }
         public void OpenPage(string pageId, SidebarZone? zone = null) => Active()?.OpenPage(pageId, zone);
         public void ClosePage(string pageId) => Active()?.ClosePage(pageId);
         public bool IsPageOpen(string pageId) => Active()?.IsPageOpen(pageId) == true;
@@ -155,7 +180,14 @@ public sealed partial class AppExtensionHost
             });
         }
 
-        private IWorkspaceSessionBridge? Active() { lock (_gate) return _stack.Count > 0 ? _stack[^1] : null; }
+        private IWorkspaceSessionBridge? Active()
+        {
+            lock (_gate)
+            {
+                if (WindowBindings.Current?.Session is { } owner) return _stack.Contains(owner) ? owner : null;
+                return _stack.Count > 0 ? _stack[^1] : null;
+            }
+        }
 
         public string? ProjectPath => Active()?.ProjectPath;
         public string? SessionId => Active()?.SessionId;
@@ -173,8 +205,8 @@ public sealed partial class AppExtensionHost
         public Task<string> InsertChatReferenceAsync(string text, string? imagePath = null) =>
             Active()?.InsertChatReferenceAsync(text, imagePath) ?? Task.FromResult("主窗口不可用");
         public void NotifyTimeline(string message) => Active()?.NotifyTimeline(message);
-        public Task<bool> ConfirmActionAsync(string title, string message, TimeSpan timeout, CancellationToken ct = default) =>
-            Active()?.ConfirmActionAsync(title, message, timeout, ct) ?? Task.FromResult(false);
+        public Task<bool> ConfirmActionAsync(string title, string message, CancellationToken ct = default) =>
+            Active()?.ConfirmActionAsync(title, message, ct) ?? Task.FromResult(false);
         public Task ShowReadOnlyFileAsync(string path, int line = 1) =>
             Active()?.ShowReadOnlyFileAsync(path, line) ?? Task.CompletedTask;
         public Task<string?> PickSavePathAsync(string title, string suggestedFileName, string? defaultExtension = null,
@@ -198,8 +230,13 @@ public sealed partial class AppExtensionHost
             string Id, string Title, string Group, string Shortcut, string Description,
             Func<Task> Execute, Func<string?>? DisabledReason, bool HideWhenUnavailable)
         {
-            public IDisposable? LiveRegistration;
-            public bool Disposed;
+            private readonly Dictionary<IAppActionHostService, IDisposable> _registrations = new(ReferenceEqualityComparer.Instance);
+            public void Bind(IAppActionHostService service) => _registrations.Add(service,
+                service.RegisterAction(Id, Title, Group, Shortcut, Description, Execute, DisabledReason, HideWhenUnavailable));
+            public void Unbind(IAppActionHostService service)
+            {
+                if (_registrations.Remove(service, out var registration)) registration.Dispose();
+            }
         }
 
         private readonly Lock _gate = new();
@@ -211,29 +248,14 @@ public sealed partial class AppExtensionHost
             lock (_gate)
             {
                 _stack.Add(service);
-                foreach (var entry in _deferred)
-                {
-                    if (entry.Disposed) continue;
-                    entry.LiveRegistration?.Dispose();
-                    entry.LiveRegistration = service.RegisterAction(
-                        entry.Id, entry.Title, entry.Group, entry.Shortcut, entry.Description,
-                        entry.Execute, entry.DisabledReason, entry.HideWhenUnavailable);
-                }
+                foreach (var entry in _deferred) entry.Bind(service);
             }
             return new DetachHandle(() =>
             {
                 lock (_gate)
                 {
                     _stack.Remove(service);
-                    var next = _stack.Count > 0 ? _stack[^1] : null;
-                    foreach (var entry in _deferred)
-                    {
-                        entry.LiveRegistration?.Dispose();
-                        entry.LiveRegistration = next is not null && !entry.Disposed
-                            ? next.RegisterAction(entry.Id, entry.Title, entry.Group, entry.Shortcut, entry.Description,
-                                entry.Execute, entry.DisabledReason, entry.HideWhenUnavailable)
-                            : null;
-                    }
+                    foreach (var entry in _deferred) entry.Unbind(service);
                 }
             });
         }
@@ -248,22 +270,22 @@ public sealed partial class AppExtensionHost
             lock (_gate)
             {
                 _deferred.Add(entry);
-                if (_stack.Count > 0)
-                    entry.LiveRegistration = _stack[^1].RegisterAction(id, title, group, shortcut, description, execute, disabledReason, hideWhenUnavailable);
+                foreach (var service in _stack) entry.Bind(service);
             }
             return new DetachHandle(() =>
             {
                 lock (_gate)
                 {
-                    entry.Disposed = true;
                     _deferred.Remove(entry);
-                    entry.LiveRegistration?.Dispose();
-                    entry.LiveRegistration = null;
+                    foreach (var service in _stack) entry.Unbind(service);
                 }
             });
         }
 
-        public void RefreshCapabilities() => Active()?.RefreshCapabilities();
+        public void RefreshCapabilities()
+        {
+            lock (_gate) foreach (var service in _stack) service.RefreshCapabilities();
+        }
 
         public bool TryRouteScopedNativeShortcut(
             string scope, uint virtualKey, KeyModifiers modifiers,
@@ -280,7 +302,14 @@ public sealed partial class AppExtensionHost
             lock (_gate) _stack.Add(service);
             return new DetachHandle(() => { lock (_gate) _stack.Remove(service); });
         }
-        private ISideChatHostService? Active() { lock (_gate) return _stack.Count > 0 ? _stack[^1] : null; }
+        private ISideChatHostService? Active()
+        {
+            lock (_gate)
+            {
+                if (WindowBindings.Current?.SideChat is { } owner) return _stack.Contains(owner) ? owner : null;
+                return _stack.Count > 0 ? _stack[^1] : null;
+            }
+        }
         public Control CreateSideChatHost() => Active()?.CreateSideChatHost() ?? new Border();
         public Task StartSideChatAsync() => Active()?.StartSideChatAsync() ?? Task.CompletedTask;
     }
@@ -310,7 +339,14 @@ public sealed partial class AppExtensionHost
             });
         }
 
-        private INotificationHostService? Active() { lock (_gate) return _stack.Count > 0 ? _stack[^1] : null; }
+        private INotificationHostService? Active()
+        {
+            lock (_gate)
+            {
+                if (WindowBindings.Current?.Notifications is { } owner) return _stack.Contains(owner) ? owner : null;
+                return _stack.Count > 0 ? _stack[^1] : null;
+            }
+        }
         public Control CreateView() => Active()?.CreateView() ?? new Border();
         public int UnreadCount => Active()?.UnreadCount ?? 0;
         public bool DeliversToPage => Active()?.DeliversToPage == true;
@@ -323,39 +359,5 @@ public sealed partial class AppExtensionHost
                 foreach (var s in _stack) s.SetVisibilityObserver(isVisible);
             }
         }
-    }
-
-    private sealed class SwitchableGraphPanelsHostService : IGraphPanelsHostService
-    {
-        private static readonly IReadOnlyList<GraphPanelDescriptor> DefaultPanels =
-        [
-            new("graph-properties", "属性", "Info", SidebarZone.Right),
-            new("graph-tickets", "邮件", "Document", SidebarZone.Right),
-            new("graph-history", "历史", "History", SidebarZone.Right),
-            new("graph-minimap", "Graph", "Branch", SidebarZone.Right),
-        ];
-
-        private readonly Lock _gate = new();
-        private readonly List<IGraphPanelsHostService> _stack = [];
-
-        public event Action? StateChanged;
-
-        public IDisposable Attach(IGraphPanelsHostService service)
-        {
-            void Forward() => StateChanged?.Invoke();
-            service.StateChanged += Forward;
-            lock (_gate) _stack.Add(service);
-            StateChanged?.Invoke();
-            return new DetachHandle(() =>
-            {
-                service.StateChanged -= Forward;
-                lock (_gate) _stack.Remove(service);
-            });
-        }
-
-        private IGraphPanelsHostService? Active() { lock (_gate) return _stack.Count > 0 ? _stack[^1] : null; }
-        public bool GraphEnabled => Active()?.GraphEnabled == true;
-        public IReadOnlyList<GraphPanelDescriptor> Panels => Active()?.Panels ?? DefaultPanels;
-        public Control CreatePanelSlot(string panelId) => Active()?.CreatePanelSlot(panelId) ?? new Border();
     }
 }

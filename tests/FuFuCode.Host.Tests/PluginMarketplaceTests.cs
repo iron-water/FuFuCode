@@ -72,16 +72,20 @@ internal static class PluginMarketplaceTests
         ExtensionManifest LoadRepoManifest(string slug) =>
             ExtensionManifest.Load(Path.Combine(repoExt!, slug, "manifest.json"));
 
-        var browserUse = LoadRepoManifest("browser-use");
-        var computerUse = LoadRepoManifest("computer-use");
-        checks.Check(browserUse.Id == "agent.browser-use" && !browserUse.EnabledByDefault && browserUse.Permissions.Count > 0,
-            "Browser Use 扩展默认关闭并声明权限");
-        checks.Check(computerUse.Id == "agent.computer-use" && !computerUse.EnabledByDefault && computerUse.Permissions.Count > 0,
-            "Computer Use 扩展默认关闭并声明权限");
+        // 完整打包集合由 scripts/packaging/test-plugin-staging.ps1 守卫；这里覆盖 SDK 对省略、false、true 的解析。
+        var cron = LoadRepoManifest("cron");
+        var sidechat = LoadRepoManifest("sidechat");
+        var notifications = LoadRepoManifest("notifications");
+        checks.Check(cron.Id == "automation.cron" && !cron.EnabledByDefault && cron.Permissions.Count > 0,
+            "可选定时任务未指定启用状态时默认关闭并声明权限");
+        checks.Check(sidechat.Id == "workspace.sidechat" && !sidechat.EnabledByDefault && sidechat.Permissions.Count > 0,
+            "可选侧聊显式默认关闭并声明权限");
+        checks.Check(notifications.Id == "workspace.notifications" && notifications.EnabledByDefault && notifications.Permissions.Count > 0,
+            "随安装包提供的通知默认启用并声明权限");
 
         var defaultCatalog = ExtensionCatalog.ScanDefault();
         checks.Check(defaultCatalog.Find("core.csharp") is null, "FUMO 原生内核内建，不作为扩展目录条目");
-        checks.Check(defaultCatalog.Find("automation.auto-dev") is null, "AutoDev 已内建，不进入扩展目录");
+        checks.Check(defaultCatalog.Find("automation.auto-dev") is null, "AutoDev 已退役，不进入扩展目录");
         checks.Check(!defaultCatalog.All.Any(p => p.Id.StartsWith("backend.", StringComparison.Ordinal)),
             "隔离区 ext/future 的可选后端不进入扩展目录");
     }
@@ -91,20 +95,20 @@ internal static class PluginMarketplaceTests
         var root = Path.Combine(Path.GetTempPath(), "fufucode-ext-state-test-" + Guid.NewGuid().ToString("N"));
         try
         {
-            var browserManifest = new ExtensionManifest
+            var manifest = new ExtensionManifest
             {
-                Id = "agent.browser-use",
+                Id = "fixture.optional",
                 Version = "1.0.0",
-                Name = "Browser Use",
+                Name = "可选测试扩展",
                 EnabledByDefault = false,
-                Fumo = "FuFuCode.Extensions.BrowserUse.dll",
+                Fumo = "Optional.dll",
             };
 
             using var store = new ExtensionStateStore(root, watch: false);
 
             // 1. 默认状态来自清单，无显式覆盖
-            checks.Check(store.Explicit("agent.browser-use") is null, "首次查询无显式用户选择");
-            checks.Check(!store.IsEnabled(browserManifest), "无显式选择时沿用清单默认值（默认停用）");
+            checks.Check(store.Explicit(manifest.Id) is null, "首次查询无显式用户选择");
+            checks.Check(!store.IsEnabled(manifest), "无显式选择时沿用清单默认值（默认停用）");
 
             // 2. 非法扩展标识拒绝写入
             checks.Throws<InvalidDataException>(() => store.SetEnabled("../escape", true), "路径穿越扩展标识被拒绝");
@@ -113,11 +117,11 @@ internal static class PluginMarketplaceTests
             // 3. 启用触发 Changed 并落盘 extensions.json
             var changed = 0;
             store.Changed += () => changed++;
-            store.SetEnabled("agent.browser-use", true);
-            checks.Check(store.Explicit("agent.browser-use") == true && store.IsEnabled(browserManifest),
-                "显式启用后 Browser Use 转为已启用");
+            store.SetEnabled(manifest.Id, true);
+            checks.Check(store.Explicit(manifest.Id) == true && store.IsEnabled(manifest),
+                "显式启用覆盖清单的默认停用状态");
             checks.Equal(1, changed, "启用触发 Changed 事件");
-            store.SetEnabled("agent.browser-use", true);
+            store.SetEnabled(manifest.Id, true);
             checks.Equal(1, changed, "重复写入相同状态幂等不重复触发 Changed");
 
             // 4. 持久化落盘与跨实例恢复
@@ -125,20 +129,21 @@ internal static class PluginMarketplaceTests
             checks.Check(File.Exists(jsonFile), "扩展配置 extensions.json 已真实落盘");
             using (var reopened = new ExtensionStateStore(root, watch: false))
             {
-                checks.Check(reopened.Explicit("agent.browser-use") == true && reopened.IsEnabled(browserManifest),
-                    "新实例恢复已启用的 Browser Use 状态");
+                checks.Check(reopened.Explicit(manifest.Id) == true && reopened.IsEnabled(manifest),
+                    "新实例恢复扩展的显式启用状态");
             }
 
-            // 5. 显式停用
-            store.SetEnabled("agent.browser-use", false);
-            checks.Check(store.Explicit("agent.browser-use") == false && !store.IsEnabled(browserManifest),
-                "显式停用后状态为 false");
+            // 5. 即使新版清单改为默认启用，用户的显式停用也优先。
+            var enabledByDefaultManifest = manifest with { EnabledByDefault = true };
+            store.SetEnabled(manifest.Id, false);
+            checks.Check(store.Explicit(manifest.Id) == false && !store.IsEnabled(enabledByDefaultManifest),
+                "显式停用覆盖清单的默认启用状态");
 
             // 6. Reset 撤销显式选择，回到清单默认值
-            store.Reset("agent.browser-use");
-            checks.Check(store.Explicit("agent.browser-use") is null, "Reset 清除显式选择");
-            var enabledByDefaultManifest = browserManifest with { EnabledByDefault = true };
-            checks.Check(store.IsEnabled(enabledByDefaultManifest), "清除显式选择后回到清单默认值");
+            store.Reset(manifest.Id);
+            checks.Check(store.Explicit(manifest.Id) is null, "Reset 清除显式选择");
+            checks.Check(!store.IsEnabled(manifest) && store.IsEnabled(enabledByDefaultManifest),
+                "清除显式选择后回到当前清单默认值");
         }
         finally
         {

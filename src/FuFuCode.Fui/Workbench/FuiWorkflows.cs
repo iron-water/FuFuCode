@@ -150,10 +150,10 @@ internal static class FuiChangeProjection
 
 internal sealed record FuiStats(
     int User, int Assistant, int Thinking, int Tools, int Errors, int Attachments,
-    int RunningAgents, int TotalAgents, string ExecutionMode, FuiPlanSnapshot Plan)
+    string ExecutionMode, FuiPlanSnapshot Plan)
 {
     internal static FuiStats From(IReadOnlyList<TuiLine> lines, IReadOnlyList<FileAttachment> attachments,
-        FuiAgentActivitySnapshot agents, string mode)
+        string mode)
     {
         var plan = FuiPlanProjection.FromLines(lines);
         return new(
@@ -163,8 +163,6 @@ internal sealed record FuiStats(
             lines.Count(line => line.Kind == "tool"),
             lines.Count(line => line.Kind == "error"),
             attachments.Count,
-            agents.RunningCount,
-            agents.Jobs.Count,
             mode,
             plan);
     }
@@ -174,7 +172,6 @@ internal sealed record FuiStats(
         var text = new StringBuilder();
         text.AppendLine($"消息 · 用户 {User} · 助手 {Assistant} · 思考 {Thinking}");
         text.AppendLine($"工具 {Tools} · 错误 {Errors} · 附件 {Attachments}");
-        text.AppendLine($"子代理 · 运行 {RunningAgents} / 总计 {TotalAgents}");
         text.AppendLine($"执行模式 · {ExecutionMode}");
         text.AppendLine($"计划 · {(Plan.HasItems ? $"{Plan.Completed}/{Plan.Items.Count}" : "未提供")}");
         if (!string.IsNullOrWhiteSpace(usage)) text.AppendLine(usage.TrimEnd());

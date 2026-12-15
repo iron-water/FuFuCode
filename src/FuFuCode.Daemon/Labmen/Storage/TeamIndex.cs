@@ -15,7 +15,7 @@ internal sealed class TeamIndex : IDisposable
         File.Delete(path);
         _db = new SqliteConnection(new SqliteConnectionStringBuilder
         {
-            DataSource = path, Pooling = false, DefaultTimeout = 1
+            DataSource = path, Pooling = false, DefaultTimeout = 0
         }.ToString());
         try
         {
@@ -48,6 +48,17 @@ internal sealed class TeamIndex : IDisposable
         var ids = new List<string>();
         while (reader.Read()) ids.Add(reader.GetString(0));
         return ids.ToArray();
+    }
+
+    public void Remove(string id)
+    {
+        using var tx = _db.BeginTransaction();
+        using var cmd = _db.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "DELETE FROM items WHERE team=$id; DELETE FROM teams WHERE id=$id";
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.ExecuteNonQuery();
+        tx.Commit();
     }
 
     public void Update(TeamSnapshot s, TeamEvent? delta)

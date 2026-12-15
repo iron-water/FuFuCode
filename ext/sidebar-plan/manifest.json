@@ -7,7 +7,7 @@
   "category": "workspace",
   "author": "FuFuCode",
   "permissions": [],
-  "enabledByDefault": false,
+  "enabledByDefault": true,
   "fumo": "FuFuCode.Extensions.SidebarPlan.dll",
   "faces": {
     "fui": "FuFuCode.Extensions.SidebarPlan.dll",

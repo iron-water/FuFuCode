@@ -225,7 +225,7 @@ public sealed class SidebarContextExtension : IExtension
 
         if (provider is not null)
         {
-            actions.Add(new("refresh", "刷新采样", ct => provider.ExecuteActionAsync("context-refresh", ct)));
+            actions.Add(new("context-refresh", "刷新采样", ct => provider.ExecuteActionAsync("context-refresh", ct)));
             actions.Add(new("compact", "压缩上下文", ct => provider.ExecuteActionAsync("compact", ct)));
         }
 

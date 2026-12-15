@@ -87,6 +87,10 @@ public sealed class FumoHostClient : IAsyncDisposable
     public Task<TeamResult> TeamAsync(TeamCommand command, CancellationToken cancellationToken = default) =>
         RequestAsync<TeamResult>(HostProtocol.Ops.Team, command, cancellationToken);
 
+    /// <summary>面向 MCP 的受限团队入口。接入关系只在当前连接存活，不能转为本机控制通道。</summary>
+    public Task<TeamResult> TeamExternalAsync(TeamCommand command, CancellationToken cancellationToken = default) =>
+        RequestAsync<TeamResult>(HostProtocol.Ops.TeamExternal, command, cancellationToken);
+
     public async Task<T> RequestAsync<T>(string op, object? args, CancellationToken cancellationToken = default)
     {
         var (result, _) = await RequestCoreAsync(op, args, typeof(T), cancellationToken).ConfigureAwait(false);
@@ -264,8 +268,7 @@ public sealed class FumoHostClient : IAsyncDisposable
         {
             if (_socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
             {
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-                await _socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, null, timeout.Token).ConfigureAwait(false);
+                await _socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, null, _closing.Token).ConfigureAwait(false);
             }
         }
         catch (Exception e) when (e is WebSocketException or OperationCanceledException or ObjectDisposedException) { }
@@ -391,17 +394,21 @@ public static class HostLauncher
 
         var path = executable ?? FindExecutable() ?? throw new HostUnavailableException("找不到 FumoHost 可执行文件。");
         using var process = Start(path, layout);
-        var limit = timeout ?? TimeSpan.FromSeconds(30);
+        // 只有调用方明确指定启动期限才停止重试；保活间隔和进程退出探针不限制宿主启动时长。
         var clock = Stopwatch.StartNew();
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
             try { return await FumoHostClient.ConnectAsync(layout, clientName, cancellationToken).ConfigureAwait(false); }
-            catch (HostUnavailableException) when (clock.Elapsed < limit)
+            catch (HostUnavailableException) when (timeout is null || timeout == Timeout.InfiniteTimeSpan || clock.Elapsed < timeout)
             {
-                // 另一个客户端抢先启动时，本进程拿不到单实例锁会退出；只要端点出现就能连上。
-                if (process.HasExited && HostEndpointFile.Read(layout) is null && clock.Elapsed > TimeSpan.FromSeconds(2))
-                    throw new HostUnavailableException($"FumoHost 启动后退出（退出码 {process.ExitCode}）。");
+                // 本次拉起的进程可能输掉单实例锁。只在确实无人启动时报告退出，不能给胜者写端点设死线。
+                if (process.HasExited && HostEndpointFile.Read(layout) is null)
+                {
+                    using var vacant = HostInstanceLock.TryAcquire(layout);
+                    if (vacant != null)
+                        throw new HostUnavailableException($"FumoHost 启动后退出（退出码 {process.ExitCode}）。");
+                }
                 await Task.Delay(100, cancellationToken).ConfigureAwait(false);
             }
         }

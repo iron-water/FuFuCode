@@ -6,7 +6,6 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using FuFuCode.App.Features.FilePreview;
 using FuFuCode.App.Integration;
 using FuFuCode.Core;
 using FuFuCode.Core.Extensions;
@@ -17,7 +16,7 @@ namespace FuFuCode.Extensions.Tests;
 
 /// <summary>
 /// 真实宿主（进程内 <see cref="HostRuntime"/>）+ 夹具无头扩展：App 的扩展详情页经宿主协议读写设置、
-/// 执行面板动作，文件预览把扩展认领的图表文件交给宿主渲染。
+/// 执行面板动作并直接验证图表协议，不依赖归档的工作区文件页。
 /// </summary>
 internal static class HostExtensionDetailTests
 {
@@ -35,12 +34,14 @@ internal static class HostExtensionDetailTests
     {
         var root = Path.Combine(Path.GetTempPath(), "fufucode-host-detail-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
+        var previousRoots = Environment.GetEnvironmentVariable(ExtensionCatalog.RootVariable);
         var passed = 0;
         void Check(bool condition, string name) { check(condition, name); passed++; }
         try
         {
             var layout = new AppDataLayout(Directory.CreateDirectory(Path.Combine(root, "data")).FullName);
             var extRoot = Directory.CreateDirectory(Path.Combine(root, "ext")).FullName;
+            Environment.SetEnvironmentVariable(ExtensionCatalog.RootVariable, extRoot);
             var payload = Directory.CreateDirectory(Path.Combine(extRoot, "host-detail-fixture")).FullName;
             await File.WriteAllTextAsync(Path.Combine(payload, "manifest.json"), JsonSerializer.Serialize(new
             {
@@ -82,21 +83,11 @@ internal static class HostExtensionDetailTests
                 Check(await host.SyncWithHostAsync(), "App 扩展宿主同步到真实宿主");
                 Check(host.HostDiagrams.Any(d => d.ExtensionId == ExtensionId && d.FileSuffixes.Contains(".fdiag")),
                     "App 缓存宿主图表扩展认领的文件后缀");
-                var file = Path.Combine(root, "graph.fdiag");
-                await File.WriteAllTextAsync(file, "A->B");
-                using var registry = FilePreviewRegistry.CreateDefault(null);
-                var request = new FilePreviewRequest(root, file);
-                var provider = registry.Resolve(request);
-                Check(provider is ExtensionDiagramFilePreviewProvider, "扩展认领的图表文件由图表预览接管");
-                var preview = await provider!.LoadAsync(request, CancellationToken.None);
-                Check(!preview.IsError && preview.Kind == FilePreviewKind.Image && preview.Bytes is { Length: > 8 } png &&
-                      png.AsSpan(0, 4).SequenceEqual(new byte[] { 0x89, 0x50, 0x4E, 0x47 }) && fixture.LastSource == "A->B",
-                    "图表文件经宿主渲染为 SVG 再安全栅格化成 PNG");
-                fixture.Script = true;
-                var unsafePreview = await provider.LoadAsync(request, CancellationToken.None);
-                Check(unsafePreview.IsError && unsafePreview.Error!.Contains("脚本"), "扩展返回带脚本的 SVG 被拒绝");
-                Check(registry.Resolve(new FilePreviewRequest(root, Path.Combine(root, "note.txt"))) is not ExtensionDiagramFilePreviewProvider,
-                    "未认领的后缀不走图表预览");
+                var rendered = await host.HostClient.RenderDiagramAsync(new(".fdiag", SourceText: "A->B"));
+                Check(rendered is { Supported: true, Ok: true, ExtensionId: ExtensionId, MediaType: "image/svg+xml", DataBase64: { Length: > 0 } }
+                      && fixture.LastSource == "A->B", "App 经宿主将图表交给认领后缀的扩展渲染");
+                var unsupported = await host.HostClient.RenderDiagramAsync(new(".unclaimed", SourceText: "test"));
+                Check(!unsupported.Supported, "未认领的后缀不交给图表扩展");
             }
             finally
             {
@@ -105,6 +96,7 @@ internal static class HostExtensionDetailTests
         }
         finally
         {
+            Environment.SetEnvironmentVariable(ExtensionCatalog.RootVariable, previousRoots);
             try { Directory.Delete(root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
         return passed;
@@ -114,7 +106,6 @@ internal static class HostExtensionDetailTests
     {
         public string Mode { get; private set; } = "slow";
         public string? LastSource { get; private set; }
-        public bool Script { get; set; }
         private int _pings;
 
         public Task ActivateAsync(IExtensionScope scope, CancellationToken cancellationToken = default)
@@ -128,7 +119,7 @@ internal static class HostExtensionDetailTests
             scope.AddDiagramRenderer(new DiagramRenderer(["fake-diag"], [".fdiag"], request =>
             {
                 LastSource = request.SourceText;
-                var body = Script ? "<script>alert(1)</script>" : "<rect width=\"40\" height=\"20\" fill=\"#3a7\"/>";
+                const string body = "<rect width=\"40\" height=\"20\" fill=\"#3a7\"/>";
                 return new DiagramRenderResult(true, "image/svg+xml",
                     Encoding.UTF8.GetBytes($"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\">{body}</svg>"), null);
             }));

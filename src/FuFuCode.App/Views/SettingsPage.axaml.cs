@@ -159,7 +159,6 @@ public partial class SettingsPage : UserControl
                 GetOrCreateSection("system", () => new SettingsSystemView()),
             "about" => GetOrCreateAboutView(),
             "shortcuts" => vm.ShortcutsContent,
-            "automation" => vm.GraphSettingsContent,
             _ => null,
         };
 
@@ -289,7 +288,6 @@ public partial class SettingsPage : UserControl
                 return;
 
             case nameof(SettingsPageViewModel.ShortcutsContent):
-            case nameof(SettingsPageViewModel.GraphSettingsContent):
                 SyncActiveSection();
                 return;
 

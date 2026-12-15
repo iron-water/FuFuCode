@@ -18,18 +18,16 @@ internal sealed record FuiChoiceControl(
 
 internal sealed record FuiDetailOption(string Key, string Label, string ActionKey, bool Selected, string? Suffix = null);
 
-internal sealed record FuiChoice(string Value, string Label, string? Detail = null, string? ParentSessionId = null,
+internal sealed record FuiChoice(string Value, string Label, string? Detail = null,
     string? SearchText = null, IReadOnlyList<string>? Efforts = null, string? CurrentEffort = null,
     long? ContextLength = null)
 {
-    public FuiTreePosition? TreePosition { get; init; }
     public FuiChoiceControl? Control { get; init; }
     public DynamicCapabilityEntry? DynamicCapability { get; init; }
     public ProjectTrustDecision? ProjectTrustDecision { get; init; }
     public string? DetailOptionsHeader { get; init; }
     public IReadOnlyList<FuiDetailOption>? DetailOptions { get; init; }
 }
-internal readonly record struct FuiTreePosition(int Depth, bool? Expanded);
 internal enum FuiOverlayKind { Picker, Slash, Outline, Transcript, Copy, Context, Capabilities, Extensions, Mcp, Jobs, Help }
 internal sealed record FuiOverlay(string Title, string Query, IReadOnlyList<FuiChoice> Items, int Selected,
     string? Message = null, string? Footer = null, FuiOverlayKind Kind = FuiOverlayKind.Picker,
@@ -45,7 +43,7 @@ internal static class FuiChoiceGroups
     internal static bool IsGroup(FuiChoice choice) =>
         choice.Value.StartsWith(Prefix, StringComparison.Ordinal) ||
         choice.Value.StartsWith("settings-group:", StringComparison.Ordinal) ||
-        FuiAgentActivityRoster.IsGroupChoice(choice) ||
+        FuiJobsWorkbench.IsGroupChoice(choice) ||
         FuiContextWorkbench.IsGroupChoice(choice) ||
         FuiRuntimeCatalog.IsGroupChoice(choice);
 }
@@ -62,10 +60,12 @@ internal interface IFuiExtensionSession
 {
     FuFuCode.Core.Extensions.ExtensionRuntime Extensions { get; }
     FuFuCode.Core.Hosting.RemoteHostClient? HostClient => null;
+    FuFuCode.Core.Hosting.RemoteTeamClient? TeamClient => null;
     void AttachExtensionInteraction(FuiExtensionInteraction.ISink sink);
     void DetachExtensionInteraction(FuiExtensionInteraction.ISink sink);
     IDisposable AttachSidebarStateProvider(FuFuCode.Core.Extensions.ISidebarSessionStateProvider provider) => NoopDisposable.Instance;
-    Task SyncHostSidebarPanelsAsync(CancellationToken ct = default) => Task.CompletedTask;
+    IReadOnlyDictionary<string, FuFuCode.Core.Hosting.HostExtension>? HostExtensionStates => null;
+    Task SyncHostExtensionsAsync(CancellationToken ct = default) => Task.CompletedTask;
 }
 
 internal sealed class NoopDisposable : IDisposable

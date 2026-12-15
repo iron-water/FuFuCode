@@ -52,7 +52,17 @@ public sealed class SecurityPolicyStore
             if (!File.Exists(FilePath) && _observedFile) throw new IOException("Policy removed.");
             if (new FileInfo(FilePath).Length > 1024 * 1024) throw new IOException("Policy too large.");
             var bytes = File.ReadAllBytes(FilePath);
-            var settings = (JsonSerializer.Deserialize<SecuritySettings>(bytes, Json) ?? throw new JsonException()).Validate();
+            var settings = JsonSerializer.Deserialize<SecuritySettings>(bytes, Json) ?? throw new JsonException();
+            // Older security files kept dispatch ceilings under Subagents. Do not silently grant
+            // broader access on upgrade. A mixed file uses the intersection, never last-key-wins.
+            using var document = JsonDocument.Parse(bytes);
+            foreach (var property in document.RootElement.EnumerateObject())
+                if (property.Name.Equals("Subagents", StringComparison.OrdinalIgnoreCase))
+                {
+                    var legacy = property.Value.Deserialize<Backend.DispatchPolicy>(Json)?.Validate() ?? throw new JsonException();
+                    settings = settings with { Dispatch = settings.Dispatch?.Intersect(legacy) ?? throw new JsonException() };
+                }
+            settings = settings.Validate();
             Volatile.Write(ref _revision, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes))[..16]);
             return settings;
         }

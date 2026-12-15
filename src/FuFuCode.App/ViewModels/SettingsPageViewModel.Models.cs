@@ -93,7 +93,7 @@ public sealed partial class SettingsPageViewModel
         ModelsState = SettingSaveState.Unchanged;
         ModelsStateText = null;
         IsModelApplying = false;
-        SetThinkingChoices(null, current.ThinkingLevel);
+        SetThinkingChoices(null, context.ThinkingSelection);
         SyncModelSelection();
         CurrentModelText = context.IsMock
             ? "mock 模式无真实模型信息"
@@ -117,6 +117,20 @@ public sealed partial class SettingsPageViewModel
         _ = ApplyThinkingAsync(value.Value);
     }
 
+    internal void SyncModelScope()
+    {
+        if (_context is not { } ctx || IsModelApplying) return;
+        SyncModelSelection();
+        RevertThinkingSelection(ctx.ThinkingSelection);
+    }
+
+    private void RejectRuntimeOnlyChange()
+    {
+        ModelsError = "此对话只支持在空闲时切换到具体模型或思考档位。";
+        ModelsState = SettingSaveState.Failed;
+        ModelsStateText = "当前对话未切换 · 全局默认值未改写";
+    }
+
     private async Task ApplyModelAsync(string? value)
     {
         if (_context is not { } ctx || IsModelApplying) return;
@@ -124,8 +138,15 @@ public sealed partial class SettingsPageViewModel
         ModelsError = null;
         ModelsInfo = null;
         ModelsStateText = null;
+        var runtimeOnly = ctx.RuntimeOnly;
         if (ctx.IsTurnActive?.Invoke() == true || value is null || ctx.SetModel is null)
         {
+            if (runtimeOnly)
+            {
+                RejectRuntimeOnlyChange();
+                RevertModelSelection(ctx.ModelSelection);
+                return;
+            }
             if (TryUpdateStore(s => s with
                 {
                     SelectedModel = value,
@@ -146,7 +167,7 @@ public sealed partial class SettingsPageViewModel
                 ModelsError = saveError;
                 ModelsState = SettingSaveState.Failed;
                 ModelsStateText = "失败回退 · 沿用已保存的默认模型";
-                RevertModelSelection(ctx.Store.Current.SelectedModel);
+                RevertModelSelection(ctx.ModelSelection);
             }
             return;
         }
@@ -157,7 +178,7 @@ public sealed partial class SettingsPageViewModel
             ModelsError = "模型缺少提供方身份，无法切换。";
             ModelsState = SettingSaveState.Failed;
             ModelsStateText = "失败回退 · 当前会话未切换";
-            RevertModelSelection(ctx.Store.Current.SelectedModel);
+            RevertModelSelection(ctx.ModelSelection);
             return;
         }
 
@@ -176,7 +197,7 @@ public sealed partial class SettingsPageViewModel
                 ModelsError = response.Error ?? "set_model 失败";
                 ModelsState = SettingSaveState.Failed;
                 ModelsStateText = "失败回退 · 当前会话未切换";
-                RevertModelSelection(ctx.Store.Current.SelectedModel);
+                RevertModelSelection(ctx.ModelSelection);
                 return;
             }
 
@@ -193,11 +214,12 @@ public sealed partial class SettingsPageViewModel
                 ModelsError = applied is null ? "无法确认当前模型，未保存此次选择。" : $"模型未切换：后端仍在使用 {applied}";
                 ModelsState = SettingSaveState.Failed;
                 ModelsStateText = "切换未确认 · 默认模型未改写";
-                RevertModelSelection(ctx.Store.Current.SelectedModel);
+                RevertModelSelection(ctx.ModelSelection);
                 return;
             }
 
-            if (!TryUpdateStore(s => s with
+            runtimeOnly |= ctx.RuntimeOnly;
+            if (!runtimeOnly && !TryUpdateStore(s => s with
                 {
                     SelectedModel = value,
                     Endpoint = ctx.UsesEndpointModelIds && s.Endpoint is { } endpoint ? endpoint with { ModelId = value } : s.Endpoint,
@@ -206,7 +228,7 @@ public sealed partial class SettingsPageViewModel
                 ModelsError = saveError;
                 ModelsState = SettingSaveState.Failed;
                 ModelsStateText = await RestoreRuntimeModelAsync(ctx, previousRuntime);
-                RevertModelSelection(ctx.Store.Current.SelectedModel);
+                RevertModelSelection(ctx.ModelSelection);
                 return;
             }
 
@@ -214,7 +236,7 @@ public sealed partial class SettingsPageViewModel
             ConfirmedModel = applied;
             ctx.ModelApplied?.Invoke(applied);
             ModelsState = SettingSaveState.Applied;
-            ModelsStateText = "已保存 · 当前已应用：" + applied;
+            ModelsStateText = (runtimeOnly ? "仅当前对话已应用：" : "已保存 · 当前已应用：") + applied;
             _ = RefreshThinkingLevelsAsync();
         }
         catch (Exception ex)
@@ -223,7 +245,7 @@ public sealed partial class SettingsPageViewModel
             ModelsError = ex.GetBaseException().Message;
             ModelsState = SettingSaveState.Failed;
             ModelsStateText = "应用失败 · 沿用已保存的默认值；运行状态需核对";
-            RevertModelSelection(ctx.Store.Current.SelectedModel);
+            RevertModelSelection(ctx.ModelSelection);
         }
         finally { if (generation == _attachmentGeneration) IsModelApplying = false; }
     }
@@ -235,8 +257,15 @@ public sealed partial class SettingsPageViewModel
         ModelsError = null;
         ModelsInfo = null;
         ModelsStateText = null;
+        var runtimeOnly = ctx.RuntimeOnly;
         if (ctx.IsTurnActive?.Invoke() == true || level is null || ctx.SetThinkingLevel is null)
         {
+            if (runtimeOnly)
+            {
+                RejectRuntimeOnlyChange();
+                RevertThinkingSelection(ctx.ThinkingSelection);
+                return;
+            }
             if (TryUpdateStore(s => s with { ThinkingLevel = level }, out var saveError))
             {
                 ModelsInfo = level is null
@@ -252,7 +281,7 @@ public sealed partial class SettingsPageViewModel
                 ModelsError = saveError;
                 ModelsState = SettingSaveState.Failed;
                 ModelsStateText = "失败回退 · 沿用已保存的默认思考等级";
-                RevertThinkingSelection(ctx.Store.Current.ThinkingLevel);
+                RevertThinkingSelection(ctx.ThinkingSelection);
             }
             return;
         }
@@ -262,6 +291,7 @@ public sealed partial class SettingsPageViewModel
         var previousRuntime = await QueryThinkingLevelAsync(ctx);
         try
         {
+            if (generation != _attachmentGeneration) return;
             var response = await ctx.SetThinkingLevel(level, CancellationToken.None);
             if (generation != _attachmentGeneration) return;
             if (!response.Success)
@@ -269,21 +299,22 @@ public sealed partial class SettingsPageViewModel
                 ModelsError = response.Error ?? "set_thinking_level 失败";
                 ModelsState = SettingSaveState.Failed;
                 ModelsStateText = "失败回退 · 当前会话未切换";
-                RevertThinkingSelection(ctx.Store.Current.ThinkingLevel);
+                RevertThinkingSelection(ctx.ThinkingSelection);
                 return;
             }
 
-            if (!TryUpdateStore(s => s with { ThinkingLevel = level }, out var saveError))
+            runtimeOnly |= ctx.RuntimeOnly;
+            if (!runtimeOnly && !TryUpdateStore(s => s with { ThinkingLevel = level }, out var saveError))
             {
                 ModelsError = saveError;
                 ModelsState = SettingSaveState.Failed;
                 ModelsStateText = await RestoreThinkingLevelAsync(ctx, previousRuntime);
-                RevertThinkingSelection(ctx.Store.Current.ThinkingLevel);
+                RevertThinkingSelection(ctx.ThinkingSelection);
             }
             else
             {
                 ModelsState = SettingSaveState.Applied;
-                ModelsStateText = "已保存 · 当前已应用";
+                ModelsStateText = runtimeOnly ? "仅当前对话已应用" : "已保存 · 当前已应用";
             }
         }
         catch (Exception ex)
@@ -292,7 +323,7 @@ public sealed partial class SettingsPageViewModel
             ModelsError = ex.GetBaseException().Message;
             ModelsState = SettingSaveState.Failed;
             ModelsStateText = "应用失败 · 沿用已保存的默认值；运行状态需核对";
-            RevertThinkingSelection(ctx.Store.Current.ThinkingLevel);
+            RevertThinkingSelection(ctx.ThinkingSelection);
         }
         finally { if (generation == _attachmentGeneration) IsModelApplying = false; }
     }
@@ -430,19 +461,19 @@ public sealed partial class SettingsPageViewModel
         {
             var availability = await query(_thinkingCts.Token);
             if (generation != _attachmentGeneration) return;
-            SetThinkingChoices(availability.Levels, ctx.Store.Current.ThinkingLevel);
+            SetThinkingChoices(availability.Levels, ctx.ThinkingSelection);
         }
         catch (OperationCanceledException) { }
         catch
         {
             if (generation == _attachmentGeneration)
-                SetThinkingChoices(null, ctx.Store.Current.ThinkingLevel);
+                SetThinkingChoices(null, ctx.ThinkingSelection);
         }
     }
 
     internal void ApplySavedModelIfIdle()
     {
-        if (_context is not { } ctx || ctx.IsMock || ctx.SetModel is null) return;
+        if (_context is not { } ctx || ctx.IsMock || ctx.RuntimeOnly || ctx.SetModel is null) return;
         var saved = ctx.Store.Current.SelectedModel;
         if (saved is null || saved == ctx.CurrentModel() || ctx.IsTurnActive?.Invoke() == true) return;
         _ = ApplyModelAsync(saved);
@@ -450,7 +481,7 @@ public sealed partial class SettingsPageViewModel
 
     private void RepairSelectedModel(AppSettings current)
     {
-        if (_context is null || current.Endpoint is not { } endpoint) return;
+        if (_context is null || _context.RuntimeOnly || current.Endpoint is not { } endpoint) return;
         var saved = current.SelectedModel;
         if (string.IsNullOrWhiteSpace(saved)) return;
 
@@ -474,7 +505,7 @@ public sealed partial class SettingsPageViewModel
     private void SyncModelSelection()
     {
         _suppressApply = true;
-        var saved = _context?.Store.Current.SelectedModel;
+        var saved = _context?.ModelSelection;
         var choice = ModelChoices.FirstOrDefault(c => c.Value == saved);
         if (choice is null && saved is not null)
         {

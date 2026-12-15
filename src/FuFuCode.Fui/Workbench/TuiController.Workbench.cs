@@ -50,7 +50,7 @@ internal sealed partial class TuiController
     }
     private int? _scrollTarget;
     private Task? _release;
-    private (FuiCommand Command, string Argument, string? OverrideAction)? _deferred;
+    private (FuiCommand Command, string Argument)? _deferred;
     private sealed record ResolvedPasteItem(
         string? LiteralText = null,
         FileAttachment? Attachment = null,
@@ -91,10 +91,8 @@ internal sealed partial class TuiController
     {
         get
         {
-            var status = (_job is null || _approvals.Count != 0 ? _status : JobStatusLabel(_job.Id)) +
+            return (_job is null || _approvals.Count != 0 ? _status : JobStatusLabel(_job.Id)) +
                 (_attachments.Count == 0 ? "" : $" · 附件 {_attachments.Count}");
-            var agents = AgentStatusSummary;
-            return agents.Length == 0 ? status : agents + " · " + status;
         }
     }
 
@@ -102,7 +100,6 @@ internal sealed partial class TuiController
         FuiCommands.Get(jobId)?.Label ?? jobId switch
         {
             "resume-all" => "恢复会话",
-            "tree" => "会话分支树",
             "preview" => "预览项目文件",
             "skills" => "选择本会话技能",
             "mcp" => "MCP 只读目录",
@@ -116,10 +113,6 @@ internal sealed partial class TuiController
             "settings-render-ext" => "更新图表渲染扩展",
             "host-status" => "读取宿主权限状态",
             "host-restart" => "重启 FumoHost",
-            "session-rename" => "重命名会话",
-            "session-fork" => "读取会话分叉点",
-            "session-fork-run" => "创建会话分支",
-            "session-move" => "移动会话项目",
             _ => "读取上下文"
         };
 
@@ -175,9 +168,7 @@ internal sealed partial class TuiController
         if (releasing && _release is null && _deferred is { } deferred && _job is null)
         {
             _deferred = null;
-            if (deferred.OverrideAction == "tree")
-                RunTreeSwitch(deferred.Argument);
-            else if (CanRun(deferred.Command, deferred.Argument))
+            if (CanRun(deferred.Command, deferred.Argument))
                 Run(deferred.Command, deferred.Argument);
         }
         if (_job is not { Task.IsCompleted: true } done) return;
@@ -216,8 +207,6 @@ internal sealed partial class TuiController
                 SwitchTo(replacement);
             }
             if (done.Lifetime.IsCancellationRequested) return;
-            if (done.Id is "session-rename" or "session-fork-run" or "session-move" or "rename" or "move" or "fork" or "new" or "resume")
-                MarkSidebarSessionsDirty(refreshNow: true);
             if (result.Labmen is { } response && !done.PreemptedByApproval) ApplyLabmen(response);
             if (result.ProviderModels is { } providerModels && _providerSetup is { } setup)
                 setup.Models = providerModels;
@@ -235,10 +224,8 @@ internal sealed partial class TuiController
                     options: new(
                         GroupHeader: FuiChoiceGroups.IsGroup,
                         PreserveOrder: true,
-                        Footer: result.Footer ?? (done.Id is "resume" or "resume-all" or "tree"
-                            ? "↑↓ 选择 · Enter 切换会话 · Tab 切换含归档 · 输入关键词按标题/项目/ID过滤 · /resume tree 分支树"
-                            : done.Id == "move"
-                                ? "Enter 移入项目或目录 · 输入路径自动联想子目录 · Tab 进入目录 · 新目录自动建项"
+                        Footer: result.Footer ?? (done.Id is "resume" or "resume-all"
+                            ? "↑↓ 选择 · Enter 切换会话 · Tab 切换全部记录 · 输入标题/消息/路径/ID 搜索"
                                 : null),
                         Kind: result.PanelKind,
                         EmptyMessage: result.Message),
@@ -460,8 +447,6 @@ internal sealed partial class TuiController
         AttachExtensionInteraction(next);
         ClosePicker(); CloseDialog(); _pendingExtensionDialogs.Clear(); _composer.Clear(); _attachments.Clear(); _detachedAtomFiles.Clear(); _lines.Clear(); _indices.Clear(); _deltas.Clear();
         _lineSources.Clear(); _toolOverrides.Clear();
-        ResetAgentActivity();
-        SeedAgentActivityFromSession(next);
         var sameProject = SamePath(prior.Project, next.Project);
         if (_drafts.Remove(next.Id, out var saved))
         {
@@ -483,7 +468,6 @@ internal sealed partial class TuiController
         _scroll = 0; _unseenLines = 0; _scrollTarget = null; _busy = false; _status = "就绪"; _transcriptGeneration++;
         _tokenSpeed.Reset();
         ResetSidebarContextState();
-        MarkSidebarSessionsDirty(refreshNow: true);
         MarkUserScrollChanged();
         _sidePanelScroll = 0; _rightPanelScroll = 0; _sidebarChangesReport = null;
         _queuedEntries.Clear(); _backgroundCommands.Clear(); _transcriptSelection = null;
@@ -574,19 +558,18 @@ internal sealed partial class TuiController
         Run(command, argument);
     }
 
-    private bool DeferSessionCommand(FuiCommand command, string argument,
-        string? overrideAction = null, bool takeComposer = true)
+    private bool DeferSessionCommand(FuiCommand command, string argument)
     {
-        var browsing = IsBrowsingSessionCommand(command, argument) && overrideAction != "tree";
+        var browsing = IsBrowsingSessionCommand(command, argument);
         if (browsing || _release is null || _job is not null || _busy || _send is not null || _stop is not null || _reply is not null)
             return false;
-        var deferredSessionSwitch = command.Id is ("new" or "resume" or "fork" or "move" or "rename" or "model" or "thinking" or "compact" or "kernel")
+        var deferredSessionSwitch = command.Id is ("new" or "resume" or "fork" or "rename" or "model" or "thinking" or "compact" or "kernel")
             || (command.Id == "context" && IsContextExportArgument(argument));
         if (!deferredSessionSwitch)
             return false;
-        _deferred = (command, argument, overrideAction);
+        _deferred = (command, argument);
         _status = "等待切换完成";
-        if (takeComposer) TakeComposerText();
+        TakeComposerText();
         Dirty = true;
         return true;
     }
@@ -599,7 +582,7 @@ internal sealed partial class TuiController
         if (isSessionOp && _active is not IFuiWorkbenchSession) { Error("当前会话未提供此操作。"); return false; }
         if (c.Id == "steer" && !_busy) { Error("仅能向运行中的回合插话。"); return false; }
         var browsing = IsBrowsingSessionCommand(c, argument);
-        if (!browsing && (c.Id is ("new" or "resume" or "fork" or "move" or "rename" or "model" or "thinking" or "compact" or "kernel")
+        if (!browsing && (c.Id is ("new" or "resume" or "fork" or "rename" or "model" or "thinking" or "compact" or "kernel")
             || (c.Id == "context" && IsContextExportArgument(argument))))
         {
             Observe(ref _release, () => { });
@@ -612,8 +595,7 @@ internal sealed partial class TuiController
     private static bool IsBrowsingSessionCommand(FuiCommand command, string argument) =>
         command.Picker && command.Id != "fork" &&
         (argument.Length == 0 ||
-         (command.Id == "resume" && (argument.Equals("all", StringComparison.OrdinalIgnoreCase) ||
-                                     argument.Equals("tree", StringComparison.OrdinalIgnoreCase))));
+         (command.Id == "resume" && argument.Equals("all", StringComparison.OrdinalIgnoreCase)));
 
     private static bool IsContextExportArgument(string argument)
     {
@@ -667,13 +649,7 @@ internal sealed partial class TuiController
                 if (argument.Equals("all", StringComparison.OrdinalIgnoreCase))
                 {
                     Begin("resume-all", async ct => new(Choices: await backend.ChoicesAsync("resume-all", ct),
-                        Title: "恢复会话（全部项目含空/归档）"), cancellable: true);
-                    return;
-                }
-                if (argument.Equals("tree", StringComparison.OrdinalIgnoreCase))
-                {
-                    Begin("tree", async ct => new(Choices: await backend.ChoicesAsync("tree", ct),
-                        Title: "会话分支树"), cancellable: true);
+                        Title: "恢复会话（含空会话与不可读记录）"), cancellable: true);
                     return;
                 }
             }
@@ -1068,19 +1044,6 @@ internal sealed partial class TuiController
         }
     }
 
-    private void RunTreeSwitch(string sessionId)
-    {
-        if (FuiCommands.Get("resume") is not { } resumeCmd) return;
-        if (DeferSessionCommand(resumeCmd, sessionId, overrideAction: "tree", takeComposer: false)) return;
-        if (_active is not IFuiWorkbenchSession backend)
-        {
-            Error("当前会话未提供此操作。");
-            return;
-        }
-        if (!CanRun(resumeCmd, sessionId)) return;
-        Begin("tree", async ct => new Result(Action: await backend.ExecuteAsync("tree", sessionId, ct)));
-    }
-
     private bool TriggerUiAction(string action, string argument = "")
     {
         if (_job is not null) return false;
@@ -1101,7 +1064,7 @@ internal sealed partial class TuiController
                 if (_active is IFuiSessionInspector) OpenInfo();
                 else Context();
                 return true;
-            case "agents" or "bg" or "jobs":
+            case "bg" or "jobs":
                 Jobs();
                 return true;
             case var jobAction when jobAction.StartsWith("job:", StringComparison.Ordinal):

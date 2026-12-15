@@ -94,7 +94,7 @@ public sealed class CommandDirectoryGrants
 
     /// <summary>
     /// run_command 启动前的复核：重新解析 cwd，工作区外的目录必须已授权到本会话或已绑定到这次调用。
-    /// 没有授权表（受管工作树、子代理工作树、未接安全链的宿主）时工作区外一律拒绝。
+    /// 没有授权表（受管工作树、团队成员工作树、未接安全链的宿主）时工作区外一律拒绝。
     /// 返回交给进程的工作目录；拒绝时返回 null 与原因。
     /// </summary>
     public static string? AuthorizeStart(CommandDirectoryGrants? grants, PureToolCall call, string workspaceRoot,

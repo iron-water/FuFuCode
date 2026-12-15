@@ -16,12 +16,12 @@ internal static class DockInteractionSelfTest
         var dock = new DockRegionView { Zone = DockZone.Left };
         dock.Catalog = new[]
         {
-            new WorkbenchPage("sessions", "会话", "AppsList", new Border(), "core"),
-            new WorkbenchPage("files", "文件", "Folder", new Border(), "core")
+            new WorkbenchPage("sidebar.plan", "计划", "AppsList", new Border(), "test-plugin"),
+            new WorkbenchPage("files", "文件", "Folder", new Border(), "test-plugin")
         };
         var state = new WorkbenchLayoutState();
-        state.Pages[DockZone.Left] = ["sessions", "files"];
-        state.Selected[DockZone.Left] = "sessions";
+        state.Pages[DockZone.Left] = ["sidebar.plan", "files"];
+        state.Selected[DockZone.Left] = "sidebar.plan";
         dock.ApplyAppearance(new WorkbenchAppearance());
         var window = new Window { Content = dock, Width = 400, Height = 300 };
         window.Show();
@@ -39,12 +39,12 @@ internal static class DockInteractionSelfTest
             state.Selected[DockZone.Left] = "files";
             dock.Render(state);
             Check(strokes[0].Opacity == 0 && strokes[1].Opacity == 1, "selection transfers to full new row");
-            state.Selected[DockZone.Left] = "sessions";
+            state.Selected[DockZone.Left] = "sidebar.plan";
             dock.Render(state);
             Check(strokes[0].Opacity == 1 && strokes[1].Opacity == 0, "rapid reselection leaves no stale contour");
             Check(MainWindow.DockSplitterHitSize >= 20 && MainWindow.DockSplitterSize == 8, "hit target expands without widening layout gap");
             dock.Catalog = Enumerable.Range(0, 8).Select(index => new WorkbenchPage("page-" + index, "功能页 " + index,
-                "Folder", new Border(), "core")).ToArray();
+                "Folder", new Border(), "test-plugin")).ToArray();
             state.Pages[DockZone.Left] = dock.Catalog.Select(page => page.Id).ToList();
             state.Selected[DockZone.Left] = "page-0";
             dock.Render(state); window.UpdateLayout(); Avalonia.Threading.Dispatcher.UIThread.RunJobs();

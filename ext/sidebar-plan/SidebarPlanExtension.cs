@@ -33,6 +33,8 @@ public sealed class SidebarPlanExtension : IExtension
         var lines = new List<SidebarPanelLine>();
         var metrics = new List<ExtensionPanelMetric>();
         var actions = new List<ExtensionPanelAction>();
+        if (provider is not null)
+            actions.Add(new("plan", "打开完整计划", ct => provider.ExecuteActionAsync("plan", ct)));
 
         if (items.Count == 0)
         {
@@ -64,9 +66,6 @@ public sealed class SidebarPlanExtension : IExtension
             lines.Add(new(""));
             lines.Add(new("备注：" + snap.PlanNotes, SidebarPanelTone.Quiet, "plan"));
         }
-
-        if (provider is not null)
-            actions.Add(new("open", "打开完整计划", ct => provider.ExecuteActionAsync("plan", ct)));
 
         var rows = lines.Where(l => !string.IsNullOrEmpty(l.Text)).Select(l => l.Text).ToArray();
         return new ExtensionPanelSnapshot("计划", metrics, rows, actions, Badge: $"{completed}/{items.Count}", Lines: lines);

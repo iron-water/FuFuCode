@@ -22,7 +22,7 @@ namespace FuFuCode.App.Views;
 
 /// <summary>
 /// 将当前主窗口能力通过纯契约接口挂载到进程级 <see cref="AppExtensionHost"/>，
-/// 窗口关闭时整体自动解绑，使所有侧栏扩展（files / changes / browser / local-review / sidechat / notifications / graph-panels / sidebar.*）
+/// 窗口关闭时整体自动解绑，使所有侧栏扩展（files / changes / browser / local-review / sidechat / notifications / sidebar.*）
 /// 均以零宿主耦合方式运行。
 /// </summary>
 internal sealed class AppWindowExtensionBridges : IDisposable
@@ -33,35 +33,37 @@ internal sealed class AppWindowExtensionBridges : IDisposable
     private readonly Lock _badgeGate = new();
     private bool _disposed;
 
+    internal AppExtensionHost.WindowBindings Bindings { get; }
     private readonly WindowSidebarStateProvider _sidebarState;
     private readonly WindowWorkspaceSessionBridge _sessionBridge;
     private readonly WindowNotificationHostService _notificationHost;
-    private readonly WindowGraphPanelsHostService _graphPanelsHost;
 
     public AppWindowExtensionBridges(IMainWindowShell shell)
     {
         _shell = shell;
         _sidebarState = new WindowSidebarStateProvider(shell);
         _sessionBridge = new WindowWorkspaceSessionBridge(shell);
-        _notificationHost = new WindowNotificationHostService(shell);
-        _graphPanelsHost = new WindowGraphPanelsHostService(shell);
+        _notificationHost = new WindowNotificationHostService(shell, this);
+        Bindings = new(_sidebarState, new WindowWorkspaceDockService(this), _sessionBridge,
+            _notificationHost, new WindowSideChatHostService(shell));
     }
 
     public void AttachTo(AppExtensionHost host)
     {
         Detach();
+        _sidebarState.RaiseChanged();
         _attachments.Add(host.AttachSidebarStateProvider(_sidebarState));
-        _attachments.Add(host.AttachWorkspaceDockService(new WindowWorkspaceDockService(this)));
+        _attachments.Add(host.AttachWorkspaceDockService(Bindings.Dock));
         _attachments.Add(host.AttachWorkspaceSessionBridge(_sessionBridge));
-        _attachments.Add(host.AttachAppActionHostService(new WindowAppActionHostService(_shell)));
-        _attachments.Add(host.AttachSideChatHostService(new WindowSideChatHostService(_shell)));
+        _attachments.Add(host.AttachAppActionHostService(new WindowAppActionHostService(_shell, Bindings)));
+        _attachments.Add(host.AttachSideChatHostService(Bindings.SideChat));
         _attachments.Add(host.AttachNotificationHostService(_notificationHost));
-        _attachments.Add(host.AttachGraphPanelsHostService(_graphPanelsHost));
     }
 
     public void NotifyContextChanged()
     {
         if (_disposed) return;
+        using var scope = Bindings.Enter();
         _sessionBridge.RaiseContextChanged();
         _sidebarState.RaiseChanged();
     }
@@ -69,20 +71,16 @@ internal sealed class AppWindowExtensionBridges : IDisposable
     public void NotifyTurnSettled()
     {
         if (_disposed) return;
+        using var scope = Bindings.Enter();
         _sessionBridge.RaiseTurnSettled();
-        _sidebarState.RaiseChanged();
+        _sidebarState.RaiseChanged(settled: true);
     }
 
     public void NotifyNotificationsChanged()
     {
         if (_disposed) return;
+        using var scope = Bindings.Enter();
         _notificationHost.RaiseChanged();
-    }
-
-    public void NotifyGraphPanelsChanged()
-    {
-        if (_disposed) return;
-        _graphPanelsHost.RaiseStateChanged();
     }
 
     public string? GetBadge(string pageId)
@@ -123,6 +121,7 @@ internal sealed class AppWindowExtensionBridges : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _sidebarState.Dispose();
         Detach();
     }
 
@@ -173,76 +172,6 @@ internal sealed class AppWindowExtensionBridges : IDisposable
                 owner._shell.RenderDockPages();
                 owner._shell.Customization?.NotifyPagesChanged();
             });
-        }
-    }
-
-    private sealed class WindowSidebarStateProvider(IMainWindowShell shell) : ISidebarSessionStateProvider
-    {
-        public event Action? Changed;
-
-        public void RaiseChanged() => Changed?.Invoke();
-
-        public SidebarSessionSnapshot ReadSnapshot()
-        {
-            var host = shell.Host;
-            var vm = shell.ViewModel;
-            var projectPath = host?.ProjectPath ?? shell.Options.ProjectPath ?? Environment.CurrentDirectory;
-            var session = host?.Current.Session;
-            var snap = host?.Current.Coordinator.Snapshot;
-            var model = host?.Chat.CurrentModel ?? vm?.Settings.SelectedModel?.Value;
-            var isBusy = vm?.Input.IsTurnActive == true;
-
-            IReadOnlyList<SidebarToolCount> topTools = snap is not null
-                ? snap.Tools.GroupBy(t => t.ToolName, StringComparer.OrdinalIgnoreCase)
-                    .Select(g => new SidebarToolCount(g.Key, g.Count()))
-                    .OrderByDescending(x => x.Count)
-                    .Take(12)
-                    .ToArray()
-                : [];
-
-            var messages = snap?.Messages ?? [];
-            var userMsgs = messages.Count(m => string.Equals(m.Role, "user", StringComparison.OrdinalIgnoreCase));
-            var asstMsgs = messages.Count(m => string.Equals(m.Role, "assistant", StringComparison.OrdinalIgnoreCase));
-            var extList = shell.ExtensionHostState?.ListExtensions() ?? [];
-
-            return new SidebarSessionSnapshot
-            {
-                SessionId = session?.Id ?? string.Empty,
-                SessionTitle = session?.Name ?? "未命名会话",
-                ProjectPath = projectPath,
-                Model = model,
-                IsBusy = isBusy,
-                StatusText = isBusy ? "运行中" : "空闲",
-                UserTurns = userMsgs,
-                UserMessages = userMsgs,
-                AssistantMessages = asstMsgs,
-                ToolCalls = snap?.Tools.Count ?? 0,
-                TopTools = topTools,
-                ActiveExtensionCount = extList.Count(e => e.IsActive),
-                TotalExtensionCount = extList.Count,
-                FailedExtensionCount = extList.Count(e => !string.IsNullOrWhiteSpace(e.Error)),
-            };
-        }
-
-        public async ValueTask<string> ExecuteActionAsync(string actionId, CancellationToken cancellationToken = default)
-        {
-            if (string.IsNullOrWhiteSpace(actionId)) return string.Empty;
-            if (actionId.StartsWith("diff:", StringComparison.OrdinalIgnoreCase))
-            {
-                var path = actionId[5..];
-                if (shell.ExtensionHostState?.ChangesViewerService is { } changes)
-                {
-                    await Dispatcher.UIThread.InvokeAsync(() => changes.ShowTurnChangesAsync(path));
-                    return "已定位变更：" + path;
-                }
-                return "变更查看扩展未启用。";
-            }
-            if (shell.Actions.Contains(actionId))
-            {
-                await Dispatcher.UIThread.InvokeAsync(() => shell.Actions.ExecuteAsync(actionId));
-                return string.Empty;
-            }
-            return string.Empty;
         }
     }
 
@@ -307,10 +236,9 @@ internal sealed class AppWindowExtensionBridges : IDisposable
         public void NotifyTimeline(string message) =>
             Dispatcher.UIThread.Post(() => shell.ViewModel?.Timeline.AddNotification(message));
 
-        public async Task<bool> ConfirmActionAsync(string title, string message, TimeSpan timeout, CancellationToken ct = default)
+        public async Task<bool> ConfirmActionAsync(string title, string message, CancellationToken ct = default)
         {
-            using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            lifetime.CancelAfter(timeout);
+            using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct, shell.BootstrapCts.Token);
             var token = lifetime.Token;
             var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             ExtensionUiDialogWindow? window = null;
@@ -326,7 +254,7 @@ internal sealed class AppWindowExtensionBridges : IDisposable
                 {
                     var payload = System.Text.Json.JsonSerializer.SerializeToElement(new { title, message });
                     var uiRequest = new ExtensionUiRequest(Guid.NewGuid(), Guid.NewGuid().ToString("N"), "confirm",
-                        payload, DateTimeOffset.UtcNow, timeout);
+                        payload, DateTimeOffset.UtcNow, Timeout.InfiniteTimeSpan);
                     window = new ExtensionUiDialogWindow(uiRequest, (_, response) =>
                     {
                         completion.TrySetResult(!token.IsCancellationRequested && response.Confirmed == true);
@@ -444,7 +372,7 @@ internal sealed class AppWindowExtensionBridges : IDisposable
         }
     }
 
-    private sealed class WindowAppActionHostService(IMainWindowShell shell) : IAppActionHostService
+    private sealed class WindowAppActionHostService(IMainWindowShell shell, AppExtensionHost.WindowBindings bindings) : IAppActionHostService
     {
         public IDisposable RegisterAction(
             string id, string title, string group, string shortcut, string description,
@@ -453,7 +381,17 @@ internal sealed class AppWindowExtensionBridges : IDisposable
             void Apply()
             {
                 if (shell.IsClosed) return;
-                shell.Register(id, title, group, shortcut, description, execute, disabledReason, hideWhenUnavailable);
+                async Task Execute()
+                {
+                    using var scope = bindings.Enter();
+                    await execute();
+                }
+                string? Reason()
+                {
+                    using var scope = bindings.Enter();
+                    return disabledReason?.Invoke();
+                }
+                shell.Register(id, title, group, shortcut, description, Execute, disabledReason is null ? null : Reason, hideWhenUnavailable);
             }
             if (Dispatcher.UIThread.CheckAccess()) Apply();
             else Dispatcher.UIThread.Post(Apply);
@@ -487,11 +425,10 @@ internal sealed class AppWindowExtensionBridges : IDisposable
     private sealed class WindowSideChatHostService(IMainWindowShell shell) : ISideChatHostService
     {
         public Control CreateSideChatHost() => shell.SideChat.CreateSideChatHost();
-        public Task StartSideChatAsync() =>
-            shell.WorkMode == AppPage.Graph ? shell.StartGraphSideChatAsync() : shell.SideChat.StartSideChatAsync();
+        public Task StartSideChatAsync() => shell.SideChat.StartSideChatAsync();
     }
 
-    private sealed class WindowNotificationHostService(IMainWindowShell shell) : INotificationHostService
+    private sealed class WindowNotificationHostService(IMainWindowShell shell, AppWindowExtensionBridges owner) : INotificationHostService
     {
         public event Action? Changed;
         public void RaiseChanged() => Changed?.Invoke();
@@ -499,23 +436,10 @@ internal sealed class AppWindowExtensionBridges : IDisposable
         public int UnreadCount => shell.NoticeDelivery.ViewModel?.DeliversToPage == true ? shell.Notifications.UnreadCount : 0;
         public bool DeliversToPage => shell.NoticeDelivery.ViewModel?.DeliversToPage == true;
         public void MarkOpened() => Dispatcher.UIThread.Post(() => shell.Notifications.Open());
-        public void SetVisibilityObserver(Func<bool>? isVisible) => shell.NoticeDelivery.PageVisibilityObserver = isVisible;
-    }
-
-    private sealed class WindowGraphPanelsHostService(IMainWindowShell shell) : IGraphPanelsHostService
-    {
-        private static readonly IReadOnlyList<GraphPanelDescriptor> Catalog =
-        [
-            new("graph-properties", "属性", "Info", SidebarZone.Right),
-            new("graph-tickets", "邮件", "Document", SidebarZone.Right),
-            new("graph-history", "历史", "History", SidebarZone.Right),
-            new("graph-minimap", "Graph", "Branch", SidebarZone.Right),
-        ];
-
-        public event Action? StateChanged;
-        public void RaiseStateChanged() => StateChanged?.Invoke();
-        public bool GraphEnabled => shell.GraphEnabled;
-        public IReadOnlyList<GraphPanelDescriptor> Panels => Catalog;
-        public Control CreatePanelSlot(string panelId) => shell.Graph.GetOrCreatePanelSlot(panelId);
+        public void SetVisibilityObserver(Func<bool>? isVisible) => shell.NoticeDelivery.PageVisibilityObserver = isVisible is null ? null : () =>
+        {
+            using var scope = owner.Bindings.Enter();
+            return isVisible();
+        };
     }
 }

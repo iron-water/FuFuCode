@@ -30,19 +30,19 @@ public sealed class WorkbenchCustomizationViewModel : ViewModelBase
     public string Status { get => _status; set => SetProperty(ref _status, value); }
     public ObservableCollection<AppActionDefinition> Actions { get; } = new();
     public Func<WorkbenchLayoutState>? LayoutSnapshot { get; set; }
-    /// <summary>宿主注册的工作台页面（含插件页）；未注入时回退内建静态目录。</summary>
+    /// <summary>宿主注册的工作台扩展页；未注入时没有可选页。</summary>
     public Func<IReadOnlyList<WorkbenchPageChoice>>? PageCatalog { get; set; }
     public IReadOnlyList<WorkbenchPageChoice> Pages =>
-        PageCatalog?.Invoke() ?? [new WorkbenchPageChoice(WorkbenchLayoutState.CoreSessionsPageId, "会话")];
+        PageCatalog?.Invoke() ?? [];
     /// <summary>页面集合变化（插件启停）后由宿主通知设置页重建页面位置行。</summary>
     public event Action? PagesChanged;
     public void NotifyPagesChanged() { OnPropertyChanged(nameof(Pages)); PagesChanged?.Invoke(); }
-    /// <summary>宿主提供的功能运行状态（终端插件、自动开发模块等）。</summary>
+    /// <summary>宿主提供的功能运行状态（终端插件等）。</summary>
     public Func<string, WorkbenchFeatureStatus>? FeatureStatus { get; set; }
     public WorkbenchFeatureStatus StatusOf(string pageId) =>
         FeatureStatus?.Invoke(pageId) ?? new("未知", "宿主尚未提供该功能的运行状态。");
     public event Action? ActionsChanged;
-    private IEnumerable<string> KnownPageIds => Pages.Select(page => page.Id).Append(WorkbenchLayoutState.CoreSessionsPageId).Distinct(StringComparer.Ordinal);
+    private IEnumerable<string> KnownPageIds => Pages.Select(page => page.Id).Distinct(StringComparer.Ordinal);
     public WorkbenchLayoutState Layout => WorkbenchLayoutState.Restore((Current.Layout ?? LayoutSnapshot?.Invoke() ?? new()).Serialize(), KnownPageIds);
     public void EditLayout(Action<WorkbenchLayoutState> edit)
     {

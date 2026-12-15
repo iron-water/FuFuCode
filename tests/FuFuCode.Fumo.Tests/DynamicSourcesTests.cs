@@ -94,7 +94,7 @@ internal static class DynamicSourcesTests
         [
             "kernel", "script", "workspace", "recall",
             "kernel_rollback",
-            "skill", "mcp", "subagent", "team", "msg", "board"
+            "skill", "mcp", "team", "msg", "board"
         ];
         checks.Equal(expectedMeta.Length, CapabilityNames.Meta.Count,
             "CapabilityNames.Meta 精确覆盖内核和宿主保留名");
@@ -602,6 +602,13 @@ internal static class DynamicSourcesTests
         await using var emptyMcp = McpManager.LoadLive(proj, home, proj);
         checks.Check(!emptySkills.HasModelInvocableSkills && !emptyMcp.HasServers,
             "会话起点确实为 0 技能、0 MCP 服务器");
+        // 这里只验证宿主签发的动作判定经工厂/总线传到 Plan；真实动作表由 Host.Tests 覆盖。
+        var team = new Capability(CapabilityDescriptor.Meta(new("team", "team", "{}"), ToolEffect.Session) with
+        {
+            Suspendable = true,
+            IsReadOnlyCall = call => call.ArgumentsJson == "{\"action\":\"list\"}",
+        }, (call, _) => Task.FromResult(new PureToolResult(call.Id, true, "team-ok")));
+        var host = new KernelHost("chat", proj) { LabmenCapabilities = () => [team] };
         var step = 0;
         var model = new ScriptedModel(req =>
         {
@@ -628,7 +635,9 @@ internal static class DynamicSourcesTests
                     new("p1", "skill", "{\"action\":\"get\",\"name\":\"same-turn\"}"),
                     new("p2", "mcp", "{\"action\":\"list_servers\"}"),
                     new("p3", "skill", "{\"action\":\"upsert\",\"name\":\"blocked\",\"description\":\"x\",\"instructions\":\"y\"}"),
-                    new("p4", "mcp", "{\"action\":\"upsert_server\",\"server\":\"blocked\",\"config\":{\"transport\":\"http\",\"url\":\"https://x.example\"}}")
+                    new("p4", "mcp", "{\"action\":\"upsert_server\",\"server\":\"blocked\",\"config\":{\"transport\":\"http\",\"url\":\"https://x.example\"}}"),
+                    new("p5", "team", "{\"action\":\"list\"}"),
+                    new("p6", "team", "{\"action\":\"summon\",\"goal\":\"blocked\"}")
                 ]),
                 _ => PureModelResponse.FromText("plan-done")
             };
@@ -638,21 +647,16 @@ internal static class DynamicSourcesTests
             settings, "hot-session", proj,
             skills: emptySkills,
             mcp: emptyMcp,
-            host: new("chat", proj));
+            host: host);
         await session.ReplaceModelClientAsync(model, "offline-test", null, false);
 
         var bus = session.CapabilityBus!;
         var kernelMetaNames = bus.Catalog().Where(d => d.Source == ToolSource.Meta && d.Origin == "kernel").Select(d => d.Name).Order().ToArray();
-        checks.Check(kernelMetaNames.SequenceEqual(["kernel", "recall", "script", "subagent", "workspace"]),
-            "内核元工具为 5 个（kernel / recall / script / subagent / workspace），无旧拆分名残留");
-        var subagentDesc = bus.Find("subagent");
-        checks.Check(subagentDesc is { Source: ToolSource.Meta, Origin: "kernel", Trust: TrustTier.Kernel, Detachable: true, TracksOwnCheckpoints: true } &&
-                     subagentDesc.PlanSafeFor(new("sa1", "subagent", """{"action":"list"}""")) &&
-                     subagentDesc.PlanSafeFor(new("sa2", "subagent", """{"workspace":"shared_ro","prompt":"read"}""")) &&
-                     !subagentDesc.PlanSafeFor(new("sa_exp", "subagent", """{"agent":"explore","prompt":"explore"}""")) &&
-                     !subagentDesc.PlanSafeFor(new("sa3", "subagent", """{"workspace":"shared_rw","prompt":"edit"}""")) &&
-                     !subagentDesc.PlanSafeFor(new("sa4", "subagent", """{"workspace":"worktree","prompt":"patch"}""")),
-            "subagent 作为内核元工具注册，PlanSafeFor 精确区分只读与写入工作区");
+        checks.Check(kernelMetaNames.SequenceEqual(["kernel", "recall", "script", "workspace"]),
+            "内核元工具精确为 kernel / recall / script / workspace，团队能力不由内核自行注入");
+        checks.Check(bus.Find("team") is { Source: ToolSource.Meta, Origin: "labmen", Trust: TrustTier.Kernel, Suspendable: true } &&
+                     bus.Find("msg") is null && bus.Find("board") is null,
+            "根会话只声明宿主签发的 team，保留 K1 挂起能力，不自行增加成员入口");
         var skillDesc = bus.Find("skill");
         var mcpDesc = bus.Find("mcp");
         checks.Check(skillDesc is { Source: ToolSource.Meta, Origin: "gateway:skill", Trust: TrustTier.External, MaxResultChars: 48 * 1024 } &&
@@ -690,8 +694,8 @@ internal static class DynamicSourcesTests
         await session.SetExecutionModeAsync("plan");
         checks.Check(session.DeclaredTools.Any(d => d.Name == "skill") &&
                      session.DeclaredTools.Any(d => d.Name == "mcp") &&
-                     session.DeclaredTools.Any(d => d.Name == "subagent"),
-            "Plan 模式保留支持只读动作的 skill、mcp 与 subagent 入口声明");
+                     session.DeclaredTools.Any(d => d.Name == "team"),
+            "Plan 模式保留支持只读动作的 skill、mcp 与 team 入口声明");
         await RunTurnAsync(session, "plan check");
         var events2 = session.KernelEvents.Read();
         var p1 = events2.Last(e => e.Kind == "result" && e.Call?.Id == "p1").Result!;
@@ -704,19 +708,21 @@ internal static class DynamicSourcesTests
                      !p4.Success && p4.Content.Contains("Plan"),
             "Plan 模式放行 skill(get)/mcp(list_servers)，拦截 skill(upsert)/mcp(upsert_server)");
 
-        // ToolEffect.Read 受限宿主仍隐藏 skill/mcp，并将 subagent 自动收窄为纯只读
+        checks.Check(events2.Any(e => e.Kind == "result" && e.Call?.Id == "p5" && e.Result is { Success: true, Content: "team-ok" }) &&
+                     events2.Any(e => e.Kind == "result" && e.Call?.Id == "p6" && e.Result is { Success: false } && e.Result.Content.Contains("Plan")),
+            "Plan 模式依据宿主提供的动作判定放行只读查询，拦截调集");
+
+        // 纯 Read 不包含 Unknown 或 Session，不能因宿主签发而放宽。
         await using var readOnlySession = (NativeCSharpChatSession)NativeSessionFactory.Create(
             settings, "ro-session", proj,
             skills: emptySkills,
             mcp: emptyMcp,
-            host: new("verifier", proj, ToolEffect.Read));
-        var roSubagent = readOnlySession.CapabilityBus!.Find("subagent");
-        checks.Check(readOnlySession.CapabilityBus.Find("skill") is null &&
-                     readOnlySession.CapabilityBus.Find("mcp") is null &&
-                     roSubagent is { Effects: ToolEffect.Read, PlanSafe: true } &&
-                     !roSubagent.Definition.ParametersJsonSchema.Contains("\"shared_rw\"") &&
-                     !roSubagent.Definition.ParametersJsonSchema.Contains("\"worktree\""),
-            "ToolEffect.Read 受限宿主自动排除 ToolEffect.Unknown 的 skill/mcp，并将 subagent 收缩为只读");
+            host: host with { Allowed = ToolEffect.Read });
+        var readOnlyBus = readOnlySession.CapabilityBus!;
+        checks.Check(readOnlyBus.Find("skill") is null && readOnlyBus.Find("mcp") is null &&
+                     readOnlyBus.Find("team") is null && readOnlyBus.Find("read_file") is not null &&
+                     readOnlyBus.Find("write_file") is null && readOnlyBus.Find("run_command") is null,
+            "ToolEffect.Read 受限宿主保留读取，排除网关、协作和写执行能力");
     }
 
     private static async Task RunTurnAsync(NativeCSharpChatSession session, string text)

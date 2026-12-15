@@ -34,7 +34,7 @@ public sealed record Notice(string Text, NoticeTier Tier, NoticeKind Kind, DateT
 ///
 /// 分层规则（用户 2026-10-29 定）：
 ///  - Floating：审批、会话失败/断连、计划任务到期——必须让人看见并处理；
-///  - Corner：大任务状态（会话完成、子代理完成）与操作反馈——状态栏短暂变色/图标；
+///  - Corner：大任务状态（会话完成、成员报告）与操作反馈——状态栏短暂变色/图标；
 ///  - Quiet：只进活动记录，不打扰。
 /// 时间线不再承载这些提示，只记录会话本身的错误。
 /// </summary>

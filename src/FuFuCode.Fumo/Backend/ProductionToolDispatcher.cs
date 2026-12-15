@@ -155,7 +155,7 @@ public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICap
         cancellationToken.ThrowIfCancellationRequested();
 
         // Plan 模式权限守卫：只允许明确只读的原生工具与 update_plan / ask_user。
-        // 第三方插件/MCP/子代理无法证明只读，统一按变更性拦截。
+        // 第三方插件/MCP/团队成员无法证明只读，统一按变更性拦截。
         if (Mode == PermissionMode.Plan && !Describe(call.Name).PlanSafe)
         {
             return new PureToolResult(call.Id, false,
@@ -168,9 +168,16 @@ public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICap
 #if FUFUREFS_DEFERRED
             if (DeferredRefsFork.IsLocal(_workspaceRoot))
             {
-                string? target = null;
-                if (call.Name is "read_file" or "list_dir" or "glob_files" or "grep_search")
+                if (call.Name is "write_file" or "edit_file")
                 {
+                    var claims = BuildMultiOrSingleWriteClaims(call, _workspaceRoot, allowFilesArray: true);
+                    await DeferredRefsFork.BeforeWrite(_workspaceRoot, claims, cancellationToken).ConfigureAwait(false);
+                }
+                else if (call.Name == "run_command")
+                    await DeferredRefsFork.BeforeExecution(_workspaceRoot, cancellationToken).ConfigureAwait(false);
+                else if (call.Name is "read_file" or "list_dir" or "glob_files" or "grep_search")
+                {
+                    string? target = null;
                     using var args = JsonDocument.Parse(call.ArgumentsJson);
                     if (ToolJsonArgs.ReadOptionalString(args.RootElement, "path", "file_path")?.Trim() is { Length: > 0 } raw)
                     {
@@ -179,8 +186,8 @@ public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICap
                             ? SplitReadSelector(raw).Item1
                             : raw;
                     }
+                    await DeferredRefsFork.BeforeAccess(_workspaceRoot, target, cancellationToken).ConfigureAwait(false);
                 }
-                await DeferredRefsFork.BeforeAccess(_workspaceRoot, target, cancellationToken).ConfigureAwait(false);
             }
 #endif
             var result = Registry.Value.TryGetValue(call.Name, out var primitive)

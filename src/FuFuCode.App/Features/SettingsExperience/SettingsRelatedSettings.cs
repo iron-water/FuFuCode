@@ -26,8 +26,6 @@ public static class SettingsRelatedSettings
         ("browser", "files", "下载文件在文件管理中查看"),
         ("terminal", "shortcuts", "终端开关可绑定快捷键"),
         ("files", "storage", "文件缓存占用在储存页清理"),
-        ("automation", "browser", "自动开发可驱动浏览器能力"),
-        ("automation", "terminal", "自动开发可驱动终端能力"),
         ("notifications", "functions", "通知渠道与会话消息显示相关"),
     ];
 

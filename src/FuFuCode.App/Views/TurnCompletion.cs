@@ -1,9 +1,8 @@
 using System;
 using System.Linq;
-using System.Threading;
 using System.Threading.Tasks;
 using FuFuCode.App.Abstractions;
-using FuFuCode.App.Infrastructure;
+using FuFuCode.App.Integration;
 using FuFuCode.App.ViewModels;
 using FuFuCode.Core;
 using FuFuCode.Core.Extensions;
@@ -34,57 +33,45 @@ internal sealed class TurnCompletion(IMainWindowShell shell)
 
     /// <summary>
     /// 首轮对话结束后的自动取名：
-    /// 用户亲手改过名字则永不覆盖；只尝试一次；子代理不可用或失败时退回机械截取首条 prompt。
+    /// 用户亲手改过名字则永不覆盖；只尝试一次；宿主取名不可用或失败时退回机械截取首条 prompt。
     /// </summary>
     internal async Task NameSessionAfterFirstTurnAsync(MainViewModel vm)
     {
-        if (_shell.Host is null || _shell.IsClosed || !ReferenceEquals(_shell.ViewModel, vm)) return;
-        var metadata = _shell.Host.Manager.Metadata;
-        var id = _shell.Host.Current.Session.Id;
-        var presentation = SessionPresentation.Load(metadata, id);
-        if (presentation.NameUserSet || presentation.NameAutoAttempted) return;
-
-        var first = SessionTitles.FirstUserText(_shell.Host.CurrentTranscript());
+        if (_shell.Host is not { } host || _shell.IsClosed || !ReferenceEquals(_shell.ViewModel, vm)) return;
+        var ct = _shell.BootstrapCts.Token;
+        if (ct.IsCancellationRequested) return;
+        var metadata = host.Manager.Metadata;
+        var id = host.Current.Session.Id;
+        var naming = SessionNamingState.Load(metadata, id);
+        if (naming.NameUserSet || naming.NameAutoAttempted) return;
+        var first = SessionTitles.FirstUserText(host.CurrentTranscript());
         if (string.IsNullOrWhiteSpace(first)) return;
-
-        // 立刻记账：即使用户在取名期间改名，也不会被稍后的结果覆盖。
-        SessionPresentation.Save(metadata, id, presentation with { NameAutoAttempted = true });
-        var mode = _shell.Customization?.Current.SessionNaming ?? "subagent";
-
+        SessionNamingState.Save(metadata, id, naming with { NameAutoAttempted = true });
         string? name = null;
-        if (mode == "subagent" && _shell.Host.Chat is FuFuCode.Core.Hosting.RemoteChatSession { Backend: BackendId.NativeCSharp } remoteChat)
+        if (_shell.Customization?.Current.SessionNaming != "mechanical" &&
+            host.Chat is FuFuCode.Core.Hosting.RemoteChatSession { Backend: BackendId.NativeCSharp } remoteChat)
         {
             try
             {
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-                var reply = await remoteChat.GenerateTitleAsync(first, string.Empty, null, cts.Token);
+                var reply = await remoteChat.GenerateTitleAsync(first, string.Empty, null, ct);
                 name = SessionTitles.SanitizeGenerated(reply);
             }
-            catch (OperationCanceledException) { name = null; }
-            catch (Exception) { name = null; }
-        }
-        else if (mode == "subagent" && _shell.Host.Chat is FuFuCode.Core.Backend.NativeCSharpChatSession { Subagents: { } subagents })
-        {
-            try
-            {
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-                var reply = await subagents.RunUtilityAsync(SessionTitles.NamingPrompt(first), cts.Token);
-                name = SessionTitles.SanitizeGenerated(reply);
-            }
-            catch (OperationCanceledException) { name = null; }
+            catch (OperationCanceledException) { return; }
             catch (Exception) { name = null; }
         }
 
         name ??= SessionTitles.Mechanical(first);
-        // 取名期间用户已改名/归档/切换：放弃自动结果。
-        var latest = SessionPresentation.Load(metadata, id);
-        if (latest.NameUserSet || latest.Archived || _shell.Host.Current.Session.Id != id || _shell.IsClosed) return;
+        // 等待时窗口、宿主或会话都可能已切换，先确认生命周期再访问元数据。
+        if (ct.IsCancellationRequested || _shell.IsClosed || !ReferenceEquals(_shell.Host, host) ||
+            !ReferenceEquals(_shell.ViewModel, vm) || host.Current.Session.Id != id) return;
+        if (SessionNamingState.Load(metadata, id).NameUserSet) return;
 
         try
         {
-            await _shell.Host.RenameCurrentAsync(name);
-            SessionPresentation.Save(metadata, id, SessionPresentation.Load(metadata, id) with { NameAutoAttempted = true });
-            _shell.Sessions.RefreshSessionList();
+            await host.Current.Remote.RenameAsync(name, userSet: false, ct);
+            if (ct.IsCancellationRequested || _shell.IsClosed || !ReferenceEquals(_shell.Host, host)) return;
+            vm.Conversation.CurrentName = name;
+            SessionChangeBus.Publish(null);
         }
         catch (Exception error)
         {

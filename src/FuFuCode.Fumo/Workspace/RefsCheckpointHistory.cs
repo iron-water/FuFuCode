@@ -169,9 +169,28 @@ public sealed class RefsCheckpointHistory : IWorkspaceHistory, ICheckpointForkHi
         try { return store.OpenWorkspace(Root); }
         catch (FileNotFoundException) { return store.Attach(Branch, Root, ct); }
     }
+    private string Reference(string owner, GenerationId id)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        return $"reference-{Branch}-{WorkspaceFiles.Hash(owner)}-{id.Value}";
+    }
+
+    // A timeline checkpoint is already reachable from its branch and workspace. Only durable external
+    // owners request retention beyond the normal history window; their pins release independently.
+    public void PinReference(string owner, string checkpoint)
+    {
+        var id = new GenerationId(checkpoint);
+        var name = Reference(owner, id);
+        if (!store.TryHead(name, out _)) store.CreateBranch(name, id);
+    }
+    public void ReleaseReference(string owner, string checkpoint)
+    {
+        var id = new GenerationId(checkpoint);
+        var name = Reference(owner, id);
+        if (store.TryHead(name, out _)) store.DeleteBranch(name, id);
+    }
     private void Publish(FuFuReFS.Store.Workspace workspace, GenerationId expected, CancellationToken ct)
     {
-        store.Pin(workspace.Current);
         if (!store.Publish(workspace, Branch, expected, ct: ct).Published)
             throw new IOException("工作区检查点已被其他会话推进。");
     }
@@ -195,8 +214,12 @@ public sealed class RefsCheckpointHistory : IWorkspaceHistory, ICheckpointForkHi
 #endif
         using var workspace = Connect(ct);
         var expected = store.Head(Branch);
+        var previous = LastProtectionCheckpoint;
+        // Store.Restore itself pins the newly captured undo before touching files. Keep that protection
+        // until another restore has durably replaced it; releasing it never drops named references.
         LastProtectionCheckpoint = workspace.Restore(new(id), ct).Id.Value;
         Publish(workspace, expected, ct);
+        if (previous != null && previous != LastProtectionCheckpoint) store.Unpin(new(previous));
     }
     public async Task<string> DiffAsync(string from, string to, CancellationToken ct)
     {

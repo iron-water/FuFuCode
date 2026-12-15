@@ -41,8 +41,8 @@ public sealed partial class WorkbenchSectionsView
             TextRow(vm, "用户称呼", null, s => s.UserName, (s, v) => s with { UserName = v }),
             TextRow(vm, "助手名称", null, s => s.AssistantName, (s, v) => s with { AssistantName = v }));
         Group(rows, "会话命名",
-            ChoiceRow(vm, "自动取名", null, ["子代理取名", "截取首条消息"], s => s.SessionNaming,
-                (s, v) => s with { SessionNaming = v }, "Edit", "subagent", "mechanical"),
+            ChoiceRow(vm, "自动取名", null, ["模型取名", "截取首条消息"], s => s.SessionNaming,
+                (s, v) => s with { SessionNaming = v }, "Edit", "model", "mechanical"),
             ToggleRow("把名称偏好发送给模型", null, s => s.UseNamesInPrompt, value => vm.Change(s => s with { UseNamesInPrompt = value })));
     }
 
@@ -90,7 +90,6 @@ public sealed partial class WorkbenchSectionsView
     {
         "terminal" => "Terminal",
         "files" => "Folder",
-        "automation" => "Automation",
         _ => "Info",
     };
 

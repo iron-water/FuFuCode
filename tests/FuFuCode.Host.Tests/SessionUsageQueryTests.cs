@@ -50,28 +50,23 @@ public static class SessionUsageQueryTests
             orphan.Turns[1].Usage.TotalTokens.Value is null,
             "A8 pre-user assistant uses turn zero and pending user turn remains unknown");
 
-        var timeline = new MessageTimeline();
-        timeline.Restore(messages);
-        Check(timeline.GetUsage().Session == report.Session, "A8 restored timeline keeps usage projection");
-        timeline.Restore(messages);
-        Check(timeline.GetUsage().Session == report.Session, "A8 repeated history restore replaces rather than accumulates usage");
-        var generation = Guid.NewGuid();
-        var start = Message("assistant", Usage(100, 1, 101));
-        timeline.Apply(new PiMessageEvent(generation, "message_start", start, default));
-        var delta = new PiContentUpdate("text_delta", 0, "x", null, null, null, default);
-        timeline.Apply(new PiMessageUpdateEvent(generation, delta, Usage(100, 2, 102), default));
-        timeline.Apply(new PiMessageUpdateEvent(generation, delta, Usage(100, 2, 102), default));
-        Check(timeline.GetUsage().Session == report.Session && timeline.GetUsage().ExcludedActiveAssistantCount == 1 &&
-            timeline.GetUsage().Turns[^1].ExcludedActiveAssistantCount == 1,
+        var streaming = messages.Append(Message("assistant", Usage(100, 1, 101))).ToArray();
+        var active = streaming.Length - 1;
+        Check(SessionUsageQuery.Query(streaming, active).Session == report.Session,
+            "A8 starting a streamed assistant leaves completed usage unchanged");
+        streaming[active] = Message("assistant", Usage(100, 2, 102));
+        var pending = SessionUsageQuery.Query(streaming, active);
+        Check(pending.Session == report.Session && pending.ExcludedActiveAssistantCount == 1 &&
+            pending.Turns[^1].ExcludedActiveAssistantCount == 1,
             "A8 cumulative stream updates are excluded until final message and explicitly reported");
-        timeline.Apply(new PiMessageEvent(generation, "message_end", Message("assistant", Usage(100, 3, 103)), default));
-        Check(timeline.GetUsage().Session.TotalTokens.Value == 154 && timeline.GetUsage().Session.Output.Value == 13 &&
-            timeline.GetUsage().ExcludedActiveAssistantCount == 0,
+        streaming[active] = Message("assistant", Usage(100, 3, 103));
+        var final = SessionUsageQuery.Query(streaming);
+        Check(final.Session.TotalTokens.Value == 154 && final.Session.Output.Value == 13 &&
+            final.ExcludedActiveAssistantCount == 0,
             "A8 authoritative final usage is counted exactly once after cumulative updates");
 
         using var history = JsonDocument.Parse("""{"role":"assistant","content":[],"usage":{"input":2147483648,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":2147483648}}""");
-        timeline.Restore([PiProtocol.ParseMessage(history.RootElement)]);
-        Check(timeline.GetUsage().Session.TotalTokens.Value == 2147483648L,
+        Check(SessionUsageQuery.Query([PiProtocol.ParseMessage(history.RootElement)]).Session.TotalTokens.Value == 2147483648L,
             "A8 history usage query preserves Int64 provider counters before display mapper narrowing");
 
         using var branchesJson = JsonDocument.Parse("""
@@ -88,6 +83,9 @@ public static class SessionUsageQueryTests
         var branches = new SessionHistory();
         branches.ApplyEntriesResponse(branchesJson.RootElement);
         var allBranches = SessionUsageQuery.QueryHistory(branches);
+        branches.ApplyEntriesResponse(branchesJson.RootElement, replace: true);
+        Check(branches.GetUsage().Session == allBranches.Session,
+            "A8 repeated history restore replaces rather than accumulates usage");
         Check(allBranches.Session.TotalTokens.Value == 60 && allBranches.Session.AssistantMessageCount == 3 &&
             allBranches.Turns.Count == 3 && allBranches.Turns[0].UserEntryId == "root-user" &&
             allBranches.Turns[0].UserMessageIndex == 0 && allBranches.Turns[0].Usage.TotalTokens.Value == 40 &&

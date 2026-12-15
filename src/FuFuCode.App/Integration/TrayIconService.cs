@@ -7,7 +7,7 @@ namespace FuFuCode.App.Integration;
 
 /// <summary>
 /// 系统托盘图标。左键恢复主窗口；右键菜单在每次弹出前由组合根填充，
-/// 使固定/最近会话与当前外观设置始终反映实际状态。
+/// 使窗口列表与当前外观设置始终反映实际状态。
 /// </summary>
 internal sealed class TrayIconService : IDisposable
 {

@@ -41,11 +41,8 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
     /// <summary>执行变更类工具前的人工审批门；null 表示不审批。</summary>
     public Func<PureToolCall, CancellationToken, Task<bool>>? ApprovalGate { get; set; }
 
-    /// <summary>每轮模型请求之前读取的插队纠偏消息；null 表示不支持 Steer。</summary>
-    public Func<string?>? TakeSteering { get; set; }
-
-    /// <summary>每轮模型请求之前读取的完整插队消息（支持附图）；优先于 <see cref="TakeSteering"/>。</summary>
-    public Func<PureAgentMessage?>? TakeSteeringMessage { get; set; }
+    /// <summary>宿主可撤回的本地队列在安全点交付入站事件。已持久投递的消息直接走 Events.DeliverInbound。</summary>
+    public Func<KernelInbound?>? PollInbound { get; set; }
 
     /// <summary>等待实时插话信号；用于在长命令运行期间立即将命令转入后台并响应用户插话。</summary>
     public Func<CancellationToken, Task>? WaitForSteeringAsync { get; set; }
@@ -53,8 +50,8 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
     /// <summary>为可转入后台的工具调用提供独立于单回合释放的取消令牌。</summary>
     public Func<PureToolCall, CancellationToken>? ToolCancellationProvider { get; set; }
 
-    /// <summary>长命令因用户实时插话被转入后台时的宿主回调。</summary>
-    public Action<PureToolCall, Task<PureToolResult>>? OnToolDetachedToBackground { get; set; }
+    /// <summary>挂起后通知宿主跟踪任务与取消生命周期；任务在 resumed 落盘后完成，宿主不再补写结果消息。</summary>
+    public Action<PureToolCall, Task<PureToolResult>>? OnToolSuspendedToBackground { get; set; }
 
     /// <summary>
     /// 按模型判断能否接收图片：false 时发送层把历史里的图片换成文字说明（工具照常读取、事件日志照常保存原图），
@@ -96,7 +93,11 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
     private KernelEvent NewGeneration(string reason, IReadOnlyList<PureAgentMessage> view, GenerationFrame? frame = null)
     {
         var chosen = reason is "compact" or "reload" ? Rendering.AtBoundary(Events, view, Host?.ApplicationServices?.Get<IContextRenderer>()) : view;
-        var entry = Events.Append(new("generation", Detail: reason) { Generation = Events.CurrentGeneration + 1, View = chosen.ToArray(), Frame = frame, Agent = Host?.EffectiveAgent });
+        // 新会话可能从首帧、导入历史或手动重载开始。首次只标记种子代，不跳到第二代。
+        var generation = Events.CurrentGeneration;
+        if (generation != 1 || Events.HasGeneration || Events.Frame is not null) generation++;
+        var entry = Events.Append(new("generation", Detail: reason)
+            { Generation = generation, View = chosen.ToArray(), Frame = frame, Agent = Host?.EffectiveAgent });
         if (!ReferenceEquals(chosen, view)) { _history.Clear(); _history.AddRange(chosen); }
         return entry;
     }
@@ -214,9 +215,14 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
         lock (_gate)
         {
             if (_isRunning) throw new InvalidOperationException("运行中的回合不能被历史恢复覆盖。");
-            if (Events.Count != 0) throw new InvalidOperationException("非空事件日志不能用消息数组覆盖。");
+            // Choosing a checkpoint provider can journal diagnostics before importing a legacy
+            // transcript. They are not conversational history. Preserve them and reject any other
+            // pre-existing event, including an inbound or pending call with no visible message.
+            if (Events.Count != 0 && Events.ReadFull().Any(e => e.Kind is not ("history-backend" or "history-compare")))
+                throw new InvalidOperationException("非空事件日志不能用消息数组覆盖。");
             var seed = messages.ToList();
-            RepairToolCallPairing(seed);
+            RepairToolCallPairing(seed, Events);
+            if (seed.Count > 0) NewGeneration("start", []);
             foreach (var message in seed) Events.Append(new("message", Message: message));
             _history.AddRange(seed);
         }
@@ -226,8 +232,12 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
     /// 修复恢复历史中的工具调用配对：为缺失结果的调用补合成结果，并移除孤立工具结果。
     /// 只处理协议结构，不改写已有内容；合法历史保持原样。
     /// </summary>
-    public static void RepairToolCallPairing(List<PureAgentMessage> history)
+    public static void RepairToolCallPairing(List<PureAgentMessage> history) => RepairToolCallPairing(history, null);
+
+    /// <summary>按批次和调用 ID 恢复真实回执或挂起占位；不把已派发的工具误报为未执行。</summary>
+    public static void RepairToolCallPairing(List<PureAgentMessage> history, KernelEventLog? events)
     {
+        IReadOnlyList<KernelEvent>? journal = null;
         for (int i = 0; i < history.Count; i++)
         {
             if (history[i].Role == PureAgentRole.Tool) { history.RemoveAt(i--); continue; }
@@ -241,13 +251,39 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
             }
             history.RemoveRange(start, end - start);
             foreach (var call in message.ToolCalls)
-                history.Insert(++i, answers.GetValueOrDefault(call.Id) ?? new(PureAgentRole.Tool,
-                    "<tool_use_error>canceled before completion</tool_use_error>", ToolCallId: call.Id)
-                {
-                    ToolIsError = true,
-                    ToolCancelled = true,
-                });
+                history.Insert(++i, answers.GetValueOrDefault(call.Id) ??
+                    MissingToolMessage(journal ??= events?.ReadFull(), message.EntryId, call));
         }
+    }
+
+    private static PureAgentMessage MissingToolMessage(IReadOnlyList<KernelEvent>? journal, string batchId,
+        PureToolCall call, PureCSharpAgentEngine? engine = null)
+    {
+        KernelEvent? marker = null;
+        bool inBatch = false;
+        foreach (var e in journal ?? [])
+        {
+            // 旧 result 与总线标记未必带 BatchId，只能在同一助手消息的协议组内关联，不能跨组复用 ID。
+            if (e.Kind == "turn-started") inBatch = false;
+            if (e.Kind == "message" && e.Message is { Role: not PureAgentRole.Tool } message)
+                inBatch = message.EntryId == batchId;
+            if ((e.BatchId is null ? !inBatch : e.BatchId != batchId) || (e.Call?.Id ?? e.Result?.Id) != call.Id) continue;
+            if (e.Kind == "suspended" && e.Result?.Suspension is { } wait)
+                return new(PureAgentRole.Tool, wait.Placeholder, ToolCallId: call.Id) { ToolIsError = false };
+            if (e.Kind == "result" && e.Result is { } result)
+                return NativeAgentLoop.ToolMessage(result with { Id = call.Id }, engine?.Parameters, e.Sequence,
+                    engine?.Describe(call.Name).MaxResultChars);
+            if (e.Kind is "dispatched" or "executed" or "interrupted") marker = e;
+        }
+        if (marker is not null)
+        {
+            var outcome = marker.Kind == "executed" ? marker.Result : null;
+            var status = outcome is null ? "已派发，完成状态未知" : outcome.Success ? "已执行成功，输出未保存" : "已执行但未成功，输出未保存";
+            return NativeAgentLoop.ToolMessage(new(call.Id, outcome?.Success == true, $"[工具{status}。请先核实实际结果，勿重复执行。]")
+                { Cancelled = outcome?.Cancelled == true, ExitCode = outcome?.ExitCode }, null, null, null);
+        }
+        return new(PureAgentRole.Tool, "<tool_use_error>canceled before completion</tool_use_error>", ToolCallId: call.Id)
+            { ToolIsError = true, ToolCancelled = true };
     }
 
     public bool StreamingEnabled => _loop.StreamingEnabled;
@@ -262,16 +298,12 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
         if (answered > assistant.ToolCalls.Count || !_history.Skip(index + 1).Select(m => m.ToolCallId)
             .SequenceEqual(assistant.ToolCalls.Take(answered).Select(c => c.Id)))
             throw new InvalidDataException("工具调用批次历史失序，拒绝继续写入。");
+        if (answered == assistant.ToolCalls.Count) return;
+        // 文件日志内存里的 result 已瘦身；只有确实缺配对时才读一次磁盘原文。
+        var journal = Events.ReadFull();
         foreach (var call in assistant.ToolCalls.Skip(answered))
         {
-            var suspended = Events.FindSuspension(assistant.EntryId, call.Id)?.Result?.Suspension;
-            var message = suspended is not null
-                ? new PureAgentMessage(PureAgentRole.Tool, suspended.Placeholder, ToolCallId: call.Id)
-                : new PureAgentMessage(PureAgentRole.Tool, "<tool_use_error>canceled before completion</tool_use_error>", ToolCallId: call.Id)
-            {
-                ToolIsError = true,
-                ToolCancelled = true,
-            };
+            var message = MissingToolMessage(journal, assistant.EntryId, call, this);
             Events.Append(new("message", Message: message));
             _history.Add(message);
         }
@@ -293,7 +325,7 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
             }
             var all = Events.ReadFull();
             var index = Array.FindLastIndex(all.ToArray(), e => e.Kind == "generation");
-            if (index < 0) return "当前为种子代，没有可退回的上一代。";
+            if (index < 0 || all[index].Generation == 1) return "当前为种子代，没有可退回的上一代。";
             var previous = all.Take(index).ToArray();
             var view = _renderer.Render(previous).Concat(ContextRenderer.Transcript(all.Skip(index + 1))).ToArray();
             NewGeneration("rollback", view, previous.LastOrDefault(e => e.Frame is not null)?.Frame);
@@ -318,6 +350,23 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
     {
         ArgumentNullException.ThrowIfNull(callbacks);
         return RunTurnCoreAsync(request, callbacks, cancellationToken);
+    }
+
+    private async Task<PureToolResult> ResumeBackgroundAsync(string batch, PureToolCall call, Task<PureToolResult> task, int? maxChars)
+    {
+        PureToolResult result;
+        try
+        {
+            result = await task.ConfigureAwait(false);
+            result = result.Suspension is null ? result with { Id = call.Id } : new(call.Id, false, "后台任务不能再次挂起。");
+        }
+        catch (OperationCanceledException e)
+        {
+            result = new(call.Id, false, (e as ToolCanceledWithReceiptException)?.Receipt ?? "后台任务已取消。") { Cancelled = true };
+        }
+        catch (Exception e) { result = new(call.Id, false, e.GetBaseException().Message); }
+        Events.ResumeBackground(batch, call, result, Parameters, maxChars);
+        return result;
     }
 
     private async Task<PureAgentTurnResult> RunTurnCoreAsync(
@@ -366,10 +415,10 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
                 CompleteInterruptedBatch();
                 if (Events.IsBlocked)
                     return new(PureAgentTurnStatus.Suspended, PureModelResponse.FromText(""), []);
-                Events.Append(new("turn-started", Detail: Host?.Identity));
                 _requestedFrame = new(effectiveRequestModel, request.ReasoningEffort, request.ToolNames.ToArray(), request.ToolDefinitions?.ToArray(), request.NativeWebSearch);
                 bool first = Events.Frame is null;
-                if (first) Events.Append(new("frame") { Frame = _requestedFrame, Agent = Host?.EffectiveAgent });
+                if (first && !Events.HasGeneration) NewGeneration("start", _history, _requestedFrame);
+                else if (first) Events.Append(new("frame") { Frame = _requestedFrame, Agent = Host?.EffectiveAgent });
                 else if (Events.Frame is { } prior && (
                     !string.Equals(prior.Model, _requestedFrame.Model, StringComparison.Ordinal) ||
                     !string.Equals(prior.Reasoning, _requestedFrame.Reasoning, StringComparison.Ordinal) ||
@@ -380,6 +429,7 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
                     // ToolsVersion / Prefix 审计快照立刻按新选择生效，避免旧帧锁死模型。
                     Events.Append(new("frame") { Frame = _requestedFrame, Agent = Host?.EffectiveAgent });
                 }
+                Events.Append(new("turn-started", Detail: Host?.Identity));
                 foreach (var msg in request.Messages)
                 {
                     if (msg.Role == PureAgentRole.System && _history.FirstOrDefault()?.Role == PureAgentRole.System)
@@ -421,13 +471,13 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
                 ApprovalGate = ApprovalGate,
                 TakeInbound = start =>
                 {
-                    var input = Events.ConsumeInbound(start);
+                    while (PollInbound?.Invoke() is { } pending) Events.DeliverInbound(pending);
+                    var input = Events.ConsumeInbound(start, Rendering);
                     if (input is not null) callbacks?.OnMessageAppended?.Invoke(input);
                     return input;
                 },
                 IsBlocked = () => Events.IsBlocked,
                 IsPending = Events.IsPending,
-                TakeSteering = TakeSteering,
                 ReasoningEffort = request.ReasoningEffort,
                 NativeWebSearch = request.NativeWebSearch,
                 PrepareRequest = ct => PrepareRequestAsync(effectiveModel, ct),
@@ -435,10 +485,10 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
                 EndRound = Workspace is { } timeline ? timeline.EndRound : null,
                 RecoverFromContextOverflow = ct => RecoverFromContextOverflowAsync(effectiveModel, ct),
                 CurrentMode = () => Mode,
-                TakeSteeringMessage = TakeSteeringMessage,
                 WaitForSteering = WaitForSteeringAsync,
                 ToolCancellationProvider = ToolCancellationProvider,
-                OnToolDetachedToBackground = OnToolDetachedToBackground,
+                ResumeBackground = OnToolSuspendedToBackground is { } observe
+                    ? (batch, call, task, maxChars) => observe(call, ResumeBackgroundAsync(batch, call, task, maxChars)) : null,
                 ImageInput = ImageInput,
                 Describe = Describe,
                 Workspace = Host?.Workspace ?? Primitives?.WorkspaceRoot ?? Environment.CurrentDirectory,

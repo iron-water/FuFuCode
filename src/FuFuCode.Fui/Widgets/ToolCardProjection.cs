@@ -17,8 +17,8 @@ internal enum ToolCardKind
     Command,
     Plan,
     AskUser,
-    Task,
-    SubagentResult,
+    Team,
+    MemberReport,
     BackgroundCommand,
     Extension,
     WebSearch,
@@ -121,15 +121,13 @@ internal static class ToolCardRegistry
             ["ask_user_question"] = ToolCardKind.AskUser,
             ["request_user_input"] = ToolCardKind.AskUser,
 
-            ["task"] = ToolCardKind.Task,
-            ["subagent"] = ToolCardKind.Task,
-            ["subagent_task"] = ToolCardKind.Task,
-            ["spawn_agent"] = ToolCardKind.Task,
-            ["agent"] = ToolCardKind.Task,
-            ["delegate"] = ToolCardKind.Task,
-            ["task_agent"] = ToolCardKind.Task,
-            ["subagent_notification"] = ToolCardKind.SubagentResult,
-            ["subagent_result"] = ToolCardKind.SubagentResult,
+            ["team"] = ToolCardKind.Team,
+            ["msg"] = ToolCardKind.Team,
+            ["board"] = ToolCardKind.Team,
+            [BackgroundCommandNotificationParser.MemberReportToolName] = ToolCardKind.MemberReport,
+            [BackgroundCommandNotificationParser.ExternalDataToolName] = ToolCardKind.MemberReport,
+            [BackgroundCommandNotificationParser.HostNoticeToolName] = ToolCardKind.MemberReport,
+            [BackgroundCommandNotificationParser.OperatorInstructionToolName] = ToolCardKind.MemberReport,
             ["background_command_completed"] = ToolCardKind.BackgroundCommand,
 
             ["web_search"] = ToolCardKind.WebSearch,
@@ -247,7 +245,7 @@ internal static class ToolCallProjection
         var grep = kind == ToolCardKind.Grep ? ReadGrep(output) : GrepFacts.Empty;
         var glob = kind == ToolCardKind.Glob ? ReadGlob(output) : GlobFacts.Empty;
 
-        var target = ReadTarget(kind, root, plan, command);
+        var target = ReadTarget(kind, root, output, plan, command);
         var stats = ReadStats(snapshot, kind, root, output, plan, command, list, grep, glob);
         IReadOnlyList<ToolCardSection> sections;
         if (includeSections)
@@ -271,7 +269,7 @@ internal static class ToolCallProjection
             Verb(kind, name),
             target,
             snapshot.Status,
-            StatusLabel(snapshot.Status, kind),
+            StatusLabel(snapshot.Status),
             statusText,
             stats,
             sections,
@@ -412,47 +410,21 @@ internal static class ToolCallProjection
                     AddRawArguments(sections, args, value);
                 break;
             }
-            case ToolCardKind.SubagentResult:
+            case ToolCardKind.MemberReport:
             {
                 var meta = new List<ToolCardText>();
-                var headline = new List<string>(4);
-                if (StringArg(value, "model") is { } model) headline.Add($"model: {SafeSingle(model, "")}");
-                if (StringArg(value, "workspace") is { } ws) headline.Add($"workspace: {SafeSingle(ws, "")}");
-                if (StringArg(value, "jobId") is { } jobId) headline.Add($"job: {SafeSingle(jobId, "")}");
-                if (TryIntArg(value, "turn", out var turn) && turn > 1) headline.Add($"turn: {turn}");
-                if (headline.Count > 0)
-                    meta.Add(new(string.Join(" · ", headline), Ink.ToolPath));
-                if (StringArg(value, "tools") is { } toolsSummary)
-                    meta.Add(new("tools · " + SafeSingle(toolsSummary, ""), Ink.ToolPath));
-                if (StringArg(value, "changedFiles") is { } changedFiles)
-                    meta.Add(new("changedFiles · " + SafeSingle(changedFiles, ""), Ink.ToolTarget));
-                if (StringArg(value, "applied") is { } applied)
-                    meta.Add(new("applied · " + SafeSingle(applied, ""), Ink.ToolTarget));
-                if (StringArg(value, "schemaWarning") is { } warn)
-                    meta.Add(new("schemaWarning · " + SafeSingle(warn, ""), Ink.ToolWarn));
-                if (value.TryGetProperty("notes", out var notesArr) && notesArr.ValueKind == JsonValueKind.Array)
+                AddFact(meta, "来自", StringArg(value, "from"));
+                AddFact(meta, "消息", StringArg(value, "id"));
+                AddFact(meta, "回复", StringArg(value, "inReplyTo"));
+                if (value.TryGetProperty("refs", out var refsElem) && refsElem.ValueKind == JsonValueKind.Array)
                 {
-                    foreach (var n in notesArr.EnumerateArray())
-                        if (n.ValueKind == JsonValueKind.String && n.GetString() is { Length: > 0 } noteText)
-                            meta.Add(new("note · " + SafeSingle(noteText, ""), Ink.ToolWarn));
+                    var refs = new List<string>();
+                    foreach (var item in refsElem.EnumerateArray())
+                        if (item.ValueKind == JsonValueKind.String && item.GetString() is { Length: > 0 } r)
+                            refs.Add(r);
+                    if (refs.Count > 0) AddFact(meta, "引用", string.Join(", ", refs));
                 }
-                AddTextSection(sections, "元信息", meta);
-                if (StringArg(value, "error") is { } errText)
-                    sections.Add(Bound("错误", errText, maxLines: 20, maxChars: 4 * 1024, lineInk: _ => Ink.Error));
-                break;
-            }
-            case ToolCardKind.Task:
-            {
-                var task = new List<ToolCardText>();
-                AddFact(task, "agent", StringArg(value, "agent", "subagent", "name"));
-                AddFact(task, "job", StringArg(value, "job_id", "jobId", "id"));
-                AddFact(task, "description", StringArg(value, "description", "task"));
-                var prompt = StringArg(value, "prompt", "message", "instructions");
-                if (!string.IsNullOrEmpty(prompt))
-                    task.Add(new("prompt · " + prompt));
-                if (task.Count == 0) AddRawArguments(sections, args, value);
-                else sections.Add(Bound("任务", string.Join('\n', task.Select(line => line.Text)),
-                    maxLines: ArgumentLineLimit, maxChars: ArgumentCharLimit));
+                AddTextSection(sections, "来源", meta);
                 break;
             }
             default:
@@ -465,20 +437,6 @@ internal static class ToolCallProjection
         ToolCallStatus? status, JsonElement? root, string? output, PlanFacts plan, CommandFacts command,
         ListFacts list, GrepFacts grep, GlobFacts glob)
     {
-        if (kind == ToolCardKind.SubagentResult)
-        {
-            var patch = root is { } subRoot ? StringArg(subRoot, "patch") : null;
-            var hasError = root is { } errRoot && StringArg(errRoot, "error") is not null;
-            if (!string.IsNullOrEmpty(output))
-                sections.Add(Bound("结果", output, language: null, markdown: true,
-                    OutputLineLimit, OutputCharLimit));
-            else if (string.IsNullOrEmpty(patch) && !hasError)
-                sections.Add(TextSection("结果", [new("无输出", Ink.Quiet)]));
-            if (!string.IsNullOrEmpty(patch))
-                sections.Add(Bound("补丁", patch, language: "diff", markdown: false,
-                    OutputLineLimit, OutputCharLimit));
-            return;
-        }
         if (output is null) return;
         if (kind == ToolCardKind.Plan && plan.HasItems) return;
 
@@ -519,13 +477,14 @@ internal static class ToolCallProjection
             ToolCardKind.Glob => "匹配",
             ToolCardKind.Write or ToolCardKind.Edit => "结果",
             ToolCardKind.Command => "输出",
-            ToolCardKind.Task => "结果",
+            ToolCardKind.Team => "结果",
+            ToolCardKind.MemberReport => "正文",
             ToolCardKind.WebSearch => "结果",
             ToolCardKind.Fetch => "内容",
             ToolCardKind.Extension => "输出",
             _ => "输出"
         };
-        var markdown = kind is ToolCardKind.Task or ToolCardKind.WebSearch;
+        var markdown = kind is ToolCardKind.Team or ToolCardKind.MemberReport or ToolCardKind.WebSearch;
         var lineInk = kind == ToolCardKind.Grep
             ? GrepInk
             : kind == ToolCardKind.List
@@ -558,7 +517,7 @@ internal static class ToolCallProjection
         sections.Add(Bound(title, args, "json", maxLines: ArgumentLineLimit, maxChars: ArgumentCharLimit));
     }
 
-    private static string? ReadTarget(ToolCardKind kind, JsonElement? root, PlanFacts plan, CommandFacts command)
+    private static string? ReadTarget(ToolCardKind kind, JsonElement? root, string? output, PlanFacts plan, CommandFacts command)
     {
         root = TryObject(root, out var args) ? args : null;
         return kind switch
@@ -572,13 +531,10 @@ internal static class ToolCallProjection
                 : null,
             ToolCardKind.Plan => plan.Active?.Title,
             ToolCardKind.AskUser => ReadAskUserTarget(root),
-            ToolCardKind.SubagentResult => root is { } r ? ReadSubagentResultTarget(r) : null,
-            ToolCardKind.Task => root is { } r
-                ? FirstLine(StringArg(r, "agent", "subagent", "name", "description", "task", "job_id", "jobId"))
-                  ?? (r.TryGetProperty("tasks", out var ts) && ts.ValueKind == JsonValueKind.Array
-                      ? $"并行 {ts.GetArrayLength()} 项"
-                      : null)
+            ToolCardKind.Team => root is { } r
+                ? FirstLine(StringArg(r, "action", "goal", "memberId", "teamId"))
                 : null,
+            ToolCardKind.MemberReport => ReadMemberReportTarget(root, output),
             ToolCardKind.WebSearch => root is { } r
                 ? FirstLine(StringArg(r, "query", "q", "search_query"))
                 : null,
@@ -641,26 +597,6 @@ internal static class ToolCallProjection
                 if (kind == ToolCardKind.BackgroundCommand && stats.Count == 0 && !string.IsNullOrEmpty(output))
                     stats.Add($"输出 {LineCount(output)} 行");
                 break;
-            case ToolCardKind.SubagentResult:
-                if (root is { } subRoot)
-                {
-                    if (TryIntArg(subRoot, "toolCount", out var tc) && tc > 0)
-                        stats.Add($"{tc} 工具");
-                    if (StringArg(subRoot, "changedFiles") is { } cf)
-                    {
-                        var fileCount = cf.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Length;
-                        if (fileCount > 0) stats.Add($"改 {fileCount} 文件");
-                    }
-                    if (TryLongArg(subRoot, "totalTokens", out var totalTok) && totalTok > 0)
-                        stats.Add(FormatCompactTokens(totalTok));
-                    if (TryIntArg(subRoot, "turn", out var turn) && turn > 1)
-                        stats.Add($"第 {turn} 轮");
-                    if (string.Equals(StringArg(subRoot, "status"), "incomplete", StringComparison.OrdinalIgnoreCase))
-                        stats.Add("未完整");
-                }
-                if (stats.Count == 0 && !string.IsNullOrEmpty(output))
-                    stats.Add($"输出 {LineCount(output)} 行");
-                break;
             case ToolCardKind.Plan:
                 if (plan.HasItems) stats.Add($"计划 {plan.Completed}/{plan.Items.Count}");
                 break;
@@ -670,7 +606,17 @@ internal static class ToolCallProjection
                 if (output is not null && output.Contains("\"cancelled\"", StringComparison.OrdinalIgnoreCase))
                     stats.Add("已取消");
                 break;
-            case ToolCardKind.Task:
+            case ToolCardKind.MemberReport:
+                if (root is { } mr)
+                {
+                    if (!string.IsNullOrWhiteSpace(StringArg(mr, "inReplyTo")))
+                        stats.Add("回复");
+                    if (TryArrayLength(mr, "refs", out var refCount) && refCount > 0)
+                        stats.Add($"引用 {refCount}");
+                }
+                if (!string.IsNullOrEmpty(output)) stats.Add($"{LineCount(output)} 行");
+                break;
+            case ToolCardKind.Team:
             case ToolCardKind.WebSearch:
             case ToolCardKind.Fetch:
             case ToolCardKind.Extension:
@@ -1036,14 +982,47 @@ internal static class ToolCallProjection
         ToolCardKind.Command => "命令",
         ToolCardKind.Plan => "计划",
         ToolCardKind.AskUser => "问答",
-        ToolCardKind.Task => "代理",
-        ToolCardKind.SubagentResult => "子代理结果",
+        ToolCardKind.Team => "团队",
+        ToolCardKind.MemberReport => name.ToLowerInvariant() switch
+        {
+            BackgroundCommandNotificationParser.ExternalDataToolName => "外部资料",
+            BackgroundCommandNotificationParser.HostNoticeToolName => "宿主通知",
+            BackgroundCommandNotificationParser.OperatorInstructionToolName => "操作者指令",
+            _ => "成员报告"
+        },
         ToolCardKind.BackgroundCommand => "后台命令",
         ToolCardKind.Extension => "扩展工具",
         ToolCardKind.WebSearch => "搜网",
         ToolCardKind.Fetch => "抓取",
         _ => name
     };
+
+    private static string? ReadMemberReportTarget(JsonElement? root, string? output)
+    {
+        var from = root is { } r ? StringArg(r, "from") : null;
+        var shortFrom = string.IsNullOrWhiteSpace(from)
+            ? null
+            : BackgroundCommandNotificationParser.ShortIdentity(from);
+        var headline = SummarizeReportHeadline(output);
+        if (shortFrom is { Length: > 0 } && headline is { Length: > 0 })
+            return $"{shortFrom} · {headline}";
+        return headline ?? shortFrom;
+    }
+
+    private static string? SummarizeReportHeadline(string? output)
+    {
+        if (string.IsNullOrWhiteSpace(output)) return null;
+        foreach (var raw in output.Split('\n'))
+        {
+            var line = TerminalText.SingleLine(raw).Trim();
+            if (line.Length == 0) continue;
+            // 去掉行首常见 Markdown 装饰（标题 #、列表 -/*/•、引用 >），保留可读摘要。
+            var trimmed = line.TrimStart('#', '>', '-', '*', '•', ' ', '\t');
+            if (trimmed.Length == 0) continue;
+            return trimmed;
+        }
+        return null;
+    }
 
     private static string? ReadAskUserTarget(JsonElement? root)
     {
@@ -1106,49 +1085,14 @@ internal static class ToolCallProjection
         return false;
     }
 
-    private static string StatusLabel(ToolCallStatus? status, ToolCardKind kind = ToolCardKind.Unknown) => status switch
+    private static string StatusLabel(ToolCallStatus? status) => status switch
     {
         ToolCallStatus.Pending => "待执行",
         ToolCallStatus.Running => "执行中",
         ToolCallStatus.Completed => "完成",
         ToolCallStatus.Failed => "失败",
-        ToolCallStatus.Cancelled => kind == ToolCardKind.SubagentResult ? "已停止" : "已取消",
+        ToolCallStatus.Cancelled => "已取消",
         _ => "状态未提供"
-    };
-
-    private static string? ReadSubagentResultTarget(JsonElement root)
-    {
-        var agent = FirstLine(StringArg(root, "agent"));
-        var desc = FirstLine(StringArg(root, "description"));
-        if (!string.IsNullOrWhiteSpace(agent) && !string.IsNullOrWhiteSpace(desc))
-            return $"{agent} · {desc}";
-        return agent ?? desc ?? FirstLine(StringArg(root, "label", "jobId"));
-    }
-
-    private static bool TryIntArg(JsonElement root, string name, out int value)
-    {
-        value = 0;
-        return root.ValueKind == JsonValueKind.Object &&
-               root.TryGetProperty(name, out var prop) &&
-               prop.ValueKind == JsonValueKind.Number &&
-               prop.TryGetInt32(out value);
-    }
-
-    private static bool TryLongArg(JsonElement root, string name, out long value)
-    {
-        value = 0;
-        return root.ValueKind == JsonValueKind.Object &&
-               root.TryGetProperty(name, out var prop) &&
-               prop.ValueKind == JsonValueKind.Number &&
-               prop.TryGetInt64(out value);
-    }
-
-    private static string FormatCompactTokens(long tokens) => tokens switch
-    {
-        >= 1_000_000 => (tokens / 1_000_000d).ToString("0.0", CultureInfo.InvariantCulture) + "M tok",
-        >= 10_000 => (tokens / 1_000d).ToString("0.0", CultureInfo.InvariantCulture) + "k tok",
-        >= 1_000 => (tokens / 1_000d).ToString("0.0", CultureInfo.InvariantCulture) + "k tok",
-        _ => tokens.ToString(CultureInfo.InvariantCulture) + " tok"
     };
 
     private static Ink PlanInk(FuiPlanItemState state) => state switch

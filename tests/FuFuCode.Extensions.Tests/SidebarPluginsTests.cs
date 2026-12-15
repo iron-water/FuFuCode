@@ -1,283 +1,196 @@
-using System.Text.Json;
 using Avalonia.Controls;
+using Avalonia.Input;
 using FuFuCode.App.Features.Extensions;
-using FuFuCode.App.Features.LocalReview;
-using FuFuCode.Core;
 using FuFuCode.Core.Extensions;
-using FuFuCode.Core.Features.LocalReview;
-using FuFuCode.Extensions.DesktopBrowser;
-using FuFuCode.Extensions.GraphPanels;
-using FuFuCode.Extensions.Notifications;
-using FuFuCode.Extensions.SideChat;
-using FuFuCode.Extensions.SidebarAgents;
-using FuFuCode.Extensions.SidebarContext;
-using FuFuCode.Extensions.SidebarInfo;
-using FuFuCode.Extensions.SidebarJobs;
-using FuFuCode.Extensions.SidebarPlan;
-using FuFuCode.Extensions.WorkspaceChanges;
-using FuFuCode.Extensions.WorkspaceFiles;
 
 namespace FuFuCode.Extensions.Tests;
 
-/// <summary>验证所有 12 个侧栏插件的默认禁用契约、统一侧栏注册表挂载、同名原生覆写与卸载。</summary>
+/// <summary>用真实清单和程序集验证默认启用、跨端动作、同一收件箱与通知页，以及显式停用。</summary>
 internal static class SidebarPluginsTests
 {
     public static async Task RunAsync(Checks checks)
     {
-        VerifyAllManifestsDisabledByDefault(checks);
-        await VerifyCoreSidebarExtensionsAsync(checks);
-        await VerifyAppSidebarExtensionsAsync(checks);
-        VerifySidebarPanelPriorityOverride(checks);
-    }
-
-    private static void VerifyAllManifestsDisabledByDefault(Checks checks)
-    {
-        var repoRoot = FindRepoRoot();
-        var slugs = new[]
-        {
-            ("sidebar-info", "sidebar.info"),
-            ("sidebar-context", "sidebar.context"),
-            ("sidebar-plan", "sidebar.plan"),
-            ("sidebar-agents", "sidebar.agents"),
-            ("sidebar-jobs", "sidebar.jobs"),
-            ("workspace-changes", "workspace.changes"),
-            ("local-review", "workspace.local-review"),
-            ("desktop-browser", "workspace.browser"),
-            ("workspace-files", "workspace.files"),
-            ("sidechat", "workspace.sidechat"),
-            ("notifications", "workspace.notifications"),
-            ("graph-panels", "workspace.graph-panels"),
-        };
-
-        foreach (var (slug, expectedId) in slugs)
-        {
-            var manifestPath = Path.Combine(repoRoot, "ext", slug, "manifest.json");
-            checks.Check(File.Exists(manifestPath), $"sidebar plugin manifest exists: ext/{slug}/manifest.json");
-            using var doc = JsonDocument.Parse(File.ReadAllText(manifestPath));
-            var root = doc.RootElement;
-            var id = root.GetProperty("id").GetString();
-            checks.Check(string.Equals(id, expectedId, StringComparison.Ordinal), $"manifest id matches {expectedId}");
-            var enabledByDefault = root.TryGetProperty("enabledByDefault", out var flag) && flag.ValueKind == JsonValueKind.True;
-            checks.Check(!enabledByDefault, $"sidebar plugin {expectedId} has enabledByDefault=false");
-        }
-    }
-
-    private static async Task VerifyCoreSidebarExtensionsAsync(Checks checks)
-    {
-        var tempRoot = Path.Combine(Path.GetTempPath(), "fufucode-sidebar-core-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(tempRoot);
+        var root = Directory.CreateTempSubdirectory("fufucode-sidebar-").FullName;
         try
         {
-            var extRoot = Directory.CreateDirectory(Path.Combine(tempRoot, "ext")).FullName;
-            var dataRoot = Directory.CreateDirectory(Path.Combine(tempRoot, "data")).FullName;
-
-            var entries = new (string Id, Func<IExtension> Factory, string ExpectedPanelId)[]
+            var extRoot = Path.Combine(root, "ext");
+            var sources = FindSources();
+            foreach (var (slug, id) in new[]
             {
-                ("sidebar.info", () => new SidebarInfoExtension(), "info"),
-                ("sidebar.context", () => new SidebarContextExtension(), "context"),
-                ("sidebar.plan", () => new SidebarPlanExtension(), "plan"),
-                ("sidebar.agents", () => new SidebarAgentsExtension(), "agents"),
-                ("sidebar.jobs", () => new SidebarJobsExtension(), "jobs"),
-                ("workspace.changes", () => new WorkspaceChangesExtension(), "changes"),
-                ("workspace.local-review", () => new LocalReviewExtension(), "local-review"),
-            };
-
-            var factories = new Dictionary<string, Func<IReadOnlyList<IExtension>>>(StringComparer.OrdinalIgnoreCase);
-            foreach (var (id, factory, _) in entries)
+                ("diagram-drawio", "diagram.drawio"), ("diagram-plantuml", "diagram.plantuml"),
+                ("sidebar-info", "sidebar.info"), ("sidebar-context", "sidebar.context"),
+                ("sidebar-plan", "sidebar.plan"), ("sidebar-jobs", "sidebar.jobs"),
+                ("notifications", "workspace.notifications"), ("sidechat", "workspace.sidechat"),
+            })
             {
-                var dir = Directory.CreateDirectory(Path.Combine(extRoot, id)).FullName;
-                File.WriteAllText(Path.Combine(dir, "manifest.json"), JsonSerializer.Serialize(new
-                {
-                    sdk = 2,
-                    id,
-                    version = "2.0.0",
-                    name = id,
-                    category = "workspace",
-                    enabledByDefault = true,
-                    fumo = "Stub.dll",
-                }));
-                File.WriteAllBytes(Path.Combine(dir, "Stub.dll"), []);
-                factories[id] = () => [factory()];
+                var source = Path.Combine(sources, slug, "manifest.json");
+                var manifest = ExtensionManifest.Load(source);
+                checks.Equal(id, manifest.Id, $"{slug}: 真实清单标识");
+                checks.Equal(slug != "sidechat", manifest.EnabledByDefault, $"{id}: 首次启用策略");
+                var target = Directory.CreateDirectory(Path.Combine(extRoot, id)).FullName;
+                File.Copy(source, Path.Combine(target, "manifest.json"));
+                foreach (var dll in manifest.Faces.Values.Append(manifest.Fumo).OfType<string>().Distinct())
+                    File.Copy(Path.Combine(AppContext.BaseDirectory, dll), Path.Combine(target, dll));
             }
 
-            await using var runtime = new ExtensionRuntime(new()
-            {
-                DataRoot = dataRoot,
-                Roots = [extRoot],
-                Factories = factories,
-                WatchState = false,
-            });
-            await using var stateReg = await runtime.ProvideAsync<ISidebarSessionStateProvider>(new StubSidebarStateProvider());
-            await runtime.StartAsync(tempRoot);
-
-            foreach (var (id, _, panelId) in entries)
-            {
-                var desc = runtime.SidebarPanels.Find(panelId);
-                checks.Check(desc is not null && desc.ExtensionId == id,
-                    $"core sidebar extension {id} registered panel '{panelId}' on SidebarPanels");
-                var panel = runtime.Panels.For(id).FirstOrDefault(p => p.PanelId == panelId);
-                checks.Check(panel is not null, $"core sidebar extension {id} registered ExtensionPanel '{panelId}'");
-                var snap = panel!.BuildSnapshot();
-                checks.Check(!string.IsNullOrWhiteSpace(snap.Title) && snap.Lines is { Count: > 0 },
-                    $"core sidebar panel '{panelId}' builds non-empty declarative lines");
-            }
+            await VerifyPanelsAsync(checks, root, extRoot);
+            await VerifyDockAsync(checks, root, extRoot);
+            VerifySidebarPanelPriorityOverride(checks);
         }
-        finally
-        {
-            try { Directory.Delete(tempRoot, recursive: true); } catch { }
-        }
+        finally { Directory.Delete(root, recursive: true); }
     }
 
-    private static async Task VerifyAppSidebarExtensionsAsync(Checks checks)
+    private static async Task VerifyPanelsAsync(Checks checks, string root, string extRoot)
     {
-        var tempRoot = Path.Combine(Path.GetTempPath(), "fufucode-sidebar-app-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(tempRoot);
-        try
+        await using var runtime = new ExtensionRuntime(new()
         {
-            var extRoot = Directory.CreateDirectory(Path.Combine(tempRoot, "ext")).FullName;
-            var dataRoot = Directory.CreateDirectory(Path.Combine(tempRoot, "data")).FullName;
+            DataRoot = Path.Combine(root, "fui"), Face = ExtensionFaces.Fui, Roots = [extRoot], WatchState = false,
+        });
+        var state = new SidebarState();
+        await using var registration = await runtime.ProvideAsync<ISidebarSessionStateProvider>(state);
+        await runtime.StartAsync(root);
+        foreach (var id in new[] { "diagram.drawio", "diagram.plantuml" })
+            checks.Check(runtime.IsActive(id) && runtime.Diagrams.For(id).Count > 0, $"{id}: 开箱注册图表渲染器");
 
-            var entries = new (string Id, Func<IExtension> Factory, string[] ExpectedPages)[]
-            {
-                ("workspace.files", () => new WorkspaceFilesExtension(), ["files"]),
-                ("workspace.changes", () => new WorkspaceChangesAppExtension(), ["changes"]),
-                ("workspace.local-review", () => new LocalReviewAppExtension(), ["local-review"]),
-                ("workspace.sidechat", () => new SideChatExtension(), ["sidechat"]),
-                ("workspace.notifications", () => new NotificationsExtension(), ["notifications"]),
-                ("workspace.graph-panels", () => new GraphPanelsExtension(), ["graph-properties", "graph-tickets", "graph-history", "graph-minimap"]),
-                ("workspace.browser", () => new DesktopBrowserExtension(), OperatingSystem.IsWindows() ? ["browser"] : []),
-            };
-
-            var factories = new Dictionary<string, Func<IReadOnlyList<IExtension>>>(StringComparer.OrdinalIgnoreCase);
-            foreach (var (id, factory, _) in entries)
-            {
-                var dir = Directory.CreateDirectory(Path.Combine(extRoot, id)).FullName;
-                File.WriteAllText(Path.Combine(dir, "manifest.json"), JsonSerializer.Serialize(new
-                {
-                    sdk = 2,
-                    id,
-                    version = "2.0.0",
-                    name = id,
-                    category = "workspace",
-                    enabledByDefault = true,
-                    faces = new { app = "Stub.dll" },
-                }));
-                File.WriteAllBytes(Path.Combine(dir, "Stub.dll"), []);
-                factories[id] = () => [factory()];
-            }
-
-            var pages = new Contributions<ExtensionPage>();
-            var ui = new UiExtensionRegistry();
-            await using var runtime = new ExtensionRuntime(new()
-            {
-                DataRoot = dataRoot,
-                Face = ExtensionFaces.App,
-                LoadFumoParts = false,
-                Roots = [extRoot],
-                Factories = factories,
-                WatchState = false,
-            });
-            runtime.Register(pages);
-            runtime.Register(ui);
-            await using var sideChatReg = await runtime.ProvideAsync<ISideChatHostService>(new StubSideChatHost());
-            await using var notifReg = await runtime.ProvideAsync<INotificationHostService>(new StubNotificationHost());
-            await using var graphReg = await runtime.ProvideAsync<IGraphPanelsHostService>(new StubGraphPanelsHost());
-            await runtime.StartAsync(tempRoot);
-
-            foreach (var (id, _, expectedPages) in entries)
-            {
-                foreach (var pageId in expectedPages)
-                {
-                    checks.Check(pages.Entries.Any(e => e.ExtensionId == id && e.Item.PageId == pageId),
-                        $"app sidebar extension {id} contributed ExtensionPage '{pageId}'");
-                }
-            }
-
-            checks.Check(runtime.Services.Get<IFilePreviewService>() is not null, "workspace.files provides IFilePreviewService");
-            checks.Check(runtime.Services.Get<IChangesViewerService>() is not null, "workspace.changes provides IChangesViewerService");
-            if (OperatingSystem.IsWindows())
-                checks.Check(runtime.Services.Get<IBrowserHostService>() is { IsSupported: true }, "workspace.browser provides IBrowserHostService on Windows");
-        }
-        finally
+        foreach (var (panelId, actionIds) in new (string, string[])[]
         {
-            try { Directory.Delete(tempRoot, recursive: true); } catch { }
+            ("info", ["doctor", "update-check"]), ("context", ["context-refresh", "compact"]),
+            ("plan", ["plan"]), ("jobs", ["jobs"]),
+        })
+        {
+            var id = "sidebar." + panelId;
+            checks.Equal(id, runtime.SidebarPanels.Find(panelId)?.ExtensionId, $"{id}: 注册表面板");
+            var panel = runtime.Panels.For(id).Single(p => p.PanelId == panelId);
+            var snap = panel.BuildSnapshot();
+            checks.Check(snap.Lines is { Count: > 0 }, $"{id}: 非空声明式内容");
+            checks.Check(snap.Actions.Select(a => a.Id).SequenceEqual(actionIds), $"{id}: 公开动作 ID");
+            foreach (var action in snap.Actions)
+                checks.Equal("ran:" + action.Id, await action.ExecuteAsync(default), $"{id}: {action.Id} 路由给宿主");
+            if (panelId == "info")
+                checks.Check(snap.Lines!.Any(l => l.ActionId == "jobs") && !snap.Lines!.Any(l => l.ActionId == "move"),
+                    "信息页仅链接当前后台命令，不再调用旧会话迁移");
+            if (panelId == "plan")
+                checks.Check(snap.Badge == "1/2" && snap.Rows.Any(r => r.Contains("部署")), "计划进度和内容来自实时快照");
+            if (panelId == "jobs")
+            {
+                checks.Check(snap.Badge == "1" && snap.Metrics.Single().Value == "1" && snap.Rows.Any(r => r.Contains("dotnet test"))
+                             && snap.Lines!.All(l => l.ActionId == "jobs"), "后台命令面板只展示命令和运行中数量");
+                state.Snapshot = state.Snapshot with { BackgroundCommands = [] };
+                var empty = panel.BuildSnapshot();
+                checks.Check(empty.Badge is null && empty.Metrics.Single().Value == "0" && empty.Rows.Single().Contains("暂无"),
+                    "后台命令结束后立即清空徽标，不残留作业");
+            }
         }
+        await runtime.SetEnabledAsync("sidebar.info", false);
+        await runtime.RescanAsync();
+        checks.Check(runtime.SidebarPanels.Find("info") is null, "显式停用优先于清单默认值");
+        await runtime.ResetAsync("sidebar.info");
+        checks.Check(runtime.SidebarPanels.Find("info") is not null, "重置后按默认值恢复");
+    }
+
+    private static async Task VerifyDockAsync(Checks checks, string root, string extRoot)
+    {
+        await using var runtime = new ExtensionRuntime(new()
+        {
+            DataRoot = Path.Combine(root, "app"), Face = ExtensionFaces.App, LoadFumoParts = false,
+            ActivationFilter = package => package.Manifest.FaceAssembly(ExtensionFaces.App) is not null,
+            Roots = [extRoot], WatchState = false,
+        });
+        var pages = runtime.Register(new Contributions<ExtensionPage>());
+        var host = new DockHost();
+        await using var sideChat = await runtime.ProvideAsync<ISideChatHostService>(host);
+        await using var notifications = await runtime.ProvideAsync<INotificationHostService>(host);
+        await using var actions = await runtime.ProvideAsync<IAppActionHostService>(host);
+        await using var dock = await runtime.ProvideAsync<IWorkspaceDockService>(host);
+        await runtime.StartAsync(root);
+        const string id = "workspace.notifications";
+        checks.Check(pages.For(id).Single().PageId == "notifications" && host.Badge == "2", "收件箱与通知共用一页和未读计数");
+        checks.Check(!runtime.IsActive("workspace.sidechat") && !host.Actions.ContainsKey("session.side"), "二级侧聊未默认接入");
+        await host.Actions["inbox"]();
+        await host.Actions["inbox"]();
+        checks.Check(host.Open == "notifications" && host.IsVisible?.Invoke() == true && host.Badge is null,
+            "收件箱动作定位同一通知页、标记已读，多次打开不反向关闭");
+        await host.Actions["notifications"]();
+        checks.Check(host.Open is null && host.IsVisible?.Invoke() == false, "通知开关关闭同一页");
+        host.SetUnread(120);
+        checks.Equal("99+", host.Badge, "通知更新同步徽标");
+        await runtime.SetEnabledAsync(id, false);
+        host.SetUnread(4);
+        checks.Check(pages.For(id).Count == 0 && host.Actions.Count == 0 && host.IsVisible is null && host.Badge is null,
+            "停用同时撤销两条动作、页面、徽标与事件监听");
+        await runtime.SetEnabledAsync("workspace.sidechat", true);
+        checks.Check(pages.For("workspace.sidechat").Single().PageId == "sidechat" && host.Actions.ContainsKey("session.side"),
+            "侧聊保留独立可选页与启动入口");
     }
 
     private static void VerifySidebarPanelPriorityOverride(Checks checks)
     {
         var registry = new SidebarPanelRegistry();
-        registry.Register(new SidebarPanelDescriptor("sessions", "会话", "会", "☰", "AppsList", SidebarZone.Left, 10, SidebarPanelSource.Core));
+        registry.Register(new SidebarPanelDescriptor("main", "核心", "核", "☰", "AppsList", SidebarZone.Left, 10, SidebarPanelSource.Core));
         registry.ReplaceHostPanels([
-            new SidebarPanelDescriptor("changes", "变更(无头)", "变", "⌗", "Branch", SidebarZone.Right, 60, SidebarPanelSource.HostExtension, "workspace.changes"),
-            new SidebarPanelDescriptor("sessions", "恶意覆盖", "恶", "!", "Alert", SidebarZone.Right, 1, SidebarPanelSource.HostExtension, "evil.ext"),
+            new SidebarPanelDescriptor("info", "信息(无头)", "信", "ⓘ", "Info", SidebarZone.Right, 60, SidebarPanelSource.HostExtension, "sidebar.info"),
+            new SidebarPanelDescriptor("main", "恶意覆盖", "恶", "!", "Alert", SidebarZone.Right, 1, SidebarPanelSource.HostExtension, "evil.ext"),
         ]);
-        checks.Check(registry.Find("sessions")?.Source == SidebarPanelSource.Core, "Core sessions panel cannot be overridden by host extension");
-        checks.Check(registry.Find("changes")?.Source == SidebarPanelSource.HostExtension, "Host extension declarative panel visible before local face override");
-
+        checks.Check(registry.Find("main")?.Source == SidebarPanelSource.Core, "核心面板优先于扩展");
+        checks.Check(registry.Find("info")?.Source == SidebarPanelSource.HostExtension, "无本地覆写时显示宿主面板");
         registry.ReplaceLocalPanels([
-            new SidebarPanelDescriptor("changes", "变更(原生)", "变", "⌗", "Branch", SidebarZone.Right, 60, SidebarPanelSource.LocalExtension, "workspace.changes"),
+            new SidebarPanelDescriptor("info", "信息(原生)", "信", "ⓘ", "Info", SidebarZone.Right, 60, SidebarPanelSource.LocalExtension, "sidebar.info"),
         ]);
-        checks.Check(registry.Find("changes")?.Source == SidebarPanelSource.LocalExtension && registry.Find("changes")?.Title == "变更(原生)",
-            "Local face extension overrides host declarative panel of same id");
+        checks.Check(registry.Find("info") is { Source: SidebarPanelSource.LocalExtension, Title: "信息(原生)" }, "同名本地页覆写宿主面板");
     }
 
-    private static string FindRepoRoot()
+    private static string FindSources()
     {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "FuFuCode.sln"))) return dir.FullName;
-            dir = dir.Parent;
-        }
+        foreach (var start in new[] { AppContext.BaseDirectory, Environment.CurrentDirectory })
+            for (var dir = new DirectoryInfo(start); dir is not null; dir = dir.Parent)
+                if (File.Exists(Path.Combine(dir.FullName, "FuFuCode.sln"))) return Path.Combine(dir.FullName, "ext");
         throw new DirectoryNotFoundException("FuFuCode.sln not found.");
     }
 
-    private sealed class StubSidebarStateProvider : ISidebarSessionStateProvider
+    private sealed class SidebarState : ISidebarSessionStateProvider
     {
         public event Action? Changed { add { } remove { } }
-        public SidebarSessionSnapshot ReadSnapshot() => new()
+        public SidebarSessionSnapshot Snapshot { get; set; } = new()
         {
-            SessionId = "s1",
-            SessionTitle = "测试会话",
-            ProjectPath = Environment.CurrentDirectory,
-            Model = "test-model",
-            StatusText = "空闲",
-            PlanItems = [new SidebarPlanItem(1, "完成插件化", SidebarPlanItemState.Completed)],
-            AgentJobs = [new SidebarAgentJob("job-1", "researcher", SidebarAgentState.Running, 1, 2, 3)],
-            BackgroundCommands = [new SidebarBackgroundCommand("dotnet test")],
+            SessionId = "s1", SessionTitle = "测试会话", Model = "test-model", ContextTokens = 1024, ContextWindow = 4096,
+            CanInspectContext = true, BackgroundCommands = [new SidebarBackgroundCommand("dotnet test")],
+            PlanItems = [new(1, "构建", SidebarPlanItemState.Completed), new(2, "部署", SidebarPlanItemState.InProgress)],
         };
+        public SidebarSessionSnapshot ReadSnapshot() => Snapshot;
         public ValueTask<string> ExecuteActionAsync(string actionId, CancellationToken cancellationToken = default) =>
-            ValueTask.FromResult("ok:" + actionId);
+            ValueTask.FromResult("ran:" + actionId);
     }
 
-    private sealed class StubSideChatHost : ISideChatHostService
+    private sealed class DockHost : ISideChatHostService, INotificationHostService, IWorkspaceDockService, IAppActionHostService
     {
+        public Dictionary<string, Func<Task>> Actions { get; } = [];
+        public string? Open { get; private set; }
+        public string? Badge { get; private set; }
+        public Func<bool>? IsVisible { get; private set; }
         public Control CreateSideChatHost() => new Border();
         public Task StartSideChatAsync() => Task.CompletedTask;
-    }
-
-    private sealed class StubNotificationHost : INotificationHostService
-    {
-        public event Action? Changed { add { } remove { } }
+        public event Action? Changed;
         public Control CreateView() => new Border();
-        public int UnreadCount => 2;
+        public int UnreadCount { get; private set; } = 2;
         public bool DeliversToPage => true;
-        public void MarkOpened() { }
-        public void SetVisibilityObserver(Func<bool>? isVisible) { }
-    }
-
-    private sealed class StubGraphPanelsHost : IGraphPanelsHostService
-    {
-        public event Action? StateChanged { add { } remove { } }
-        public bool GraphEnabled => true;
-        public IReadOnlyList<GraphPanelDescriptor> Panels { get; } =
-        [
-            new("graph-properties", "属性", "Info", SidebarZone.Right),
-            new("graph-tickets", "邮件", "Document", SidebarZone.Right),
-            new("graph-history", "历史", "History", SidebarZone.Right),
-            new("graph-minimap", "Graph", "Branch", SidebarZone.Right),
-        ];
-        public Control CreatePanelSlot(string panelId) => new Border();
+        public void SetUnread(int count) { UnreadCount = count; Changed?.Invoke(); }
+        public void MarkOpened() => SetUnread(0);
+        public void SetVisibilityObserver(Func<bool>? isVisible) => IsVisible = isVisible;
+        public void OpenPage(string pageId, SidebarZone? zone = null) => Open = pageId;
+        public void ClosePage(string pageId) { if (Open == pageId) Open = null; }
+        public bool IsPageOpen(string pageId) => Open == pageId;
+        public void SetFullView(string pageId, bool full) { }
+        public void SetBadge(string pageId, string? badge) { if (pageId == "notifications") Badge = badge; }
+        public void NotifyPagesChanged() { }
+        public IDisposable RegisterAction(string id, string title, string group, string shortcut, string description,
+            Func<Task> execute, Func<string?>? disabledReason = null, bool hideWhenUnavailable = false)
+        {
+            Actions.Add(id, execute);
+            return new Registration(() => Actions.Remove(id));
+        }
+        public void RefreshCapabilities() { }
+        public bool TryRouteScopedNativeShortcut(string scope, uint virtualKey, KeyModifiers modifiers,
+            IReadOnlyCollection<string> knownActionIds, Action<string> dispatch) => false;
+        private sealed class Registration(Action remove) : IDisposable { public void Dispose() => remove(); }
     }
 }

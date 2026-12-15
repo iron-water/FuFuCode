@@ -1,0 +1,384 @@
+// 77d240b8 src/FuFuCode.Fui/Runtime/FumoWorkbench.cs:89-98
+            case "tree":
+            {
+                var id = Required(argument, "会话 ID");
+                EnsureIdleForSwitch();
+                if (id == Id) return new("已在当前会话。");
+                var target = SelectSession(_runtime, Project, id, false, allowOtherProjects: true)!;
+                if (!(await SessionChoicesAsync(includeMissing: true, allProjects: false, ct)).Any(s => s.Value == target.Id))
+                    throw new InvalidOperationException("会话不属于当前分叉树。");
+                return new(Replacement: await OpenSelectedAsync(_runtime, _runtime.Metadata.GetProject(target.ProjectId).Path, target, ct, clientId: _remote.ClientId));
+            }
+
+// 77d240b8 src/FuFuCode.Fui/Runtime/FumoWorkbench.cs:226-370
+    private IReadOnlyList<FuiChoice> MoveTargetChoices()
+    {
+        var metadata = _runtime.Metadata;
+        var layout = _runtime.Layout;
+        var org = SessionOrganizationBridge.Load(metadata);
+        var archivedProjects = ProjectArchive.LoadSet(metadata);
+        var allProjects = SessionOrganizationBridge.OrderProjects(metadata, metadata.ListProjects())
+            .Where(p => !SessionOrganizationBridge.IsScratchWorkspace(layout, p.Path) && Directory.Exists(p.Path))
+            .ToArray();
+
+        // 按桌面端三级制统计各项目下的已成立会话数（遵循 SessionPlacement 展示归属）。
+        var sessionCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var record in metadata.ListAllSessions())
+        {
+            var effectiveProjectId = org.Sessions.TryGetValue(record.Id, out var placement)
+                ? placement.ProjectId
+                : record.ProjectId;
+            if (string.IsNullOrWhiteSpace(effectiveProjectId)) continue;
+            if (SessionArchive.IsArchived(metadata, record, archivedProjects)) continue;
+            if (!SessionPresence.IsEstablished(metadata, record)) continue;
+            sessionCounts[effectiveProjectId] = sessionCounts.GetValueOrDefault(effectiveProjectId) + 1;
+        }
+
+        var choices = new List<FuiChoice>(allProjects.Length + org.Sections.Count + 4);
+        var placedIds = new HashSet<string>(StringComparer.Ordinal);
+
+        void AppendProject(ProjectRecord project, ProjectDisplayInfo info, bool archived)
+        {
+            placedIds.Add(project.Id);
+            var isCurrent = string.Equals(project.Id, _remote.Info.ProjectId, StringComparison.Ordinal);
+            var count = sessionCounts.GetValueOrDefault(project.Id);
+            var label = info.Name + (isCurrent ? "  (当前项目)" : archived ? "  (已归档)" : "");
+            var detail = string.Join(" · ", new[]
+            {
+                info.SectionName is { Length: > 0 } s ? $"分区：{s}" : "未分区",
+                $"{count} 个会话",
+                archived ? "移入后自动取消归档" : null,
+                project.Path
+            }.Where(v => !string.IsNullOrWhiteSpace(v)));
+            var search = string.Join(" ", new[]
+            {
+                info.Name, info.SectionName, project.Path, info.Folder, project.Id
+            }.Where(v => !string.IsNullOrWhiteSpace(v)));
+            choices.Add(new FuiChoice("project:" + project.Id, label, detail, SearchText: search));
+        }
+
+        // 一级：分区 → 二级：项目（与桌面端 Overview 三级树一致）。
+        foreach (var section in org.Sections)
+        {
+            var inSection = allProjects
+                .Where(p => !archivedProjects.Contains(p.Id))
+                .Select(p => (Project: p, Info: SessionOrganizationBridge.DescribeProject(org, p)))
+                .Where(x => string.Equals(x.Info.SectionId, section.Id, StringComparison.Ordinal))
+                .ToArray();
+            if (inSection.Length == 0) continue;
+            choices.Add(FuiChoiceGroups.Header($"分区 · {section.Name} ({inSection.Length})"));
+            foreach (var item in inSection) AppendProject(item.Project, item.Info, archived: false);
+        }
+
+        // 未归入分区的活跃项目。
+        var unsectioned = allProjects
+            .Where(p => !archivedProjects.Contains(p.Id) && !placedIds.Contains(p.Id))
+            .Select(p => (Project: p, Info: SessionOrganizationBridge.DescribeProject(org, p)))
+            .ToArray();
+        if (unsectioned.Length > 0)
+        {
+            choices.Add(FuiChoiceGroups.Header($"项目 · 未分区 ({unsectioned.Length})"));
+            foreach (var item in unsectioned) AppendProject(item.Project, item.Info, archived: false);
+        }
+
+        // 已归档项目（移入会自动恢复为活跃项目）。
+        var archivedList = allProjects
+            .Where(p => archivedProjects.Contains(p.Id) && !placedIds.Contains(p.Id))
+            .Select(p => (Project: p, Info: SessionOrganizationBridge.DescribeProject(org, p)))
+            .ToArray();
+        if (archivedList.Length > 0)
+        {
+            choices.Add(FuiChoiceGroups.Header($"已归档项目 ({archivedList.Length})"));
+            foreach (var item in archivedList) AppendProject(item.Project, item.Info, archived: true);
+        }
+
+        return choices;
+    }
+
+    private async Task<FuiActionResult> ExecuteMoveAsync(string argument, CancellationToken ct)
+    {
+        var raw = Required(argument, "目标项目或目录路径");
+        string? targetProjectId = null;
+        string? targetPath = null;
+        var createDirectory = false;
+
+        if (raw.StartsWith("project:", StringComparison.Ordinal))
+        {
+            targetProjectId = raw["project:".Length..].Trim();
+        }
+        else if (raw.StartsWith("mkdir:", StringComparison.Ordinal))
+        {
+            targetPath = raw["mkdir:".Length..].Trim();
+            createDirectory = true;
+        }
+        else if (raw.StartsWith("path:", StringComparison.Ordinal))
+        {
+            targetPath = raw["path:".Length..].Trim();
+        }
+        else if (FuiMoveDirectorySource.LooksLikePath(raw))
+        {
+            targetPath = raw;
+        }
+        else
+        {
+            // 非路径形态优先按已有项目显示名/目录名匹配，未命中则按相对目录路径解析（新目录自动建项）。
+            var metadata = _runtime.Metadata;
+            var layout = _runtime.Layout;
+            var org = SessionOrganizationBridge.Load(metadata);
+            var matches = metadata.ListProjects()
+                .Where(p => !SessionOrganizationBridge.IsScratchWorkspace(layout, p.Path) && Directory.Exists(p.Path))
+                .Where(p =>
+                {
+                    var info = SessionOrganizationBridge.DescribeProject(org, p);
+                    var baseName = Path.GetFileName(p.Path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                    return string.Equals(info.Name, raw, StringComparison.OrdinalIgnoreCase) ||
+                           string.Equals(baseName, raw, StringComparison.OrdinalIgnoreCase) ||
+                           string.Equals(p.Id, raw, StringComparison.Ordinal);
+                })
+                .ToArray();
+            if (matches.Length == 1) targetProjectId = matches[0].Id;
+            else if (matches.Length > 1)
+                throw new InvalidOperationException($"项目名“{raw}”匹配多个项目，请输入完整路径或运行 /move 打开选择器。");
+            else targetPath = raw;
+        }
+
+        // 宿主卸载旧位置的实例、按新位置重新装载同一会话 ID；本窗口订阅新装载的那一份。
+        var moved = await FuiHostCalls.Run(() => _remote.MoveAsync(targetProjectId, targetPath, createDirectory, ct));
+        await _runtime.Extensions.SetProjectAsync(moved.TargetProjectPath);
+        var replacement = await OpenByIdAsync(moved.Session.Id, ct);
+
+        var location = moved.TargetSectionName is { Length: > 0 } sec
+            ? $"项目「{moved.TargetProjectName}」（分区：{sec}）"
+            : $"项目「{moved.TargetProjectName}」";
+        var prefix = moved.CreatedProject
+            ? $"已自动新建项目「{moved.TargetProjectName}」并移入当前会话"
+            : $"已将当前会话移动到{location}";
+        var assets = moved.RelocatedAssets > 0 ? $" · 已迁移 {moved.RelocatedAssets} 张图片资产" : "";
+        return new FuiActionResult($"{prefix} · {moved.TargetProjectPath}{assets}", Replacement: replacement);
+    }
+
+// 77d240b8 src/FuFuCode.Fui/Runtime/FumoWorkbench.cs:384-607
+    private IReadOnlyList<FuiChoice> SessionChoices(bool includeMissing, bool allProjects, IReadOnlySet<string> hostBusy)
+    {
+        var metadata = _runtime.Metadata;
+        var org = SessionOrganizationBridge.Load(metadata);
+        var projects = metadata.ListProjects().ToDictionary(p => p.Id, StringComparer.Ordinal);
+        var archivedProjects = ProjectArchive.LoadSet(metadata);
+        var presentations = SessionPresentation.LoadAll(metadata);
+        var all = metadata.ListAllSessions();
+        var byId = all.ToDictionary(s => s.Id, StringComparer.Ordinal);
+        string Family(SessionRecord s)
+        {
+            HashSet<string> seen = [];
+            while (s.ParentSessionId is { } p && seen.Add(s.Id) && byId.TryGetValue(p, out var parent)) s = parent;
+            return s.ProjectId;
+        }
+        var current = byId.GetValueOrDefault(Id);
+        var source = allProjects || current is null ? all : all.Where(s => Family(s) == Family(current));
+
+        var projectExists = new Dictionary<string, bool>(projects.Count, StringComparer.Ordinal);
+        bool ProjectDirectoryExists(ProjectRecord proj)
+        {
+            if (!projectExists.TryGetValue(proj.Id, out var exists))
+            {
+                exists = Directory.Exists(proj.Path);
+                projectExists[proj.Id] = exists;
+            }
+            return exists;
+        }
+
+        var candidates = new List<(SessionRecord Record, ProjectRecord? Proj, ProjectDisplayInfo? ProjInfo,
+            SessionPresentation Pres, bool SameProject, bool IsArchived, string JsonlPath, bool Exists,
+            SessionSummaryEntry Summary)>();
+        var uncached = new List<UncachedSessionInspect>();
+        Dictionary<string, SessionSummaryEntry>? persistedSummaries = null;
+        var persistedDirty = false;
+
+        foreach (var record in source)
+        {
+            if (record.Backend != BackendId.NativeCSharp) continue;
+            var sameProject = string.Equals(record.ProjectId, _remote.Info.ProjectId, StringComparison.Ordinal);
+            projects.TryGetValue(record.ProjectId, out var proj);
+            if (allProjects && proj is not null && !ProjectDirectoryExists(proj)) continue;
+            var projInfo = proj is null ? null : SessionOrganizationBridge.DescribeProject(org, proj);
+
+            var pres = presentations.GetValueOrDefault(record.Id) ?? new();
+            var isArchived = pres.Archived || archivedProjects.Contains(record.ProjectId);
+
+            var jsonlPath = NativeSessionFactory.SessionFilePath(_runtime.Layout, record.ProjectId, record.Id);
+            var info = new FileInfo(jsonlPath);
+            var exists = info.Exists;
+            SessionSummaryEntry summary = new(0, 0, false, 0, null);
+            if (exists)
+            {
+                var length = info.Length;
+                var ticks = info.LastWriteTimeUtc.Ticks;
+                if (SummaryCache.TryGetValue(jsonlPath, out var memCached) &&
+                    memCached.Length == length && memCached.LastWriteTicksUtc == ticks)
+                {
+                    summary = memCached;
+                }
+                else
+                {
+                    persistedSummaries ??= SessionSummaryCache.Load(metadata);
+                    if (persistedSummaries.TryGetValue(record.Id, out var diskCached) &&
+                        diskCached.Length == length && diskCached.LastWriteTicksUtc == ticks)
+                    {
+                        summary = diskCached;
+                        SummaryCache[jsonlPath] = diskCached;
+                    }
+                    else
+                    {
+                        uncached.Add(new(candidates.Count, record.Id, jsonlPath, length, ticks));
+                    }
+                }
+            }
+            else
+            {
+                SummaryCache.TryRemove(jsonlPath, out _);
+            }
+
+            candidates.Add((record, proj, projInfo, pres, sameProject, isArchived, jsonlPath, exists, summary));
+        }
+
+        if (uncached.Count == 1)
+        {
+            var u = uncached[0];
+            var inspected = InspectSessionSummaryFile(u.FilePath, u.Length, u.LastWriteTicksUtc);
+            candidates[u.CandidateIndex] = candidates[u.CandidateIndex] with { Summary = inspected };
+            (persistedSummaries ??= SessionSummaryCache.Load(metadata))[u.SessionId] = inspected;
+            persistedDirty = true;
+        }
+        else if (uncached.Count > 1)
+        {
+            var inspectedResults = new SessionSummaryEntry[uncached.Count];
+            Parallel.For(0, uncached.Count, i =>
+            {
+                var u = uncached[i];
+                inspectedResults[i] = InspectSessionSummaryFile(u.FilePath, u.Length, u.LastWriteTicksUtc);
+            });
+            persistedSummaries ??= SessionSummaryCache.Load(metadata);
+            for (var i = 0; i < uncached.Count; i++)
+            {
+                var idx = uncached[i].CandidateIndex;
+                candidates[idx] = candidates[idx] with { Summary = inspectedResults[i] };
+                persistedSummaries[uncached[i].SessionId] = inspectedResults[i];
+            }
+            persistedDirty = true;
+        }
+
+        if (persistedDirty && persistedSummaries is not null)
+        {
+            var pruned = new Dictionary<string, SessionSummaryEntry>(persistedSummaries.Count, StringComparer.Ordinal);
+            foreach (var (id, entry) in persistedSummaries)
+                if (byId.ContainsKey(id)) pruned[id] = entry;
+            SessionSummaryCache.Save(metadata, pruned);
+        }
+
+        var items = new List<(SessionRecord Record, ProjectRecord? Proj, ProjectDisplayInfo? ProjInfo, SessionPresentation Pres, bool SameProject,
+            bool Exists, bool Readable, int Count, string? Preview, bool OtherBusy, bool IsArchived, bool IsLegacyJson)>(candidates.Count);
+        var archivedFallback = new List<(SessionRecord Record, ProjectRecord? Proj, ProjectDisplayInfo? ProjInfo, SessionPresentation Pres, bool SameProject,
+            bool Exists, bool Readable, int Count, string? Preview, bool OtherBusy, bool IsArchived, bool IsLegacyJson)>();
+
+        foreach (var candidate in candidates)
+        {
+            var record = candidate.Record;
+            var pres = candidate.Pres;
+            var exists = candidate.Exists;
+            var readable = candidate.Summary.Readable;
+            var count = candidate.Summary.Count;
+            var preview = candidate.Summary.Preview;
+            var established = count > 0 || pres.HasUserMessage || !string.IsNullOrWhiteSpace(record.Name);
+
+            if (!includeMissing && record.Id != Id && (!exists || !readable || !established))
+                continue;
+
+            var isLegacyJson = !exists && !string.IsNullOrWhiteSpace(record.FilePath) &&
+                record.FilePath.EndsWith(".json", StringComparison.OrdinalIgnoreCase) &&
+                File.Exists(record.FilePath);
+
+            var fumoDir = Path.Combine(_runtime.Layout.ProjectSessionsDirectory(record.ProjectId), "fumo");
+            var otherBusy = record.Id != Id && (hostBusy.Contains(record.Id) || SessionTurnLock.IsBusy(fumoDir, record.Id, out _));
+            var entry = (record, candidate.Proj, candidate.ProjInfo, pres, candidate.SameProject, exists, readable, count, preview, otherBusy, candidate.IsArchived, isLegacyJson);
+
+            if (!includeMissing && record.Id != Id && candidate.IsArchived)
+            {
+                archivedFallback.Add(entry);
+                continue;
+            }
+
+            items.Add(entry);
+        }
+
+        // Order: resumable readable sessions ahead of missing/legacy -> active before archived -> current project -> pinned -> most recent.
+        List<(SessionRecord Record, ProjectRecord? Proj, ProjectDisplayInfo? ProjInfo, SessionPresentation Pres, bool SameProject,
+            bool Exists, bool Readable, int Count, string? Preview, bool OtherBusy, bool IsArchived, bool IsLegacyJson)> SortEntries(
+                IEnumerable<(SessionRecord Record, ProjectRecord? Proj, ProjectDisplayInfo? ProjInfo, SessionPresentation Pres, bool SameProject,
+                    bool Exists, bool Readable, int Count, string? Preview, bool OtherBusy, bool IsArchived, bool IsLegacyJson)> list) =>
+            allProjects
+                ? list
+                    .OrderByDescending(x => x.Record.Id == Id)
+                    .ThenByDescending(x => x.Exists && x.Readable)
+                    .ThenBy(x => x.IsArchived)
+                    .ThenByDescending(x => x.SameProject)
+                    .ThenByDescending(x => x.Pres.Pinned)
+                    .ThenByDescending(x => x.Record.LastOpened)
+                    .ToList()
+                : list.ToList();
+
+        FuiChoice BuildChoice((SessionRecord Record, ProjectRecord? Proj, ProjectDisplayInfo? ProjInfo, SessionPresentation Pres, bool SameProject,
+            bool Exists, bool Readable, int Count, string? Preview, bool OtherBusy, bool IsArchived, bool IsLegacyJson) item)
+        {
+            var record = item.Record;
+            var shortId = record.Id.Length <= 8 ? record.Id : record.Id[..8];
+            var baseTitle = !string.IsNullOrWhiteSpace(record.Name)
+                ? record.Name!
+                : item.Preview ?? (item.Exists && item.Readable && item.Count == 0 ? $"空会话 · {shortId}" : $"未命名 · {shortId}");
+            var projName = item.ProjInfo?.Name;
+            var projTag = item.ProjInfo is { SectionName.Length: > 0 } pi
+                ? $"{pi.SectionName}/{pi.Name}"
+                : projName;
+            var pinPrefix = item.Pres.Pinned ? "★ " : "";
+            var label = pinPrefix + baseTitle + (!item.SameProject && projTag is { Length: > 0 } ? $"  [{projTag}]" : "");
+
+            var state = record.Id == Id
+                ? (_workerPending ? "当前 · 运行中" : "当前")
+                : item.OtherBusy ? "其他端运行中"
+                : item.IsLegacyJson ? "旧快照(不可恢复)"
+                : !item.Exists ? "空会话"
+                : !item.Readable ? "历史不可读"
+                : $"{item.Count} 条消息";
+            var detail = string.Join(" · ", new[]
+            {
+                item.IsArchived && record.Id != Id ? "已归档" : null,
+                state,
+                !item.SameProject ? projTag : null,
+                record.LastOpened.ToLocalTime().ToString("g"),
+                shortId,
+                item.Proj?.Path
+            }.Where(value => !string.IsNullOrWhiteSpace(value)));
+            var search = string.Join(" ", new[]
+            {
+                record.Name, item.Preview, projName, item.ProjInfo?.SectionName, item.Proj?.Path, record.Id,
+                item.IsArchived ? "已归档 archived" : null
+            }.Where(value => !string.IsNullOrWhiteSpace(value)));
+            return new FuiChoice(record.Id, label, detail, record.ParentSessionId, SearchText: search);
+        }
+
+        var ordered = SortEntries(items);
+        var choices = new List<FuiChoice>(ordered.Count + archivedFallback.Count + 1);
+        foreach (var item in ordered)
+            choices.Add(BuildChoice(item));
+
+        // If no other active sessions exist, surface readable archived sessions directly inside /resume
+        // instead of leaving the user stuck on a single-item 1/1 list.
+        var hasOtherActive = ordered.Any(x => x.Record.Id != Id);
+        if (!includeMissing && !hasOtherActive && archivedFallback.Count > 0)
+        {
+            var sortedArchived = SortEntries(archivedFallback);
+            choices.Add(FuiChoiceGroups.Header($"已归档会话 ({sortedArchived.Count})"));
+            foreach (var item in sortedArchived)
+                choices.Add(BuildChoice(item));
+        }
+        return choices;
+    }

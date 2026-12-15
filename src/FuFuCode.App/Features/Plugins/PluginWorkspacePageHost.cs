@@ -17,9 +17,10 @@ namespace FuFuCode.App.Features.Plugins;
 /// </summary>
 internal sealed class PluginWorkspacePageHost : IDisposable
 {
-    private sealed record ActiveEntry(IWorkspacePage Page, bool IsNative, SidebarZone DefaultZone, bool ModeRestrictedToGraph);
+    private sealed record ActiveEntry(IWorkspacePage Page, bool IsNative, SidebarZone DefaultZone);
 
     private readonly AppExtensionHost _host;
+    private readonly AppExtensionHost.WindowBindings? _bindings;
     private readonly WorkbenchPageRegistry _pages;
     private readonly Dictionary<string, ActiveEntry> _active = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _loadErrors = new(StringComparer.OrdinalIgnoreCase);
@@ -28,8 +29,10 @@ internal sealed class PluginWorkspacePageHost : IDisposable
     private bool _started;
     private bool _disposed;
 
-    public PluginWorkspacePageHost(WorkbenchPageRegistry pages, Func<bool> useMock, AppExtensionHost host)
+    public PluginWorkspacePageHost(WorkbenchPageRegistry pages, Func<bool> useMock, AppExtensionHost host,
+        AppExtensionHost.WindowBindings? bindings = null)
     {
+        _bindings = bindings;
         _pages = pages ?? throw new ArgumentNullException(nameof(pages));
         _useMock = useMock ?? throw new ArgumentNullException(nameof(useMock));
         _host = host ?? throw new ArgumentNullException(nameof(host));
@@ -133,6 +136,7 @@ internal sealed class PluginWorkspacePageHost : IDisposable
             if (_pages.KnownPageIds.Contains(contribution.PageId, StringComparer.Ordinal)) continue;
             try
             {
+                using var scope = _bindings?.Enter();
                 var created = contribution.Create();
                 IWorkspacePage page = created switch
                 {
@@ -151,8 +155,7 @@ internal sealed class PluginWorkspacePageHost : IDisposable
                         page.View,
                         _ => page.Dispose(),
                         workspacePage: page,
-                        defaultZone: contribution.DefaultZone,
-                        modeRestrictedToGraph: contribution.ModeRestrictedToGraph);
+                        defaultZone: contribution.DefaultZone);
                 }
                 catch (InvalidOperationException error) when (error.Message.Contains("already reserved", StringComparison.Ordinal))
                 {
@@ -160,7 +163,7 @@ internal sealed class PluginWorkspacePageHost : IDisposable
                     page.Dispose();
                     continue;
                 }
-                _active[pageId] = new ActiveEntry(page, IsNative: true, contribution.DefaultZone, contribution.ModeRestrictedToGraph);
+                _active[pageId] = new ActiveEntry(page, IsNative: true, contribution.DefaultZone);
                 _loadErrors.Remove(extensionId);
                 page.StateChanged += OnPageStateChanged;
                 added = true;
@@ -179,7 +182,7 @@ internal sealed class PluginWorkspacePageHost : IDisposable
             if (_pages.KnownPageIds.Contains(descriptor.Id, StringComparer.Ordinal)) continue;
             try
             {
-                var view = new DeclarativeSidebarPanelView(descriptor, _host);
+                var view = new DeclarativeSidebarPanelView(descriptor, _host, _bindings);
                 view.SetProject(_projectPath, _useMock());
                 _pages.RegisterPlugin(
                     descriptor.Id,
@@ -189,9 +192,8 @@ internal sealed class PluginWorkspacePageHost : IDisposable
                     view,
                     _ => view.Dispose(),
                     workspacePage: view,
-                    defaultZone: descriptor.DefaultZone,
-                    modeRestrictedToGraph: false);
-                _active[pageId] = new ActiveEntry(view, IsNative: false, descriptor.DefaultZone, ModeRestrictedToGraph: false);
+                    defaultZone: descriptor.DefaultZone);
+                _active[pageId] = new ActiveEntry(view, IsNative: false, descriptor.DefaultZone);
                 added = true;
             }
             catch (Exception error)

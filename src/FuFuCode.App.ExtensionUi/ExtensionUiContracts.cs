@@ -16,8 +16,7 @@ public sealed record ExtensionPage(
     SidebarZone DefaultZone = SidebarZone.Right,
     int Order = 100,
     string? ShortTitle = null,
-    string? TuiIcon = null,
-    bool ModeRestrictedToGraph = false);
+    string? TuiIcon = null);
 
 /// <summary>消息正文里的富内容：聊天渲染遇到 <see cref="FenceLanguage"/> 围栏时交给扩展创建控件。</summary>
 public sealed record ExtensionContent(string FenceLanguage, Func<ExtensionContentContext, object> Create);

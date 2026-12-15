@@ -35,7 +35,6 @@ internal sealed record FuiDoctorLocalContext(
     string? ClipboardStatus,
     int TranscriptLineCount,
     int AttachmentCount,
-    int ActiveAgentJobs,
     int BackgroundCommandCount);
 
 internal sealed record FuiDoctorLiveSnapshot(
@@ -65,7 +64,6 @@ internal sealed record FuiDoctorLiveSnapshot(
     string McpSummary,
     IReadOnlyList<string> McpIssues,
     string SkillsSummary,
-    string SubagentSummary,
     string BrowserRelayStatus,
     string DiagramAndMathStatus,
     string GitStatus,
@@ -144,7 +142,6 @@ internal static class FuiDoctor
             foreach (var issue in live.McpIssues)
                 Row("", "! " + issue);
             Row("技能 (Skills)", live.SkillsSummary);
-            Row("子代理与后台", live.SubagentSummary);
             Row("浏览器中继", live.BrowserRelayStatus);
             Row("图表与公式", live.DiagramAndMathStatus);
         }
@@ -172,7 +169,7 @@ internal static class FuiDoctor
         if (local?.ClipboardStatus is { Length: > 0 } clipboard)
             Row("剪贴板", clipboard);
         if (local is not null && live is null)
-            Row("界面统计", $"消息 {local.TranscriptLineCount} · 附件 {local.AttachmentCount} · 活跃子代理 {local.ActiveAgentJobs} · 后台命令 {local.BackgroundCommandCount}");
+            Row("界面统计", $"消息 {local.TranscriptLineCount} · 附件 {local.AttachmentCount} · 后台命令 {local.BackgroundCommandCount}");
 
         var settingsValue = settings.Theme + " · border " + settings.BorderColor +
             " · tools[" + string.Join(',', settings.StatusTools) + "]" +

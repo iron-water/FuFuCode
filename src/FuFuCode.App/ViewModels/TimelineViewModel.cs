@@ -394,7 +394,7 @@ public sealed partial class TimelineViewModel : ViewModelBase, IDisposable
     public void AddNotification(string text, NoticeTier tier = NoticeTier.Corner) =>
         NoticeHub.Shared.Publish(text, tier, source: "session");
 
-    /// <summary>进度类提示（子代理完成等）：边角一行，不打断。</summary>
+    /// <summary>进度类提示：边角一行，不打断。</summary>
     public void AddTransientNotification(string text) =>
         NoticeHub.Shared.Publish(text, NoticeTier.Corner, NoticeKind.Progress, "progress");
 
@@ -478,14 +478,6 @@ public sealed partial class TimelineViewModel : ViewModelBase, IDisposable
             case SessionEvent.ConnectionChanged { Connection: SessionConnection.Faulted
                 or SessionConnection.Stopped }:
                 _inStopWindow = false;
-                break;
-            // 子代理的每一次工具调用/中间回复都不提示——那是噪音。
-            // 只在子代理真正结束（完成/失败）时给一条边角提示。
-            case SessionEvent.SubagentUpdated { Kind: "completed" or "failed" } updated:
-                var detail = string.IsNullOrWhiteSpace(updated.Detail) ? string.Empty : "：" + updated.Detail;
-                AddTransientNotification(updated.Kind == "failed"
-                    ? $"子代理 {updated.Agent} 失败{detail}"
-                    : $"子代理 {updated.Agent} 已完成");
                 break;
         }
 

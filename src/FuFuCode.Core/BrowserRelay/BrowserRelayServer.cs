@@ -28,7 +28,8 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
     private readonly Channel<ReverseCommand> _outbox = Channel.CreateUnbounded<ReverseCommand>(
         new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
     private readonly ConcurrentDictionary<string, TaskCompletionSource<string>> _pending = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<Guid, WebSocket> _reverseSockets = new();
+    private sealed record ReverseSocket(WebSocket Socket, CancellationToken Disconnected);
+    private readonly ConcurrentDictionary<Guid, ReverseSocket> _reverseSockets = new();
     private readonly ConcurrentDictionary<Guid, string> _socketBrowserIds = new();
     private readonly ConcurrentDictionary<string, BrowserClientState> _browsers = new(StringComparer.Ordinal);
     private readonly Lock _claimGate = new();
@@ -250,7 +251,7 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
             lastHandshake = state.LastHandshakeUtc;
             lastSeen = state.LastSeenUtc;
         }
-        wsConnected = sid is { } g && _reverseSockets.TryGetValue(g, out var ws) && ws.State == WebSocketState.Open;
+        wsConnected = sid is { } g && _reverseSockets.TryGetValue(g, out var ws) && ws.Socket.State == WebSocketState.Open;
         if (wsConnected) return true;
         return lastHandshake != DateTimeOffset.MinValue &&
                now - lastHandshake < ConnectedWindow &&
@@ -346,7 +347,7 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
         try { listener?.Stop(); } catch (SocketException) { }
         foreach (var pending in _pending.Values) pending.TrySetResult(Error("外部浏览器桥已停止。"));
         _pending.Clear();
-        foreach (var ws in _reverseSockets.Values)
+        foreach (var (ws, _) in _reverseSockets.Values)
         {
             try { await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "shutdown", CancellationToken.None).ConfigureAwait(false); }
             catch { }
@@ -423,10 +424,8 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
         var sourceClient = target is not null ? target.BrowserId : _clientId;
         var address = !string.IsNullOrWhiteSpace(targetUrl) ? targetUrl : sourceUrl;
         var gate = target is not null ? target.Gate : _executeGate;
-        var requestedTimeoutMs = ReadInt(args, "timeoutMs");
-        var commandTimeoutMs = Math.Clamp(requestedTimeoutMs > 0 ? requestedTimeoutMs + 10_000 : 45_000, 45_000, 120_000);
+        // timeoutMs 是传给扩展的动作参数，不可把排队、两次人工确认或回传等待计入动作期限。
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _cts?.Token ?? CancellationToken.None);
-        lifetime.CancelAfter(TimeSpan.FromMilliseconds(commandTimeoutMs + 30_000));
         var token = lifetime.Token;
 
         string? Denial()
@@ -467,8 +466,10 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
             if (ApprovalHandler is null) return false;
             try
             {
-                return await ApprovalHandler(new BrowserRelayApprovalRequest(desc, HostOf(address) ?? "设备浏览器", address ?? string.Empty, isEscalation), token)
-                    .WaitAsync(token).ConfigureAwait(false) && !token.IsCancellationRequested;
+                var approved = await ApprovalHandler(new BrowserRelayApprovalRequest(desc, HostOf(address) ?? "设备浏览器", address ?? string.Empty, isEscalation), token)
+                    .WaitAsync(token).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                return approved;
             }
             catch (OperationCanceledException) { throw; }
             catch { return false; }
@@ -499,7 +500,7 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
                 var owner = ApprovalOwnerResolver?.Invoke();
                 var preApproved = needsApproval || string.Equals(ExecutionModeResolver?.Invoke(), "manual", StringComparison.OrdinalIgnoreCase);
                 var dispatchArgs = WithControlMeta(args, owner, preApproved, confirmed: false);
-                var result = await DispatchCommandAsync(action, dispatchArgs, target, commandTimeoutMs, token).ConfigureAwait(false);
+                var result = await DispatchCommandAsync(action, dispatchArgs, target, token).ConfigureAwait(false);
                 using (var resp = JsonDocument.Parse(result))
                 {
                     if (resp.RootElement.ValueKind == JsonValueKind.Object &&
@@ -510,7 +511,7 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
                         if (!await ApproveAsync("敏感操作：" + reasonText, isEscalation: true).ConfigureAwait(false))
                             return Error("用户拒绝了敏感操作。");
                         if (Denial() is { } postSensitive) return Error(postSensitive);
-                        result = await DispatchCommandAsync(action, WithControlMeta(args, owner, preApproved: true, confirmed: true), target, commandTimeoutMs, token).ConfigureAwait(false);
+                        result = await DispatchCommandAsync(action, WithControlMeta(args, owner, preApproved: true, confirmed: true), target, token).ConfigureAwait(false);
                     }
                 }
                 token.ThrowIfCancellationRequested();
@@ -525,11 +526,11 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return Error("外部浏览器动作等待超时或服务已停止，已拒绝。");
+            return Error("外部浏览器动作已取消或服务已停止。");
         }
     }
 
-    private async Task<string> DispatchCommandAsync(string action, string args, BrowserClientState? target, int timeoutMs, CancellationToken cancellationToken)
+    private async Task<string> DispatchCommandAsync(string action, string args, BrowserClientState? target, CancellationToken cancellationToken)
     {
         var id = Guid.NewGuid().ToString("N");
         var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -537,7 +538,7 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
         try
         {
             // 优先走实时 WebSocket 反向通道；指定目标浏览器时严格投递到该浏览器连接。
-            var pushedViaWs = false;
+            CancellationToken disconnected = default;
             var payload = $"{{\"t\":\"command\",\"id\":{JsonSerializer.Serialize(id)},\"action\":{JsonSerializer.Serialize(action)},\"arguments\":{args}}}";
             var bytes = Encoding.UTF8.GetBytes(payload);
             if (target is not null)
@@ -546,14 +547,14 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
                 lock (target.Sync) targetSocketId = target.SocketId;
                 if (targetSocketId is { } sid)
                 {
-                    if (!_reverseSockets.TryGetValue(sid, out var targetWs) || targetWs.State != WebSocketState.Open)
+                    if (!_reverseSockets.TryGetValue(sid, out var targetWs) || targetWs.Socket.State != WebSocketState.Open)
                         return Error($"浏览器 {target.BrowserId} 的 WebSocket 连接已断开。");
                     try
                     {
-                        await targetWs.SendAsync(bytes, WebSocketMessageType.Text, true, cancellationToken).ConfigureAwait(false);
-                        pushedViaWs = true;
+                        await targetWs.Socket.SendAsync(bytes, WebSocketMessageType.Text, true, cancellationToken).ConfigureAwait(false);
+                        disconnected = targetWs.Disconnected;
                     }
-                    catch
+                    catch (Exception) when (!cancellationToken.IsCancellationRequested)
                     {
                         return Error($"浏览器 {target.BrowserId} 的 WebSocket 发送失败。");
                     }
@@ -563,26 +564,23 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
             {
                 foreach (var pair in _reverseSockets)
                 {
-                    if (pair.Value.State != WebSocketState.Open) continue;
+                    if (pair.Value.Socket.State != WebSocketState.Open) continue;
                     try
                     {
-                        await pair.Value.SendAsync(bytes, WebSocketMessageType.Text, true, cancellationToken).ConfigureAwait(false);
-                        pushedViaWs = true;
+                        await pair.Value.Socket.SendAsync(bytes, WebSocketMessageType.Text, true, cancellationToken).ConfigureAwait(false);
+                        disconnected = pair.Value.Disconnected;
                         break;
                     }
-                    catch { }
+                    catch (Exception) when (!cancellationToken.IsCancellationRequested) { continue; }
                 }
             }
-            if (!pushedViaWs && !_outbox.Writer.TryWrite(new ReverseCommand(id, action, args)))
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!disconnected.CanBeCanceled && !_outbox.Writer.TryWrite(new ReverseCommand(id, action, args)))
                 return Error("外部浏览器桥命令队列不可用。");
 
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(TimeSpan.FromMilliseconds(timeoutMs));
-            try { return await tcs.Task.WaitAsync(timeout.Token).ConfigureAwait(false); }
-            catch (OperationCanceledException)
-            {
-                return Error($"外部浏览器动作 {action} 超时（扩展未在 {Math.Round(timeoutMs / 1000.0)} 秒内回传结果）。");
-            }
+            // 结果只可能由接收该命令的连接返回。即便在 Send 与注册之间断开，注册也会立即唤醒等待者。
+            using var registration = disconnected.Register(() => tcs.TrySetResult(Error("浏览器 WebSocket 连接已断开。")));
+            return await tcs.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
         finally { _pending.TryRemove(id, out _); }
     }
@@ -953,7 +951,8 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
     private async Task RunReverseBrowserWebSocketAsync(WebSocket ws, CancellationToken ct)
     {
         var id = Guid.NewGuid();
-        _reverseSockets[id] = ws;
+        using var disconnected = new CancellationTokenSource();
+        _reverseSockets[id] = new ReverseSocket(ws, disconnected.Token);
         StatusChanged?.Invoke();
         try
         {
@@ -984,6 +983,7 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
         finally
         {
             _reverseSockets.TryRemove(id, out _);
+            disconnected.Cancel();
             if (_socketBrowserIds.TryRemove(id, out var bid) && _browsers.TryGetValue(bid, out var state))
             {
                 lock (state.Sync)
@@ -1142,9 +1142,9 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
             }
             await WriteEmptyAsync(stream, 204, origin, ct).ConfigureAwait(false);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            await WriteEmptyAsync(stream, 204, origin, CancellationToken.None).ConfigureAwait(false);
+            await WriteEmptyAsync(stream, 204, origin, ct).ConfigureAwait(false);
         }
     }
 

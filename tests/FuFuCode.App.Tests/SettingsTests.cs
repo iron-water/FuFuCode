@@ -6,6 +6,7 @@ using FuFuCode.App.Features.SettingsExperience;
 using FuFuCode.App.Infrastructure;
 using FuFuCode.App.Integration;
 using FuFuCode.App.ViewModels;
+using FuFuCode.Core.Extensions;
 
 namespace FuFuCode.App.Tests;
 
@@ -35,6 +36,20 @@ internal static class SettingsTests
             UpdateCommandTests.Run(Check);
 
             SettingsCatalogTests.Run(Check);
+
+            // 绑定不假定固定扩展 ID，未启用也能发现；跨端或同名不应误操作。
+            static PluginItemViewModel Plugin(string id, bool offered = true) =>
+                new(new ExtensionManifest { Id = id, Name = id, Version = "1.0" }, offered, false, false, ExtensionPhase.Disabled);
+            var owners = new SettingsPageViewModel();
+            owners.MarketplacePlugins.Add(Plugin("remote.notes", offered: false));
+            owners.MarketplacePlugins.Add(Plugin("other.footnotes"));
+            Check(owners.FindSettingsPageOwner("notes") is null, "设置页不匹配其他端或仅后缀相同的扩展");
+            var owner = Plugin("fixture.vendor.Notes");
+            owners.MarketplacePlugins.Add(owner);
+            Check(owners.FindSettingsPageOwner("notes") == owner && owner.CanToggle && !owner.IsEnabled,
+                "设置页能定位唯一的已停用扩展，无需其运行时注册");
+            owners.MarketplacePlugins.Add(Plugin("alternative.notes"));
+            Check(owners.FindSettingsPageOwner("notes") is null, "多个设置页提供者时不误切任一扩展");
 
             // ================= 2. 升降级偏好持久化存取与恢复 =================
             Check(!SettingsNavPreference.CanMove("appearance"), "基础类条目不可升降级");
@@ -79,7 +94,7 @@ internal static class SettingsTests
                 "重新加载恢复升降级偏好");
 
             Check(SettingsNavCatalog.All.Where(d => reloaded.Current.EffectiveTier(d.Id) == SettingsNavTier.Features).Select(i => i.Id)
-                      .SequenceEqual(new[] { "marketplace", "terminal", "files", "automation", "notifications", "perf-monitor" }),
+                      .SequenceEqual(new[] { "marketplace", "terminal", "files", "notifications", "perf-monitor" }),
                 "升级的小功能并入大功能组");
             Check(SettingsNavCatalog.All.Where(d => reloaded.Current.EffectiveTier(d.Id) == SettingsNavTier.Other).Select(i => i.Id)
                       .SequenceEqual(new[] { "browser", "background", "config", "functions", "memory" }),
@@ -111,10 +126,7 @@ internal static class SettingsTests
             var demoteVm = new SettingsPageViewModel();
             demoteVm.AttachNavPreference(Path.Combine(root, "vm-demote"));
             Check(!demoteVm.Categories.Any(c => c.Id == "automation") && !demoteVm.OtherHubItems.Any(c => c.Id == "automation"),
-                "无打开项目时隐藏「Graph 与自主开发」");
-            demoteVm.GraphSettingsContent = new object();
-            Check(demoteVm.Categories.Any(c => c.Id == "automation"), "有 Graph 设置内容时显示「Graph 与自主开发」");
-            demoteVm.GraphSettingsContent = null;
+                "已退役的工作模式不出现在设置中");
             demoteVm.ToggleNavTierCommand.Execute(demoteVm.Categories.Single(c => c.Id == "terminal"));
             Check(!demoteVm.Categories.Any(c => c.Id == "terminal") &&
                   demoteVm.OtherHubItems.Single(c => c.Id == "terminal").Tier == SettingsNavTier.Other,
@@ -236,8 +248,8 @@ internal static class SettingsTests
             Check(searchVm.OtherHubItems.Any(c => c.Id == "notifications"),
                 "「其他」内容区列出二级功能入口");
             Check(searchVm.FilteredCategories.Count ==
-                  SettingsNavCatalog.All.Count(d => d.Id != "automation" && SettingsNavPreference.Empty.EffectiveTier(d.Id) != SettingsNavTier.Other) + 1,
-                "侧栏总数 = 一级条目（无项目时不含 Graph）+ 占位项");
+                  SettingsNavCatalog.All.Count(d => SettingsNavPreference.Empty.EffectiveTier(d.Id) != SettingsNavTier.Other) + 1,
+                "侧栏总数 = 一级条目+ 占位项");
             Check(searchVm.Categories.Any(c => c.Id == "appearance") &&
                   searchVm.OtherHubItems.Any(c => c.Id == "functions"),
                 "侧栏一级包含外观，「其他」包含会话与消息");
@@ -263,8 +275,14 @@ internal static class SettingsTests
             // ================= 4.1 显示分级与布局契约 =================
             Check(WorkbenchActionDefaults.Placement("session.rename").Position == UiActionPosition.SessionIsland &&
                   WorkbenchActionDefaults.Placement("session.fork").Position == UiActionPosition.SessionIsland &&
-                  WorkbenchActionDefaults.Placement("session.archive").Position == UiActionPosition.MenuLeft,
-                "即时会话动作由动态岛承载，归档仍留在会话管理菜单");
+                  WorkbenchActionDefaults.Placement("topology").Position == UiActionPosition.SessionIsland,
+                "即时会话动作与协作拓扑由动态岛承载");
+            const string contributedSessionAction = "session.fixture";
+            Check(Features.Shortcuts.ShortcutDefaults.ScopeOf(contributedSessionAction) == Features.Shortcuts.ShortcutScope.Chat &&
+                  WorkbenchActionDefaults.Placement(contributedSessionAction).Position == UiActionPosition.MenuLeft &&
+                  WorkbenchActionDefaults.SubMenu(contributedSessionAction) == "会话" &&
+                  WorkbenchActionDefaults.Icon(contributedSessionAction) == "Chat",
+                "未内建的会话动作按命名空间取得聊天快捷键范围、可见菜单与通用图标");
             Check(WorkbenchActionDefaults.Placement("status.duration").Position == UiActionPosition.StatusRight &&
                   WorkbenchActionDefaults.Placement("status.branch").Position == UiActionPosition.StatusRight,
                 "状态栏默认包含用时与分支指标");
@@ -273,10 +291,12 @@ internal static class SettingsTests
                 "动作图标显式映射覆盖终端与浏览器细分动作");
 
             var pluginLayout = new WorkbenchLayoutState();
+            Check(pluginLayout.Hidden[DockZone.Left] && pluginLayout.Pages[DockZone.Left].Count == 0 &&
+                  pluginLayout.Find("sessions") is null, "默认工作台没有内建会话管理页");
             pluginLayout.Pages[DockZone.Right] = ["changes", "plugin.page"];
             pluginLayout.Selected[DockZone.Right] = "plugin.page";
             var pluginLayoutText = pluginLayout.Serialize();
-            Check(WorkbenchLayoutState.Restore(pluginLayoutText, ["sessions", "files", "changes", "plugin.page"]).Find("plugin.page") == DockZone.Right,
+            Check(WorkbenchLayoutState.Restore(pluginLayoutText, ["files", "changes", "plugin.page"]).Find("plugin.page") == DockZone.Right,
                 "动态插件页在已知页面集合内可恢复停靠位置");
             Check(WorkbenchAppearance.Parse(new WorkbenchAppearance { Layout = pluginLayout }.Serialize())
                       .Layout!.Find("plugin.page") == DockZone.Right,

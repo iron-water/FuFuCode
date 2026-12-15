@@ -440,11 +440,11 @@ internal static class MouseTests
 
         var headerZones = frame.Mouse!.HeaderZones!;
         Require(headerZones.Any(z => z.Action == "commands") &&
-                headerZones.Any(z => z.Action == "move") &&
+                headerZones.Any(z => z.Action == "resume") &&
                 headerZones.Any(z => z.Action == "panel-left") &&
                 headerZones.Any(z => z.Action == "panel-right") &&
                 !headerZones.Any(z => z.Action == "model"),
-            "header publishes clickable zones for brand, project/move, panel toggles, and removes top-right model");
+            "header publishes clickable zones for brand, project/resume, panel toggles, and removes top-right model");
 
         var toolbarZones = frame.Mouse.ComposerToolbarZones!;
         Require(toolbarZones.Any(z => z.Action == "model") &&

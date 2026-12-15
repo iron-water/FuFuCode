@@ -10,7 +10,7 @@ fui --project C:\work\demo --session <ID>
 
 Enter 有两套可在 `/settings` 选择的方案。默认“Enter 换行”：空闲时 Enter 换行、`Ctrl+Enter` 发送；运行中 `Ctrl+Enter` 插话、`Shift+Enter` 排队、Enter 换行。另一套“Enter 发送”：空闲时 Enter 发送、`Shift+Enter` 换行；运行中 Enter 直接插话、`Ctrl+Enter` 排队、`Shift+Enter` 换行。`Alt+Enter` 与 `Ctrl+J` 始终换行。`Shift+Tab` 在“请求编辑 → 自动批准 → 完全访问”三档权限间循环。终端支持 xterm modifyOtherKeys、kitty CSI-u、SS3 和带事件类型的 CSI 方向键时会启用增强键上报；完全不报告 Shift 的旧终端无法区分 Shift+Enter 与 Enter。`PgUp` / `PgDn` 翻看记录，`Esc` 先清选择或关闭候选，再停止当前回合，`Ctrl+D` 退出。`Alt+V` 粘贴剪贴板图片。`Ctrl+Z` 撤销，`Ctrl+Shift+Z` 或 `Alt+Z` 重做，`Ctrl+Y` 粘贴最近删除的文本，`Alt+Y` 轮换删除历史。工具确认使用 `F2` 允许、`F3` 或 `Esc` 拒绝。按 `F1` 或空草稿按 `?` 打开三栏交互帮助弹窗；安全动作可在 `/settings keys`（或 `/settings` 按键分组）中重绑。长审批参数可在对话区翻阅。
 
-输入区支持 `Ctrl+A` 全选，`Shift+方向/Home/End/PgUp/PgDn` 按字素扩选；选中区域使用终端反色。输入或粘贴会替换选区，`Ctrl+C` / `Ctrl+X` / `Ctrl+V` 与 `Shift+Insert` 分别复制、剪切、粘贴。`Esc` 先清选择。鼠标滚轮每次滚动一行，`PgUp` / `PgDn` 按页翻看；鼠标点击草稿可定位字符；点击已选中的选择器行执行该项，点击其他行只移动选择；点击工具卡片切换折叠/紧凑/详细；点击已绘制的模型、effort、执行模式、队列、子代理、用量或上下文状态分段会打开对应入口。`Ctrl+Space` 只用当前 transcript、输入历史和项目相对路径生成词候选，不读取文件正文、不调用模型；输入 `:smile:` 等已知短码会显示 Emoji 候选，可在设置关闭并保留原始冒号文本。
+输入区支持 `Ctrl+A` 全选，`Shift+方向/Home/End/PgUp/PgDn` 按字素扩选；选中区域使用终端反色。输入或粘贴会替换选区，`Ctrl+C` / `Ctrl+X` / `Ctrl+V` 与 `Shift+Insert` 分别复制、剪切、粘贴。`Esc` 先清选择。鼠标滚轮每次滚动一行，`PgUp` / `PgDn` 按页翻看；鼠标点击草稿可定位字符；点击已选中的选择器行执行该项，点击其他行只移动选择；点击工具卡片切换折叠/紧凑/详细；点击已绘制的模型、effort、执行模式、队列、后台命令、用量或上下文状态分段会打开对应入口。`Ctrl+Space` 只用当前 transcript、输入历史和项目相对路径生成词候选，不读取文件正文、不调用模型；输入 `:smile:` 等已知短码会显示 Emoji 候选，可在设置关闭并保留原始冒号文本。
 
 Vim 模式可通过 `/settings vim` 或 `/settings` 的 `vim-mode` 持久开关启用，提示符显示 `INSERT` / `NORMAL`。实现的是明确子集：Insert 模式保持普通编辑；Normal 模式支持 `h/j/k/l`、`0/$`、`w/b`、`x`、`dd`、`yy/p`、`u`、`i/a/o`、`Esc`。Normal 中未列出的普通键会被吞掉，不会误提交；`Ctrl+C` 仍用于停止/清空/退出。
 
@@ -21,11 +21,11 @@ Vim 模式可通过 `/settings vim` 或 `/settings` 的 `vim-mode` 持久开关�
 | 要做什么 | 操作 |
 |---|---|
 | 连接模型提供商 | `/connect` 选择 Magpie、OpenAI Chat Completions、OpenAI Responses、Anthropic Messages 或自定义端点。Magpie 是普通网关入口，直接读取实时 `/v1/models`；Magpie 侧另有统一的 `fufu-magpie` 插件（合并管理 FuFuCode 桌面端与 FUI，采用 connect-only 模式），由 Magpie 同步网关端点、模型目录与默认思考等级至 FuFuCode 共享根 `settings.json`，具体模型在 FuFuCode 内部自由切换。手填端点可粘贴 `/v1` 或完整 `/chat/completions`、`/responses`、`/messages` 地址，有歧义时选择协议；模型目录不可用时仍可手填模型 ID。API Key 可直接存入 Windows Credential Manager，或输入 `env:NAME` 只引用环境变量。 |
-| Labmen 协作 | `/team` 或点击标题栏「拓扑」打开实时团队图与收件箱。`/team summon 目标` 从当前会话调集。←→ 切换团队，↑↓ 选择节点，Enter 跟随，S 发送，I 插话，X 连按两次停止，B 查看账单，Tab 切换收件箱，Enter 回复，Esc 返回对话。 |
-| 管理会话与内核 | `/new`（别名 `/clear`）新建；`/resume [ID\|all\|tree]` 搜索同项目或全部 FUMO 会话，传 `tree` 按父子分支树展开/折叠切换；`/rename [名称]` 改名（无参进入行内编辑）；`/fork [节点]` 从选中的用户消息分叉；`/move [路径]`（别名 `/mv`）移动到项目或文件夹；`/compact [force]` 压缩上下文；`/kernel [reload\|rollback]` 热重载新代前缀缓存或种子层回退上一代；`/context export [路径]` 导出 Markdown。切换后可找回本次打开期间原会话的未发草稿与附件。 |
+| Labmen 协作 | `/team` 或点击标题栏「拓扑」打开实时团队图与收件箱。`/team summon 目标` 从当前会话调集。←→ 切换团队，↑↓ 选择节点，Enter 跟随，S 发送，I 插话，X 连按两次停止，B 查看账单，P 发布分叉，Tab 切换收件箱，Enter 回复发给人类的提问或前往原会话审批，Esc 返回对话。团队成员切换模型和思考档位不会写入全局默认值。 |
+| 管理会话与内核 | `/new`（别名 `/clear`）新建；`/resume [ID\|all]` 跨项目按标题、消息预览、路径或 ID 搜索会话，按 Tab 切换是否包含空会话等记录；`/rename [名称]` 改名（无参进入行内编辑）；`/fork [节点]` 从选中的用户消息分叉；`/compact [force]` 压缩上下文；`/kernel [reload\|rollback]` 热重载新代前缀缓存或种子层回退上一代；`/context export [路径]` 导出 Markdown。切换后可找回本次打开期间原会话的未发草稿与附件。 |
 | 切模型、effort、能力与扩展 | `/model` 从实际端点目录搜索选择并联动选择 effort。`/thinking`（别名 `/effort`，`Alt+T`）打开 6 档滑条+芯片弹窗修改推理等级；`/capabilities [skills\|mcp\|关键词]` 查看能力、动态来源状态和项目信任。`Tab` 按来源、`Shift+Tab` 按类型过滤，支持管理的条目按 `F2` 查看保存与移除操作。`skills` 视图按 `Enter` 插入可调用的 `/skill:<名称>`，`mcp` 视图列出服务器及其状态；`/extensions`（别名 `/ext`）管理与桌面端共享 `ext/` 的扩展生命周期、声明式设置与数据面板。 |
 | 在运行中补充输入 | 默认方案下 `Ctrl+Enter` 插话、`Shift+Enter` 排队；“Enter 发送”方案下直接 Enter 插话、`Ctrl+Enter` 排队。也可显式使用 `/steer [文本]`（无参行内编辑）、`/queue [文本]`；`Alt+↑` 撤回排队消息；草稿在服务端 ack 前保留，失败时显示真实错误。 |
-| 查看与控制子代理 / 后台作业 | 状态栏显示运行中的子代理数量；`/jobs` 在同一面板分「后台 Shell」、「子代理运行中」与「子代理已完成/取消/未知」展示 `FuiAgentActivitySnapshot` 作业事件与后台 `run_command` 命令，支持关键词检索、新事件实时刷新与重开会话自动恢复持久化线程；FUMO 会话支持 `F2`/`Ctrl+R` 后台恢复续跑、`F3`/`Ctrl+X` 单作业取消（保留上下文）以及 `/jobs resume|stop <jobId>`，无控制事实源的会话明确标为不可用。 |
+| 查看后台命令 | `/jobs [命令 ID]` 只显示当前会话仍在运行的后台 Shell 命令。支持关键词检索、按 Enter 查看详情；命令完成后以可折叠的工具卡显示结果。 |
 | 浏览项目、Diff 与附件 | `/diff [路径\|review]` 无参列出工作区 Git 变更列表，传 `review` 输出概览，传 `<路径>` 查看着色 unified diff。`/attach [路径\|preview [路径]\|detach [路径]]`（或 `@路径` + `Tab`）浏览并附加项目文本/图片、本机预览文本或图片（含 SIXEL/半块），≥2 附件时 `/attach detach` 打开批量复选框移除弹窗；`/paste` 或 `Alt+V` 直接粘贴 Windows 剪贴板图片。`/context` 统一展示模型、窗口、已报告 Token（`usage`）、统计（`stats`）、详情（`info`）、附件、队列、计划与工具索引，未知值保持未知，绝不按字符估算 token。每回合最多 4 个附件、合计 10 MiB，单个文本文件最多 64 KiB。 |
 | 阅读、复制与外观调节 | `/transcript [关键词]`（`Ctrl+F`）统一搜索与全量浏览：支持 `Tab`/`Shift+Tab` 按角色过滤、流式 350ms 自动刷新与 `F5` 手动刷新、`Enter` 定位正文。`/copy` 选择最近或任意助手/用户消息、代码块、工具结果、提取出的所有 HTTP(S) URL 与会话 ID 写入剪贴板；`/retry` 重发上一条用户消息；`/history [关键词]`（`Ctrl+R`）找回输入历史；`/tools [collapsed\|compact\|detailed]`（`Ctrl+O`/`Alt+H`）切换工具卡片；`/settings thoughts`（`Ctrl+T`）切换思考块；`/panel [l\|r] [toggle\|focus\|zoom\|timeline\|layout\|名称]` 开关左右侧栏与 GUI 调优台；`/math-syntax [latex\|typst]`（别名 `/math`）切换公式语法。`Ctrl+U` / `Ctrl+K` / `Ctrl+W` 删除并写入 kill ring。 |
 
@@ -93,10 +93,7 @@ x = \frac{-b \pm \sqrt{b^2-4ac}}{2a}
 ```powershell
 dotnet run --project src/FuFuCode.Fui -- --project C:\work\demo
 dotnet run --project tests/FuFuCode.Fui.Tests
-dotnet run --project src/FuFuCode.Fui -- --graph-demo      # 终端画布技术验证 Demo（隐藏命令）
 pwsh scripts/packaging/publish-fui.ps1 -SharedRuntime        # 可选，共享 cli/dotnet 发布
 ```
-
-`--graph-demo` 是 AutoDev/Graph 工作台的终端复刻技术验证（不进会话、不读真实项目），`--bench` 与 `--capture` 是无终端模式（量测／导出截图）。
 
 默认可配合 `scripts/packaging/publish-fui.ps1` 构建共享运行时（`-SharedRuntime`）或独立单文件分发，便携拷贝亦可直接运行；需要可交互的 VT 终端，建议 Windows Terminal。

@@ -166,7 +166,6 @@ internal static class FuiKeyBindingCatalog
     internal const string CycleThinking = "thinking-cycle";
     internal const string ResumeSession = "resume";
     internal const string NewSession = "new-session";
-    internal const string MoveSession = "move-session";
     internal const string OpenSettings = "settings";
     internal const string CopySelection = "copy-selection";
     internal const string CyclePlanDock = "plan-dock";
@@ -186,7 +185,6 @@ internal static class FuiKeyBindingCatalog
         new(CycleThinking, "切换思考等级", "alt+t", "打开当前模型的推理/思考等级选择器（/thinking）。"),
         new(ResumeSession, "恢复历史会话", "ctrl+alt+o", "打开跨项目会话恢复选择器（/resume）。"),
         new(NewSession, "新建会话", "ctrl+alt+n", "在当前项目新建空白会话（/new）。"),
-        new(MoveSession, "移动会话到项目", "ctrl+alt+g", "打开 /move 选择器，移入其他项目或新文件夹。"),
         new(OpenSettings, "打开设置中心", "ctrl+alt+s", "打开 /settings 配置面板。"),
         new(CopySelection, "复制选中正文", "ctrl+shift+c", "复制当前选中的对话或输入文本（不触发 Ctrl+C 停止/清空）。"),
         new(CyclePlanDock, "切换待办底栏", "ctrl+alt+p", "循环切换输入框上方 TODO 栏（紧凑/展开/隐藏）。"),

@@ -148,7 +148,7 @@ public partial class ChatPage
         _ = new ChatInfoBubble(modeButton, () => ("权限模式", DataContext is MainViewModel current
             ? current.Input.ExecutionMode switch { "manual" => "人工确认", "auto" => "自动审批", "full" => "完全访问", "plan" => "规划模式", var mode => mode }
             : "暂无会话"));
-        _ = new ChatInfoBubble(SessionProjectChip, () => ("会话项目", SessionContextRequested?.Invoke()?.ProjectName ?? "无项目"));
+        _ = new ChatInfoBubble(SessionProjectChip, () => ("会话项目", (DataContext as MainViewModel)?.Conversation.ProjectName ?? "无项目"));
         _ = new ChatInfoBubble(ModelButton, () => ("当前模型", DataContext is MainViewModel current
             ? current.Settings.CurrentModelText : "暂无会话"));
         _ = new ChatInfoBubble(ThinkingButton, () => ("思考等级", DataContext is MainViewModel current
@@ -186,6 +186,27 @@ public partial class ChatPage
         }
         AttachContextButton.Flyout = attachments;
     }
+    internal string OpenComposerControl(string action)
+    {
+        if (action == "detach")
+        {
+            if (DataContext is not MainViewModel vm || !vm.Input.HasAttachments) return "当前没有附件。";
+            var menu = new MenuFlyout();
+            foreach (var file in vm.Input.Attachments)
+            {
+                var remove = new MenuItem { Header = "移除 " + file.Name };
+                remove.Click += (_, _) => vm.Input.RemoveAttachmentCommand.Execute(file);
+                menu.Items.Add(remove);
+            }
+            menu.ShowAt(AttachContextButton);
+            return string.Empty;
+        }
+        var target = action switch { "mode" => _executionModeButton, "model" => ModelButton, _ => AttachContextButton };
+        if (target is not { IsEnabled: true, Flyout: { } flyout }) return "该操作当前不可用。";
+        flyout.ShowAt(target);
+        return string.Empty;
+    }
+
     private void BuildExecutionModeMenu(MenuFlyout menu)
     {
         menu.Items.Clear();

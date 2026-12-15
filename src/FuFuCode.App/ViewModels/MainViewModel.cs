@@ -12,11 +12,10 @@ using FuFuCode.Core.Extensions;
 
 namespace FuFuCode.App.ViewModels;
 
-/// <summary>主区域页面：对话 / 扩展 / 设置（M6）。</summary>
+/// <summary>主区域页面：对话 / 设置 / 协作拓扑。</summary>
 public enum AppPage
 {
     Chat,
-    Graph,
     Settings,
     Topology,
 }
@@ -25,7 +24,7 @@ public enum AppPage
 public sealed partial class MainViewModel : ViewModelBase
 {
     public MainViewModel(IChatSession session, IClipboardService clipboard, IRefreshScheduler refreshScheduler,
-        IReadOnlyList<SessionItemViewModel>? sessions = null, SidebarViewModel.Callbacks? sidebarCallbacks = null)
+        ConversationHeaderViewModel? conversation = null)
     {
         Session = session;
         Timeline = new TimelineViewModel(session, refreshScheduler, clipboard);
@@ -34,8 +33,7 @@ public sealed partial class MainViewModel : ViewModelBase
         FuFuCode.Core.Diagnostics.StartupProbe.Mark("vm.input", "InputViewModel");
         StatusBar = new StatusBarViewModel(session);
         FuFuCode.Core.Diagnostics.StartupProbe.Mark("vm.statusbar", "StatusBarViewModel");
-        Sidebar = new SidebarViewModel(session, Timeline, sessions, sidebarCallbacks);
-        FuFuCode.Core.Diagnostics.StartupProbe.Mark("vm.sidebar", "SidebarViewModel");
+        Conversation = conversation ?? new ConversationHeaderViewModel();
         Commands = new ComposerCommandsViewModel();
         Settings = new SettingsPageViewModel();
         FuFuCode.Core.Diagnostics.StartupProbe.Mark("vm.rest", "extensions/settings/workspace");
@@ -49,8 +47,7 @@ public sealed partial class MainViewModel : ViewModelBase
     public IChatSession Session { get; }
 
     /// <summary>侧栏副标题：如实标注数据来源，mock 不得冒充真实连接。</summary>
-    public string ModeText => Session is Integration.UnopenedChatSession ? "项目工作区 · 尚未打开聊天" :
-        Session is MockChatSession ? "mock 数据演示 · 未连接真实后端" :
+    public string ModeText => Session is MockChatSession ? "mock 数据演示 · 未连接真实后端" :
         "真实 " + (Session is IBackendChatSession backend ? backend.BackendName : "后端") + " 会话";
 
     /// <summary>当前项目根：Markdown 相对图片按此解析。由组合根在切换项目时写入。</summary>
@@ -62,7 +59,7 @@ public sealed partial class MainViewModel : ViewModelBase
 
     public StatusBarViewModel StatusBar { get; }
 
-    public SidebarViewModel Sidebar { get; }
+    public ConversationHeaderViewModel Conversation { get; }
 
     /// <summary>输入区命令浮层 VM。</summary>
     public ComposerCommandsViewModel Commands { get; }
@@ -74,7 +71,6 @@ public sealed partial class MainViewModel : ViewModelBase
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsChatPage))]
-    [NotifyPropertyChangedFor(nameof(IsGraphPage))]
     [NotifyPropertyChangedFor(nameof(IsSettingsPage))]
     [NotifyPropertyChangedFor(nameof(CurrentPageContent))]
     private AppPage _currentPage = AppPage.Chat;
@@ -102,7 +98,6 @@ public sealed partial class MainViewModel : ViewModelBase
     }
 
     public bool IsChatPage => CurrentPage == AppPage.Chat;
-    public bool IsGraphPage => CurrentPage == AppPage.Graph;
 
     public bool IsSettingsPage => CurrentPage == AppPage.Settings;
 

@@ -183,21 +183,6 @@ internal sealed class SessionHub : IAsyncDisposable
         return new(child.Info, fork.ParentSessionId, fork.ForkEntryId);
     }
 
-    /// <summary>
-    /// 把会话移到另一个项目。会话文件换了位置、工作区换了根，旧的活实例作废：先卸载它（订阅者收到 closed 帧），
-    /// 再按新位置装载同一会话 ID，工具环境沿用。
-    /// </summary>
-    public async Task<HostMoved> MoveAsync(HostMoveArgs args, CancellationToken cancellationToken)
-    {
-        var (source, pin) = await AcquireAsync(args.SessionId, cancellationToken).ConfigureAwait(false);
-        // Do not leave an unpinned interval between opening and adopting a replacement generation.
-        using var lease = pin;
-        var moved = await source.MoveAsync(args, cancellationToken).ConfigureAwait(false);
-        var session = await AdoptAsync(moved.Session, replacing: source).ConfigureAwait(false);
-        return new(session.Info, moved.TargetProject.Path, moved.TargetProjectName, moved.TargetSectionName,
-            moved.CreatedProject, moved.RelocatedAssets);
-    }
-
     public IReadOnlyList<HostSessionInfo> List(string? projectPath)
     {
         var metadata = services.Manager.Metadata;
@@ -274,7 +259,7 @@ internal sealed class SessionHub : IAsyncDisposable
     // Commit the new bindings while no Acquire/Subscribe can observe a stale generation. Failure before
     // commit leaves the old sessions intact; once committed, cancellation must not interrupt retirement.
     internal async Task<TeamResult> RebindIdleAsync(string[] ids, bool loadTarget,
-        Func<IReadOnlyDictionary<string, HubSession>, TeamResult> commit, CancellationToken token)
+        Func<IReadOnlyDictionary<string, HubSession>, TeamResult> commit, CancellationToken token, Action? afterUnload = null)
     {
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
@@ -300,6 +285,7 @@ internal sealed class SessionHub : IAsyncDisposable
                 try { await session.DisposeAsync().ConfigureAwait(false); }
                 catch (Exception e) { services.Log.Write("retire " + session.Info.Id + " failed: " + e.Message); }
             }
+            afterUnload?.Invoke();
             return result;
         }
         finally { _gate.Release(); }

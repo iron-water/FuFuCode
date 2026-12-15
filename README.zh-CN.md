@@ -7,7 +7,7 @@
 
 **基于纯 C# FUMO 微内核的本地优先编码 Agent、全屏终端工作台与可扩展桌面应用。**
 
-只需提供代码仓库与任意 OpenAI 兼容、Anthropic Messages 或 Google Gemini 模型端点，FuFuCode 即可沿调用链深入源码、改写文件并执行本机测试。你可以先在 **CLI** 管道中完成一次 Diff 审查，无缝切入全屏终端 **FUI**（原生支持 SIXEL 图像、KaTeX 公式、TikZ 矢量图、15 种 Mermaid 图表与实时 Diff），或在基于 **Avalonia** 的**桌面 App** 中打开完全同步的共享 **`FumoHost`** 会话，使用多区停靠、浮动窗口、内嵌 WebView2 与 Browser-Use 自动化、Chrome MV3 伴随扩展、AutoDev 持久化任务图以及影子 Git / ReFS 检查点。
+只需提供代码仓库与任意 OpenAI 兼容、Anthropic Messages 或 Google Gemini 模型端点，FuFuCode 即可沿调用链深入源码、改写文件并执行本机测试。你可以先在 **CLI** 管道中完成一次 Diff 审查，无缝切入全屏终端 **FUI**（原生支持 SIXEL 图像、KaTeX 公式、TikZ 矢量图、15 种 Mermaid 图表与实时 Diff），或在基于 **Avalonia** 的**桌面 App** 中打开完全同步的共享 **`FumoHost`** 会话，使用多区停靠、浮动窗口、Chrome MV3 伴随扩展、Labmen 团队协作以及影子 Git / ReFS 检查点。
 
 [English](README.md) · **简体中文** · [最新版本发布](https://github.com/iron-water/FuFuCode/releases) · [第三方许可说明](THIRD-PARTY-NOTICES.md)
 
@@ -24,7 +24,7 @@
 - [模型协议适配、思考强度与凭据链路](#模型协议适配思考强度与凭据链路)
 - [共享后台宿主守护进程（`FumoHost`）](#共享后台宿主守护进程fumohost)
 - [三大前端宿主详解：桌面 App、FUI 与 CLI](#三大前端宿主详解桌面-appfui-与-cli)
-- [AutoDev 任务图、`FuFuReFS` 与盲审系统](#autodev-任务图fufurefs-与盲审系统)
+- [Labmen 团队与工作区](#labmen-团队与工作区)
 - [`sdk: 2` 插件与扩展生态（`ext/`）](#sdk-2-插件与扩展生态ext)
 - [解耦安装拓扑与用户数据目录（`AppDataLayout`）](#解耦安装拓扑与用户数据目录appdatalayout)
 - [源码构建、打包、离线测试与 CI](#源码构建打包离线测试与-ci)
@@ -40,7 +40,7 @@ FuFuCode 基于 **`.NET 11`（`net11.0`）** 构建，以严格的下三角单�
 ```mermaid
 flowchart TB
     subgraph Heads["多端入口与后台宿主进程"]
-        APP["FuFuCode.App<br/>Avalonia 12.1.3 + WebView2"]
+        APP["FuFuCode.App<br/>Avalonia 12.1.3"]
         FUI["FuFuCode.Fui (fui)<br/>SIXEL + CSharpMath + TUI 工作台"]
         CLI["FuFuCode.Cli (fufucode / ffc)<br/>命令行与脚本自动化入口"]
         DAEMON["FuFuCode.Daemon (FumoHost)<br/>127.0.0.1 WebSocket IPC v2"]
@@ -48,8 +48,6 @@ flowchart TB
 
     subgraph FeatureHosts["特性编排与扩展 UI 契约"]
         EXTUI["FuFuCode.App.ExtensionUi<br/>Avalonia 扩展面板/预览契约"]
-        AUTODEV["FuFuCode.AutoDev<br/>SQLite Graph DAG + Worktree/ReFS"]
-        REVIEW["FuFuCode.LocalReview<br/>定额只读代码盲审"]
     end
 
     CORE["FuFuCode.Core<br/>会话持久化、SQLite 元数据、RemoteHostClient、ToolchainCatalog"]
@@ -60,17 +58,15 @@ flowchart TB
         PROTO["FuFuCode.Fumo.Protocols<br/>OpenAI / Responses / Anthropic / Gemini"]
         SCRIPT["FuFuCode.Fumo.Scripting<br/>Jint + LuaCSharp + Roslyn 预算重写器"]
         KERNEL["FuFuCode.Fumo.Kernel<br/>零依赖能力总线、调度池、事件存储、服务总线"]
-        ABST["FuFuCode.App.Abstractions<br/>零依赖 UI 会话与 Graph 契约"]
+        ABST["FuFuCode.App.Abstractions<br/>零依赖 UI 会话与 Harness 契约"]
         REFS["vendor/FuFuReFS (net8.0)<br/>ReFS 零拷贝克隆与 POSIX 删除"]
     end
 
-    APP --> EXTUI & AUTODEV & REVIEW & ABST
+    APP --> EXTUI & CORE & ABST
     FUI --> CORE & IMG
-    CLI --> CORE & AUTODEV
+    CLI --> CORE
     DAEMON --> CORE & IMG
     EXTUI --> CORE
-    AUTODEV --> CORE & ABST
-    REVIEW --> CORE & ABST
     CORE --> FUMO & ABST
     IMG --> FUMO
     FUMO --> KERNEL & PROTO & SCRIPT & REFS
@@ -85,17 +81,15 @@ flowchart TB
 | [`src/FuFuCode.Fumo.Kernel/`](src/FuFuCode.Fumo.Kernel/) | 零外部依赖微内核：能力描述符、效应标志位、并发池调度器、事件存储接口、服务注册表与事件总线 | 纯 .NET BCL |
 | [`src/FuFuCode.Fumo.Protocols/`](src/FuFuCode.Fumo.Protocols/) | `openai-completions`、`openai-responses`、`anthropic-messages`、`google-generative-ai` 流式驱动与 `/models` 目录发现 | `Fumo.Kernel` |
 | [`src/FuFuCode.Fumo.Scripting/`](src/FuFuCode.Fumo.Scripting/) | 限额进程内动态工具执行引擎（JSON、JS `Jint`、Lua `LuaCSharp`、Roslyn C# AST 预算注入）及内置技能 | `Fumo.Kernel`、`Jint` `4.18.2`、`LuaCSharp` `0.5.8`、`Microsoft.CodeAnalysis.CSharp` `5.12.0` |
-| [`src/FuFuCode.Fumo/`](src/FuFuCode.Fumo/) | 完整编码 Agent 底座：9 个内置基础工具、元工具、代际前缀缓存、摘要压缩与 `recall`、影子 Git、安全规则评估、Windows 写入沙箱、MCP 客户端与子代理 | `Fumo.Kernel`、`Fumo.Protocols`、`Fumo.Scripting`、`FuFuReFS` |
+| [`src/FuFuCode.Fumo/`](src/FuFuCode.Fumo/) | 完整编码 Agent 底座：9 个内置基础工具、元工具、代际前缀缓存、摘要压缩与 `recall`、影子 Git、安全规则评估、Windows 写入沙箱、MCP 客户端与团队角色模板 | `Fumo.Kernel`、`Fumo.Protocols`、`Fumo.Scripting`、`FuFuReFS` |
 | [`src/FuFuCode.Imaging/`](src/FuFuCode.Imaging/) | 跨平台图像编解码（`PNG`、`JPEG`、`WebP`、`GIF`、`BMP`、`ICO`、`SVG`、`QOI`、`TGA`、`Netpbm`、`Farbfeld`、`HDR` 及 Windows WIC）、模型图片归一化、SIXEL 量化 | `Fumo`、`SkiaSharp` `2.88.9`、`Svg.Skia` `4.0.0` |
-| [`src/FuFuCode.App.Abstractions/`](src/FuFuCode.App.Abstractions/) | UI 无关抽象契约：`IChatSession`、消息重建器、时间线模型、Harness 契约与 Graph 门禁策略 | 纯 .NET BCL |
+| [`src/FuFuCode.App.Abstractions/`](src/FuFuCode.App.Abstractions/) | UI 无关抽象契约：`IChatSession`、消息重建器、时间线模型与 Harness 契约 | 纯 .NET BCL |
 | [`src/FuFuCode.Core/`](src/FuFuCode.Core/) | `AppDataLayout`、SQLite 元数据（`desktop.db`）、`FumoHostClient`、`sdk: 2` 扩展扫描与生命周期宿主、`ToolchainCatalog`、`BuildInfo` 与浏览器桥 | `Fumo`、`App.Abstractions`、`Microsoft.Data.Sqlite` `11.0.0` |
 | [`src/FuFuCode.App.ExtensionUi/`](src/FuFuCode.App.ExtensionUi/) | 桌面端扩展 UI 契约层（`UiExtensionRegistry`、`IWorkspacePage`、文件预览、导出格式与自定义消息组件） | `Core`、`Avalonia` `12.1.3`、`CommunityToolkit.Mvvm` `8.4.2` |
-| [`src/FuFuCode.AutoDev/`](src/FuFuCode.AutoDev/) | 持久化 Graph DAG 权威（`kernel.db`）、按角色裁剪的 Graph 工具、ReFS / Git 隔离工作区池、受管验证与 Git 自动集成、独立盲审 | `Core`、`App.Abstractions`、`Microsoft.Data.Sqlite` `11.0.0` |
-| [`src/FuFuCode.LocalReview/`](src/FuFuCode.LocalReview/) | 只读 Git Diff 快照捕获、字节预算受控盲审载荷构建、新鲜度复验、基于快照行号的发现校验与 `v1` 导出 | `Core`、`App.Abstractions` |
 | [`src/FuFuCode.Daemon/`](src/FuFuCode.Daemon/) | `FumoHost` 单实例本机守护进程，托管在线会话、全局并发/Token 池、后台扩展计划任务、浏览器中继与自启服务 | `Core`、`Imaging` |
-| [`src/FuFuCode.Cli/`](src/FuFuCode.Cli/) | 无头命令行宿主（`fufucode`，简写 `ffc`），覆盖对话、会话、跨进程审批、设置、工具链、扩展、Graph、浏览器中继、宿主控制与更新 | `Core`、`AutoDev` |
-| [`src/FuFuCode.Fui/`](src/FuFuCode.Fui/) | 全屏终端工作台（`fui`），差异渲染器、37 条斜杠命令、Vim 子集、LaTeX/Typst/TikZ/Mermaid/Skia 图表与 SIXEL 图像 | `Core`、`Imaging`、`CSharpMath.SkiaSharp` `0.5.1` |
-| [`src/FuFuCode.App/`](src/FuFuCode.App/) | 基于 Avalonia `12.1.3` 的桌面端（Fluent v2 Token、自定义标题栏与 Mica、三停靠区与浮动窗、内嵌 WebView2 + Browser-Use、托盘与单实例守卫） | `App.Abstractions`、`App.ExtensionUi`、`Core`、`AutoDev`、`LocalReview`、`WebView2` `1.0.4258.31` |
+| [`src/FuFuCode.Cli/`](src/FuFuCode.Cli/) | 无头命令行宿主（`fufucode`，简写 `ffc`），覆盖对话、会话、跨进程审批、设置、工具链、扩展、Labmen 团队、浏览器中继、宿主控制与更新 | `Core` |
+| [`src/FuFuCode.Fui/`](src/FuFuCode.Fui/) | 全屏终端工作台（`fui`），差异渲染器、斜杠命令、Vim 子集、LaTeX/Typst/TikZ/Mermaid/Skia 图表与 SIXEL 图像 | `Core`、`Imaging`、`CSharpMath.SkiaSharp` `0.5.1` |
+| [`src/FuFuCode.App/`](src/FuFuCode.App/) | 基于 Avalonia `12.1.3` 的桌面端（Fluent v2 Token、自定义标题栏与 Mica、三停靠区与浮动窗、托盘与单实例守卫） | `App.Abstractions`、`App.ExtensionUi`、`Core` |
 | [`vendor/FuFuReFS/`](vendor/FuFuReFS/) | ReFS 区块克隆（`FSCTL_DUPLICATE_EXTENTS_TO_FILE`）与自底向上并行删除库（`net8.0`） | 纯 BCL + Win32 P/Invoke |
 | [`ext/`](ext/) | `sdk: 2` 官方扩展集合与伴随扩展（无头宿主模块、Avalonia 面板、无头 UI 自动化、Chrome/Edge MV3 扩展、Magpie 插件） | `Private="false"` 共享宿主程序集 |
 | [`tools/`](tools/) | Windows 原生 C 宿主：`hostfxr` 进程内加载器（`host.c`，支持 `current.txt` 原子切换）与 GUI/控制台子系统分发启动器（`fufucode.c`） | MinGW / MSVC + `windows.h` |
@@ -112,7 +106,7 @@ flowchart TB
 - **外部依赖说明**：
   - **Git** 必须位于 `PATH`（供影子工作区检查点与 worktree 分叉使用）。
   - FUMO 默认核心**不依赖 Node.js、Bun 或 Python**；仅当启用特定扩展或用户构建链路需要时，才可通过 `fufucode runtime` 按需管理 `node`/`bun`/`python`/`git-bash`。
-  - 桌面端内置浏览器需要 Windows **Edge WebView2 Evergreen Runtime**。
+  - `main` 的桌面端通过 [Chrome/Edge MV3 伴随扩展](ext/browser-extension-mv3/README.md) 连接外部浏览器，不再内嵌浏览器。
 - **从 1.x 迁移提示**：升级 2.x 前请先备份数据目录或通过 `FUFUCODE_DATA_ROOT` 隔离试用。FUMO 2.x 改为只追加 `.jsonl` 事件日志，**不迁移或恢复 1.x 的 `.json` 会话快照**。
 
 ---
@@ -175,9 +169,9 @@ FUMO 同步维护两条通过 `CheckpointId` 相互索引的独立历史：
 ### 「代（Generation）」与前缀缓存铁律（推小拉大）
 
 FUMO 将长对话 KV-Cache 命中率视为架构一等公民：
-- **单代固定前缀（`BuildGenerationPrompt`）**：每代（Generation）仅在换代边界构建一次 `_stablePrompt`——由基础系统提示词、`APPEND_SYSTEM.md`、项目指令链（`AGENTS.override.md` > `AGENTS.md` > `CLAUDE.md` > `GEMINI.md`，默认上限 `32,000` 字符）、规则文件（`RULES.md` / `rules/*.md`，`alwaysApply: true` 上限 `8,000` 字符，`globs:` 按索引列出）以及常驻能力目录（技能、MCP、子代理、扩展提示段）组成。
+- **单代固定前缀（`BuildGenerationPrompt`）**：每代（Generation）仅在换代边界构建一次 `_stablePrompt`——由基础系统提示词、`APPEND_SYSTEM.md`、项目指令链（`AGENTS.override.md` > `AGENTS.md` > `CLAUDE.md` > `GEMINI.md`，默认上限 `32,000` 字符）、规则文件（`RULES.md` / `rules/*.md`，`alwaysApply: true` 上限 `8,000` 字符，`globs:` 按索引列出）以及常驻能力目录（技能、MCP、团队角色模板、扩展提示段）组成。
 - **多端与多 Worktree 字节级一致**：诸如工作区物理路径等易变环境上下文**绝不写入系统提示前缀**。同一项目的桌面 App、FUI、CLI 与并行 worktree 拥有完全一致的前缀字节，最大化命中服务端前缀缓存。
-- **代内只追加尾部（Append-Only Tail Deltas）**：同代运行期间工作路径切换、`update_plan` 更新、工具/MCP/技能/子代理变动全部作为轻量 `User` 角色 `【…】` 注记追加在消息列表末尾，绝不回溯改写历史前缀。
+- **代内只追加尾部（Append-Only Tail Deltas）**：同代运行期间工作路径切换、`update_plan` 更新、工具/MCP/技能/团队角色模板变动全部作为轻量 `User` 角色 `【…】` 注记追加在消息列表末尾，绝不回溯改写历史前缀。
 - **无损事件日志 + 有界压缩与 `recall`**：当上下文接近 `CompactionThreshold`（默认 `0.85`，未知窗口时按 `PhysicalHistoryChars = 2,000,000` 字符触发）、发生上下文溢出重试或手动执行 `/compact` 时，引擎按完整轮次归纳旧历史，生成确定性 `[压缩时保留的状态台账]`（涉及文件、最近 8 条 `run_command` 退出码、失败计数、当前计划与置顶用户约束），超长工具结果按头 `48 KB` / 尾 `16 KB` 裁剪，并在摘要中留下 `\n[原文：recall from=X to=Y]` 坐标，供模型用 `recall` 工具随时拉回原始记录。
 - **`/reload` 与 `/kernel rollback`**：`/reload` 开启新一代并固化新挂载工具或候选渲染策略；`/kernel rollback` 在一切 Hook 前触发，可将激活试跑的 `IContextRenderer`（3 轮观察期内自动故障退回）或当前 Generation 回滚至上一代，不破坏已落盘事件日志。
 
@@ -202,7 +196,8 @@ FUMO 将长对话 KV-Cache 命中率视为架构一等公民：
 | **元工具** | `recall` | `Read` | 按事件序列号区间 `[from, to]` 拉回未压缩原文（`limit` 上限 `32,000` 字符） |
 | **元工具** | `skill` | `External` | 分层 Markdown 技能 `list`、`get`、`upsert`、`delete`、`reload` |
 | **元工具** | `mcp` | `External` | MCP 服务/工具 `list_servers`、`list_tools`、`call`、`upsert_server`、`remove_server`、`toggle_server`、`reload`（并发池 `4`） |
-| **元工具** | `subagent` | `Read \| Write` | 派生前后台子代理（读写共享父工作区时施加 `Barrier("*")` 屏障，支持独立 worktree 隔离） |
+| **元工具** | `team` | `Session` | 通过 `FumoHost` 调集和协调 Labmen 成员、查看状态与读取结果 |
+| **元工具** | `msg`、`board` | `Session` | 团队成员沿已有连接收发消息，在共享事实板上发布或查阅记录 |
 
 ---
 
@@ -272,7 +267,7 @@ FuFuCode 定位为具备完全主机能力的工程工具，同时通过结构�
 
 ## 共享后台宿主守护进程（`FumoHost`）
 
-桌面 App、FUI、CLI 与 AutoDev 执行器共同连接每数据根单实例的 **`FumoHost.exe`**（`src/FuFuCode.Daemon`）：
+桌面 App、FUI 与 CLI 共同连接每数据根单实例的 **`FumoHost.exe`**（`src/FuFuCode.Daemon`）：
 
 - **安全本机 IPC v2**：基于独占锁 `host/host.lock` 与 `<dataRoot>/host/endpoint.json`（含 `Pid`, `Port`, `Token`, `Protocol=2`, `Epoch`），仅监听 `127.0.0.1` 的 `/fumohost/v1` WebSocket 端点，使用常量时间 Bearer Token 校验并拒绝带 `Origin` 头的浏览器跨站请求（`403`）。
 - **不断流无缝重连**：为每个活跃会话维护 `4096` 帧环形缓冲（`4–32 MiB` 自适应字节上限）；FUI 执行 `/update relaunch`、CLI 二次接入或桌面端重启均可按 `Epoch` 与游标增量重放恢复。
@@ -285,16 +280,15 @@ FuFuCode 定位为具备完全主机能力的工程工具，同时通过结构�
 ### 1. 桌面端 App（`src/FuFuCode.App`）
 
 - **界面引擎与原生窗体**：基于 **Avalonia `12.1.3`** + **`SkiaSharp` `3.119.4`** + **`LiveMarkdown.Avalonia` `2.4.3`**，采用 WinUI Fluent v2 语义 Token、48 px 自定义标题栏（居中 `SessionIsland` 会话胶囊）、Windows Mica 半透明材质，支持软件渲染回退与 GPU 缓存限制（`MemoryProfile`）。
-- **高度自由的工作区布局**：左 / 右 / 下三个可折叠带动画停靠区（窄窗 `< 1100 DIP` 自动切为抽屉浮层）、标签页任意跨区拖拽或拖出成独立**浮动窗口**（支持整栏浮动、独立置顶与窗口坐标持久化）、同会话多开同步窗口（`window.new` / `window.session`）、边栏独立**侧聊**（支持一键升为主会话）以及临时 Scratch 工作区（"不在项目中工作"）。
-- **核心工作面板**：`overview`（跨项目会话树）、`files`（文件树 + 多格式只读预览，支持 Markdown/Mermaid/JSON/YAML/CSV/图文/SVG/十六进制/PDF 文本与图表扩展）、`changes`（工作区 Git 或单会话口径代码 Diff）、`notifications`（通知中心与 Windows Toast 审批回调）、`local-review`、内置浏览器 `browser`（Windows）及 Graph 辅助面板。
-- **21 个设置大类（23 个子页）与全局命令面板（`Ctrl+K` / `Ctrl+Shift+P`）**：统一索引全部功能动作、打开中会话与设置项；支持单实例激活互斥与系统托盘常驻（`CloseToTray`、最近/置顶会话切换、主题色调色盘）。
-- **内置 WebView2 浏览器与 Browser-Use 防护**：各标签页独占隔离 `CoreWebView2Controller` + HWND 容器，受 `BrowserMemoryGovernor`（默认热页签上限 `3`、WebView2 总内存配额 `500 MB`、2 分钟休眠 / 5 分钟回收）管控；站点规则（允许/询问/拒绝）、`EnableFullCdpAccess` 与 `browser_evaluate` 二次门禁、敏感点击（提交/支付/删除）与回车输入强制人工确认。
+- **高度自由的工作区布局**：左 / 右 / 下三个可折叠带动画停靠区（窄窗 `< 1100 DIP` 自动切为抽屉浮层）、标签页任意跨区拖拽或拖出成独立**浮动窗口**（支持整栏浮动、独立置顶与窗口坐标持久化）、同会话多开同步窗口（`window.new` / `window.session`）以及临时 Scratch 工作区（"不在项目中工作"）。
+- **团队与扩展面板**：打开 **Labmen 协作拓扑** 查看成员与连接。当前原生安装包随附通知与侧栏扩展；[侧聊](ext/sidechat/) 是单独安装的可选扩展。
+- **全局命令面板（`Ctrl+K` / `Ctrl+Shift+P`）**：统一索引全部功能动作、打开中会话与设置项；支持单实例激活互斥与系统托盘常驻（`CloseToTray`、最近/置顶会话切换、主题色调色盘）。
 
 ### 2. 全屏终端工作台 FUI（`src/FuFuCode.Fui`）
 
 独立轻量终端工作台，完整按键与功能手册见 [`src/FuFuCode.Fui/README.md`](src/FuFuCode.Fui/README.md)：
 - **全能终端富呈现**：80 ms 刷新周期的差异终端画布；严格按 CJK 显示宽度对齐的 GFM 增强表格（支持 `||`/`^^` 合并与格内公式）、警告块/脚注/目录/`<details>`；**2x SSAA LaTeX**（`CSharpMath.SkiaSharp` + mhchem `\ce{...}` + 有界宏展开）、**Typst**、**纯 C# TikZ**、**15 种 Mermaid 图型**、内建 **Graphviz DOT / Vega-Lite / Plot / Mindmap / WaveDrom / Relation / Decision Tree / Venn / UpSet** 矢量图表；基于 240 色中位切分 + Floyd-Steinberg 抖动的 **SIXEL / 真彩半块图像直接渲染**（覆盖 `PNG`/`JPEG`/`WebP`/`GIF`/`SVG`/`QOI`/`TGA`/`HDR`/`DDS` 及 Windows WIC `HEIC`/`AVIF`/`JXL`/`RAW`）及 `<audio>`/`.wav` 卡片。
-- **效率工作流**：多页签并发会话与后台唤醒指示；**37 条斜杠命令**（`/connect`、`/mode`、`/model`、`/thinking`、`/resume [tree]`、`/fork`、`/move`、`/compact`、`/kernel [reload|rollback]`、`/capabilities`、`/extensions`、`/steer`、`/queue`、`/jobs`、`/diff`、`/attach`、`/paste`、`/transcript`、`/copy`、`/retry`、`/history`、`/tools`、`/plan`、`/context`、`/panel`、`/settings`、`/doctor [terminal]`、`/update` 等）；双套 Enter 方案（Enter 换行 / Enter 发送）；17 个可重绑安全快捷键与 **Vim 子集模式**；`@路径` 补全、`Ctrl+Space` 词补全、`:emoji:` 短码、kill ring、OSC 8 超链接与 OSC 52/777/9 集成。
+- **效率工作流**：多页签并发会话与后台唤醒指示；**斜杠命令**（`/connect`、`/mode`、`/model`、`/thinking`、`/resume [ID|all]`、`/fork`、`/team`、`/compact`、`/kernel [reload|rollback]`、`/capabilities`、`/extensions`、`/steer`、`/queue`、`/jobs`、`/diff`、`/attach`、`/paste`、`/transcript`、`/copy`、`/retry`、`/history`、`/tools`、`/plan`、`/context`、`/panel`、`/settings`、`/doctor [terminal]`、`/update` 等）；双套 Enter 方案（Enter 换行 / Enter 发送）；17 个可重绑安全快捷键与 **Vim 子集模式**；`@路径` 补全、`Ctrl+Space` 词补全、`:emoji:` 短码、kill ring、OSC 8 超链接与 OSC 52/777/9 集成。
 
 ### 3. 命令行客户端 CLI（`src/FuFuCode.Cli`）
 
@@ -313,7 +307,7 @@ fufucode runtime <subcommand>        status | install <node|bun|python|git-bash>
 fufucode extensions <subcommand>     status | enable | disable | reset <id>（别名 ext）
 fufucode changes <list|diff>         查看工作区或当前会话口径代码差异
 fufucode usage show                  显示端点报告的真实 Token 用量统计
-fufucode graph <subcommand>          AutoDev 任务图操作（init, input, scan, status, organization, metrics, gates, run, advance, deliver, verify-goal, veto, mcp ...）
+fufucode team <subcommand>           help | list | summon | status | send | wait | read_result | board | publish | export | mcp | ...
 fufucode browser-relay <subcommand>  install | sync | status | pair | devices [list|revoke] | serve | native-host
 fufucode host <subcommand>           status | start | stop | restart | log | autostart [status|enable|disable]
 fufucode update [check|apply]        校验 SHA-256 并原子升级组件（--component all|fui|host|cli|app）
@@ -323,51 +317,35 @@ fufucode ui <subcommand>             snapshot | screenshot | invoke | click | fo
 
 ---
 
-## AutoDev 任务图、`FuFuReFS` 与盲审系统
+## Labmen 团队与工作区
 
-### 持久化 Graph DAG 编排与工作区池（`src/FuFuCode.AutoDev` + `vendor/FuFuReFS`）
-
-- **状态权威与分工**：以 SQLite schema v3（`<dataRoot>/auto-dev/rebirth/<sha12>/kernel.db`）管理 `ProjectLead`、`ScopeLead`、`Executor` 三级组织角色与 **27 个宿主侧 Graph 工具**（支持 `GraphMcpServer` stdio JSON-RPC 及 `FumoHost` 工具桥，按角色裁剪暴露），提供通知/请求邮箱、监督门禁、参数微调与受测结构重组。
-- **零拷贝隔离工作区池**：每个工单运行通过 `WorkspaceService` 独占隔离副本：
-  - 若宿主位于 Windows **ReFS Dev Drive**，`DevDriveHistory` + `WorkspacePool` 调用 **`FuFuReFS.ReFS.CloneDirectory`** 实现同卷写时复制区块克隆、满 `4000` 次自动基线轮转、预热池复用与 POSIX 自底向上并行快速删库。
-  - 普通 NTFS 与 Linux 环境下无感回退到游离 `git worktree`。
-- **受管验证、集成与独立盲审**：
-  1. 执行端通过 `graph_propose_validation` 申报命令（禁止自行运行伪造通过），经用户授权后由 `ManagedValidation` 在严格指纹保护下实测校验。
-  2. `ManagedGitIntegration` 持全局 `autodev-integration.lock`，在仓外临时目录（`auto-dev/integration/integration-<txId>`）对 `refs/heads/autodev/integrated` 执行三路合并与合并后二次验证，冲突自动转为修复工单；正式并入当前分支需单独 `publicationGate` 人工放行。
-  3. **独立模型盲审**：满足 `gates.independentReview` 策略时，系统新开完全隔离的**无工具盲审 `FumoHost` 会话**（`ToolEffect.None`、`ModelGrant.None`、`BlockAllTools: true`、单轮次且支持强制异构模型），仅注入不可变目标、验收条文、`ContractHash` 与完整 `git diff`。
-
-### 局部只读盲审（`src/FuFuCode.LocalReview`）
-
-面向 `Workspace`、`Staged`、`Commit`、`Range` 四种作用域的确定性 Diff 审查管线：
-- 在严格 UTF-8 预算（单文件 `64 KiB`、总量 `512 KiB`、预留 `8 KiB`）下捕获不可变 `GitDiffSnapshot`，被裁切遗漏文件如实记入 `UnreviewedPaths`（未全覆审绝不谎报 `NoFindings`）。
-- 审查完成前再次校验工作区新鲜度（`IsFreshAsync`），逐条核对发现的 `path` 与 `1-based` 行号是否落入原始快照，并导出 `fufucode.local-review.v1` JSON 与 Markdown 报告。
+- **协调团队**：在已信任的项目中，用 `fufucode team help` 查看命令，或用 `fufucode team summon "检查项目的测试覆盖"` 发起任务。用 `fufucode team list` 和 `fufucode team status <teamId>` 跟进进度。在 FUI 中，`/team` 会打开协作拓扑与收件箱。
+- **隔离工作**：指定 `workspace: "fork"` 的成员在独立分支上工作。`fufucode team publish <teamId> <memberId>` 将已封存的检查点发布到团队分支，不写入项目工作树。人类可另行执行 `fufucode team export <teamId>`，将已发布的改动写为本地 Git 提交，不会推送。实现见 [Labmen 宿主](src/FuFuCode.Daemon/Labmen/)。
+- **工作区后端**：对于基于 Git 的工作区分叉，[`WorkspaceService`](src/FuFuCode.Fumo/Workspace/WorkspaceService.cs) 在支持的 Windows ReFS Dev Drive 上默认使用 [FuFuReFS](vendor/FuFuReFS/) 区块克隆，其他环境默认使用 Git worktree。要测试指定卷，可单独运行 [ReFS 回归脚本](scripts/test-refs-workspace.ps1) 并传入 `-DevDrive`。
 
 ---
 
 ## `sdk: 2` 插件与扩展生态（`ext/`）
 
-FuFuCode 通过统一的 **`sdk: 2`** 清单（`manifest.json`）+ 可逆 `IExtensionScope`（LIFO 自动回收）管理扩展：无头核心组件运行在 `FumoHost` 侧（严格禁止引用 `Avalonia`），跨端配置/面板走纯数据契约，仅桌面画布通过 `faces.app` 接入 `FuFuCode.App.ExtensionUi`；构建与打包阶段由 `plugins-catalog.psd1` 剥离全部宿主共享 DLL，彻底杜绝程序集版本漂移。
+FuFuCode 通过统一的 **`sdk: 2`** 清单（`manifest.json`）+ 可逆 `IExtensionScope`（LIFO 自动回收）管理扩展：无头核心组件运行在 `FumoHost` 侧（严格禁止引用 `Avalonia`），跨端配置/面板走纯数据契约，仅桌面画布通过 `faces.app` 接入 `FuFuCode.App.ExtensionUi`；打包时按 [`plugins-catalog.psd1`](scripts/packaging/plugins-catalog.psd1) 剥离宿主共享 DLL。
+
+从 `main` 构建时，清单中的 `BundledInNativeSetup` 标志决定哪些插件随原生安装包分发。独立插件压缩包输出到 `out/ext/`。[封存目录](ext/future/) 不参与构建与分发。
 
 | 目录 | 扩展 ID | 版本 | 入口形态 | 功能概述 |
 | --- | --- | --- | --- | --- |
-| [`ext/browser-use`](ext/browser-use/) | `agent.browser-use` | `1.0.0` | `fumo` | 注入 13 个内嵌 WebView2 自动化工具 + 3 个 Chrome/Edge 外部桥工具与状态面板 |
-| [`ext/computer-use`](ext/computer-use/) | `agent.computer-use` | `1.3.0` | `fumo` | 6 个 Windows 桌面操控工具（截屏、键鼠、观察、等待、能力查询）与可选虚拟光标 |
 | [`ext/cron`](ext/cron/) | `automation.cron` | `1.0.0` | `fumo` | 为 `FumoHost` 提供基于 `scheduled-tasks.json` 的定时/巡检任务存储与管理面板 |
 | [`ext/diagram-drawio`](ext/diagram-drawio/) | `diagram.drawio` | `1.0.0` | `fumo` | 纯 C# 解析并渲染 `drawio`/`mxgraph` 围栏及 `.drawio*` 文件（[说明](ext/diagram-drawio/README.md)） |
 | [`ext/diagram-plantuml`](ext/diagram-plantuml/) | `diagram.plantuml` | `1.0.0` | `fumo` | 纯 C# 离线 PlantUML 矢量渲染器 + 可选本机 CLI 回退（[说明](ext/diagram-plantuml/README.md)） |
 | [`ext/headless-ui`](ext/headless-ui/) | `tool.headless-ui` | `1.0.0` | `bin` (`ui`) | 基于 `Avalonia.Headless` 的独立可执行程序，支撑 `fufucode ui` 无头截图与控件驱动 |
-| [`ext/interactive-ui`](ext/interactive-ui/) | `chat.interactive-ui` | `1.0.0` | `faces.app` *(随包)* | 将消息中的 ```` ```ui ```` JSONL 围栏渲染为原生滑块、选择器、开关、评分、表格等交互控件（[说明](ext/interactive-ui/README.md)） |
-| [`ext/layerfs`](ext/layerfs/) | `workspace.layerfs` | `1.0.0` | `fumo` + `faces.app` | 基于 WSL2 + Linux Docker Engine 的 LayerFS v1.1.0 隔离沙箱工作区集成（[说明](ext/layerfs/Core/README.md)） |
 | [`ext/memory`](ext/memory/) | `tool.memory` | `1.0.0` | `fumo` | 会话记忆笔记本（`memory/MEMORY.md`），提供 `memory_save`（带敏感信息扫描）与 `memory_forget` |
-| [`ext/performance-monitor`](ext/performance-monitor/) | `performance.monitor` | `1.0.0` | `fumo` + `faces.app` *(随包)* | 全链路性能剖析：Span 追踪、JSONL 采样、时间线/矩形树图/异常规则面板（`perf` 页） |
-| [`ext/reverse-lab`](ext/reverse-lab/) | `tool.seep-reverse-lab` | `1.0.0` | `fumo` | 对接 Seep Reverse Lab（radare2 / JADX / Apktool / Frida）Python MCP 与本地中继（`127.0.0.1:17890`） |
-| [`ext/sketch`](ext/sketch/) | `tool.sketch` | `1.0.0` | `faces.app` | 在输入栏添加“绘制草图”手绘画板（`SketchCanvas`），导出 PNG 作为图片附件发送模型 |
-| [`ext/speech`](ext/speech/) | `service.speech-synthesis` | `1.0.0` | `fumo` | 基于 Windows `SAPI.SpVoice` 的语音朗读服务（支持语速、音量调节与暂停/恢复） |
-| [`ext/terminal`](ext/terminal/) | `workspace.terminal` | `2.0.1` | `faces.app` | 集成 ConPTY 伪终端工作区面板（支持全屏 TUI、IME 输入法、滚动检索与剪贴板） |
+| [`ext/notifications`](ext/notifications/) | `workspace.notifications` | `2.0.0` | `faces.app` | 通知收件箱、待审批事项与活动记录 |
+| [`ext/sidebar-info`](ext/sidebar-info/) | `sidebar.info` | `1.0.0` | `fumo` + FUI/App | 会话信息、模型、权限与环境诊断 |
+| [`ext/sidebar-context`](ext/sidebar-context/) | `sidebar.context` | `1.0.0` | `fumo` + FUI/App | 上下文占用、压缩点与待发队列 |
+| [`ext/sidebar-plan`](ext/sidebar-plan/) | `sidebar.plan` | `1.0.0` | `fumo` + FUI/App | 任务计划与进度 |
+| [`ext/sidebar-jobs`](ext/sidebar-jobs/) | `sidebar.jobs` | `1.0.0` | `fumo` + FUI/App | 后台命令 |
+| [`ext/sidechat`](ext/sidechat/) | `workspace.sidechat` | `2.0.0` | `faces.app` | 在当前对话旁打开临时侧聊 |
 | [`ext/browser-extension-src`](ext/browser-extension-src/) -> [`ext/browser-extension-mv3`](ext/browser-extension-mv3/) | `FuFuCode Browser Assistant` | `2.1.0` | Chrome/Edge MV3 | 零静态注入浏览器伴随扩展：Side Panel + 三栏控制台、Native Messaging 免密直连与配对码中继、Inspect Pro、F12 HAR/报错脱敏抓包、Teach 录制与 GIF 导出（[说明](ext/browser-extension-mv3/README.md)） |
 | [`ext/fufu-magpie`](ext/fufu-magpie/) | `fufu-magpie` | `0.2.0` | Magpie Agent | 将 Magpie 选择的模型、思考等级与本地网关同步写入 FuFuCode 根 `settings.json`（[说明](ext/fufu-magpie/README.md)） |
-
-*(其余历史/实验性第三方后端适配代码及皮肤试验已统一隔离在 `ext/future/`，默认不加入解决方案、不构建也不打包。)*
 
 ---
 
@@ -413,15 +391,15 @@ FuFuCode 通过统一的 **`sdk: 2`** 清单（`manifest.json`）+ 可逆 `IExte
 ├── security.json                 # 文件/命令/网络规则、ModelGrants、写入隔离配置
 ├── mcp.json                      # 全局 MCP 服务声明
 ├── desktop.db                    # SQLite 项目信任决策、工作区与会话索引
-├── sessions/<projectId>/fumo/    # 只追加 *.jsonl 日志 + .jsonl.assets/ + .subagents.json + .locks/
+├── sessions/<projectId>/fumo/    # 只追加 *.jsonl 日志 + .jsonl.assets/ + .locks/
 ├── workspace-history/            # 各工作区对应的影子 Git 检查点仓库
 ├── extensions/<id>/              # 扩展持久化数据（启用状态于 agent/extensions.json）
 ├── runtime/<id>/                 # 按需托管的外部工具链（node / bun / python / git-bash）
 ├── host/                         # endpoint.json、host.lock、host.log
 ├── fui/settings.json             # FUI 独立外观与按键设置
-├── auto-dev/                     # rebirth/<sha12>/kernel.db、workspaces/、validation/、integration/
+├── teams/                        # <团队 ID 哈希>/team.jsonl 与可重建的 index.sqlite
+├── labmen-workspaces/            # 隔离的团队分支与检查点
 ├── tools/ & skills/              # 全局动态工具与自定义技能
-├── webview/                      # WebView2 用户数据目录
 ├── exports/ & logs/ & updates/   # 导出报告、日志与待生效更新包暂存
 └── workspace/                    # “不在项目中工作”的 Scratch 临时工作区
 ```
@@ -441,7 +419,7 @@ FuFuCode 通过统一的 **`sdk: 2`** 清单（`manifest.json`）+ 可逆 `IExte
 git clone https://github.com/iron-water/FuFuCode.git
 cd FuFuCode
 
-# 全量构建核心、多端宿主、全部扩展与测试套件
+# 构建解决方案（核心、多端宿主、公开 .NET 插件与测试套件）
 dotnet build FuFuCode.sln -c Release
 
 # CLI 无模型冒烟
@@ -451,9 +429,11 @@ dotnet run --project src/FuFuCode.Cli -- status --json
 dotnet run --project src/FuFuCode.Fui -- --project .
 dotnet run --project src/FuFuCode.App
 
-# 并行编译扩展，或打包 Windows/Linux 解耦发行版
+# 单独编译公开 .NET 插件
 dotnet build build/Plugins.Build.csproj -c Release
-pwsh -NoProfile -File scripts/packaging/package-native.ps1 -RuntimeIdentifier win-x64
+
+# 在 Windows 上打包（若在 Linux 上打包，请将 win-x64 改为 linux-x64）
+pwsh -NoProfile -File scripts/packaging/package-native.ps1 -AppVersion "$(dotnet msbuild src/FuFuCode.Cli/FuFuCode.Cli.csproj -nologo -getProperty:Version)" -RuntimeIdentifier win-x64
 ```
 
 ### 离线回归测试（`scripts/test-offline.ps1`）
@@ -461,17 +441,15 @@ pwsh -NoProfile -File scripts/packaging/package-native.ps1 -RuntimeIdentifier wi
 仓库测试套件主要为自带夹具与 `FUFUCODE_DATA_ROOT` 隔离的独立可执行测试程序，**全程不依赖联网或付费模型额度**：
 
 ```sh
-# 一键全量离线回归（27 个 .NET 套件 + 工作区 10,000 次压测 + JS/Bun + 打包自检）
+# 默认构建 Debug，运行解决方案测试、工作区回归、打包自检及本机可用的 JS 测试
 pwsh -NoProfile -File scripts/test-offline.ps1
 
-# 跳过构建定向单跑某个套件
-pwsh -NoProfile -File scripts/test-offline.ps1 -NoBuild -Suite FuFuCode.Security.Tests
-
-# 运行桌面端 Avalonia 无头自测集
-dotnet run --project tests/FuFuCode.App.SelfTest -c Release -- --selftest
+# 已有 Debug 构建时，单跑 Host（含独立 --workspace 作业）或 Avalonia 无头桌面测试
+pwsh -NoProfile -File scripts/test-offline.ps1 -NoBuild -Suite FuFuCode.Host.Tests
+pwsh -NoProfile -File scripts/test-offline.ps1 -NoBuild -Suite FuFuCode.App.Tests
 
 # 构建与测试 Chrome MV3 扩展及 Magpie 插件
-(cd ext/browser-extension-src && bun run typecheck && bun run build && bun test)
+(cd ext/browser-extension-src && bun install --frozen-lockfile && bun run typecheck && bun run build && bun test)
 node --test ext/fufu-magpie/tests/fufucode.agent.test.js
 ```
 
@@ -489,7 +467,7 @@ node --test ext/fufu-magpie/tests/fufucode.agent.test.js
 
 - **本地优先 ≠ 离线隔离**：进入模型对话的提示词、选定代码片段与工具执行输出会发送到你自行配置的模型端点及启用的 MCP 服务。
 - **未脱敏原文日志**：为了保证 `recall` 精确回溯与重放一致性，FUMO 本机 `.jsonl` 事件日志记录原文（可能包含源码片段、命令结果或标准输出中出现的敏感字符），外发或导出诊断时请使用 `fufucode diag export` 或先自行核对记录。
-- **检查点与审批边界**：`workspace_restore` 仅还原工作区文件，**无法回滚已启动进程、数据库写盘或外部网络副作用**。**交互式工具审批不等于安全沙箱**，面对不可信仓库请启用 Windows 写入隔离或系统级容器边界。
+- **检查点与审批边界**：`workspace(action="restore", id="…")` 仅还原检查点中的工作区文件，**无法回滚已启动进程、数据库写盘或外部网络副作用**。**交互式工具审批不等于安全沙箱**，面对不可信仓库请启用 Windows 写入隔离或系统级容器边界。
 
 ---
 

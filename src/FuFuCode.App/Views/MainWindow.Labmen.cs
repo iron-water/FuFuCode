@@ -1,0 +1,119 @@
+using System;
+using System.Diagnostics;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Avalonia.Controls;
+using Avalonia.Threading;
+using FuFuCode.App.ViewModels;
+using FuFuCode.Core.Hosting;
+
+namespace FuFuCode.App;
+
+public partial class MainWindow
+{
+    private RemoteTeamClient? _teams;
+    private Task? _teamWatch;
+    private TeamSnapshot[]? _teamSnapshots;
+    private LabmenView? _labmen;
+
+    // 一扇窗口只有一条团队连接。普通会话订阅（包括后台保留的订阅）只读，不充当对话挂钩。
+    private void StartLabmenClient()
+    {
+        if (_closed || _host is not { HasLiveSession: true } host) return;
+        _teams ??= new RemoteTeamClient(new RemoteSessionOptions(host.Manager.Layout, "app")
+        {
+            ClientId = host.ClientId + "-labmen",
+            StartHost = false,
+        });
+        if (_teamWatch is null || _teamWatch.IsCompleted)
+            _teamWatch = WatchTeamsAsync(_teams, _bootstrapCts.Token);
+    }
+
+    private async Task WatchTeamsAsync(RemoteTeamClient client, CancellationToken token)
+    {
+        try
+        {
+            await foreach (var frame in client.WatchAsync(token).ConfigureAwait(false))
+            {
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (_closed || token.IsCancellationRequested) return;
+                    AcceptTeams(frame.Teams);
+                    _labmen?.ReceiveSnapshot(frame.Teams);
+                });
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception error)
+        {
+            Trace.TraceWarning("Labmen 订阅失败：" + error.Message);
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (!_closed) _vm?.Timeline.AddNotification("协作收件箱订阅失败，请打开协作拓扑刷新：" + error.Message);
+            });
+        }
+    }
+
+    private void AcceptTeams(TeamSnapshot[] teams)
+    {
+        var id = CurrentSessionId;
+        var wasLocal = SessionModelOnly(_teamSnapshots, id);
+        _teamSnapshots = teams;
+        if (wasLocal != SessionModelOnly(teams, id)) _vm?.Settings.SyncModelScope();
+        Overlays.Notifications.SyncTeamInbox(teams);
+    }
+
+    // 首包之前无法排除当前对话是团队成员；宁可只调整本次运行，也不把成员配置泄漏到全局。
+    internal static bool SessionModelOnly(TeamSnapshot[]? teams, string? sessionId) =>
+        teams is null || teams.Any(team => team.Members.Any(member => member.Id == sessionId));
+
+    internal static string? VisibleConversation(AppPage? page, bool visible, WindowState state, string? id) =>
+        visible && state != WindowState.Minimized && page == AppPage.Chat ? id : null;
+
+    private async void SyncConversationHook()
+    {
+        if (_closed || _teams is not { } client) return;
+        var id = VisibleConversation(_vm?.CurrentPage, IsVisible, WindowState,
+            _host is { HasLiveSession: true } host && ReferenceEquals(_vm?.Session, host.Chat) ? host.Current.Session.Id : null);
+        try { await client.SetConversationHookAsync(id, _bootstrapCts.Token); }
+        catch (OperationCanceledException) when (_closed) { }
+        catch (Exception error) { Trace.TraceWarning("Labmen 对话挂钩更新失败：" + error.Message); }
+    }
+
+    private async Task StopLabmenClientAsync()
+    {
+        if (_teams is not { } client) return;
+        _teams = null;
+        try
+        {
+            await client.DisposeAsync();
+            if (_teamWatch is not null) await _teamWatch;
+        }
+        catch (Exception error) { Trace.TraceWarning("Labmen 连接释放失败：" + error.Message); }
+    }
+
+    private LabmenView LabmenPage => _labmen ??= new(async (command, token) =>
+    {
+        if (_host is not { HasLiveSession: true }) throw new InvalidOperationException("请先打开真实对话。");
+        if (_teams is null || _teamWatch?.IsCompleted == true) StartLabmenClient();
+        return await _teams!.TeamAsync(command, token);
+    }, () => CurrentSessionId, async id =>
+    {
+        if (id is null) { await Commands.NewChatAsync(); return; }
+        if (id != CurrentSessionId) await SwitchSessionAsync(id);
+        if (id == CurrentSessionId) await NavigateWorkspaceAsync(AppPage.Chat);
+    }, () => NavigateWorkspaceAsync(AppPage.Chat), AcceptTeams, async (notice, approve, token) =>
+    {
+        if (_host is null) throw new InvalidOperationException("请先打开真实对话。");
+        var result = await _host.Host.ApproveAsync(notice.From, notice.Id, approve ? "approve" : "deny", token);
+        if (!result.Accepted) throw new InvalidOperationException(result.Message ?? "审批已失效，请刷新收件箱。");
+        if (approve && !result.Approved) _vm?.Timeline.AddNotification(result.Message ?? "审批未能生效，操作未执行。");
+    });
+
+    internal async Task OpenTeamInboxAsync(string teamId, string memberId)
+    {
+        await NavigateWorkspaceAsync(AppPage.Topology);
+        if (_vm?.CurrentPage == AppPage.Topology) LabmenPage.FocusTeam(teamId, memberId, _teamSnapshots);
+    }
+}

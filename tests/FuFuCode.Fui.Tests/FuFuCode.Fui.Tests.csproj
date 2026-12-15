@@ -16,8 +16,6 @@
     <ProjectReference Include="../../ext/sidebar-info/FuFuCode.Extensions.SidebarInfo.csproj" />
     <ProjectReference Include="../../ext/sidebar-context/FuFuCode.Extensions.SidebarContext.csproj" />
     <ProjectReference Include="../../ext/sidebar-plan/FuFuCode.Extensions.SidebarPlan.csproj" />
-    <ProjectReference Include="../../ext/sidebar-agents/FuFuCode.Extensions.SidebarAgents.csproj" />
     <ProjectReference Include="../../ext/sidebar-jobs/FuFuCode.Extensions.SidebarJobs.csproj" />
-    <ProjectReference Include="../../ext/workspace-changes/Core/FuFuCode.Extensions.WorkspaceChanges.csproj" />
   </ItemGroup>
 </Project>

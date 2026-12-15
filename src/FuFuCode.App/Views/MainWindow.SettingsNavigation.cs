@@ -20,21 +20,9 @@ public partial class MainWindow
     private async Task NavigateWorkspaceAsync(AppPage page)
     {
         if (_vm is not { } vm || _navigationPending || page == vm.CurrentPage) return;
-        if (page == AppPage.Graph)
-        {
-            if (!Graph.GraphEnabled) return;
-            if (!Graph.GraphEntryPending && Graph.Workspace is null)
-            {
-                var path = _host?.ProjectPath ?? _options.ProjectPath;
-                if (path is null || ScratchWorkspace.Matches(Graph.GraphLayout, path)) { await Graph.NewGraphAsync(); return; }
-                try { Graph.EnsureGraphProject(path); }
-                catch (Exception error) { vm.Timeline.AddNotification("打开项目地图失败：" + error.Message); return; }
-            }
-        }
         if (page == AppPage.Chat && _host is null && _options.Mode == Integration.AppSessionMode.Real)
         {
             if (!await ConfirmLeaveSettingsAsync()) return;
-            Graph.GraphEntryPending = false;
             await BootstrapRealAsync();
             return;
         }
@@ -53,9 +41,8 @@ public partial class MainWindow
             NavigationProgress.IsVisible = true;
             await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
             var returning = vm.IsSettingsPage;
-            if (page == AppPage.Chat) Graph.GraphEntryPending = false;
             vm.CurrentPage = page;
-            if (page is AppPage.Chat or AppPage.Graph)
+            if (page is AppPage.Chat or AppPage.Topology)
             {
                 RefreshIsland();
             }

@@ -15,7 +15,9 @@ internal sealed class FumoClientRuntime
     private int _tabSequence;
     private readonly SwitchableSidebarStateProvider _sidebarState = new();
     private IAsyncDisposable? _sidebarStateLease;
-    private IDisposable? _coreSessionsRegistration;
+    private readonly SemaphoreSlim _syncExtensions = new(1, 1);
+    private volatile IReadOnlyDictionary<string, HostExtension>? _hostExtensionStates;
+    public IReadOnlyDictionary<string, HostExtension>? HostExtensionStates => _hostExtensionStates;
 
     /// <summary>测试接缝：按扩展 ID 注入内存夹具，不加载磁盘程序集。</summary>
     internal static IReadOnlyDictionary<string, Func<IReadOnlyList<IExtension>>>? ExtensionFactoriesForTesting { get; set; }
@@ -29,24 +31,22 @@ internal sealed class FumoClientRuntime
         Metadata = new DesktopMetadataStore(layout);
         Settings = new AppSettingsStore(layout);
         Credentials = new LocalMagpieCredentialResolver(layout);
-        Remote = new RemoteSessionOptions(layout, "fui") { ConversationHook = true, CheckpointsMode = checkpointsMode, StartHost = StartHostForTesting };
+        Remote = new RemoteSessionOptions(layout, "fui") { ConversationHook = false, CheckpointsMode = checkpointsMode, StartHost = StartHostForTesting };
         Host = new RemoteHostClient(Remote);
+        Teams = new RemoteTeamClient(Remote);
         Interaction = new FuiExtensionInteraction();
+        var factories = ExtensionFactoriesForTesting;
+        if (factories is null) _hostExtensionStates = new Dictionary<string, HostExtension>(StringComparer.OrdinalIgnoreCase);
         Extensions = new ExtensionRuntime(new()
         {
             DataRoot = layout.Root,
             Face = ExtensionFaces.Fui,
-            Factories = ExtensionFactoriesForTesting,
+            Factories = factories,
             Interaction = () => Interaction,
-            // 无头常驻扩展（定时任务、工具、后端等）统一在 FumoHost 中激活（H5）；
-            // FUI 进程激活声明了 faces.fui 的扩展与图表渲染扩展，同时经 Host.SidebarPanelsAsync 汇聚 FumoHost 侧栏面板。
-            ActivationFilter = ExtensionFactoriesForTesting is not null
-                ? null
-                : pkg => pkg.Manifest.FaceAssembly(ExtensionFaces.Fui) is not null ||
-                         string.Equals(pkg.Manifest.Category, "diagram", StringComparison.OrdinalIgnoreCase),
+            // 正式客户端只加载端部件；混合扩展也不再本地执行其 fumo DLL。内存夹具保留完整生命周期。
+            LoadFumoParts = factories is not null,
+            ActivationFilter = factories is not null ? null : pkg => pkg.Manifest.FaceAssembly(ExtensionFaces.Fui) is not null,
         });
-        _coreSessionsRegistration = Extensions.SidebarPanels.Register(FuiSidePanelCatalog.SessionsDescriptor);
-        Extensions.Changed += OnExtensionsChanged;
     }
 
     public AppDataLayout Layout { get; }
@@ -55,6 +55,7 @@ internal sealed class FumoClientRuntime
     public ICredentialResolver Credentials { get; }
     public RemoteSessionOptions Remote { get; }
     public RemoteHostClient Host { get; }
+    public RemoteTeamClient Teams { get; }
     public ExtensionRuntime Extensions { get; }
     public FuiExtensionInteraction Interaction { get; }
 
@@ -72,15 +73,22 @@ internal sealed class FumoClientRuntime
             .ConfigureAwait(false);
         await Extensions.StartAsync(projectPath, cancellationToken).ConfigureAwait(false);
         FuiDiagramHost.Default.Attach(Extensions);
-        await SyncHostSidebarPanelsAsync(cancellationToken).ConfigureAwait(false);
+        Extensions.Changed += OnExtensionsChanged;
+        // 首次同步在 RemoteSession.Open/Create 后执行；此前 FumoHost 可能尚未启动。
     }
 
-    public async Task SyncHostSidebarPanelsAsync(CancellationToken cancellationToken = default)
+    public async Task SyncHostExtensionsAsync(CancellationToken cancellationToken = default)
     {
-        if (ExtensionFactoriesForTesting is not null) return;
+        if (_hostExtensionStates is null) return;
+        await _syncExtensions.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            if (Volatile.Read(ref _references) == 0) return;
             var client = new RemoteHostClient(Remote with { StartHost = false });
+            var snapshot = await client.ListExtensionsAsync(cancellationToken).ConfigureAwait(false);
+            _hostExtensionStates = snapshot.Extensions.ToDictionary(e => e.Id, StringComparer.OrdinalIgnoreCase);
+            var formats = await client.DiagramsAsync(cancellationToken).ConfigureAwait(false);
+            FuiDiagramHost.Default.SetHostRenderers(Extensions, formats, client.RenderDiagramAsync);
             var remotePanels = await client.SidebarPanelsAsync(cancellationToken).ConfigureAwait(false);
             var descriptors = remotePanels.Select(p => new SidebarPanelDescriptor(
                 Id: p.PanelId,
@@ -96,16 +104,17 @@ internal sealed class FumoClientRuntime
                 Aliases: p.Aliases)).ToArray();
             Extensions.SidebarPanels.ReplaceHostPanels(descriptors);
         }
-        catch (Exception ex) when (ex is HostUnavailableException or HostRequestException or TimeoutException or OperationCanceledException)
+        catch (Exception ex) when (ex is HostUnavailableException or HostRequestException or TimeoutException)
         {
-            // 宿主未就绪或离线测试时保持现有本地注册项
+            // 连接恢复后重取宿主声明，不通过加载本地无头 DLL 兜底。
         }
+        finally { _syncExtensions.Release(); }
     }
 
-    private void OnExtensionsChanged()
+    internal void OnExtensionsChanged()
     {
-        if (ExtensionFactoriesForTesting is not null) return;
-        _ = Task.Run(() => SyncHostSidebarPanelsAsync(CancellationToken.None));
+        if (_hostExtensionStates is null) return;
+        _ = Task.Run(() => SyncHostExtensionsAsync());
     }
 
     public void Retain() => Interlocked.Increment(ref _references);
@@ -114,8 +123,6 @@ internal sealed class FumoClientRuntime
     {
         if (Interlocked.Decrement(ref _references) != 0) return;
         Extensions.Changed -= OnExtensionsChanged;
-        _coreSessionsRegistration?.Dispose();
-        _coreSessionsRegistration = null;
         Interaction.DetachAll();
         FuiDiagramHost.Default.Detach(Extensions);
         if (_sidebarStateLease is not null)
@@ -123,7 +130,8 @@ internal sealed class FumoClientRuntime
             await _sidebarStateLease.DisposeAsync().ConfigureAwait(false);
             _sidebarStateLease = null;
         }
-        await Extensions.DisposeAsync().ConfigureAwait(false);
+        try { await Extensions.DisposeAsync().ConfigureAwait(false); }
+        finally { await Teams.DisposeAsync().ConfigureAwait(false); }
     }
 
     private sealed class SwitchableSidebarStateProvider : ISidebarSessionStateProvider

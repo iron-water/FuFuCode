@@ -10,7 +10,8 @@ namespace FuFuCode.Core.Backend;
 public sealed record ScriptTool(string Name, string Description, JsonElement Parameters, string Language, string Source,
     string[]? Requires = null, string[]? Optional = null, string? Topic = null);
 public sealed record ScriptNotice(string Publisher, string Topic, string Json);
-public sealed record ScriptLimits(int Statements = 100_000, int Depth = 48, long AllocatedBytes = 8_388_608, int Milliseconds = 1000);
+// 默认只限制脚本自身消耗的资源；仅调用方显式传入正数时才按墙钟计时。
+public sealed record ScriptLimits(int Statements = 100_000, int Depth = 48, long AllocatedBytes = 8_388_608, int Milliseconds = Timeout.Infinite);
 
 /// <summary>只向两种解释器公开 JSON 字符串。脚本看不到宿主对象、CLR、文件、网络或事件循环。</summary>
 public interface IScriptServices { string? Read(string name); void Emit(string topic, string json); }
@@ -22,25 +23,36 @@ public sealed class ScriptRuntime(ScriptLimits? limits = null)
     {
         var normalizedJson = string.IsNullOrWhiteSpace(json) ? "{}" : json;
         if (tool.Source.Length > 128_000 || normalizedJson.Length > 262_144) throw new InvalidDataException("脚本或输入过大。");
-        // 冷编译与工具执行分别计时，不能让 Roslyn 第一次初始化消耗脚本自己的运行预算。
-        if (tool.Language == "csharp") _csharp.Compile(tool, generation);
-        using var time = CancellationTokenSource.CreateLinkedTokenSource(ct); time.CancelAfter(_limits.Milliseconds);
-        var result = await Task.Run(async () => tool.Language switch
+        ct.ThrowIfCancellationRequested();
+        string result;
+        try
         {
-            "js" => JavaScript(tool, normalizedJson, services, time.Token),
-            "lua" => await LuaScript(tool, normalizedJson, services, time.Token).ConfigureAwait(false),
-            "json" => Declarative(tool, normalizedJson),
-            "csharp" => _csharp.Run(tool, generation, normalizedJson, services, _limits, time.Token),
-            _ => throw new NotSupportedException("不支持的脚本语言：" + tool.Language)
-        }, time.Token).ConfigureAwait(false);
+            result = await Task.Run(async () => tool.Language switch
+            {
+                "js" => JavaScript(tool, normalizedJson, services, ct),
+                "lua" => await LuaScript(tool, normalizedJson, services, ct).ConfigureAwait(false),
+                "json" => Declarative(tool, normalizedJson),
+                "csharp" => _csharp.Run(tool, generation, normalizedJson, services, _limits, ct),
+                _ => throw new NotSupportedException("不支持的脚本语言：" + tool.Language)
+            }, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ct.IsCancellationRequested && ex is not OperationCanceledException)
+        {
+            // 解释器可能将取消包装成自己的执行异常，不能把卸载或用户停止记作脚本故障。
+            throw new OperationCanceledException("脚本执行已取消。", ex, ct);
+        }
+        ct.ThrowIfCancellationRequested();
         if (result.Length > 262_144) throw new InvalidDataException("脚本返回值过大。");
         using var parsed = JsonDocument.Parse(result);
         return parsed.RootElement.GetRawText();
     }
     private string JavaScript(ScriptTool tool, string json, IScriptServices services, CancellationToken ct)
     {
-        using var js = new Engine(o => o.LimitMemory(_limits.AllocatedBytes).LimitRecursion(_limits.Depth)
-            .TimeoutInterval(TimeSpan.FromMilliseconds(_limits.Milliseconds)).MaxStatements(_limits.Statements).CancellationToken(ct));
+        using var js = new Engine(o =>
+        {
+            o.LimitMemory(_limits.AllocatedBytes).LimitRecursion(_limits.Depth).MaxStatements(_limits.Statements).CancellationToken(ct);
+            if (_limits.Milliseconds > 0) o.TimeoutInterval(TimeSpan.FromMilliseconds(_limits.Milliseconds));
+        });
         js.SetValue("input", json);
         js.SetValue("args", new Jint.Native.Json.JsonParser(js).Parse(json));
         js.SetValue("service", new Func<string, string?>(services.Read));
@@ -67,11 +79,11 @@ public sealed class ScriptRuntime(ScriptLimits? limits = null)
         state.Environment["service"] = new LuaFunction((context, _) => new(context.Return(services.Read(context.GetArgument<string>(0)) ?? "null")));
         state.Environment["emit"] = new LuaFunction((context, _) => { services.Emit(context.GetArgument<string>(0), context.GetArgument<string>(1)); return new(context.Return()); });
         int instructions = 0; long start = GC.GetAllocatedBytesForCurrentThread();
-        var clock = Stopwatch.StartNew();
+        var clock = _limits.Milliseconds > 0 ? Stopwatch.StartNew() : null;
         state.SetHook(new LuaFunction((context, _) =>
         {
             ct.ThrowIfCancellationRequested();
-            if (++instructions > _limits.Statements || clock.ElapsedMilliseconds >= _limits.Milliseconds) throw new TimeoutException("Lua 执行预算耗尽。");
+            if (++instructions > _limits.Statements || clock?.ElapsedMilliseconds >= _limits.Milliseconds) throw new TimeoutException("Lua 执行预算耗尽。");
             if (state.CallStackFrameCount > _limits.Depth) throw new InvalidOperationException("Lua 递归深度超限。");
             if (GC.GetAllocatedBytesForCurrentThread() - start > _limits.AllocatedBytes) throw new InvalidOperationException("Lua 内存预算耗尽。");
             return new(context.Return());

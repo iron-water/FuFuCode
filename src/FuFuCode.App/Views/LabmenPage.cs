@@ -10,50 +10,15 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Shapes;
 using Avalonia.Layout;
 using Avalonia.Media;
-using Avalonia.Threading;
-using FuFuCode.App.ViewModels;
 using FuFuCode.Core.Hosting;
 
 namespace FuFuCode.App;
-
-public partial class MainWindow
-{
-    private LabmenView? _labmen;
-    private DispatcherTimer? _labmenNoticeTimer;
-    private LabmenView LabmenPage => _labmen ??= new(async (command, token) =>
-    {
-        if (_host is null) throw new InvalidOperationException("请先打开真实会话。");
-        await using var client = await FumoHostClient.ConnectAsync(Graph.GraphLayout, "app", token);
-        return await client.TeamAsync(command, token);
-    }, () => CurrentSessionId, async id =>
-    {
-        if (id != CurrentSessionId) await SwitchSessionAsync(id);
-        if (id == CurrentSessionId || id is null) await NavigateWorkspaceAsync(AppPage.Chat);
-    }, () => NavigateWorkspaceAsync(AppPage.Chat), Overlays.Notifications.ObserveTeamNotice);
-
-    private void StartLabmenNoticePolling()
-    {
-        if (_labmenNoticeTimer is null)
-        {
-            _labmenNoticeTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
-            _labmenNoticeTimer.Tick += async (_, _) =>
-            {
-                if (_closed || _host is not { HasLiveSession: true } || _vm?.CurrentPage == AppPage.Topology) return;
-                await LabmenPage.PollNoticesAsync();
-            };
-        }
-        if (!_labmenNoticeTimer.IsEnabled) _labmenNoticeTimer.Start();
-    }
-
-    private void StopLabmenNoticePolling() => _labmenNoticeTimer?.Stop();
-}
 
 internal sealed class LabmenView : Grid
 {
     private readonly Func<TeamCommand, CancellationToken, Task<TeamResult>> _query;
     private readonly Func<string?> _origin;
     private readonly Func<string?, Task> _open;
-    private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(5) };
     private readonly ComboBox _teams = new() { MinWidth = 160, MaxWidth = 340, PlaceholderText = "最近的团队" };
     private readonly TextBox _goal = new() { PlaceholderText = "从当前对话调集成员，输入目标" };
     private readonly TextBox _text = new() { PlaceholderText = "给选中的成员发消息" };
@@ -71,13 +36,19 @@ internal sealed class LabmenView : Grid
     private CancellationTokenSource? _visible;
     private bool _refreshing;
     private bool _busy;
-    private readonly Action<string, string, bool>? _notify;
-    private HashSet<string>? _notices;
+    private readonly Action<TeamSnapshot[]>? _accept;
+    private readonly Func<TeamNotice, bool, CancellationToken, Task>? _approve;
+    private TeamSnapshot[]? _deferred;
+    private string? _requestedTeam;
+    private string? _requestedMember;
+    private int _revision;
 
     internal LabmenView(Func<TeamCommand, CancellationToken, Task<TeamResult>> query,
-        Func<string?> origin, Func<string?, Task> open, Func<Task> back, Action<string, string, bool>? notify = null)
+        Func<string?> origin, Func<string?, Task> open, Func<Task> back,
+        Action<TeamSnapshot[]>? accept = null, Func<TeamNotice, bool, CancellationToken, Task>? approve = null)
     {
-        _notify = notify;
+        _accept = accept;
+        _approve = approve;
         _query = query;
         _origin = origin;
         _open = open;
@@ -112,19 +83,21 @@ internal sealed class LabmenView : Grid
             var i = _teams.SelectedIndex;
             if (!_refreshing && i >= 0 && i < _snapshots.Length) Show(_snapshots[i]);
         };
-        _timer.Tick += async (_, _) => { if (!_inbox.IsKeyboardFocusWithin && !_teams.IsDropDownOpen) await RefreshAsync(true); };
+        _teams.DropDownClosed += (_, _) => ApplyDeferred();
+        _inbox.LostFocus += (_, _) => Avalonia.Threading.Dispatcher.UIThread.Post(ApplyDeferred);
         AttachedToVisualTree += async (_, _) =>
         {
             _visible = new();
-            _timer.Start();
-            await RefreshAsync();
+            if (_deferred is not null) ApplyDeferred();
+            else await RefreshAsync();
         };
         DetachedFromVisualTree += (_, _) =>
         {
-            _timer.Stop();
-            _visible?.Cancel();
-            _visible?.Dispose();
+            var previous = _visible;
             _visible = null;
+            _busy = false;
+            previous?.Cancel();
+            previous?.Dispose();
         };
     }
 
@@ -155,62 +128,98 @@ internal sealed class LabmenView : Grid
         return button;
     }
 
-    private void SyncNotices(TeamSnapshot[] snapshots)
+    // 推送只保留最新完整快照；输入答复或选择团队时不拆控件、不抢焦点。
+    internal void ReceiveSnapshot(TeamSnapshot[] teams)
     {
-        HashSet<string> current = [];
-        foreach (var snapshot in snapshots)
-        foreach (var item in snapshot.Inbox.Where(n => n.Delivery is "ask" or "result"))
-        {
-            var key = $"labmen/{snapshot.Id}/{item.Id}";
-            if (current.Add(key) && _notices?.Contains(key) == false && snapshot.Members.Any(m => m.Id == item.From))
-                _notify?.Invoke(key, item.From, item.Delivery == "ask");
-        }
-        _notices = current;
-        foreach (var key in _replies.Keys.Where(k => !current.Contains($"labmen/{k.Team}/{k.Id}")).ToArray()) _replies.Remove(key);
+        _revision++;
+        _deferred = teams;
+        ApplyDeferred();
     }
 
-    internal async Task PollNoticesAsync()
+    private void ApplyDeferred()
     {
-        if (_busy || _visible is not null) return;
-        _busy = true;
-        try
-        {
-            using var source = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            var response = await _query(new("list"), source.Token);
-            SyncNotices(response.Teams.OrderByDescending(t => t.Updated).ToArray());
-        }
-        catch { }
-        finally { _busy = false; }
+        if (_visible is null || _busy || _inbox.IsKeyboardFocusWithin || _teams.IsDropDownOpen || _deferred is null) return;
+        ApplySnapshot(_deferred);
     }
 
-    internal Task RefreshAsync(bool periodic = false) => ExecuteAsync(new("list"), periodic: periodic);
-    private async Task ExecuteAsync(TeamCommand command, Action? success = null, bool periodic = false)
+    internal void FocusTeam(string teamId, string memberId, TeamSnapshot[]? latest = null)
     {
-        if (_busy) { if (!periodic) _status.Text = "正在同步，请稍后重试。"; return; }
-        _busy = true;
-        using var source = CancellationTokenSource.CreateLinkedTokenSource(_visible?.Token ?? CancellationToken.None);
-        source.CancelAfter(TimeSpan.FromSeconds(30));
+        _requestedTeam = teamId;
+        _requestedMember = memberId;
+        if (latest is not null) _deferred = latest;
+        // 从系统通知首次打开时，页面和窗口级订阅都可能尚未收到首包。不得丢掉待定位的团队。
+        if (!_busy && (_deferred is not null || _snapshots.Length > 0)) ApplySnapshot(_deferred ?? _snapshots);
+    }
+
+    private void ApplySnapshot(TeamSnapshot[] teams)
+    {
+        _deferred = null;
+        var id = _requestedTeam ?? _team?.Id;
+        _snapshots = teams.OrderByDescending(t => t.Updated).ToArray();
+        var questions = _snapshots.SelectMany(t => t.Inbox.Where(n => n.Delivery == "ask").Select(n => (t.Id, n.DeliveryId))).ToHashSet();
+        foreach (var key in _replies.Keys.Where(k => !questions.Contains(k)).ToArray()) _replies.Remove(key);
+        _refreshing = true;
         try
         {
-            var response = await _query(command, source.Token);
-            source.Token.ThrowIfCancellationRequested();
-            var id = command.Action == "summon" ? response.Teams.FirstOrDefault()?.Id : _team?.Id;
-            if (command.Action != "list")
-            {
-                success?.Invoke();
-                response = await _query(new("list"), source.Token);
-                source.Token.ThrowIfCancellationRequested();
-            }
-            _snapshots = response.Teams.OrderByDescending(t => t.Updated).ToArray();
-            SyncNotices(_snapshots);
-            _refreshing = true;
             _teams.ItemsSource = _snapshots.Select(t => $"{t.Updated.ToLocalTime():MM-dd HH:mm}   {t.Goal}").ToArray();
-            _teams.SelectedIndex = _snapshots.Length == 0 ? -1 : Math.Max(0, Array.FindIndex(_snapshots, t => t.Id == id));
-            Show(_teams.SelectedIndex < 0 ? null : _snapshots[_teams.SelectedIndex]);
+            var index = Array.FindIndex(_snapshots, t => t.Id == id);
+            if (index < 0 && _requestedTeam is null)
+            {
+                var origin = _origin();
+                index = Array.FindIndex(_snapshots, t => t.Members.Any(m => m.Id == origin));
+                if (index < 0 && _snapshots.Length > 0) index = 0;
+            }
+            _teams.SelectedIndex = index;
+            Show(index < 0 ? null : _snapshots[index]);
+            if (index < 0 && _requestedTeam is not null) _status.Text = "目标团队已不可用，请刷新收件箱。";
         }
-        catch (OperationCanceledException) { if (_visible is not null) _status.Text = "同步超时，请刷新核对执行结果。"; }
-        catch (Exception error) { _status.Text = error.Message; }
-        finally { _refreshing = false; _busy = false; }
+        finally { _refreshing = false; _requestedTeam = _requestedMember = null; }
+    }
+
+    internal static string? SummonedTeamId(TeamCommand command, TeamResult response)
+    {
+        // 命令的返回集不一定按创建顺序排列；只接受与调集发起者匹配的团队。
+        if (response.Teams is [var only]) return only.Id;
+        return response.Teams.Where(t => t.Members.Any(m => m.Id == command.MemberId))
+            .OrderByDescending(t => t.Updated).Select(t => t.Id).FirstOrDefault();
+    }
+
+    internal Task RefreshAsync() => ExecuteAsync(new("list"));
+
+    private async Task ExecuteAsync(TeamCommand command, Action? success = null,
+        Func<CancellationToken, Task>? operation = null)
+    {
+        if (_busy) { _status.Text = "正在同步，请稍后重试。"; return; }
+        _busy = true;
+        var lifetime = _visible;
+        var token = lifetime?.Token ?? CancellationToken.None;
+        try
+        {
+            if (operation is not null) await operation(token);
+            else if (command.Action != "list")
+            {
+                var result = await _query(command, token);
+                token.ThrowIfCancellationRequested();
+                if (command.Action == "summon")
+                    _requestedTeam = SummonedTeamId(command, result) ?? throw new InvalidOperationException("无法定位调集的团队，请刷新核对。");
+            }
+            token.ThrowIfCancellationRequested();
+            success?.Invoke();
+            var revision = _revision;
+            var response = await _query(new("list"), token);
+            token.ThrowIfCancellationRequested();
+            // 请求在途时到达的推送比旧查询更可靠，尤其不能让已答复的问题在重连时复活。
+            var teams = revision != _revision && _deferred is not null ? _deferred : response.Teams;
+            _accept?.Invoke(teams);
+            ApplySnapshot(teams);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception error) { if (!token.IsCancellationRequested) _status.Text = error.Message; }
+        finally
+        {
+            // 过渡动画可能已开始下一次展示，旧页请求不能解锁或重绘新页。
+            if (ReferenceEquals(lifetime, _visible)) { _busy = false; ApplyDeferred(); }
+        }
     }
 
     private Task SummonAsync()
@@ -237,8 +246,9 @@ internal sealed class LabmenView : Grid
         _inbox.Children.Add(new TextBlock { Text = "收件箱", FontSize = 16 });
         if (team is null) { _member = null; return; }
         var bill = team.Bill;
-        _bill.Text = $"耗时 {bill.WallSeconds:F1}s   ·   并行度 {bill.EffectiveParallelism:F2}   ·   {bill.Tokens:N0} tokens   ·   等待 {bill.WaitSeconds:F1}s   ·   消息 {bill.Messages}   ·   提问 {bill.Questions}   ·   失败 {bill.Failures}   ·   取消 {bill.Cancellations}";
-        Select(team.Members.FirstOrDefault(m => m.Id == _member?.Id) ?? team.Members.FirstOrDefault());
+        _bill.Text = $"运行槽 {team.ActiveSlots}   ·   耗时 {bill.WallSeconds:F1}s   ·   并行度 {bill.EffectiveParallelism:F2}   ·   {bill.Tokens:N0} tokens   ·   等待 {bill.WaitSeconds:F1}s   ·   消息 {bill.Messages}   ·   提问 {bill.Questions}   ·   失败 {bill.Failures}   ·   取消 {bill.Cancellations}"
+            + $"\n关键路径 {bill.CriticalSeconds:F1}s   ·   损耗 {bill.LossSeconds:F1}s   ·   等人 {bill.HumanWaitSeconds:F1}s   ·   人工消息 {bill.HumanMessages}   ·   收件 {bill.InboxItems}   ·   发布 {bill.Publications}   ·   导出 {bill.Exports}   ·   发布失败 {bill.PublicationFailures}   ·   冲突 {bill.Conflicts}   ·   死锁 {bill.Deadlocks}";
+        Select(team.Members.FirstOrDefault(m => m.Id == (_requestedMember ?? _member?.Id)) ?? team.Members.FirstOrDefault());
         Draw(team);
         if (team.Inbox.Length == 0) _inbox.Children.Add(Label("暂无消息"));
         foreach (var item in team.Inbox.OrderByDescending(m => m.Time))
@@ -246,12 +256,22 @@ internal sealed class LabmenView : Grid
             var from = team.Members.FirstOrDefault(m => m.Id == item.From)?.Name ?? item.From;
             _inbox.Children.Add(Label($"{from}   ·   {item.Time.ToLocalTime():MM-dd HH:mm}   ·   {item.Delivery}"));
             _inbox.Children.Add(new SelectableTextBlock { Text = item.Body, TextWrapping = TextWrapping.Wrap });
+            if (item.To != "human") continue;
+            if (item.Delivery == "approval" && _approve is not null)
+            {
+                var decisions = new StackPanel { Orientation = Orientation.Horizontal };
+                Task Decide(bool allow) => ExecuteAsync(new("list"), operation: ct => _approve(item, allow, ct));
+                decisions.Children.Add(ButtonFor("允许一次", () => Decide(true)));
+                decisions.Children.Add(ButtonFor("拒绝", () => Decide(false)));
+                _inbox.Children.Add(decisions);
+                continue;
+            }
             if (item.Delivery != "ask") continue;
-            var key = (team.Id, item.Id);
+            var key = (team.Id, item.DeliveryId);
             if (!_replies.TryGetValue(key, out var reply)) _replies.Add(key, reply = new TextBox { PlaceholderText = "在此答复" });
             if (reply.Parent is Grid old) old.Children.Remove(reply);
             _inbox.Children.Add(Editor(reply, ButtonFor("回复", () => string.IsNullOrWhiteSpace(reply.Text) ? Task.CompletedTask :
-                ExecuteAsync(new("reply", team.Id, InReplyTo: item.Id, Body: reply.Text), () => _replies.Remove(key)))));
+                ExecuteAsync(new("reply", team.Id, InReplyTo: item.DeliveryId, Body: reply.Text), () => _replies.Remove(key)))));
         }
     }
 

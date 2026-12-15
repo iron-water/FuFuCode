@@ -24,6 +24,7 @@ internal sealed class DeclarativeSidebarPanelView : UserControl, IWorkspacePage
 {
     private readonly SidebarPanelDescriptor _descriptor;
     private readonly AppExtensionHost _host;
+    private readonly AppExtensionHost.WindowBindings? _bindings;
     private readonly TextBlock _titleBlock;
     private readonly Border _badgePill;
     private readonly TextBlock _badgeBlock;
@@ -33,10 +34,13 @@ internal sealed class DeclarativeSidebarPanelView : UserControl, IWorkspacePage
     private readonly TextBlock _feedbackBlock;
     private readonly CancellationTokenSource _lifetime = new();
     private bool _refreshing;
+    private bool _refreshRequested;
     private bool _disposed;
 
-    public DeclarativeSidebarPanelView(SidebarPanelDescriptor descriptor, AppExtensionHost host)
+    public DeclarativeSidebarPanelView(SidebarPanelDescriptor descriptor, AppExtensionHost host,
+        AppExtensionHost.WindowBindings? bindings = null)
     {
+        _bindings = bindings;
         _descriptor = descriptor;
         _host = host;
 
@@ -117,7 +121,8 @@ internal sealed class DeclarativeSidebarPanelView : UserControl, IWorkspacePage
         root.Children.Add(scroll);
         Content = root;
 
-        _host.SidebarStateChanged += OnHostStateChanged;
+        if (_bindings is not null) _bindings.Sidebar.Changed += OnHostStateChanged;
+        else _host.SidebarStateChanged += OnHostStateChanged;
         AttachedToVisualTree += (_, _) => _ = RefreshAsync();
         _ = RefreshAsync();
     }
@@ -148,7 +153,8 @@ internal sealed class DeclarativeSidebarPanelView : UserControl, IWorkspacePage
 
     public async Task RefreshAsync()
     {
-        if (_disposed || _refreshing) return;
+        if (_disposed) return;
+        if (_refreshing) { _refreshRequested = true; return; }
         _refreshing = true;
         try
         {
@@ -162,7 +168,11 @@ internal sealed class DeclarativeSidebarPanelView : UserControl, IWorkspacePage
                     RenderEmpty("面板暂不可用");
                     return;
                 }
-                var snap = await Task.Run(panel.BuildSnapshot, _lifetime.Token).ConfigureAwait(false);
+                var snap = await Task.Run(() =>
+                {
+                    using var scope = _bindings?.Enter();
+                    return panel.BuildSnapshot();
+                }, _lifetime.Token).ConfigureAwait(false);
                 Dispatcher.UIThread.Post(() =>
                 {
                     if (!_disposed) RenderLocalSnapshot(panel, snap);
@@ -195,7 +205,21 @@ internal sealed class DeclarativeSidebarPanelView : UserControl, IWorkspacePage
             }
         }
         catch (OperationCanceledException) { }
-        finally { _refreshing = false; }
+        catch (Exception error)
+        {
+            Dispatcher.UIThread.Post(() => { if (!_disposed) RenderEmpty("面板读取失败：" + error.GetBaseException().Message); });
+        }
+        finally
+        {
+            // 插件在工作线程构建快照，期间到达的宿主推送合并为最后一次刷新，不能直接丢弃。
+            Dispatcher.UIThread.Post(() =>
+            {
+                _refreshing = false;
+                if (_disposed || !_refreshRequested) return;
+                _refreshRequested = false;
+                _ = RefreshAsync();
+            });
+        }
     }
 
     private void RenderEmpty(string message)
@@ -349,6 +373,7 @@ internal sealed class DeclarativeSidebarPanelView : UserControl, IWorkspacePage
     {
         try
         {
+            using var scope = _bindings?.Enter();
             var action = snap.Actions.FirstOrDefault(a => string.Equals(a.Id, actionId, StringComparison.OrdinalIgnoreCase));
             string message;
             if (action is not null)
@@ -372,6 +397,7 @@ internal sealed class DeclarativeSidebarPanelView : UserControl, IWorkspacePage
     {
         try
         {
+            using var scope = _bindings?.Enter();
             var hasPanelAction = snap.Actions.Any(a => string.Equals(a.Id, actionId, StringComparison.OrdinalIgnoreCase));
             string message;
             if (hasPanelAction)
@@ -406,7 +432,8 @@ internal sealed class DeclarativeSidebarPanelView : UserControl, IWorkspacePage
     {
         if (_disposed) return;
         _disposed = true;
-        _host.SidebarStateChanged -= OnHostStateChanged;
+        if (_bindings is not null) _bindings.Sidebar.Changed -= OnHostStateChanged;
+        else _host.SidebarStateChanged -= OnHostStateChanged;
         _lifetime.Cancel();
         _lifetime.Dispose();
     }

@@ -19,9 +19,9 @@ public sealed record KernelModelSnapshot(
     IReadOnlyList<string>? ThinkingLevels = null,
     string? Provider = null,
     string? Api = null,
-    string? SubagentDefaultModel = null,
-    string? SubagentDefaultEffort = null,
-    IReadOnlyList<string>? SubagentAllowedModels = null);
+    string? MemberDefaultModel = null,
+    string? MemberDefaultEffort = null,
+    IReadOnlyList<string>? MemberAllowedModels = null);
 
 /// <summary>
 /// 统一内核元工具（<c>kernel</c>）：合并状态巡检、可用模型查询、上下文预算、策略配置与审批收紧，
@@ -34,7 +34,7 @@ public static class KernelCapability
 
     public static PureToolDefinition Definition { get; } = new(
         ToolName,
-        "查询或调整会话内核（默认 inspect）：inspect 查状态；models 查当前与可用模型/推理档位；context 查上下文预算；configure 按授权改参（非必要勿改）；tighten_approval 单向收紧审批。",
+        "查询或调整会话内核（默认 inspect）：inspect 查状态；models 查当前与可用模型/推理档位；context 查上下文预算；configure 按授权改参（非必要勿改）；tighten_approval 仅在审批档位未锁定时单向收紧。",
         """{"type":"object","properties":{"action":{"type":"string","enum":["inspect","models","context","configure","tighten_approval"],"description":"操作（默认 inspect）：inspect | models | context | configure | tighten_approval"},"setting":{"type":"string","enum":["timeout","skip_writes_after_failure","compaction_threshold","renderer"],"description":"[configure] 目标项"},"id":{"type":"string","description":"[configure:timeout] 在途工具调用 ID"},"value":{"description":"[configure] timeout 为 1–3600 整数；skip_writes_after_failure 为布尔；compaction_threshold 为 (0,1]；renderer 为 default/provided"},"level":{"type":"string","enum":["Automatic","Rules","Human"],"description":"[tighten_approval] 更严格的审批档位"}}}""");
 
     public static bool IsReadOnlyCall(PureToolCall call)
@@ -153,11 +153,11 @@ public static class KernelCapability
                             provider = snapshot?.Provider,
                             api = snapshot?.Api,
                             availableModels = snapshot?.AvailableModels ?? [],
-                            subagent = snapshot is null ? null : new
+                            dispatch = snapshot is null ? null : new
                             {
-                                defaultModel = snapshot.SubagentDefaultModel,
-                                defaultEffort = snapshot.SubagentDefaultEffort,
-                                allowedModels = snapshot.SubagentAllowedModels ?? []
+                                defaultModel = snapshot.MemberDefaultModel,
+                                defaultEffort = snapshot.MemberDefaultEffort,
+                                allowedModels = snapshot.MemberAllowedModels ?? []
                             }
                         });
                         return new PureToolResult(call.Id, true, payload);
@@ -212,6 +212,8 @@ public static class KernelCapability
                         if (!args.TryGetProperty("level", out var value) || value.ValueKind != JsonValueKind.String ||
                             !Enum.TryParse<ApprovalLevel>(value.GetString()?.Trim(), ignoreCase: true, out var level) || !Enum.IsDefined(level))
                             return new PureToolResult(call.Id, false, "参数 'level' 必须是 Automatic、Rules 或 Human。");
+                        if (ApprovalRestriction(engine?.Invoke().Host) is { } reason)
+                            return new PureToolResult(call.Id, false, reason);
                         var ok = permissions.Tighten(level);
                         return new PureToolResult(call.Id, ok, ok ? $"当前审批强度：{permissions.Level}" : "模型不能放宽审批。");
                     }
@@ -220,6 +222,21 @@ public static class KernelCapability
                             $"未知 action '{action}'；支持 inspect / models / context / configure / tighten_approval。");
                 }
             });
+    }
+
+    private static string? ApprovalRestriction(KernelHost? host)
+    {
+        // 独立 SDK 可直接签发审批控制器；已绑定身份的会话每次都须重新确认，不回退到过期快照。
+        if (host is null || host is { Agent: null, ResolveAgent: null, LabmenCapabilities: null }) return null;
+        const string missing = "无法确认当前成员身份，拒绝修改审批档位。";
+        AgentIdentity? agent;
+        try { agent = host.EffectiveAgent; }
+        catch (UnauthorizedAccessException) { return missing; }
+        if (!AgentIdentity.IsValid(agent) || host.Agent is { } issued &&
+            (issued.MemberId != agent.MemberId || issued.TeamId != null && issued.TeamId != agent.TeamId))
+            return missing;
+        return agent.Permissions.EffectiveLocks.Has(AgentPolicyField.Approval)
+            ? "审批档位已锁定，仅人类可解锁。" : null;
     }
 
     private static string MergeInspectModel(string inspectJson, KernelModelSnapshot snapshot)

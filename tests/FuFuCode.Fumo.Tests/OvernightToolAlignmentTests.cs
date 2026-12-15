@@ -9,12 +9,12 @@ namespace FuFuCode.Fumo.Tests;
 
 /// <summary>
 /// 覆盖夜间长会话暴露的 FUMO 内核与工具共性问题：
-/// 1) 模型全字段填充空值/零值/snake_case 别名（read_file/write_file/edit_file/grep_search/glob_files/run_command/update_plan/script/subagent）
+/// 1) 模型全字段填充空值/零值/snake_case 别名（read_file/write_file/edit_file/grep_search/glob_files/run_command/update_plan/script）
 /// 2) read_file 标准 start_line/end_line、path:A-B+offset 兼容、pages 非 PDF 容错、>10MB 整读与 GBK 解码
 /// 3) grep_search GBK 中文匹配
 /// 4) edit_file 幂等 hunk 批改容错
 /// 5) kernel(action=models/inspect) 可用模型与推理档位暴露
-/// 6) subagent effort=persistent、tasks=[] 单任务回退与写屏障安全、wait 参数别名、fork 禁调工具提示
+/// 6) 成员模板中的动态推理档、中文显示名与工具声明
 /// 7) ShadowGitHistory / WorkspaceTimeline 面对独占锁定文件不炸工具
 /// 8) OpenAiCompatibleModelClient 对 persistent/unsupported reasoning_effort 400 自动降级重试
 /// </summary>
@@ -27,7 +27,7 @@ internal static class OvernightToolAlignmentTests
         {
             await TestToolToleranceAndCapabilitiesAsync(checks, root);
             await TestKernelModelsAndScriptToleranceAsync(checks, root);
-            await TestSubagentAlignmentAsync(checks, root);
+            await TestMemberTemplateAlignmentAsync(checks, root);
             await TestShadowGitLockedFileToleranceAsync(checks, root);
             await TestOpenAiCompatibleReasoningFallbackAsync(checks);
         }
@@ -212,10 +212,7 @@ internal static class OvernightToolAlignmentTests
             AvailableModels: ["gpt-6.3-astra", "claude-4.5-sonnet"],
             ThinkingLevels: ["minimal", "low", "medium", "high", "persistent"],
             Provider: "proxy-gw",
-            Api: "openai-completions",
-            SubagentDefaultModel: "gpt-6.3-astra",
-            SubagentDefaultEffort: "high",
-            SubagentAllowedModels: ["gpt-6.3-astra"]);
+            Api: "openai-completions");
         var kernelTool = KernelCapability.For(log, new KernelPermissions(ApprovalLevel.Automatic), auth,
             scripts: scripts, models: () => snap);
 
@@ -333,95 +330,33 @@ internal static class OvernightToolAlignmentTests
             "mcp 默认 list_servers 只读且拦截字符串化 config 内的 trustProjectConfig");
     }
 
-    private static async Task TestSubagentAlignmentAsync(Checks checks, string root)
+    private static async Task TestMemberTemplateAlignmentAsync(Checks checks, string root)
     {
-        var work = Path.Combine(root, "sa-work");
-        var home = Path.Combine(root, "sa-home");
-        Directory.CreateDirectory(work);
-        Directory.CreateDirectory(home);
-        var agents = AgentRegistry.Discover(work, home);
-
-        // 1. MutatesParentWorkspace 安全检查：tasks=[] + prompt、action="" + prompt 均不得漏过写屏障。
-        checks.Check(NativeSubagentContract.MutatesParentWorkspace(
-                new("sa_mut1", "subagent", """{"prompt":"edit","tasks":[]}"""), agents),
-            "subagent 传空 tasks=[] 与顶层 prompt 时仍判定会修改父工作区");
-        checks.Check(NativeSubagentContract.MutatesParentWorkspace(
-                new("sa_mut2", "subagent", """{"action":"","prompt":"edit"}"""), agents),
-            "subagent 传空 action=\"\" 时仍按 run 判定写屏障");
-
-        // 2. Schema 对 effort 不再硬编码 enum 锁死，并引导查询 kernel。
-        checks.Check(NativeSubagentContract.DefaultDefinition.ParametersJsonSchema.Contains("kernel inspect/models") &&
-                     !NativeSubagentContract.DefaultDefinition.ParametersJsonSchema.Contains("\"enum\": [\"minimal\""),
-            "subagent effort 参数不再用硬编码 enum 阻断 persistent 等扩展档位");
-
-        // 3. 运行态容错 + persistent effort + fork 不可用工具提醒。
-        var client = new CapturingClient("ok");
-        var dispatcher = new ProductionToolDispatcher(work);
-        await using var runtime = new SubagentRuntime(
-            client, dispatcher, "parent-model", work, work,
-            policyProvider: () => new SubagentPolicy
-            {
-                AllowedWorkspaces = SubagentWorkspaceFlags.All,
-                AllowFork = true,
-                AllowModelOverride = true,
-            },
-            userHome: home);
-
-        var persistentRes = await runtime.DispatchAsync(new PureToolCall("sa_p", "subagent",
-            """
-            {
-              "action": "",
-              "prompt": "check",
-              "tasks": [],
-              "agent": "",
-              "workspace": "",
-              "model": "",
-              "effort": "persistent",
-              "contextRefs": [],
-              "maxTurns": 0,
-              "timeoutSeconds": 0
-            }
-            """), CancellationToken.None);
-        checks.Check(persistentRes.Success && client.Requests.Count == 1 && client.Requests[0].ReasoningEffort == "persistent",
-            "subagent 接受 effort=persistent 并忽略空 tasks[] 与空/0 默认占位参数");
-
-        var waitAlias = await runtime.DispatchAsync(new PureToolCall("sa_w1", "subagent",
-            """{"action":"wait","wait_timeout_seconds":1,"timeoutSeconds":0,"job_ids":[],"wait_any":true}"""), CancellationToken.None);
-        checks.Check(waitAlias.Success, "subagent wait 支持 wait_timeout_seconds 并忽略 timeoutSeconds=0 占位");
-
-        var waitConflict = await runtime.DispatchAsync(new PureToolCall("sa_w2", "subagent",
-            """{"action":"wait","waitTimeoutSeconds":5,"timeoutSeconds":5}"""), CancellationToken.None);
-        checks.Check(!waitConflict.Success && waitConflict.Content.Contains("waitTimeoutSeconds"),
-            "subagent wait 同时传正数 waitTimeoutSeconds 与 timeoutSeconds 仍明确拒绝");
-
-        var parentFrame = new GenerationFrame(
-            "parent-model", "high",
-            ["read_file", "write_file", "kernel", "ask_user"],
-            [
-                new PureToolDefinition("read_file", "read", "{}"),
-                new PureToolDefinition("write_file", "write", "{}"),
-                new PureToolDefinition("kernel", "kernel", "{}"),
-                new PureToolDefinition("ask_user", "ask", "{}"),
-            ]);
-        runtime.HistoryProvider = () => [new PureAgentMessage(PureAgentRole.System, "sys")];
-        runtime.ParentFrameProvider = () => parentFrame;
-
-        var forkRo = await runtime.DispatchAsync(new PureToolCall("sa_f", "subagent",
-            """{"prompt":"readonly fork","workspace":"shared_ro","fork":true}"""), CancellationToken.None);
-        checks.Check(forkRo.Success &&
-                     client.Requests[^1].Messages[^1].Content.Contains("不可用工具（仅为命中前缀缓存保留声明，禁止调用）") &&
-                     client.Requests[^1].Messages[^1].Content.Contains("write_file"),
-            "subagent fork 在保持父前缀 Tools 声明同时告知子代理禁调不可用工具");
-
-        // 4. 自由文本显示名、单串 tools/contextRefs、大小写 action/section 与 id 别名。
-        var freeNameRes = await runtime.DispatchAsync(new PureToolCall("sa_cn", "subagent",
-            """{"action":"RUN","name":"代码审查员 #1 🔍","prompt":"inspect","tools":"read_file","excludeTools":""}"""), CancellationToken.None);
-        checks.Check(freeNameRes.Success && freeNameRes.Content.Contains("代码审查员 #1"),
-            "subagent 接受中文/空格展示名与单字符串 tools/大小写 action");
-        var listActionRes = await runtime.DispatchAsync(new PureToolCall("sa_ls", "subagent",
-            """{"action":"LIST"}"""), CancellationToken.None);
-        checks.Check(listActionRes.Success && listActionRes.Content.Contains("default"),
-            "subagent 支持大小写 action=LIST");
+        var work = Path.Combine(root, "member-work");
+        var home = Path.Combine(root, "member-home");
+        var roles = Directory.CreateDirectory(Path.Combine(work, ".fumo", "agents"));
+        await File.WriteAllTextAsync(Path.Combine(roles.FullName, "review.md"), """
+            ---
+            name: 代码审查员 #1 🔍
+            workspace: SHARED_RO
+            model: gpt-6.3-astra
+            effort: persistent
+            tools: read_file
+            excludeTools: [write_file, run_command]
+            ---
+            Review changes
+            """);
+        var registry = AgentRegistry.Discover(work, home);
+        checks.Check(registry.TryGet("代码审查员 #1 🔍", out var role) &&
+                     role.Workspace == MemberWorkspace.SharedRo && role.Tools.SequenceEqual(["read_file"]) &&
+                     role.ExcludeTools.SequenceEqual(["write_file", "run_command"]),
+            "团队模板接受带空格与表情的中文名称、大小写工作区、单串工具和排除列表");
+        checks.Check(role.ModelId == "gpt-6.3-astra" && role.Effort == "persistent",
+            "成员模板保留模型和持久推理档，不限于旧版硬编码枚举");
+        var policy = new DispatchPolicy { DefaultEffort = "persistent", AllowedModels = ["gpt-6.*"] }.Validate();
+        checks.Check(policy.DefaultEffort == "persistent" && policy.IsModelAllowed(role.ModelId!) &&
+                     !policy.IsModelAllowed("other") && registry.BuildPromptSection(policy).Contains("persistent"),
+            "派发策略校验动态推理档、模型白名单并在团队目录中如实提示");
     }
 
     private static async Task TestShadowGitLockedFileToleranceAsync(Checks checks, string root)
@@ -484,17 +419,6 @@ internal static class OvernightToolAlignmentTests
             checks.Check(res.Text == "ok-no-effort" && handler2.RequestBodies.Count == 3 &&
                          !handler2.RequestBodies[2].Contains("reasoning_effort"),
                 "OpenAiCompatibleModelClient 在 high 仍被拒时自动省略 reasoning_effort 并重试成功");
-        }
-    }
-
-    private sealed class CapturingClient(string reply) : IPureModelClient
-    {
-        public List<PureModelRequest> Requests { get; } = new();
-
-        public Task<PureModelResponse> GenerateAsync(PureModelRequest request, CancellationToken cancellationToken = default)
-        {
-            Requests.Add(request);
-            return Task.FromResult(PureModelResponse.FromText(reply));
         }
     }
 

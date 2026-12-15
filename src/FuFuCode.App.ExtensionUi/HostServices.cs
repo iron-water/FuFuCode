@@ -83,7 +83,8 @@ public interface IWorkspaceSessionBridge
 
     Task<string> InsertChatReferenceAsync(string text, string? imagePath = null);
     void NotifyTimeline(string message);
-    Task<bool> ConfirmActionAsync(string title, string message, TimeSpan timeout, CancellationToken ct = default);
+    /// <summary>等待人工答复，调用方取消、窗口关闭或用户拒绝时返回 false；不设置隐式截止时间。</summary>
+    Task<bool> ConfirmActionAsync(string title, string message, CancellationToken ct = default);
     Task ShowReadOnlyFileAsync(string path, int line = 1);
     Task<string?> PickSavePathAsync(string title, string suggestedFileName, string? defaultExtension = null,
         string? fileTypeName = null, IReadOnlyList<string>? patterns = null);
@@ -169,15 +170,4 @@ public interface INotificationHostService
     event Action? Changed;
     void MarkOpened();
     void SetVisibilityObserver(Func<bool>? isVisible);
-}
-
-/// <summary>Graph 模式侧栏面板描述与宿主桥，供 Graph 面板扩展承载 4 个 Graph 停靠页。</summary>
-public sealed record GraphPanelDescriptor(string PageId, string Title, string IconKey, SidebarZone DefaultZone);
-
-public interface IGraphPanelsHostService
-{
-    bool GraphEnabled { get; }
-    IReadOnlyList<GraphPanelDescriptor> Panels { get; }
-    Control CreatePanelSlot(string panelId);
-    event Action? StateChanged;
 }

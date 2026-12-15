@@ -65,6 +65,10 @@ public sealed class SkillRegistry : IPureToolDispatcher
     /// <summary>可选授权来源；配置后向 <c>project</c>/<c>global</c> 持久化会校验对应 <see cref="ModelGrant"/>。</summary>
     public ModelAuthority? Authority { get; set; }
 
+    /// <summary>仅模型入口按当前宿主身份检查；人类管理入口不继承成员的工具授权。</summary>
+    public Func<AgentGrants>? AgentGrantsProvider { get; set; }
+    internal static bool ChangesDefinition(string? action) => action is "upsert" or "delete";
+
     /// <summary>技能变更审计回调：<c>(action, name, scope, sha256)</c>。</summary>
     public Action<string, string, string, string>? OnChanged { get; set; }
 
@@ -537,6 +541,8 @@ public sealed class SkillRegistry : IPureToolDispatcher
                 action = string.IsNullOrWhiteSpace(name) ? "list" : "get";
             }
 
+            if (ChangesDefinition(action) && AgentGrantsProvider?.Invoke().HasFlag(AgentGrants.DynamicTools) == false)
+                return Task.FromResult(new PureToolResult(call.Id, false, "当前成员未获 DynamicTools 授权，不能修改技能。"));
             return action switch
             {
                 "list" => Task.FromResult(HandleList(call.Id)),
