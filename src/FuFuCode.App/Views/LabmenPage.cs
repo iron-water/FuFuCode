@@ -19,6 +19,7 @@ namespace FuFuCode.App;
 public partial class MainWindow
 {
     private LabmenView? _labmen;
+    private DispatcherTimer? _labmenNoticeTimer;
     private LabmenView LabmenPage => _labmen ??= new(async (command, token) =>
     {
         if (_host is null) throw new InvalidOperationException("请先打开真实会话。");
@@ -29,6 +30,22 @@ public partial class MainWindow
         if (id != CurrentSessionId) await SwitchSessionAsync(id);
         if (id == CurrentSessionId || id is null) await NavigateWorkspaceAsync(AppPage.Chat);
     }, () => NavigateWorkspaceAsync(AppPage.Chat), Overlays.Notifications.ObserveTeamNotice);
+
+    private void StartLabmenNoticePolling()
+    {
+        if (_labmenNoticeTimer is null)
+        {
+            _labmenNoticeTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
+            _labmenNoticeTimer.Tick += async (_, _) =>
+            {
+                if (_closed || _host is not { HasLiveSession: true } || _vm?.CurrentPage == AppPage.Topology) return;
+                await LabmenPage.PollNoticesAsync();
+            };
+        }
+        if (!_labmenNoticeTimer.IsEnabled) _labmenNoticeTimer.Start();
+    }
+
+    private void StopLabmenNoticePolling() => _labmenNoticeTimer?.Stop();
 }
 
 internal sealed class LabmenView : Grid
@@ -46,6 +63,7 @@ internal sealed class LabmenView : Grid
     private readonly TextBlock _detail = Label("");
     private readonly TextBlock _bill = Label("");
     private readonly Grid _actions = new();
+    private readonly Button _publishButton;
     private readonly Dictionary<(string Team, string Id), TextBox> _replies = [];
     private TeamSnapshot[] _snapshots = [];
     private TeamSnapshot? _team;
@@ -84,8 +102,9 @@ internal sealed class LabmenView : Grid
         _actions.RowDefinitions = new("Auto,Auto,Auto");
         _actions.RowSpacing = 6;
         AddAt(_actions, _detail, 0);
+        _publishButton = ButtonFor("发布", () => ActAsync("publish"));
         AddAt(_actions, Editor(_text, ButtonFor("发送", () => ActAsync("send")), ButtonFor("插话", () => ActAsync("steer")),
-            ButtonFor("跟随", () => _member is null ? Task.CompletedTask : _open(_member.Id)), ButtonFor("停止", () => ActAsync("stop"))), 1);
+            _publishButton, ButtonFor("跟随", () => _member is null ? Task.CompletedTask : _open(_member.Id)), ButtonFor("停止", () => ActAsync("stop"))), 1);
         AddAt(_actions, _bill, 2);
         AddAt(this, _actions, 4);
         _teams.SelectionChanged += (_, _) =>
@@ -136,6 +155,34 @@ internal sealed class LabmenView : Grid
         return button;
     }
 
+    private void SyncNotices(TeamSnapshot[] snapshots)
+    {
+        HashSet<string> current = [];
+        foreach (var snapshot in snapshots)
+        foreach (var item in snapshot.Inbox.Where(n => n.Delivery is "ask" or "result"))
+        {
+            var key = $"labmen/{snapshot.Id}/{item.Id}";
+            if (current.Add(key) && _notices?.Contains(key) == false && snapshot.Members.Any(m => m.Id == item.From))
+                _notify?.Invoke(key, item.From, item.Delivery == "ask");
+        }
+        _notices = current;
+        foreach (var key in _replies.Keys.Where(k => !current.Contains($"labmen/{k.Team}/{k.Id}")).ToArray()) _replies.Remove(key);
+    }
+
+    internal async Task PollNoticesAsync()
+    {
+        if (_busy || _visible is not null) return;
+        _busy = true;
+        try
+        {
+            using var source = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var response = await _query(new("list"), source.Token);
+            SyncNotices(response.Teams.OrderByDescending(t => t.Updated).ToArray());
+        }
+        catch { }
+        finally { _busy = false; }
+    }
+
     internal Task RefreshAsync(bool periodic = false) => ExecuteAsync(new("list"), periodic: periodic);
     private async Task ExecuteAsync(TeamCommand command, Action? success = null, bool periodic = false)
     {
@@ -155,16 +202,7 @@ internal sealed class LabmenView : Grid
                 source.Token.ThrowIfCancellationRequested();
             }
             _snapshots = response.Teams.OrderByDescending(t => t.Updated).ToArray();
-            HashSet<string> current = [];
-            foreach (var snapshot in _snapshots)
-            foreach (var item in snapshot.Inbox.Where(n => n.Delivery is "ask" or "result"))
-            {
-                var key = $"labmen/{snapshot.Id}/{item.Id}";
-                if (current.Add(key) && _notices?.Contains(key) == false && snapshot.Members.Any(m => m.Id == item.From))
-                    _notify?.Invoke(key, item.From, item.Delivery == "ask");
-            }
-            _notices = current;
-            foreach (var key in _replies.Keys.Where(k => !current.Contains($"labmen/{k.Team}/{k.Id}")).ToArray()) _replies.Remove(key);
+            SyncNotices(_snapshots);
             _refreshing = true;
             _teams.ItemsSource = _snapshots.Select(t => $"{t.Updated.ToLocalTime():MM-dd HH:mm}   {t.Goal}").ToArray();
             _teams.SelectedIndex = _snapshots.Length == 0 ? -1 : Math.Max(0, Array.FindIndex(_snapshots, t => t.Id == id));
@@ -184,8 +222,8 @@ internal sealed class LabmenView : Grid
     private Task ActAsync(string action)
     {
         if (_member is null || _team is null) return Task.CompletedTask;
-        var body = action == "stop" ? null : _text.Text;
-        if (action != "stop" && string.IsNullOrWhiteSpace(body)) { _status.Text = "请先填写消息。"; return Task.CompletedTask; }
+        var body = action is "stop" or "publish" ? null : _text.Text;
+        if (action is not ("stop" or "publish") && string.IsNullOrWhiteSpace(body)) { _status.Text = "请先填写消息。"; return Task.CompletedTask; }
         return ExecuteAsync(new(action, _team.Id, _member.Id, Body: body), () => { if (_text.Text == body) _text.Text = ""; });
     }
 
@@ -220,6 +258,7 @@ internal sealed class LabmenView : Grid
     private void Select(TeamMember? member)
     {
         _member = member;
+        _publishButton.IsEnabled = member?.Workspace == "fork";
         if (member is null) return;
         _detail.Text = $"{member.Name}   ·   {member.State}   ·   {member.Workspace}   ·   {member.Tokens:N0} tokens   {member.Goal}" +
             (member.WaitingFor is { } wait ? $"   等待 {wait}" : "") + (member.Result is { } result ? $"\n{result}" : "");

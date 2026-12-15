@@ -172,7 +172,8 @@ public sealed partial class NotificationCenterViewModel : ViewModelBase, IDispos
         var proactive = question ? Preferences.NotifyApprovals && !_windowFocused :
             Preferences.CompletionPolicy == CompletionNotificationPolicy.Always ||
             Preferences.CompletionPolicy == CompletionNotificationPolicy.Unfocused && !_windowFocused;
-        var row = new NotificationItemViewModel(key, memberId, Guid.Empty, 0, AppNotificationKind.Completed,
+        var row = new NotificationItemViewModel(key, memberId, Guid.Empty, 0,
+            question ? AppNotificationKind.Approval : AppNotificationKind.Completed,
             question ? "Labmen 有新的提问" : "Labmen 有新的结果", "按 F6 打开协作拓扑，在收件箱中查看。", null, proactive);
         Items.Insert(0, row);
         while (Items.Count > 128) Items.RemoveAt(Items.Count - 1);

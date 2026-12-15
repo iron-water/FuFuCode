@@ -69,6 +69,30 @@ internal sealed class LabmenWorkspace
         return new(_store, branch);
     }
 
+    public LabmenWorkspace OpenChild(string id)
+    {
+        var branch = "child-" + Key(Branch + Key(id));
+        if (!_store.TryHead(branch, out _))
+            throw new InvalidDataException("嵌套工作区分支已丢失。");
+        return new(_store, branch);
+    }
+
+    public static LabmenWorkspace? TryOpenExisting(string dataRoot, string projectRoot, string teamId)
+    {
+        var source = Path.TrimEndingDirectorySeparator(Path.GetFullPath(projectRoot));
+        var projectKey = Key(OperatingSystem.IsWindows() ? source.ToUpperInvariant() : source);
+        var branch = "team-" + Key(teamId);
+        var location = Path.Combine(Path.GetFullPath(dataRoot), "labmen-workspaces", Key(projectKey + branch));
+        if (!File.Exists(Path.Combine(location, "format"))) return null;
+        var store = SnapshotStore.Open(location, new StoreOptions
+        {
+            PolicyVersion = "labmen-1",
+            Policy = path => Path.GetFileName(path).Equals(".git", StringComparison.OrdinalIgnoreCase)
+                ? EntryPolicy.Exclude : EntryPolicy.Track
+        });
+        return store.TryHead(branch, out _) ? new LabmenWorkspace(store, branch) : null;
+    }
+
     public string MemberRoot(string memberId) => Path.Combine(_views, Key(memberId));
 
     /// <summary>Deferred consumers must call EnsureMaterializedAsync for reads and GetExecutionRootAsync for processes.</summary>
@@ -115,6 +139,21 @@ internal sealed class LabmenWorkspace
     {
         var name = Reference(entryId, generation);
         if (!_store.TryHead(name, out _)) _store.CreateBranch(name, generation);
+    }
+
+    public bool TryPinReference(string entryId, string generationValue)
+    {
+        if (string.IsNullOrWhiteSpace(generationValue)) return false;
+        try
+        {
+            var gen = new GenerationId(generationValue);
+            PinReference(entryId, gen);
+            return true;
+        }
+        catch (Exception ex) when (ex is ArgumentException or KeyNotFoundException or InvalidDataException or IOException)
+        {
+            return false;
+        }
     }
 
     public void ReleaseReference(string entryId, GenerationId generation)

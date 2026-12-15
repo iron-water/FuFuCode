@@ -66,5 +66,10 @@ internal static class TeamHookTests
         await hooks.SubscribeAsync(first, "one", "root", true);
         await hooks.DisconnectAsync(first, "one", stopping: true);
         Expect();
+
+        teams = [Snapshot("running") with { Headless = true }];
+        await hooks.SubscribeAsync(first, "one", "root", true);
+        await hooks.DisconnectAsync(first, "one");
+        Expect();
     }
 }

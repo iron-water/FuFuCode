@@ -158,6 +158,7 @@ public sealed partial class StatusBarViewModel : ViewModelBase
         OutcomeText = _session.LastOutcome switch
         {
             SessionOutcome.Completed => "上次任务：完成",
+            SessionOutcome.Suspended => "上次任务：已挂起（等待回复）",
             SessionOutcome.Failed => "上次任务：失败",
             SessionOutcome.Truncated => "上次任务：预算耗尽（未必完成）",
             SessionOutcome.Interrupted => "上次任务：已中断",

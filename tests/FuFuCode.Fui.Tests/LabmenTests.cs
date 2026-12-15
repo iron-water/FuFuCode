@@ -33,6 +33,15 @@ internal static class LabmenTests
         Check(layout.Arrange(approval, 100, 24).Mouse?.LabmenHits == null, "Approval takes precedence");
         Check(layout.Arrange(approval with { Approval = null }, 100, 24).Mouse?.LabmenHits?.Length > 0, "Topology layout");
         Check(new LabmenView([]).Render(70, 12).Rows.Any(r => r.Text.Contains("暂无团队")), "Empty state");
+
+        var forkTeam = new TeamSnapshot("fk", "发布分叉", now,
+            [new("op", "root", "", "idle", null, "shared_rw"), new("fw", "worker", "", "idle", "op", "fork")],
+            [], [new("res", "fw", "op", "report-done", "result", now)], [],
+            new(1, 1, 1, 10, 1, 0, 0, 0, 0));
+        var forkFooter = string.Join("\n", new LabmenView([forkTeam], "fk", "fw").Render(110, 22).Rows.Select(r => r.Text));
+        Check(forkFooter.Contains("[P 发布]"), "Fork member exposes publish action in topology footer");
+        var resultInboxFooter = string.Join("\n", new LabmenView([forkTeam], "fk", "fw", "res", Inbox: true).Render(110, 22).Rows.Select(r => r.Text));
+        Check(!resultInboxFooter.Contains("[Enter 回复提问]"), "Non-ask result notice hides reply prompt in inbox footer");
     }
 
     private static void Check(bool condition, string label)

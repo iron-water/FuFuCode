@@ -55,5 +55,23 @@ internal static class TeamToolsTests
         checks.Check(report.Contains("done") && !report.Contains("private-root"), "wait omits internal session metadata");
         var text = TeamTools.Render("call-1", list, result).Content;
         checks.Check(text.Contains("summary") && !text.Contains("secret"), "title list does not include entry bodies");
+
+        var teamDesc = capabilities.Single(c => c.Descriptor.Name == "team").Descriptor;
+        var msgDesc = capabilities.Single(c => c.Descriptor.Name == "msg").Descriptor;
+        var boardDesc = capabilities.Single(c => c.Descriptor.Name == "board").Descriptor;
+        checks.Check(
+            teamDesc.PlanSafeFor(new("t1", "team", """{"action":"status"}""")) &&
+            teamDesc.PlanSafeFor(new("t2", "team", """{"action":"list"}""")) &&
+            teamDesc.PlanSafeFor(new("t3", "team", """{"action":"read_result"}""")) &&
+            boardDesc.PlanSafeFor(new("b1", "board", """{"action":"list"}""")) &&
+            boardDesc.PlanSafeFor(new("b2", "board", """{"action":"read","id":"1"}""")) &&
+            !teamDesc.PlanSafeFor(new("t4", "team", """{"action":"summon","goal":"x"}""")) &&
+            !teamDesc.PlanSafeFor(new("t5", "team", """{"action":"publish","memberId":"child"}""")) &&
+            !teamDesc.PlanSafeFor(new("t6", "team", """{"action":"reply","inReplyTo":"q1","body":"y"}""")) &&
+            !msgDesc.PlanSafeFor(new("m1", "msg", """{"action":"ask","memberId":"root","body":"q"}""")) &&
+            !boardDesc.PlanSafeFor(new("b3", "board", """{"action":"post","title":"t","body":"b"}""")),
+            "PlanSafeFor distinguishes read-only queries from mutating team/msg/board calls");
+        checks.Equal("q1", Parse("team", """{"action":"reply","inReplyTo":"q1","body":"ok"}""").InReplyTo, "team allows root reply");
+        checks.Equal("child", Parse("team", """{"action":"publish","memberId":"child"}""").MemberId, "team allows publish");
     }
 }

@@ -10,6 +10,7 @@ public sealed class KernelPermissions(ApprovalLevel minimum = ApprovalLevel.Full
     private readonly Lock _gate = new();
     private readonly ApprovalLevel _minimum = minimum;
     private ApprovalLevel _level = minimum;
+    public ApprovalLevel Minimum => _minimum;
     public ApprovalLevel Level { get { lock (_gate) return _level; } }
     public bool Tighten(ApprovalLevel level)
     {
@@ -32,6 +33,9 @@ public sealed record KernelHost(string Identity, string Workspace, ToolEffect Al
 {
     /// <summary>宿主签发的长期身份。原 Identity 继续作为旧宿主的诊断标签。</summary>
     public AgentIdentity? Agent { get; init; }
+    /// <summary>宿主实时解析的最新身份（例如普通根会话动态创建团队后的成员身份）；仅供宿主与内核边界读取。</summary>
+    public Func<AgentIdentity?>? ResolveAgent { get; init; }
+    internal AgentIdentity? EffectiveAgent => ResolveAgent?.Invoke() ?? Agent;
     /// <summary>只供宿主为当前会话签发协作能力，绝不交给子代理复用。</summary>
     public Func<IEnumerable<Capability>>? LabmenCapabilities { get; init; }
     public KernelBudget Budget { get; init; } = new();
@@ -62,7 +66,7 @@ public sealed record KernelHost(string Identity, string Workspace, ToolEffect Al
             var descriptor = capability.Descriptor;
             if (!CapabilityNames.IsLabmen(descriptor.Name) || descriptor.Trust != TrustTier.Kernel || !names.Add(descriptor.Name))
                 throw new InvalidOperationException($"无效或重复的宿主协作能力 '{descriptor.Name}'。");
-            if (descriptor.Name != CapabilityNames.Team && string.IsNullOrWhiteSpace(Agent?.TeamId))
+            if (descriptor.Name != CapabilityNames.Team && string.IsNullOrWhiteSpace(EffectiveAgent?.TeamId))
                 throw new UnauthorizedAccessException("仅团队成员可使用 msg 和 board。");
             yield return capability with { Descriptor = descriptor with { Source = ToolSource.Meta, Origin = "labmen" } };
         }

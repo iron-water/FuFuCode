@@ -417,6 +417,9 @@ internal sealed class SessionHub : IAsyncDisposable
 
     private Task RetireAsync(HubSession session) => RemoveAsync(session, () => true);
 
+    internal Task RetireSessionAsync(string sessionId) =>
+        FindLive(sessionId) is { } live ? RetireAsync(live) : Task.CompletedTask;
+
     private async Task RemoveAsync(HubSession session, Func<bool> when)
     {
         var removed = false;

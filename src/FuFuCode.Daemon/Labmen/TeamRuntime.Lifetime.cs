@@ -32,6 +32,7 @@ internal sealed partial class TeamRuntime
             {
                 if (session.Session.Chat is not NativeCSharpChatSession { KernelEvents: KernelEventLog log } native) continue;
                 TeamNotice? wake = null;
+                var wakeups = new List<TeamNotice>();
                 lock (_gate)
                 {
                     var current = Get(teamId);
@@ -49,29 +50,42 @@ internal sealed partial class TeamRuntime
                         continue;
                     }
 
-                    if (marker?.Call is { } wait)
-                        log.Append(new("resumed", Call: wait, Detail: teamId, Result: new(wait.Id, true, action)));
-                    if (action == "cancel" || member.State != "suspended" || member.WaitCall != null ||
-                        member.WaitingFor != null || log.IsBlocked) continue;
-
-                    // A quick reopen merely disarms the barrier. The current turn will keep its original slot.
-                    if (session.State.Busy && marker != null)
+                    if (action == "resume" && member.State == "suspended" && member.WaitCall == null &&
+                        member.WaitingFor == null && !session.State.Busy && !log.PendingSuspensions.Any(e => e.Call?.Name != LifetimeWait) &&
+                        native.TerminalFacts.Unknown.Count != 0)
                     {
-                        Save(Replace(current, member with { State = "running" }), "resumed");
-                        continue;
+                        if (marker?.Call is { } blockedWait)
+                            log.Append(new("resumed", Call: blockedWait, Detail: teamId, Result: new(blockedWait.Id, false, "unknown_terminal_facts")));
+                        var failed = Save(Replace(current, member with { State = "failed", Result = "存在结果未知的外部命令，未自动恢复；请检查后手动处理。" }), "failed");
+                        WakeWaitersLocked(failed, wakeups, member.Id);
                     }
-                    if (native.TerminalFacts.Unknown.Count != 0) continue;
-                    // A restart may leave an intent between the journal append and the receiver's durable receipt.
-                    // Reuse the original ID in that case. Never submit the old task or repeat a tool call.
-                    wake = _store.Pending(teamId).FirstOrDefault(n => n.To == member.Id && n.Delivery == "wake" && n.From == "host");
-                    if (wake == null)
+                    else
                     {
-                        wake = new(Key(), "host", member.Id, "窗口已重开。请从已记录的进度继续，不要重复已完成的操作。",
-                            "wake", DateTimeOffset.UtcNow);
-                        Save(current, "intent", wake);
+                        if (marker?.Call is { } wait)
+                            log.Append(new("resumed", Call: wait, Detail: teamId, Result: new(wait.Id, true, action)));
+                        if (action == "cancel" || member.State != "suspended" || member.WaitCall != null ||
+                            member.WaitingFor != null || log.IsBlocked) continue;
+
+                        // A quick reopen merely disarms the barrier. The current turn will keep its original slot.
+                        if (session.State.Busy && marker != null)
+                        {
+                            Save(Replace(current, member with { State = "running" }), "resumed");
+                            continue;
+                        }
+                        if (native.TerminalFacts.Unknown.Count != 0) continue;
+                        // A restart may leave an intent between the journal append and the receiver's durable receipt.
+                        // Reuse the original ID in that case. Never submit the old task or repeat a tool call.
+                        wake = _store.Pending(teamId).FirstOrDefault(n => n.To == member.Id && n.Delivery == "wake" && n.From == "host");
+                        if (wake == null)
+                        {
+                            wake = new(Key(), "host", member.Id, "窗口已重开。请从已记录的进度继续，不要重复已完成的操作。",
+                                "wake", DateTimeOffset.UtcNow);
+                            Save(current, "intent", wake);
+                        }
                     }
                 }
-                await DeliverAsync(teamId, wake, token).ConfigureAwait(false);
+                foreach (var w in wakeups) Dispatch(teamId, w);
+                if (wake != null) await DeliverAsync(teamId, wake, token).ConfigureAwait(false);
             }
         }
     }

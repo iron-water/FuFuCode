@@ -6,20 +6,43 @@ namespace FuFuCode.Cli;
 /// <summary>One stdio connection owns only the teams it summoned. Never delegate a human reply or global list.</summary>
 internal static class LabmenMcpServer
 {
+    private sealed record TaskInput(string Prompt, string? Name = null, string? Workspace = null, string? Template = null);
     private sealed record Arguments(string Action, string? Goal = null, string? TeamId = null,
-        string? MemberId = null, string? Body = null, string[]? Prompts = null);
+        string? MemberId = null, string? Body = null, string[]? Prompts = null,
+        TaskInput[]? Tasks = null, string? Workspace = null, string? DoneWhen = null, int? TimeoutSeconds = null);
+
+    private static readonly object WorkspaceSchema = new { type = "string", @enum = new[] { "none", "shared_ro", "shared_rw", "fork" } };
 
     private static readonly object Tool = new
     {
         name = "team",
-        description = "Summon a new team in the configured project. Use returned teamId and memberId for follow-up operations within this connection.",
+        description = "Summon a new team in the configured project and wait/coordinate/publish its members. Use returned teamId and memberId for follow-up operations within this connection.",
         inputSchema = new
         {
             type = "object", additionalProperties = false, required = new[] { "action" },
             properties = new
             {
-                action = new { type = "string", @enum = new[] { "summon", "list", "status", "bill", "send", "steer", "stop" } },
-                goal = new { type = "string" }, prompts = new { type = "array", items = new { type = "string" } },
+                action = new { type = "string", @enum = new[] { "summon", "list", "status", "bill", "send", "steer", "wait", "read_result", "stop", "publish" } },
+                goal = new { type = "string" },
+                prompts = new { type = "array", items = new { type = "string" } },
+                tasks = new
+                {
+                    type = "array",
+                    items = new
+                    {
+                        type = "object", additionalProperties = false, required = new[] { "prompt" },
+                        properties = new
+                        {
+                            prompt = new { type = "string" },
+                            name = new { type = "string" },
+                            workspace = WorkspaceSchema,
+                            template = new { type = "string" }
+                        }
+                    }
+                },
+                workspace = WorkspaceSchema,
+                doneWhen = new { type = "string" },
+                timeoutSeconds = new { type = "integer", minimum = 1 },
                 teamId = new { type = "string" }, memberId = new { type = "string" }, body = new { type = "string" }
             }
         }
@@ -77,10 +100,15 @@ internal static class LabmenMcpServer
             {
                 TeamResult result;
                 if (args.Action == "summon" && args.TeamId == null && args.MemberId == null && args.Body == null &&
-                    !string.IsNullOrWhiteSpace(args.Goal) && args.Prompts?.Any(string.IsNullOrWhiteSpace) != true)
+                    args.TimeoutSeconds == null && !string.IsNullOrWhiteSpace(args.Goal) &&
+                    !(args.Prompts != null && args.Tasks != null) &&
+                    args.Prompts?.Any(string.IsNullOrWhiteSpace) != true &&
+                    (args.Tasks == null || args.Tasks.Length > 0 && args.Tasks.All(t => t != null && !string.IsNullOrWhiteSpace(t.Prompt))))
                 {
-                    result = await execute(new("summon", Goal: args.Goal,
-                        Tasks: args.Prompts?.Select(prompt => new TeamTask(prompt)).ToArray()), ct);
+                    var tasks = args.Tasks?.Select(t => new TeamTask(t.Prompt, t.Name, t.Workspace, t.Template)).ToArray()
+                        ?? args.Prompts?.Select(prompt => new TeamTask(prompt)).ToArray();
+                    result = await execute(new("summon", Goal: args.Goal, Tasks: tasks,
+                        Workspace: args.Workspace, DoneWhen: args.DoneWhen), ct);
                     if (result.Teams.Length > 1) return Content("Unexpected summon response", true);
                 }
                 else if (args.Action == "list")
@@ -92,7 +120,13 @@ internal static class LabmenMcpServer
                     var command = args.Action switch
                     {
                         "status" or "bill" => new TeamCommand(args.Action, team),
-                        "stop" when args.MemberId != null && members.Contains(args.MemberId) => new TeamCommand("stop", team, args.MemberId),
+                        "wait" when (args.MemberId == null || members.Contains(args.MemberId)) &&
+                            (args.TimeoutSeconds == null || args.TimeoutSeconds > 0)
+                            => new TeamCommand("wait", team, args.MemberId, TimeoutSeconds: args.TimeoutSeconds),
+                        "read_result" when args.MemberId == null || members.Contains(args.MemberId)
+                            => new TeamCommand("read_result", team, args.MemberId),
+                        "stop" or "publish" when args.MemberId != null && members.Contains(args.MemberId)
+                            => new TeamCommand(args.Action, team, args.MemberId),
                         "send" or "steer" when args.MemberId != null && members.Contains(args.MemberId) && !string.IsNullOrWhiteSpace(args.Body)
                             => new TeamCommand(args.Action, team, args.MemberId, Body: args.Body),
                         _ => null

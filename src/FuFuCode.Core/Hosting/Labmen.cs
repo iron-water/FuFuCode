@@ -17,7 +17,8 @@ public sealed record TeamTask(string Prompt, string? Name = null, string? Worksp
 public sealed record TeamMember(string Id, string Name, string Goal, string State, string? OperatorId,
     string Workspace, string? Result = null, long Tokens = 0, string? WaitingFor = null,
     Backend.AgentIdentity? Identity = null, string? ForkKey = null, string? Project = null,
-    string[]? Tools = null, string[]? Excluded = null, string? WaitCall = null, TeamPolicy? PolicyCeiling = null);
+    string[]? Tools = null, string[]? Excluded = null, string? WaitCall = null, TeamPolicy? PolicyCeiling = null,
+    string? ForkBranch = null);
 public sealed record TeamEdge(string From, string To, string Kind, DateTimeOffset? Expires = null);
 public sealed record TeamNotice(string Id, string From, string To, string Body, string Delivery,
     DateTimeOffset Time, string? InReplyTo = null, string[]? Refs = null);
@@ -26,5 +27,6 @@ public sealed record BoardEntry(string Id, string Author, DateTimeOffset Time, s
 public sealed record TeamBill(double WallSeconds, double ActiveSeconds, double EffectiveParallelism,
     long Tokens, int Messages, int Questions, int Failures, int Cancellations, double WaitSeconds);
 public sealed record TeamSnapshot(string Id, string Goal, DateTimeOffset Updated, TeamMember[] Members,
-    TeamEdge[] Edges, TeamNotice[] Inbox, BoardEntry[] Board, TeamBill Bill, string? DoneWhen = null);
+    TeamEdge[] Edges, TeamNotice[] Inbox, BoardEntry[] Board, TeamBill Bill, string? DoneWhen = null,
+    bool Headless = false);
 public sealed record TeamResult(TeamSnapshot[] Teams, string? Message = null, BoardEntry? Entry = null, TeamPolicy? Policy = null);

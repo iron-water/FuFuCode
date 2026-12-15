@@ -528,6 +528,7 @@ public sealed class NativeSessionCoordinator : ISessionCoordinator
                         SessionOutcome.Completed => TaskResult.Completed,
                         SessionOutcome.Failed => TaskResult.Failed,
                         SessionOutcome.Interrupted => TaskResult.Interrupted,
+                        SessionOutcome.Suspended => TaskResult.Unknown,
                         SessionOutcome.Truncated => TaskResult.Unknown,
                         _ => TaskResult.Unknown,
                     };

@@ -134,13 +134,41 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
         if (saved is null) return;
         if (!string.IsNullOrWhiteSpace(saved.Model)) SetModel(saved.Model);
         SetThinkingLevel(saved.Thinking);
-        RestoreExecutionMode(saved.Mode);
-        Permissions.Tighten(saved.Approval);
+        RestoreExecutionMode(saved.Mode, clampToMinimum: true);
+        if (Permissions.Tighten(saved.Approval))
+        {
+            string? alignedMode = null;
+            lock (_gate)
+            {
+                if (ExecutionMode != "plan" && ApprovalForMode(ExecutionMode) < Permissions.Level)
+                {
+                    ExecutionMode = alignedMode = ModeForApproval(Permissions.Level);
+                }
+            }
+            if (alignedMode is not null && _engine is PureCSharpAgentEngine pureEngine)
+                pureEngine.Mode = ToPermissionMode(alignedMode);
+        }
     }
     private readonly KernelPermissions _localPermissions = new();
     private KernelPermissions Permissions => Host?.Permissions ?? _localPermissions;
     private IApprover? _approver;
-    public bool TightenApproval(ApprovalLevel minimum) => Permissions.Tighten(minimum);
+    public bool TightenApproval(ApprovalLevel minimum)
+    {
+        if (!Permissions.Tighten(minimum)) return false;
+        string? alignedMode = null;
+        lock (_gate)
+        {
+            if (ExecutionMode != "plan" && ApprovalForMode(ExecutionMode) < Permissions.Level)
+                ExecutionMode = alignedMode = ModeForApproval(Permissions.Level);
+        }
+        if (alignedMode is not null)
+        {
+            if (_engine is PureCSharpAgentEngine pureEngine) pureEngine.Mode = ToPermissionMode(alignedMode);
+            PersistHistory(persistEmpty: true);
+            ExecutionModeChanged?.Invoke(alignedMode);
+        }
+        return true;
+    }
     private Task<bool> RequestApprovalAsync(PureToolCall call, CancellationToken token) =>
         (_approver ??= new SessionApprover(Permissions, c => (_engine as PureCSharpAgentEngine)?.Describe(c.Name)
             ?? ProductionToolDispatcher.Describe(c.Name), AskHumanAsync)).ApproveAsync(call, token);
@@ -474,28 +502,55 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
         return Task.CompletedTask;
     }
 
-    internal void RestoreExecutionMode(string mode)
+    internal static ApprovalLevel ApprovalForMode(string mode) => mode switch
+    {
+        "full" => ApprovalLevel.Full,
+        "auto" => ApprovalLevel.Automatic,
+        "rules" => ApprovalLevel.Rules,
+        _ => ApprovalLevel.Human,
+    };
+
+    internal static string ModeForApproval(ApprovalLevel level) => level switch
+    {
+        ApprovalLevel.Full => "full",
+        ApprovalLevel.Automatic => "auto",
+        ApprovalLevel.Rules => "rules",
+        _ => "manual",
+    };
+
+    public static string ClampExecutionMode(string mode, ApprovalLevel minimum)
+    {
+        if (mode is not ("manual" or "rules" or "auto" or "full" or "plan"))
+            throw new ArgumentException($"未知执行模式：'{mode}'。", nameof(mode));
+        if (mode == "plan") return "plan";
+        var requested = ApprovalForMode(mode);
+        return requested < minimum ? ModeForApproval(minimum) : mode;
+    }
+
+    private static PermissionMode ToPermissionMode(string mode) => mode switch
+    {
+        "plan" => PermissionMode.Plan,
+        "auto" => PermissionMode.AcceptEdits,
+        "full" => PermissionMode.BypassPermissions,
+        _ => PermissionMode.Default,
+    };
+
+    internal void RestoreExecutionMode(string mode, bool clampToMinimum = false)
     {
         if (mode is not ("manual" or "rules" or "auto" or "full" or "plan"))
             throw new ArgumentException($"未知执行模式：'{mode}'。", nameof(mode));
 
+        var effectiveMode = clampToMinimum ? ClampExecutionMode(mode, Permissions.Minimum) : mode;
+        var approval = ApprovalForMode(effectiveMode);
         lock (_gate)
         {
-            Permissions.SetByHost(mode switch { "full" => ApprovalLevel.Full, "auto" => ApprovalLevel.Automatic, "rules" => ApprovalLevel.Rules, _ => ApprovalLevel.Human });
-            ExecutionMode = mode;
+            Permissions.SetByHost(approval);
+            ExecutionMode = effectiveMode;
         }
-
-        var permMode = mode switch
-        {
-            "plan" => PermissionMode.Plan,
-            "auto" => PermissionMode.AcceptEdits,
-            "full" => PermissionMode.BypassPermissions,
-            _ => PermissionMode.Default,
-        };
 
         if (_engine is PureCSharpAgentEngine pureEngine)
         {
-            pureEngine.Mode = permMode;
+            pureEngine.Mode = ToPermissionMode(effectiveMode);
         }
     }
 
@@ -729,7 +784,7 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
         _persistFilePath = persistFilePath;
         SessionId = sessionId ?? Guid.NewGuid().ToString("N");
         _modelId = modelId ?? engine.GetState().ModelId;
-        RestoreExecutionMode(Permissions.Level switch { ApprovalLevel.Full => "full", ApprovalLevel.Automatic => "auto", ApprovalLevel.Rules => "rules", _ => "manual" });
+        RestoreExecutionMode(ModeForApproval(Permissions.Level), clampToMinimum: true);
         if (engine is PureCSharpAgentEngine bound)
         {
             bound.Events.Bind(persistFilePath);

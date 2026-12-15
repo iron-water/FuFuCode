@@ -5,11 +5,20 @@ namespace FuFuCode.Daemon;
 
 internal sealed partial class TeamRuntime
 {
+    private static readonly string[] CollaborationTools =
+    [
+        CapabilityNames.Team,
+        CapabilityNames.Msg,
+        CapabilityNames.Board,
+        CapabilityNames.Kernel,
+        CapabilityNames.Recall,
+    ];
+
     internal TeamMember? Binding(string id)
     {
         if (_creating.Value is { } pending)
             return pending with { Id = id, Identity = pending.Identity! with { MemberId = id } };
-        return List().SelectMany(t => t.Members).FirstOrDefault(m => m.OperatorId != null && m.Id == id);
+        return List().SelectMany(t => t.Members).FirstOrDefault(m => m.Id == id);
     }
 
     internal static bool Permitted(TeamMember member, CapabilityDescriptor descriptor)
@@ -41,7 +50,7 @@ internal sealed partial class TeamRuntime
         var registry = AgentRegistry.Discover(parent.Info.ProjectPath);
         var identity = (host.Agent ?? new(origin)) with { Permissions = (host.Agent?.Permissions ?? new()) with
             { Dispatch = policy, Approval = host.Permissions.Level } };
-        var created = new List<(TeamMember Member, TeamNotice Initial)>();
+        var created = new List<(TeamMember Member, TeamNotice Initial, bool Forked)>();
         await _creation.WaitAsync(token);
         TeamSnapshot team;
         try
@@ -49,11 +58,16 @@ internal sealed partial class TeamRuntime
             var current = List().FirstOrDefault(t => t.Members.Any(m => m.Id == origin));
             var id = current?.Id ?? Key();
             if (command.TeamId != null && command.TeamId != id) throw new UnauthorizedAccessException("不能跨团队调集。");
-            var root = new TeamMember(origin, parent.Info.Name ?? "operator", command.Goal ?? tasks[0].Prompt, "idle", null, "shared_rw", Identity: identity);
-            team = current ?? new(id, root.Goal, DateTimeOffset.UtcNow, [root], [], [], [], new(0,0,0,0,0,0,0,0,0), command.DoneWhen);
+            var teamIdentity = identity with { TeamId = id };
+            var headless = actor == null || !Hooks.HasInteractiveSubscriber(origin);
+            var root = new TeamMember(origin, parent.Info.Name ?? "operator", command.Goal ?? tasks[0].Prompt, "idle", null, "shared_rw", Identity: teamIdentity);
+            team = current ?? new(id, root.Goal, DateTimeOffset.UtcNow, [root], [], [], [], new(0,0,0,0,0,0,0,0,0), command.DoneWhen, headless);
             var owner = Member(team, origin);
-            if (owner.State is "ended" or "canceled" || team.Members.Count(m => m.OperatorId == origin && m.State == "running") + tasks.Length > policy.MaxConcurrency)
+            if (owner.State is "ended" or "canceled" || team.Members.Count(m => m.OperatorId == origin && Unsettled(m)) + tasks.Length > policy.MaxConcurrency)
                 throw new UnauthorizedAccessException("操作者已结束或超出并发授权。");
+
+            // 先完成整批参数与权限校验并构建规格，避免中途失败遗留孤儿会话和隔离目录。
+            var specs = new List<(TeamMember Member, string Prompt, string? Model, string? Thinking, string ExecutionMode, int? MaxTurns, bool Forked)>(tasks.Length);
             foreach (var task in tasks)
             {
                 Require(task.Prompt);
@@ -69,7 +83,7 @@ internal sealed partial class TeamRuntime
                     _ => ToolEffect.All
                 };
                 var key = Key();
-                var agent = identity.Delegate(key, id, role.Name, role.Permissions);
+                var agent = teamIdentity.Delegate(key, id, role.Name, role.Permissions);
                 var dispatch = agent.Permissions.Dispatch;
                 dispatch = dispatch with { AllowedEffects = dispatch.AllowedEffects & effects, AllowedWorkspaces = dispatch.AllowedWorkspaces & (workspace switch
                 {
@@ -78,30 +92,64 @@ internal sealed partial class TeamRuntime
                     _ => SubagentWorkspaceFlags.All
                 }) };
                 agent = agent with { Permissions = agent.Permissions with { Dispatch = dispatch } };
-                var tools = role.UnrestrictedTools ? owner.Tools : owner.Tools == null ? role.Tools.ToArray() : owner.Tools.Intersect(role.Tools).ToArray();
+                var excluded = new HashSet<string>([.. owner.Excluded ?? [], .. role.ExcludeTools], StringComparer.Ordinal);
+                string[]? tools;
+                if (role.UnrestrictedTools) tools = owner.Tools;
+                else
+                {
+                    var roleTools = role.Tools.Count == 0
+                        ? role.Tools
+                        : role.Tools.Concat(CollaborationTools.Where(t => !excluded.Contains(t)));
+                    tools = owner.Tools == null ? roleTools.Distinct(StringComparer.Ordinal).ToArray() : owner.Tools.Intersect(roleTools).ToArray();
+                }
+                var forkBranch = workspace == SubagentWorkspace.Worktree
+                    ? (owner.ForkKey == null ? null : string.IsNullOrEmpty(owner.ForkBranch) ? key : owner.ForkBranch + "/" + key)
+                    : owner.ForkBranch;
                 var member = new TeamMember(key, task.Name ?? role.Name, task.Prompt, "running", origin,
                     workspace == SubagentWorkspace.Worktree ? "fork" : workspace.ToWireName(), Identity: agent,
                     ForkKey: workspace == SubagentWorkspace.Worktree ? key : owner.ForkKey, Project: parent.Info.ProjectPath,
-                    Tools: tools, Excluded: [.. owner.Excluded ?? [], .. role.ExcludeTools]);
-                if (workspace == SubagentWorkspace.Worktree) PrepareFork(member, token);
-                _creating.Value = member;
-                try
-                {
-                    var session = await _hub.CreateAsync(new(parent.Info.ProjectPath, member.Name,
-                        ExecutionMode: parent.State.ExecutionMode, Model: parent.State.Model, ThinkingLevel: parent.State.ThinkingLevel,
-                        MaxIterations: role.MaxTurns, CheckpointsMode: member.ForkKey != null ? "off" : null), token, focus: false);
-                    member = Binding(session.Id)!;
-                }
-                finally { _creating.Value = null; }
+                    Tools: tools, Excluded: excluded.Count == 0 ? null : excluded.ToArray(), ForkBranch: forkBranch);
+                var childModel = !string.IsNullOrWhiteSpace(role.ModelId) && policy.AllowModelOverride && policy.IsModelAllowed(role.ModelId)
+                    ? role.ModelId
+                    : parent.State.Model;
+                var childMode = NativeCSharpChatSession.ClampExecutionMode(parent.State.ExecutionMode ?? "manual", agent.Permissions.Approval);
                 var prompt = string.IsNullOrWhiteSpace(role.SystemPrompt) ? task.Prompt : role.SystemPrompt + "\n\n" + task.Prompt;
-                created.Add((member, new(Key(), origin, member.Id, prompt, "wake", DateTimeOffset.UtcNow)));
+                specs.Add((member, prompt, childModel, role.Effort ?? parent.State.ThinkingLevel, childMode, role.MaxTurns, workspace == SubagentWorkspace.Worktree));
             }
-            lock (_gate)
+
+            try
             {
-                team = _store.Get(id) ?? Save(team, "created");
-                team = Save(team with { Members = [.. team.Members, .. created.Select(c => c.Member)],
-                    Edges = [.. team.Edges, .. created.Select(c => new TeamEdge(origin, c.Member.Id, "operator"))] }, "summon");
-                foreach (var child in created) Save(team, "intent", child.Initial);
+                foreach (var spec in specs)
+                {
+                    var member = spec.Member;
+                    if (spec.Forked) PrepareFork(team, member, owner, token);
+                    _creating.Value = member;
+                    try
+                    {
+                        var session = await _hub.CreateAsync(new(parent.Info.ProjectPath, member.Name,
+                            ExecutionMode: spec.ExecutionMode, Model: spec.Model, ThinkingLevel: spec.Thinking,
+                            MaxIterations: spec.MaxTurns, CheckpointsMode: member.ForkKey != null ? "off" : null), token, focus: false);
+                        member = Binding(session.Id)!;
+                    }
+                    finally { _creating.Value = null; }
+                    created.Add((member, new(Key(), origin, member.Id, spec.Prompt, "wake", DateTimeOffset.UtcNow), spec.Forked));
+                }
+                lock (_gate)
+                {
+                    team = _store.Get(id) ?? Save(team, "created");
+                    team = Save(team with { Members = [.. team.Members, .. created.Select(c => c.Member)],
+                        Edges = [.. team.Edges, .. created.Select(c => new TeamEdge(origin, c.Member.Id, "operator"))] }, "summon");
+                    foreach (var child in created) Save(team, "intent", child.Initial);
+                }
+            }
+            catch
+            {
+                foreach (var item in created)
+                {
+                    try { await _hub.RetireSessionAsync(item.Member.Id).ConfigureAwait(false); } catch { }
+                    if (item.Forked) TryDestroyFork(item.Member);
+                }
+                throw;
             }
         }
         finally { _creation.Release(); }

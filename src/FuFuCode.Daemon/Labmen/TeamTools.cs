@@ -19,9 +19,9 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
     };
 
     private static readonly Surface Team = new(CapabilityNames.Team,
-        "调集成员用 summon + goal 或 tasks[]。用 list/status 查看团队，向 memberId 发送 send/steer、wait 等待或 stop 停止。connect 指定 memberId 和 otherId。policy + memberId + policy 对空闲下属逐项收紧，未指定项继承，标志用逗号分隔。",
-        ["summon", "send", "steer", "wait", "stop", "status", "list", "read_result", "connect", "observe", "bill", "policy"],
-        ["memberId", "goal", "tasks", "workspace", "doneWhen", "body", "otherId", "timeoutSeconds", "refs", "policy"]);
+        "调集成员用 summon + goal 或 tasks[]。用 list/status 查看团队，向 memberId 发送 send/steer、wait 等待、reply 答复、publish 发布或 stop 停止。connect 指定 memberId 和 otherId。policy + memberId + policy 对空闲下属逐项收紧，未指定项继承，标志用逗号分隔。",
+        ["summon", "send", "steer", "wait", "stop", "status", "list", "read_result", "connect", "observe", "bill", "policy", "reply", "publish"],
+        ["memberId", "goal", "tasks", "workspace", "doneWhen", "body", "inReplyTo", "otherId", "timeoutSeconds", "refs", "policy"]);
     private static readonly Surface Msg = new(CapabilityNames.Msg,
         "沿连接边给 memberId 发 body。ask 默认阻塞，可设 blocking=false。reply 用 inReplyTo 关联问题。",
         ["send", "ask", "reply"], ["memberId", "body", "inReplyTo", "blocking", "refs"]);
@@ -40,11 +40,32 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
         }
     }
 
+    internal static bool IsReadOnly(PureToolCall call)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(call.ArgumentsJson) ? "{}" : call.ArgumentsJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object ||
+                !doc.RootElement.TryGetProperty("action", out var action) ||
+                action.ValueKind != JsonValueKind.String)
+                return false;
+            var name = action.GetString()?.Trim();
+            return call.Name switch
+            {
+                CapabilityNames.Team => name is "list" or "status" or "observe" or "bill" or "read_result",
+                CapabilityNames.Board => name is "list" or "read",
+                _ => false,
+            };
+        }
+        catch (JsonException) { return false; }
+    }
+
     private Capability Bind(Surface surface)
     {
         var descriptor = CapabilityDescriptor.Meta(surface.Definition, ToolEffect.Session, origin: "host:labmen") with
         {
             Suspendable = surface != Board,
+            IsReadOnlyCall = IsReadOnly,
             Resources = [new("labmen:" + sessionId, ResourceAccess.Exclusive)],
         };
         return new(descriptor, async (call, token) =>
@@ -103,7 +124,7 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
         {
             "board_list" => result.Teams.SelectMany(t => t.Board).Select(e => e with { Body = null }),
             "post" or "read" => new { result.Entry, result.Message },
-            "send" or "steer" or "ask" or "reply" => new { result.Message },
+            "send" or "steer" or "ask" or "reply" or "publish" => new { result.Message },
             "policy" => new { result.Policy },
             "bill" => result.Teams.Select(t => new { t.Id, t.Bill }),
             "list" => result.Teams.Select(t => new { t.Id, t.Goal, t.Updated }),

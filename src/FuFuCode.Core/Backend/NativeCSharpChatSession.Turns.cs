@@ -42,7 +42,7 @@ public sealed partial class NativeCSharpChatSession
 
     private Task SteerCoreAsync(string text, IReadOnlyList<PureImageAttachment>? images, CancellationToken cancellationToken)
     {
-        if (text.Trim() is "/reload" or "/kernel rollback") return SendCoreAsync(text, images, cancellationToken);
+        if (IsControlCommand(text)) return SendCoreAsync(text, images, cancellationToken);
         if (images is not { Count: > 0 }) ArgumentException.ThrowIfNullOrWhiteSpace(text);
         cancellationToken.ThrowIfCancellationRequested();
         bool running;
@@ -50,6 +50,7 @@ public sealed partial class NativeCSharpChatSession
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            if (IsKernelBlocked()) throw new InvalidOperationException(DescribeBlockedWait());
             running = _activity is SessionActivity.Running or SessionActivity.Compacting or SessionActivity.Retrying;
             if (running)
             {
@@ -220,7 +221,7 @@ public sealed partial class NativeCSharpChatSession
             snapshot = _backgroundCommands.ToArray();
             if (!_disposed && !_stopRequested && !notification.Stopped)
             {
-                if (_activity == SessionActivity.Idle)
+                if (_activity == SessionActivity.Idle && !IsKernelBlocked())
                 {
                     StartTurnLocked(note, images: null, CancellationToken.None);
                 }
@@ -383,7 +384,7 @@ public sealed partial class NativeCSharpChatSession
         string? coalescedNotice = null;
         lock (_gate)
         {
-            if (_stopRequested) return null;
+            if (_stopRequested || IsKernelBlocked()) return null;
             if (_steerQueue.Count > 0)
             {
                 var pending = _steerQueue[0];
@@ -464,6 +465,8 @@ public sealed partial class NativeCSharpChatSession
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_activity == SessionActivity.Cancelling)
                 throw new InvalidOperationException("正在停止当前回合，暂不接受新消息。");
+            if (!IsControlCommand(text) && IsKernelBlocked())
+                throw new InvalidOperationException(DescribeBlockedWait());
             queued = _activity != SessionActivity.Idle;
             if (queued)
             {
@@ -534,6 +537,12 @@ public sealed partial class NativeCSharpChatSession
             }
             if (_scripts is not null) await _scripts.RefreshAsync(cts.Token).ConfigureAwait(false);
             if (RefreshSources is not null) await RefreshSources(cts.Token).ConfigureAwait(false);
+            if (text is not null && !IsControlCommand(text) && IsKernelBlocked())
+            {
+                outcome = SessionOutcome.Suspended;
+                summary = DescribeBlockedWait();
+                return;
+            }
             if (text is not null) ReplayMessage(MessageRole.User, text);
             // 会话构建请求时动态读取当前启用插件的人格片段（停用插件后下一次请求立即不再携带）。
             PureModelRequest request;
@@ -587,17 +596,22 @@ public sealed partial class NativeCSharpChatSession
                 foreach (var toolResult in result.ToolResults)
                     recorder.OnLegacyToolCompleted(toolResult);
             }
-            outcome = result.Status == PureAgentTurnStatus.Failed
-                ? SessionOutcome.Failed
-                : result.Truncated ? SessionOutcome.Truncated : SessionOutcome.Completed;
+            outcome = result.Status switch
+            {
+                PureAgentTurnStatus.Failed => SessionOutcome.Failed,
+                PureAgentTurnStatus.Suspended => SessionOutcome.Suspended,
+                _ => result.Truncated ? SessionOutcome.Truncated : SessionOutcome.Completed,
+            };
             summary = result.Error ?? (outcome switch
             {
                 SessionOutcome.Completed => "已完成",
+                SessionOutcome.Suspended => "已挂起，等待协作回复。",
                 SessionOutcome.Truncated => "外部任务预算耗尽，结果可能不完整。",
                 _ => "模型请求失败。"
             });
             turnSpan.Tag("toolCalls", result.ToolResults.Count);
             if (outcome == SessionOutcome.Failed) turnSpan.Fail(result.Error ?? "model_failed");
+            if (outcome == SessionOutcome.Suspended) turnSpan.Tag("suspended", true);
             if (outcome == SessionOutcome.Truncated) turnSpan.Tag("truncated", true);
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
@@ -621,15 +635,29 @@ public sealed partial class NativeCSharpChatSession
             turnLock?.Dispose();
 
             bool ownsTurn;
+            List<string>? blockedCleared = null;
             lock (_gate)
             {
                 ownsTurn = ReferenceEquals(_activeCts, cts);
-                if (ownsTurn) _lastOutcome = outcome;
+                if (ownsTurn)
+                {
+                    _lastOutcome = outcome;
+                    // 若回合因阻塞等待挂起，先清理非控制类排队消息再派发 TurnSettled，
+                    // 确保排队内容进入可恢复列表、不被丢弃且不让宿主误判队列非空。
+                    if (IsKernelBlocked() && (_steerQueue.Count > 0 || _queue.Count > 0))
+                    {
+                        blockedCleared = [];
+                        DrainBlockedQueue(_steerQueue, blockedCleared);
+                        DrainBlockedQueue(_queue, blockedCleared);
+                    }
+                }
                 // 保持当前所有权直到终态事件派发完毕；同步重入 Send 只能追加队列，
                 // 宿主 SettleAsync 也借此确认工作线程彻底放手后再宣布 Idle。
             }
 
             // 事件在锁外派发：订阅者可以安全地再次调用会话方法，不会被持锁回调卡住。
+            if (blockedCleared is { Count: > 0 })
+                Emit(new SessionEvent.QueueCleared(blockedCleared));
             if (outcome == SessionOutcome.Failed)
                 Emit(new SessionEvent.SessionError(SessionErrorKind.ModelFailed, summary ?? "模型请求失败。", null));
             Emit(new SessionEvent.ActivityChanged(SessionActivity.Idle));
@@ -661,23 +689,54 @@ public sealed partial class NativeCSharpChatSession
         }
     }
 
+    private static bool IsControlCommand(string? text) =>
+        text?.Trim() is "/reload" or "/kernel rollback";
+
+    private bool IsKernelBlocked() =>
+        _engine is PureCSharpAgentEngine { Events.IsBlocked: true };
+
+    private string DescribeBlockedWait()
+    {
+        if (_engine is not PureCSharpAgentEngine { Events.PendingSuspensions: { Count: > 0 } pending })
+            return "会话当前已挂起等待协作回复，请先答复或停止等待，再发送新消息。";
+        var targets = string.Join("、", pending.Where(e => e.Result?.Suspension?.Blocking == true)
+            .Select(e => e.Result?.Suspension?.WaitingFor ?? e.Call?.Name ?? "wait").Distinct());
+        return string.IsNullOrEmpty(targets)
+            ? "会话当前已挂起等待协作回复，请先答复或停止等待，再发送新消息。"
+            : $"会话正在等待协作回复（{targets}），暂不接受新消息；请先在 Labmen/收件箱答复或停止等待。";
+    }
+
+    private static void DrainBlockedQueue(
+        List<(string Text, IReadOnlyList<PureImageAttachment>? Images)> queue,
+        List<string> cleared)
+    {
+        for (var i = queue.Count - 1; i >= 0; i--)
+        {
+            if (IsControlCommand(queue[i].Text)) continue;
+            cleared.Insert(0, queue[i].Text);
+            queue.RemoveAt(i);
+        }
+    }
+
     /// <summary>在持锁条件下按优先级推进下一条待执行请求（插话 &gt; 排队 &gt; 子代理后台通知）。</summary>
     private bool TryStartNextPendingTurnLocked()
     {
-        if (_steerQueue.Count > 0)
+        var blocked = IsKernelBlocked();
+        if (_steerQueue.Count > 0 && (!blocked || IsControlCommand(_steerQueue[0].Text)))
         {
             var pending = _steerQueue[0];
             _steerQueue.RemoveAt(0);
             StartTurnLocked(pending.Text, pending.Images, CancellationToken.None);
             return true;
         }
-        if (_queue.Count > 0)
+        if (_queue.Count > 0 && (!blocked || IsControlCommand(_queue[0].Text)))
         {
             var pending = _queue[0];
             _queue.RemoveAt(0);
             StartTurnLocked(pending.Text, pending.Images, CancellationToken.None);
             return true;
         }
+        if (blocked) return false;
         if (TryStartInboundLocked()) return true;
         if (_subagentNotifications.Count > 0)
         {

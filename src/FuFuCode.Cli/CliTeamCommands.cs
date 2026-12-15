@@ -9,10 +9,15 @@ namespace FuFuCode.Cli;
 internal static class CliTeamCommands
 {
     internal const string Usage = """
-        fufucode team list | status <team> | bill <team>
+        fufucode team list | status <team> | bill <team> | observe <team>
         fufucode team summon [--session ID] [--project PATH] <goal...>
         fufucode team send|steer <team> <member> <text...>
         fufucode team stop <team> <member>
+        fufucode team publish <team> <member>
+        fufucode team wait <team> [member] [timeoutSeconds]
+        fufucode team read_result <team> [member]
+        fufucode team attach <team> <sessionId> [ownerId]
+        fufucode team board list <team> | board read <team> <entryId> | board post <team> <title> <body...>
         fufucode team reply <team> <callId> <text...>
         fufucode team invoke [--session ID]                 Read a TeamCommand JSON object from stdin
         fufucode team mcp [--project PATH]                  MCP stdio for teams started by this connection
@@ -38,10 +43,23 @@ internal static class CliTeamCommands
             var command = args switch
             {
                 ["list"] => new TeamCommand("list"),
-                ["status" or "bill", var team] => new TeamCommand(args[0], team),
+                ["status" or "bill" or "observe", var team] => new TeamCommand(args[0], team),
+                ["read_result", var team] => new TeamCommand("read_result", team),
+                ["read_result", var team, var member] => new TeamCommand("read_result", team, member),
+                ["wait", var team] => new TeamCommand("wait", team),
+                ["wait", var team, var arg] when int.TryParse(arg, out var secs) && secs > 0 =>
+                    new TeamCommand("wait", team, TimeoutSeconds: secs),
+                ["wait", var team, var member] => new TeamCommand("wait", team, member),
+                ["wait", var team, var member, var timeout] when int.TryParse(timeout, out var secs) && secs > 0 =>
+                    new TeamCommand("wait", team, member, TimeoutSeconds: secs),
                 ["summon", _, ..] => new TeamCommand("summon", Goal: Text(1)),
                 ["send" or "steer", var team, var member, _, ..] => new TeamCommand(args[0], team, member, Body: Text(3)),
-                ["stop", var team, var member] => new TeamCommand("stop", team, member),
+                ["stop" or "publish", var team, var member] => new TeamCommand(args[0], team, member),
+                ["attach", var team, var session] => new TeamCommand("attach", team, session),
+                ["attach", var team, var session, var owner] => new TeamCommand("attach", team, session, OtherId: owner),
+                ["board", "list", var team] => new TeamCommand("board_list", team),
+                ["board", "read", var team, var id] => new TeamCommand("read", team, Id: id),
+                ["board", "post", var team, var title, _, ..] => new TeamCommand("post", team, Title: title, Body: Text(4)),
                 ["reply", var team, var call, _, ..] => new TeamCommand("reply", team, Body: Text(3), InReplyTo: call),
                 ["invoke"] when json != null => JsonSerializer.Deserialize<TeamCommand>(json, Wire),
                 _ => null
@@ -80,10 +98,18 @@ internal static class CliTeamCommands
                 var origin = mcp ? null : options.SessionId ?? request.MemberId ?? active;
                 if (origin is null)
                 {
-                    var info = await client.RequestAsync<HostSessionInfo>(HostProtocol.Ops.Create,
-                        new HostCreateArgs(AppDataLayout.NormalizeProjectPath(options.ProjectPath),
-                            CheckpointsMode: options.CheckpointsMode, MaxIterations: options.MaxIterations), token);
-                    origin = info.Id;
+                    try
+                    {
+                        var info = await client.RequestAsync<HostSessionInfo>(HostProtocol.Ops.Create,
+                            new HostCreateArgs(AppDataLayout.NormalizeProjectPath(options.ProjectPath),
+                                CheckpointsMode: options.CheckpointsMode, MaxIterations: options.MaxIterations), token);
+                        origin = info.Id;
+                    }
+                    catch (HostRequestException ex) when (ex.Error == "project-trust-required")
+                    {
+                        throw new InvalidOperationException(
+                            "项目尚未确认信任：请先在 FUI/App 中打开确认，或运行 fufucode graph trust trusted。", ex);
+                    }
                 }
                 request = request with { MemberId = origin };
             }

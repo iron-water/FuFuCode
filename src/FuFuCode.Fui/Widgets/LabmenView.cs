@@ -121,8 +121,17 @@ internal sealed record LabmenView(TeamSnapshot[] Teams, string? TeamId = null, s
                     Draw(height - 3, 0, cols, member.WaitingFor is { } wait ? "等待 → " + Name(wait) : member.Result ?? string.Join("  ", links), Ink.Plain);
                 }
                 Draw(height - 2, 0, cols, ConfirmStop ? $"再次按 X 停止 {member?.Name}" : Message ?? "Esc 返回对话", ConfirmStop ? Ink.Approval : Ink.Quiet);
-                if (Inbox) Bar(height - 1, ("[Enter 回复]", "Enter"), ("[Tab 拓扑]", "Tab"));
-                else Bar(height - 1, ("[Enter 跟随]", "Enter"), ("[S 发送]", "S"), ("[I 插话]", "I"), ("[X 停止]", "X"), ("[B 账单]", "B"));
+                if (Inbox)
+                {
+                    if (notice?.Delivery == "ask")
+                        Bar(height - 1, ("[Enter 回复提问]", "Enter"), ("[Tab 拓扑]", "Tab"));
+                    else
+                        Bar(height - 1, ("[Tab 拓扑]", "Tab"));
+                }
+                else if (member?.Workspace == "fork")
+                    Bar(height - 1, ("[Enter 跟随]", "Enter"), ("[S 发送]", "S"), ("[I 插话]", "I"), ("[P 发布]", "P"), ("[X 停止]", "X"), ("[B 账单]", "B"));
+                else
+                    Bar(height - 1, ("[Enter 跟随]", "Enter"), ("[S 发送]", "S"), ("[I 插话]", "I"), ("[X 停止]", "X"), ("[B 账单]", "B"));
             }
         }
         return new(width, rows, 0, 0, height, 0, Mouse: new(LabmenHits: [.. hits]));

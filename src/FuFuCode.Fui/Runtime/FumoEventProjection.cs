@@ -391,8 +391,12 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
                     var queued = pending?.QueuedCount ?? 0;
                     writer.TryWrite(new TuiEvent.Status(queued > 0 ? FormatQueueStatus(pending, queued) : settled.Outcome switch
                     {
-                        SessionOutcome.Completed => "已完成", SessionOutcome.Failed => "失败", SessionOutcome.Interrupted => "已中断",
-                        SessionOutcome.Truncated => settled.Summary ?? "结果不完整", _ => settled.Summary ?? "结果未知"
+                        SessionOutcome.Completed => "已完成",
+                        SessionOutcome.Suspended => settled.Summary ?? "已挂起（等待回复）",
+                        SessionOutcome.Failed => "失败",
+                        SessionOutcome.Interrupted => "已中断",
+                        SessionOutcome.Truncated => settled.Summary ?? "结果不完整",
+                        _ => settled.Summary ?? "结果未知"
                     }, queued > 0));
                     if (queued == 0)
                     {
@@ -402,6 +406,7 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
                             SessionOutcome.Completed => FuiTurnOutcome.Completed,
                             SessionOutcome.Failed => FuiTurnOutcome.Failed,
                             SessionOutcome.Interrupted => FuiTurnOutcome.Interrupted,
+                            SessionOutcome.Suspended => FuiTurnOutcome.Other,
                             _ => FuiTurnOutcome.Other
                         }, settled.Summary));
                     }

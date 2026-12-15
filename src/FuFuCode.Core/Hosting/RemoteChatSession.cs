@@ -782,6 +782,7 @@ public sealed class RemoteSessionCoordinator : ISessionCoordinator
             SessionOutcome.Completed => TaskResult.Completed,
             SessionOutcome.Failed => TaskResult.Failed,
             SessionOutcome.Interrupted => TaskResult.Interrupted,
+            SessionOutcome.Suspended => TaskResult.Unknown,
             _ => TaskResult.Unknown,
         };
         return new SessionSnapshot(

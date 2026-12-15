@@ -117,18 +117,30 @@ internal sealed partial class TuiController
             case ConsoleKey.B when team != null: RequestLabmen(new("bill", team.Id)); break;
             case ConsoleKey.N: EditLabmen(new("summon", MemberId: _active.Id), "调集目标"); break;
             case ConsoleKey.Enter when v.Inbox:
-                if (v.Notice is { } n && team != null)
+                if (v.Notice is { Delivery: "ask" } n && team != null)
                     EditLabmen(new("reply", team.Id, InReplyTo: n.Id), "回复 " + TerminalText.SingleLine(n.From));
+                else if (v.Notice is { } other)
+                    _status = $"该通知（{other.Delivery}）无需回复 · 按 Tab 返回拓扑图";
                 break;
             case ConsoleKey.F2:
             case ConsoleKey.Enter when member != null:
-                _labmen = null;
                 var id = key == ConsoleKey.F2 ? "" : member!.Id;
-                if (FuiCommands.Get(key == ConsoleKey.F2 ? "new" : "resume") is { } cmd && CanRun(cmd, id)) Run(cmd, id);
+                if (FuiCommands.Get(key == ConsoleKey.F2 ? "new" : "resume") is { } cmd && CanRun(cmd, id))
+                {
+                    _labmen = null;
+                    Run(cmd, id);
+                }
+                else
+                {
+                    Error("当前状态暂不可切换会话，请等待回合空闲后再试。");
+                }
                 break;
             case ConsoleKey.S or ConsoleKey.I when !v.Inbox && team != null && member != null:
                 EditLabmen(new(key == ConsoleKey.S ? "send" : "steer", team.Id, member.Id),
                     (key == ConsoleKey.S ? "发送给 " : "插话给 ") + TerminalText.SingleLine(member.Name));
+                break;
+            case ConsoleKey.P when !v.Inbox && team != null && member is { Workspace: "fork" }:
+                RequestLabmen(new("publish", team.Id, member.Id));
                 break;
             case ConsoleKey.X when !v.Inbox && team != null && member != null:
                 if (v.ConfirmStop) RequestLabmen(new("stop", team.Id, member.Id));

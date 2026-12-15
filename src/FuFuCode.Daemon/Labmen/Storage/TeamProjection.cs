@@ -34,7 +34,7 @@ internal sealed record TeamChanges<T>(int Length, Dictionary<int, T> Items)
 internal sealed record TeamEvent(int Version, long Seq, string TeamId, string Kind, DateTimeOffset Time,
     string? Goal, string? DoneWhen, bool DoneWhenChanged, TeamChanges<TeamMember>? Members,
     TeamChanges<TeamEdge>? Edges, TeamChanges<TeamNotice>? Inbox, TeamChanges<BoardEntry>? Board,
-    TeamNotice? Notice, bool AfterRestart);
+    TeamNotice? Notice, bool AfterRestart, bool? Headless = null);
 
 internal sealed class TeamProjection
 {
@@ -101,7 +101,8 @@ internal sealed class TeamProjection
             TeamChanges<TeamEdge>.Diff(before?.Edges ?? [], next.Edges),
             TeamChanges<TeamNotice>.Diff(before?.Inbox ?? [], next.Inbox, SameNotice),
             TeamChanges<BoardEntry>.Diff(before?.Board ?? [], next.Board, SameEntry),
-            notice is null ? null : CloneNotice(notice), AfterRestart);
+            notice is null ? null : CloneNotice(notice), AfterRestart,
+            before is null ? (next.Headless ? true : null) : before.Headless == next.Headless ? null : next.Headless);
     }
 
     public void Apply(TeamEvent e)
@@ -138,7 +139,7 @@ internal sealed class TeamProjection
         Current = new(e.TeamId, e.Goal ?? old?.Goal ?? throw new InvalidDataException("Missing team goal."), e.Time,
             members, e.Edges?.Apply(old?.Edges ?? []) ?? old?.Edges ?? [],
             e.Inbox?.Apply(old?.Inbox ?? []) ?? old?.Inbox ?? [], e.Board?.Apply(old?.Board ?? []) ?? old?.Board ?? [],
-            bill, e.DoneWhenChanged ? e.DoneWhen : old?.DoneWhen);
+            bill, e.DoneWhenChanged ? e.DoneWhen : old?.DoneWhen, e.Headless ?? old?.Headless ?? false);
         Sequence = e.Seq;
         AfterRestart = false;
     }

@@ -744,6 +744,7 @@ public partial class MainWindow : Window
         }
 
         vm.Commands.Attach(new CommandCatalog(host.Current.Coordinator), FillCommand);
+        StartLabmenNoticePolling();
         Core.Diagnostics.StartupProbe.Mark("session.attach.end", "dialogs and commands wired");
     }
 
@@ -1186,6 +1187,7 @@ public partial class MainWindow : Window
 
     private void OnClosed(object? sender, EventArgs e)
     {
+        StopLabmenNoticePolling();
         Integration.SessionChangeBus.Changed -= OnSessionMetadataChanged;
         if (_host is { } host)
             Integration.SessionWindowRegistry.TryUnregisterOwner(host.Current.Session.Id, this);

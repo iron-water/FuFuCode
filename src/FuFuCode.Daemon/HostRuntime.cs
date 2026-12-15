@@ -135,8 +135,9 @@ internal sealed class HostRuntime : IAsyncDisposable
                 var exec = launch?.Execution;
                 var teams = services.Teams!;
                 var member = teams.Binding(session.Id);
+                var baseIdentity = member?.Identity ?? new AgentIdentity(session.Id);
                 var workingDir = teams.WorkingDirectory(member) ?? exec?.Workspace?.WorkingDirectory ?? project.Path;
-                var allowedEffects = exec?.AllowedEffects ?? ToolEffect.All;
+                var allowedEffects = exec?.AllowedEffects ?? member?.Identity?.Permissions.Dispatch.AllowedEffects ?? ToolEffect.All;
                 var allowedNames = exec?.AllowedToolNames is { Count: > 0 } names
                     ? new HashSet<string>(names, StringComparer.Ordinal)
                     : null;
@@ -159,20 +160,26 @@ internal sealed class HostRuntime : IAsyncDisposable
                     : null;
                 var kernelHost = new KernelHost(exec?.Identity ?? "host", workingDir, allowedEffects)
                 {
-                    Agent = member?.Identity ?? new AgentIdentity(session.Id),
-                    LabmenCapabilities = exec is null ? () => new TeamTools(teams, session.Id, member != null).Capabilities : null,
+                    Agent = baseIdentity,
+                    ResolveAgent = member is not null ? null : () => teams.Binding(session.Id)?.Identity ?? baseIdentity,
+                    LabmenCapabilities = exec is null ? () => new TeamTools(teams, session.Id, teams.Binding(session.Id) != null).Capabilities : null,
                     ProcessEnvironment = launch?.Environment,
                     CheckpointsMode = launch?.CheckpointsMode,
                     WorkspaceIdentity = wi,
                     ManagedWorkspace = member?.ForkKey != null || exec?.Workspace?.ManagedWorkspace == true,
                     CheckpointPerRound = exec?.Workspace?.CheckpointPerRound == true,
+                    Permissions = member?.Identity?.Permissions.Approval is { } approval
+                        ? new KernelPermissions(approval)
+                        : new KernelPermissions(),
                     GrantCeiling = exec?.GrantCeiling ?? ModelGrant.All,
                     Budget = new KernelBudget(launch?.MaxIterations, exec?.BudgetMinutes is > 0 ? TimeSpan.FromMinutes(exec.BudgetMinutes.Value) : null),
                     RoundCheckpoint = exec?.Workspace?.CheckpointPerRound == true
                         ? id => services.Bridges.NotifyCheckpoint(session.Id, workingDir, id)
                         : null,
                     CapabilityProviders = delegated,
-                    Authorize = member is null ? authorize : d => TeamRuntime.Permitted(member, d),
+                    Authorize = member is null || member.OperatorId is null
+                        ? authorize
+                        : d => TeamRuntime.Permitted(member, d),
                 };
                 return exec?.BlockAllTools == true
                     ? new ChatKernelBinding(kernelHost)

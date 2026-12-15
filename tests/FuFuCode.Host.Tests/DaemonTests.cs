@@ -93,6 +93,8 @@ internal static class DaemonTests
         await Case("labmen: conversation hooks and five-minute lifetime", TeamHookTests.LifecycleAsync);
         await Case("labmen: parallel members are distinct, resumable host sessions", LabmenIntegrationTests.ParallelMembersAsync);
         await Case("labmen: board, recipient boundaries and restart", LabmenIntegrationTests.BoardAndRoutingAsync);
+        await Case("labmen: root reply, policy tightening, attach and batch rollback", LabmenIntegrationTests.RootReplyPolicyAndAttachAsync);
+        await Case("labmen: stop ask wakeup and nested fork publish", LabmenIntegrationTests.StopAskFailureAndNestedForkPublishAsync);
 
         await Case("endpoint: one host per data root, endpoint removed on exit", async () =>
         {

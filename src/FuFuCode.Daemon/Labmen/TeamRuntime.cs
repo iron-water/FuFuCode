@@ -89,6 +89,7 @@ internal sealed partial class TeamRuntime : IDisposable
                     throw new ArgumentException("标题限一行 256 字，正文限 8192 字。");
                 if (command.Supersedes?.Any(id => !team.Board.Any(e => e.Id == id)) == true) throw new ArgumentException("未知的被替代条目。");
                 var entry = new BoardEntry(Key(), actor ?? "human", DateTimeOffset.UtcNow, title, body, command.Refs, command.Tags, command.Supersedes);
+                PinBoardRefs(team, entry);
                 team = Save(team with { Board = [.. team.Board, entry] }, "post");
                 return new([View(team, actor)], Entry: entry);
             }

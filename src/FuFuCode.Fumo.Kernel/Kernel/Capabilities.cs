@@ -56,7 +56,7 @@ public sealed record CapabilityDescriptor(PureToolDefinition Definition, ToolEff
     /// <summary>集合入口工具（如 skill/mcp）按具体调用参数判断本次调用是否严格只读；null 表示仅按 <see cref="PlanSafe"/> 判断。</summary>
     public Func<PureToolCall, bool>? IsReadOnlyCall { get; init; }
     public bool PlanSafe => (Effects & ~(ToolEffect.Read | ToolEffect.Session)) == 0;
-    public bool PlanSafeFor(PureToolCall call) => PlanSafe || (IsReadOnlyCall?.Invoke(call) == true);
+    public bool PlanSafeFor(PureToolCall call) => IsReadOnlyCall?.Invoke(call) ?? PlanSafe;
     public bool ChangesWorkspace => (Effects & (ToolEffect.Write | ToolEffect.Execute | ToolEffect.Unknown)) != 0;
     public bool ExternalEffects => (Effects & (ToolEffect.Execute | ToolEffect.Network | ToolEffect.Device | ToolEffect.Unknown)) != 0;
     public IReadOnlyList<ResourceClaim> Resources { get; init; } = [];

@@ -36,11 +36,12 @@ internal sealed partial class TeamRuntime
     {
         // The reply may race the asking tool batch. On replay this reply may already have resumed it.
         var call = Require(notice.InReplyTo);
-        if (log.PendingSuspensions.Any(e => e.Call?.Id == call)) return;
+        if (log.PendingSuspensions.Any(e => e.Call?.Id == call) ||
+            log.Read().Any(e => e.Kind == "resumed" && e.Call?.Id == call)) return;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromSeconds(30));
         await foreach (var entry in log.Subscribe(token: deadline.Token).ConfigureAwait(false))
-            if (entry.Inbound?.Id == notice.Id || entry.Kind == "suspended" && entry.Call?.Id == call) return;
+            if (entry.Inbound?.Id == notice.Id || entry.Kind is "suspended" or "resumed" && entry.Call?.Id == call) return;
     }
 
     private async Task DeliverAsync(string teamId, TeamNotice notice, CancellationToken token)
@@ -100,20 +101,25 @@ internal sealed partial class TeamRuntime
         catch (Exception ex)
         {
             _services.Log.Write($"Labmen delivery {notice.Id}: {ex.Message}");
+            var wakeups = new List<TeamNotice>();
             lock (_gate)
             {
                 var team = Get(teamId);
                 var member = Member(team, notice.To);
                 if (member.State is "canceled" or "ended" || !_store.Pending(teamId).Any(n => n.Id == notice.Id)) return;
-                Save(Replace(team, member with { State = "failed", Result = ex.Message, WaitingFor = null, WaitCall = null }),
+                team = Save(Replace(team, member with { State = "failed", Result = ex.Message, WaitingFor = null, WaitCall = null }),
                     "failed", notice);
+                WakeWaitersLocked(team, wakeups, member.Id);
             }
+            foreach (var wake in wakeups) Dispatch(teamId, wake);
         }
     }
 
     private async Task<TeamResult> StopAsync(string teamId, string id, string? actor, CancellationToken token)
     {
         var subtree = new HashSet<string>(StringComparer.Ordinal) { id };
+        var suspendedWaitersToUnblock = new List<string>();
+        var wakeups = new List<TeamNotice>();
         await _creation.WaitAsync(token).ConfigureAwait(false);
         try
         {
@@ -134,8 +140,17 @@ internal sealed partial class TeamRuntime
                     while (queue.TryDequeue(out var parent))
                         foreach (var child in children[parent])
                             if (subtree.Add(child.Id)) queue.Enqueue(child.Id);
-                    Save(team with { Members = team.Members.Select(m => subtree.Contains(m.Id) && m.State is not ("ended" or "failed")
-                        ? m with { State = "canceled", WaitingFor = null, WaitCall = null } : m).ToArray() }, "canceled");
+                    foreach (var m in team.Members)
+                        if (subtree.Contains(m.Id) && m.State == "suspended" && m.WaitCall != null)
+                            suspendedWaitersToUnblock.Add(m.Id);
+                    team = team with
+                    {
+                        Inbox = team.Inbox.Where(n => !(n.Delivery == "ask" && subtree.Contains(n.From))).ToArray(),
+                        Members = team.Members.Select(m => subtree.Contains(m.Id) && m.State is not ("ended" or "failed")
+                            ? m with { State = "canceled", WaitingFor = null, WaitCall = null } : m).ToArray(),
+                    };
+                    team = Save(team, "canceled");
+                    WakeWaitersLocked(team, wakeups, id);
                 }
             }
             finally { _handoff.Release(); }
@@ -145,6 +160,32 @@ internal sealed partial class TeamRuntime
         // Once cancellation is durable, a disconnect must not leave half the subtree running.
         await Task.WhenAll(subtree.Select(memberId => _hub.FindLive(memberId)?.StopAsync() ?? Task.CompletedTask))
             .ConfigureAwait(false);
+        foreach (var memberId in subtree)
+        {
+            var live = _hub.FindLive(memberId);
+            if (live is null && suspendedWaitersToUnblock.Contains(memberId))
+            {
+                try
+                {
+                    var (acquired, pin) = await _hub.AcquireAsync(memberId, token).ConfigureAwait(false);
+                    using (pin) ClearNonLifetimeSuspensions(acquired, teamId);
+                }
+                catch { }
+                continue;
+            }
+            if (live is not null) ClearNonLifetimeSuspensions(live, teamId);
+        }
+        foreach (var wake in wakeups) Dispatch(teamId, wake);
         return new([View(Get(teamId), actor)]);
+    }
+
+    private static void ClearNonLifetimeSuspensions(HubSession session, string teamId)
+    {
+        if (session.Session.Chat is not NativeCSharpChatSession { KernelEvents: KernelEventLog log }) return;
+        foreach (var pending in log.PendingSuspensions)
+        {
+            if (pending.Call is not { Id: { Length: > 0 } callId } || pending.Call.Name == LifetimeWait) continue;
+            log.Append(new("resumed", Call: pending.Call, Detail: teamId, Result: new(callId, false, "等待已停止。")));
+        }
     }
 }

@@ -12,15 +12,62 @@ internal sealed partial class TeamRuntime
             string.IsNullOrWhiteSpace(identity.TeamId) || string.IsNullOrWhiteSpace(member.ForkKey) ||
             string.IsNullOrWhiteSpace(member.Project) || !Path.IsPathFullyQualified(member.Project))
             throw new InvalidDataException("成员缺少宿主签发的工作区绑定。");
-        return LabmenWorkspace.Open(_services.Manager.Layout.Root, member.Project, identity.TeamId, token, initialize);
+        var ws = LabmenWorkspace.Open(_services.Manager.Layout.Root, member.Project, identity.TeamId, token, initialize);
+        if (!string.IsNullOrEmpty(member.ForkBranch))
+        {
+            foreach (var segment in member.ForkBranch.Split('/', StringSplitOptions.RemoveEmptyEntries))
+                ws = ws.OpenChild(segment);
+        }
+        return ws;
     }
 
-    private void PrepareFork(TeamMember member, CancellationToken token)
+    private void PrepareFork(TeamSnapshot team, TeamMember member, TeamMember owner, CancellationToken token)
     {
         if (member.Workspace != "fork") return;
-        var team = OpenFork(member, token, initialize: true);
-        // Session tools and child processes can run immediately after creation. Hand off only a complete tree.
-        using var fork = team.Fork(member.ForkKey!, ct: token);
+        if (owner.ForkKey == null)
+        {
+            var rootWs = OpenFork(member, token, initialize: true);
+            // Session tools and child processes can run immediately after creation. Hand off only a complete tree.
+            using var fork = rootWs.Fork(member.ForkKey!, ct: token);
+            return;
+        }
+        var parentWs = OpenFork(owner, token, initialize: false);
+        using var ownerFork = parentWs.Resume(owner.ForkKey);
+        var sharedWriterBusy = team.Members.Any(m => m.Id != owner.Id && m.ForkKey == owner.ForkKey && m.State == "running");
+        var baseCheckpoint = sharedWriterBusy ? ownerFork.Current : ownerFork.Checkpoint(token).Id;
+        var childWs = parentWs.Child(member.ForkKey!, baseCheckpoint);
+        using var childFork = childWs.Fork(member.ForkKey!, ct: token);
+    }
+
+    private void TryDestroyFork(TeamMember member)
+    {
+        try
+        {
+            var ws = OpenFork(member, _shutdown.Token, initialize: false);
+            using var fork = ws.Resume(member.ForkKey!);
+            fork.Destroy();
+        }
+        catch { }
+    }
+
+    private void PinBoardRefs(TeamSnapshot team, BoardEntry entry)
+    {
+        if (entry.Refs is not { Length: > 0 } refs) return;
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var member in team.Members)
+        {
+            if (string.IsNullOrWhiteSpace(member.ForkKey) || string.IsNullOrWhiteSpace(member.Project)) continue;
+            var branchKey = $"{member.Project}|{member.ForkBranch ?? ""}";
+            if (!visited.Add(branchKey)) continue;
+            try
+            {
+                if (LabmenWorkspace.TryOpenExisting(_services.Manager.Layout.Root, member.Project, team.Id) is null)
+                    continue;
+                var ws = OpenFork(member, _shutdown.Token);
+                foreach (var r in refs) ws.TryPinReference(entry.Id, r);
+            }
+            catch { }
+        }
     }
 
     internal string? WorkingDirectory(TeamMember? member)
@@ -97,15 +144,42 @@ internal sealed partial class TeamRuntime
         }
         var conflicts = result.Plan?.Changes.Where(c => c.Strategy == MergeStrategy.Conflict)
             .Select(c => c.RelativePath).ToArray() ?? [];
-        var message = result.Published ? $"已发布到团队分支 {workspace.Branch}，版本 {result.Head.Value}。"
-            : conflicts.Length != 0 ? "发布冲突，团队分支未改变。" + string.Join("、", conflicts.Take(20))
-            : "团队分支已被其他成员推进，请重新发布。";
+        var message = result.Published ? $"已发布到分支 {workspace.Branch}，版本 {result.Head.Value}。"
+            : conflicts.Length != 0 ? "发布冲突，分支未改变。" + string.Join("、", conflicts.Take(20))
+            : "分支已被其他成员推进，请重新发布。";
+        var publishedToParent = result.Published;
+        if (result.Published && member.OperatorId is { } parentId)
+        {
+            var latestTeam = Get(team.Id);
+            var owner = latestTeam.Members.FirstOrDefault(m => m.Id == parentId);
+            if (owner is { ForkKey: not null } && !string.IsNullOrEmpty(member.ForkBranch))
+            {
+                var busyShared = latestTeam.Members.Any(m => m.Id != actor && m.Id != owner.Id && m.ForkKey == owner.ForkKey && m.State == "running");
+                if (busyShared)
+                {
+                    message += " 上级工作区仍有并发成员运行，未自动合入上级工作目录。";
+                }
+                else
+                {
+                    var parentWs = OpenFork(owner, token);
+                    using var ownerFork = parentWs.Resume(owner.ForkKey);
+                    ownerFork.Checkpoint(token);
+                    var refresh = ownerFork.RefreshFrom(result.Head, ct: token);
+                    if (refresh.Conflicts.Count > 0)
+                    {
+                        conflicts = [.. conflicts, .. refresh.Conflicts];
+                        message += $" 合入上级工作区存在 {refresh.Conflicts.Count} 处冲突：" + string.Join("、", refresh.Conflicts.Take(20));
+                    }
+                    else message += " 已同步到上级工作区。";
+                }
+            }
+        }
         if (result.WorkspaceUpdateError != null) message += " 工作区恢复记录更新失败，请检查绑定。";
         var outcome = request with { Body = message, Time = DateTimeOffset.UtcNow,
             Refs = [.. request.Refs!, result.Head.Value, .. conflicts] };
         lock (_gate)
         {
-            var updated = Save(Get(team.Id), result.Published ? "publish" : "publish_conflict", outcome);
+            var updated = Save(Get(team.Id), publishedToParent ? "publish" : "publish_conflict", outcome);
             return new([View(updated, actor)], message);
         }
     }
