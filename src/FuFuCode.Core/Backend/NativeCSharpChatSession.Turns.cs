@@ -357,8 +357,7 @@ public sealed partial class NativeCSharpChatSession
                 return $"当前上下文尚无需压缩（{res.BeforeMessages} 条消息 · {res.BeforeChars:N0} 字符）。";
             }
             PersistHistory();
-            var modeNote = res.UsedDeterministicFallback ? "（已启用结构化回退）" : "";
-            return $"上下文已压缩{modeNote}：{res.BeforeMessages} → {res.AfterMessages} 条消息（{res.BeforeChars:N0} → {res.AfterChars:N0} 字符）。";
+            return $"上下文已压缩：{res.BeforeMessages} → {res.AfterMessages} 条消息（{res.BeforeChars:N0} → {res.AfterChars:N0} 字符）。";
         }
         finally
         {

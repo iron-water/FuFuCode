@@ -48,7 +48,7 @@ internal static class Case02CompactionTests
         await CountStableButCharsShrinkAsync(checks);
         await OverflowRecoveryUsesCompactedProgressAsync(checks);
         await NoProgressOverflowDoesNotLoopAsync(checks);
-        await ManualCompactStreamsReportsErrorsAndSupportsForceFallbackAsync(checks);
+        await PrefixForkCacheReuseAndFallbacksAsync(checks);
     }
 
     private static async Task CoveredPrefixOnlyAsync(Checks checks)
@@ -236,50 +236,126 @@ internal static class Case02CompactionTests
                 Content(message) == "TAIL-NOPROGRESS"), "无进展后尾组仍逐字保留");
     }
 
-    private static async Task ManualCompactStreamsReportsErrorsAndSupportsForceFallbackAsync(Checks checks)
+    private static async Task PrefixForkCacheReuseAndFallbacksAsync(Checks checks)
     {
-        // 1) 流式客户端 + low 推理强度 + 压缩后清空陈旧 _lastPromptTokens
-        var streamingClient = new StreamingCapturingClient(() => "## 1. 用户目标\n流式摘要成功");
-        var streamEngine = newEngine(streamingClient);
+        var toolDefs = new[]
+        {
+            new PureToolDefinition("read_file", "Read a file", """{"type":"object","properties":{"path":{"type":"string"}}}""")
+        };
+
+        // 1) 主机制：有活跃代帧时走前缀复用（Cache-Safe Prefix Fork），流式、单次消化全部早先组，
+        //    严格锁定 System / Tools / Model / ReasoningEffort / NativeWebSearch 与完整历史前缀。
+        var streamingClient = new StreamingCapturingClient(() => "## 1. 用户目标\n前缀复用摘要成功");
+        var streamEngine = new PureCSharpAgentEngine(modelClient: streamingClient)
+        {
+            ContextLengthResolver = (_, _) => Task.FromResult<long?>(100_000),
+        };
         var lastPromptField = typeof(PureCSharpAgentEngine)
             .GetField("_lastPromptTokens", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+        // 先跑一轮真实回合建立 GenerationFrame，再塞入 40 组大历史模拟长会话。
+        await streamEngine.RunTurnAsync(new PureModelRequest(
+            new[]
+            {
+                new PureAgentMessage(PureAgentRole.System, "稳定系统前缀"),
+                new PureAgentMessage(PureAgentRole.User, "坚持只用标准库"),
+            },
+            new[] { "read_file" },
+            "gpt-6.3-astra",
+            toolDefs,
+            ReasoningEffort: "max",
+            NativeWebSearch: true));
+        var liveHistory = History(streamEngine);
+        for (var i = 0; i < 40; i++)
+        {
+            var id = $"pf-{i}";
+            liveHistory.Add(new PureAgentMessage(PureAgentRole.Assistant, "", ToolCalls: new[]
+            {
+                new PureToolCall(id, "read_file", $"{{\"path\":\"pf{i}.cs\"}}"),
+            }));
+            liveHistory.Add(new PureAgentMessage(PureAgentRole.Tool, ToolContent(i, 7_000), ToolCallId: id));
+        }
+        var expectedPrefix = liveHistory.ToArray();
         lastPromptField.SetValue(streamEngine, 237_500L);
-        streamEngine.RestoreHistory(BuildHistory(40, 7_000));
-        var streamed = await streamEngine.CompactNowDetailedAsync("gpt-6.3-astra", aggressive: false);
-        checks.Check(streamed.Compacted, "手动 /compact 在流式客户端上成功压缩");
-        checks.Check(!streamed.UsedDeterministicFallback, "流式摘要成功时未走结构化回退");
-        checks.Check(streamingClient.StreamingCalls >= 1 && streamingClient.NonStreamingCalls == 0,
-            "摘要请求优先使用流式接口而非阻塞式 GenerateAsync");
-        checks.Check(streamingClient.Requests.All(r => r.ReasoningEffort == "low"),
-            "摘要请求显式使用 low 推理强度避免触发上游超时");
+        streamingClient.ResetCounts();
+
+        var forked = await streamEngine.CompactNowDetailedAsync("gpt-6.3-astra", aggressive: false);
+        checks.Check(forked.Compacted, "前缀复用模式单次完成大历史压缩");
+        checks.Equal(1, streamingClient.StreamingCalls, "前缀复用压缩仅发起 1 次流式请求，无多轮重跑");
+        checks.Equal(0, streamingClient.NonStreamingCalls, "流式客户端不回退阻塞式 GenerateAsync");
+        var req = streamingClient.Requests[0];
+        checks.Equal("gpt-6.3-astra", req.ModelId, "前缀复用锁定当前代模型");
+        checks.Equal("max", req.ReasoningEffort, "前缀复用锁定当前代推理档以保 KV 缓存");
+        checks.Equal(true, req.NativeWebSearch, "前缀复用保持 NativeWebSearch 一致");
+        checks.Check(req.ToolNames.SequenceEqual(["read_file"], StringComparer.Ordinal) &&
+                     req.ToolDefinitions is { Count: 1 } && req.ToolDefinitions[0].Name == "read_file",
+            "前缀复用保持工具声明逐字节一致以命中前缀缓存");
+        checks.Equal(expectedPrefix.Length + 1, req.Messages.Count, "前缀复用仅在完整历史末尾追加 1 条压缩指令");
+        checks.Check(req.Messages.Take(expectedPrefix.Length).SequenceEqual(expectedPrefix),
+            "前缀复用逐条保留完整历史前缀不截尾切片");
+        checks.Check(req.Messages[^1].Role == PureAgentRole.User &&
+                     req.Messages[^1].Content.Contains("[系统内部指令：上下文压缩]", StringComparison.Ordinal),
+            "前缀复用在末尾追加明确压缩指令");
         checks.Equal(0L, (long)lastPromptField.GetValue(streamEngine)!, "压缩成功后清零陈旧 _lastPromptTokens");
-        checks.Check(streamed.AfterChars < streamed.BeforeChars / 2, "多轮推进明显压低超大历史字符量");
+        checks.Check(forked.AfterChars < forked.BeforeChars / 4, "单次前缀复用压缩即可消化整段早先大历史");
         AssertToolPairing(History(streamEngine), checks);
 
-        // 2) 非 force 模式下摘要失败必须如实返回失败原因，而非误报“无需压缩”
+        // 2) 前缀复用遇上游 context_length_exceeded 时自动退回截断转录兜底并成功。
+        var overflowFallbackClient = new FallbackOnFirstClient(
+            () => throw new ModelClientException(ModelClientErrorKind.InvalidRequest,
+                "maximum context length exceeded", 400, "context_length_exceeded"),
+            () => "## 1. 用户目标\n超窗后截断转录摘要成功");
+        var overflowEngine = new PureCSharpAgentEngine(modelClient: overflowFallbackClient)
+        {
+            ContextLengthResolver = (_, _) => Task.FromResult<long?>(100_000),
+        };
+        await overflowEngine.RunTurnAsync(new PureModelRequest(
+            new[] { new PureAgentMessage(PureAgentRole.System, "系统"), new PureAgentMessage(PureAgentRole.User, "初始任务") },
+            new[] { "read_file" }, "gpt-6.3-astra", toolDefs, ReasoningEffort: "high"));
+        foreach (var msg in BuildHistory(16, 7_000).Skip(2)) History(overflowEngine).Add(msg);
+        overflowFallbackClient.ArmFallback();
+        var overflowRes = await overflowEngine.CompactNowDetailedAsync("gpt-6.3-astra");
+        checks.Check(overflowRes.Compacted && overflowFallbackClient.CompactCalls == 2,
+            "前缀复用超窗时自动降级到截断转录兜底并完成压缩");
+        checks.Check(overflowFallbackClient.LastCompactRequest!.ToolNames.Count == 0 &&
+                     overflowFallbackClient.LastCompactRequest.Messages[0].Content.Contains("上下文压缩器", StringComparison.Ordinal),
+            "超窗兜底请求剥离工具并走截断转录通道");
+        AssertToolPairing(History(overflowEngine), checks);
+
+        // 3) 前缀复用若模型无视约束返回 tool_calls，自动降级到无工具转录通道避免误用残缺文本。
+        var toolFallbackClient = new FallbackOnFirstClient(
+            () => PureModelResponse.FromToolCalls([new PureToolCall("bad", "read_file", "{\"path\":\"a.cs\"}")]),
+            () => "## 1. 用户目标\n无工具兜底摘要成功");
+        var toolFallbackEngine = new PureCSharpAgentEngine(modelClient: toolFallbackClient)
+        {
+            ContextLengthResolver = (_, _) => Task.FromResult<long?>(100_000),
+        };
+        await toolFallbackEngine.RunTurnAsync(new PureModelRequest(
+            new[] { new PureAgentMessage(PureAgentRole.System, "系统"), new PureAgentMessage(PureAgentRole.User, "初始任务") },
+            new[] { "read_file" }, "gpt-6.3-astra", toolDefs));
+        foreach (var msg in BuildHistory(16, 7_000).Skip(2)) History(toolFallbackEngine).Add(msg);
+        toolFallbackClient.ArmFallback();
+        var toolFallbackRes = await toolFallbackEngine.CompactNowDetailedAsync("gpt-6.3-astra");
+        checks.Check(toolFallbackRes.Compacted && toolFallbackClient.CompactCalls == 2 &&
+                     toolFallbackClient.LastCompactRequest!.ToolNames.Count == 0,
+            "前缀复用误返回工具调用时自动降级到无工具转录通道完成压缩");
+        AssertToolPairing(History(toolFallbackEngine), checks);
+
+        // 4) 模型故障（如 502）如实报错、保留原历史，不伪造摘要也不给普通/force 加假回退。
         var failClient = new CapturingClient(() => throw new ModelClientException(
             ModelClientErrorKind.ServerError, "502 unexpected EOF", 502));
         var failEngine = newEngine(failClient);
         failEngine.RestoreHistory(BuildHistory(16, 7_000));
         var beforeFailCount = History(failEngine).Count;
-        var failed = await failEngine.CompactNowDetailedAsync("gpt-6.3-astra", aggressive: false);
-        checks.Check(!failed.Compacted, "非 force 摘要失败不修改历史");
-        checks.Equal(beforeFailCount, History(failEngine).Count, "非 force 摘要失败保留完整历史");
-        checks.Check(!string.IsNullOrWhiteSpace(failed.FailureReason) &&
-            failed.FailureReason!.Contains("502", StringComparison.Ordinal) &&
-            failed.FailureReason.Contains("/compact force", StringComparison.Ordinal),
-            "非 force 摘要失败返回真实原因并提示 /compact force");
-
-        // 3) /compact force（aggressive=true）在摘要模型失败时自动退回确定性结构化压缩
-        var forced = await failEngine.CompactNowDetailedAsync("gpt-6.3-astra", aggressive: true);
-        checks.Check(forced.Compacted && forced.UsedDeterministicFallback,
-            "/compact force 在摘要模型 502 时启用结构化回退完成压缩");
-        checks.Check(forced.AfterChars < forced.BeforeChars, "/compact force 结构化回退确实缩小字符量");
-        checks.Check(History(failEngine).Any(m => Content(m).Contains("[上下文摘要（结构化回退）", StringComparison.Ordinal)),
-            "结构化回退写入明确摘要头");
-        checks.Check(History(failEngine).Any(m => Content(m).Contains("[压缩时保留的状态台账]", StringComparison.Ordinal)),
-            "结构化回退保留确定性状态台账");
-        AssertToolPairing(History(failEngine), checks);
+        var failedNormal = await failEngine.CompactNowDetailedAsync("gpt-6.3-astra", aggressive: false);
+        var failedAggressive = await failEngine.CompactNowDetailedAsync("gpt-6.3-astra", aggressive: true);
+        checks.Check(!failedNormal.Compacted && !failedAggressive.Compacted,
+            "模型 502 时无论普通或 aggressive 压缩都不篡改历史、不伪造确定性摘要");
+        checks.Equal(beforeFailCount, History(failEngine).Count, "摘要失败保留完整历史以便重试");
+        checks.Check(!string.IsNullOrWhiteSpace(failedNormal.FailureReason) &&
+                     failedNormal.FailureReason!.Contains("502", StringComparison.Ordinal) &&
+                     !failedNormal.FailureReason.Contains("/compact force", StringComparison.Ordinal),
+            "摘要失败如实返回上游错误原因，不引导奇怪的假回退参数");
     }
 
     private static PureCSharpAgentEngine newEngine(IPureModelClient client)
@@ -467,6 +543,13 @@ internal static class Case02CompactionTests
 
         public StreamingCapturingClient(Func<string> reply) => _reply = reply;
 
+        public void ResetCounts()
+        {
+            Requests.Clear();
+            StreamingCalls = 0;
+            NonStreamingCalls = 0;
+        }
+
         public Task<PureModelResponse> GenerateAsync(PureModelRequest request, CancellationToken cancellationToken = default)
         {
             NonStreamingCalls++;
@@ -481,6 +564,26 @@ internal static class Case02CompactionTests
             StreamingCalls++;
             Requests.Add(request);
             return Task.FromResult(PureModelResponse.FromText(_reply()));
+        }
+    }
+
+    private sealed class FallbackOnFirstClient(Func<PureModelResponse> firstCompact, Func<string> secondCompact) : IPureModelClient
+    {
+        private bool _armed;
+        public int CompactCalls { get; private set; }
+        public PureModelRequest? LastCompactRequest { get; private set; }
+
+        public void ArmFallback() => _armed = true;
+
+        public Task<PureModelResponse> GenerateAsync(PureModelRequest request, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!_armed) return Task.FromResult(PureModelResponse.FromText("首轮完成"));
+            CompactCalls++;
+            LastCompactRequest = request;
+            return Task.FromResult(CompactCalls == 1
+                ? firstCompact()
+                : PureModelResponse.FromText(secondCompact()));
         }
     }
 }

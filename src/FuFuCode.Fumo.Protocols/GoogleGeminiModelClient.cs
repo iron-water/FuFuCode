@@ -185,6 +185,26 @@ public sealed class GoogleGeminiModelClient : SseModelClientBase
     private static JsonArray BuildContents(IReadOnlyList<PureAgentMessage> messages, bool stripProviderState, ref bool replayedState)
     {
         var contents = new JsonArray();
+        // Gemini 要求 user 与 model 轮次严格交替：连续同角色（如工具结果后接插话/压缩指令、
+        // 或压缩后连续多条助手注记）合并到同一条目的 parts 末尾，不破坏先前轮次的字节前缀。
+        void AppendTurn(string role, JsonArray parts)
+        {
+            if (parts.Count == 0) return;
+            if (contents.Count > 0 &&
+                contents[^1] is JsonObject last &&
+                string.Equals(last["role"]?.GetValue<string>(), role, StringComparison.Ordinal) &&
+                last["parts"] is JsonArray lastParts)
+            {
+                foreach (var part in parts.ToArray())
+                {
+                    parts.Remove(part);
+                    lastParts.Add(part);
+                }
+                return;
+            }
+            contents.Add(new JsonObject { ["role"] = role, ["parts"] = parts });
+        }
+
         var callNames = new Dictionary<string, string>(StringComparer.Ordinal);
         var index = 0;
         while (index < messages.Count)
@@ -238,7 +258,7 @@ public sealed class GoogleGeminiModelClient : SseModelClientBase
                         }
                     }
                 }
-                contents.Add(new JsonObject { ["role"] = "user", ["parts"] = toolParts });
+                AppendTurn("user", toolParts);
                 continue;
             }
 
@@ -277,7 +297,7 @@ public sealed class GoogleGeminiModelClient : SseModelClientBase
                     if (parts.Count == 0)
                         parts.Add(new JsonObject { ["text"] = "" });
                 }
-                contents.Add(new JsonObject { ["role"] = "model", ["parts"] = parts });
+                AppendTurn("model", parts);
                 continue;
             }
 
@@ -302,7 +322,7 @@ public sealed class GoogleGeminiModelClient : SseModelClientBase
                 text += (text.Length > 0 ? "\n" : "") + $"[有 {missingImages} 张历史附件的本地文件已不可读，未随本次请求发送]";
             if (text.Length > 0 || userParts.Count == 0)
                 userParts.Insert(0, new JsonObject { ["text"] = text });
-            contents.Add(new JsonObject { ["role"] = "user", ["parts"] = userParts });
+            AppendTurn("user", userParts);
         }
         return contents;
     }

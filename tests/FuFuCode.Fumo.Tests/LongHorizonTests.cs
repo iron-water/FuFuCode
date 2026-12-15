@@ -170,8 +170,13 @@ internal static class LongHorizonTests
         {
             cancellationToken.ThrowIfCancellationRequested();
             Requests++;
-            if (request.Messages.Any(m => m.Role == PureAgentRole.System &&
-                                          m.Content.Contains("上下文压缩器", StringComparison.Ordinal)))
+            var isCompaction =
+                request.Messages.Any(m => m.Role == PureAgentRole.System &&
+                                          m.Content.Contains("上下文压缩器", StringComparison.Ordinal)) ||
+                (request.Messages.Count > 0 &&
+                 request.Messages[^1].Role == PureAgentRole.User &&
+                 request.Messages[^1].Content.Contains("[系统内部指令：上下文压缩]", StringComparison.Ordinal));
+            if (isCompaction)
             {
                 SummaryCalls++;
                 return Task.FromResult(PureModelResponse.FromText("## 1. 用户目标\n继续"));
@@ -231,8 +236,13 @@ internal static class LongHorizonTests
         {
             cancellationToken.ThrowIfCancellationRequested();
             _calls++;
-            if (request.Messages.Any(m => m.Role == PureAgentRole.System &&
-                                          m.Content.Contains("上下文压缩器", StringComparison.Ordinal)))
+            var isCompaction =
+                request.Messages.Any(m => m.Role == PureAgentRole.System &&
+                                          m.Content.Contains("上下文压缩器", StringComparison.Ordinal)) ||
+                (request.Messages.Count > 0 &&
+                 request.Messages[^1].Role == PureAgentRole.User &&
+                 request.Messages[^1].Content.Contains("[系统内部指令：上下文压缩]", StringComparison.Ordinal));
+            if (isCompaction)
             {
                 SummaryCalls++;
                 return Task.FromResult(PureModelResponse.FromText("## 1. 用户目标\n继续"));

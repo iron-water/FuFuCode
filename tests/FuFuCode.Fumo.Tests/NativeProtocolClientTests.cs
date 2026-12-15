@@ -682,9 +682,11 @@ internal static class NativeProtocolClientTests
                      tools0[0].GetProperty("functionDeclarations")[0].GetProperty("name").GetString() == "read_file" &&
                      tools0[1].TryGetProperty("google_search", out _) &&
                      body0.GetProperty("generationConfig").GetProperty("thinkingConfig").GetProperty("includeThoughts").GetBoolean() &&
-                     contents0[2].GetProperty("parts").GetArrayLength() == 2 &&
-                     contents0[2].GetProperty("parts")[0].GetProperty("functionResponse").GetProperty("name").GetString() == "read_file",
-            "Gemini 请求体正确拼装 systemInstruction、functionDeclarations + google_search、thinkingConfig 与合并后的 functionResponse");
+                     contents0.Length == 3 &&
+                     contents0[2].GetProperty("parts").GetArrayLength() == 3 &&
+                     contents0[2].GetProperty("parts")[0].GetProperty("functionResponse").GetProperty("name").GetString() == "read_file" &&
+                     contents0[2].GetProperty("parts")[2].GetProperty("text").GetString() == "继续",
+            "Gemini 请求体正确拼装 systemInstruction、functionDeclarations + google_search、thinkingConfig 与合并后的 functionResponse/user 轮次");
         checks.Check(thinking.ToString() == "Checking release date..." &&
                      text.ToString() == ".NET 11 was released on November 10, 2026." &&
                      first.ProviderState?.Contains("SIG-GEM-1") == true &&

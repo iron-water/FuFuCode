@@ -1582,12 +1582,13 @@ internal static class PureCSharpContractTests
                                              m.Content.Contains("实现图引擎")),
                 "压缩原样保留结构化计划，模型不会忘记剩余步骤");
             var summarizeRequest = compactCapturing.Requests[0];
-            checks.Check(summarizeRequest.Messages[0].Content.Contains("## 5. 验证状态") &&
-                         summarizeRequest.Messages[0].Content.Contains("## 7. 关键事实"),
-                "压缩摘要提示要求验证状态与关键事实");
+            checks.Check(summarizeRequest.Messages[0].Content == "系统设定" &&
+                         summarizeRequest.Messages[^1].Content.Contains("## 5. 验证状态") &&
+                         summarizeRequest.Messages[^1].Content.Contains("## 7. 关键事实"),
+                "压缩摘要复用原 System 前缀并在尾部提示要求验证状态与关键事实");
             checks.Check(summarizeRequest.Messages[^1].Content.Contains("涉及文件") &&
                          summarizeRequest.Messages[^1].Content.Contains("node_"),
-                "压缩转录附带从工具调用提取的文件线索");
+                "压缩指令附带从工具调用提取的文件线索");
 
             // 状态台账是确定性事实，不依赖摘要模型，必须作为独立消息保留。
             checks.Check(compacted2.Any(m => m.Content.Contains("[压缩时保留的状态台账]") &&
