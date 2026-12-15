@@ -162,7 +162,10 @@ internal sealed class HostRuntime : IAsyncDisposable
                 {
                     Agent = baseIdentity,
                     ResolveAgent = member is not null ? null : () => teams.Binding(session.Id)?.Identity ?? baseIdentity,
-                    LabmenCapabilities = exec is null ? () => new TeamTools(teams, session.Id, teams.Binding(session.Id) != null).Capabilities : null,
+                    LabmenCapabilities = exec is null
+                        ? () => new TeamTools(teams, session.Id,
+                            !string.IsNullOrWhiteSpace((member?.Identity ?? teams.Binding(session.Id)?.Identity)?.TeamId)).Capabilities
+                        : null,
                     ProcessEnvironment = launch?.Environment,
                     CheckpointsMode = launch?.CheckpointsMode,
                     WorkspaceIdentity = wi,

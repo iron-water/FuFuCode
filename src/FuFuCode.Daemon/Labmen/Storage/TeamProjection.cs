@@ -53,13 +53,14 @@ internal sealed class TeamProjection
     {
         Refs = b.Refs?.ToArray(), Tags = b.Tags?.ToArray(), Supersedes = b.Supersedes?.ToArray()
     };
-    private static TeamMember FreezeIdentity(TeamMember m)
+    private static TeamMember FreezeIdentity(TeamMember m, string teamId)
     {
         if (m.Identity is not { } identity) return m;
         var permissions = identity.Permissions;
         var dispatch = permissions.Dispatch;
         return m with { Identity = identity with
         {
+            TeamId = string.IsNullOrWhiteSpace(identity.TeamId) ? teamId : identity.TeamId,
             OperatorChain = Array.AsReadOnly(identity.OperatorChain.ToArray()),
             Scope = Array.AsReadOnly(identity.Scope.ToArray()),
             Permissions = permissions with { Dispatch = dispatch with
@@ -113,7 +114,7 @@ internal sealed class TeamProjection
         if (old is null) _start = e.Time;
         var members = e.Members?.Apply(old?.Members ?? []) ?? old?.Members ?? [];
         if (e.Members is { } changes)
-            foreach (int i in changes.Items.Keys) members[i] = FreezeIdentity(members[i]);
+            foreach (int i in changes.Items.Keys) members[i] = FreezeIdentity(members[i], e.TeamId);
         var prior = old?.Members ?? [];
         var b = old?.Bill ?? new TeamBill(0, 0, 0, 0, 0, 0, 0, 0, 0);
         var elapsed = old is null ? 0 : Math.Max(0, (e.Time - old.Updated).TotalSeconds);
