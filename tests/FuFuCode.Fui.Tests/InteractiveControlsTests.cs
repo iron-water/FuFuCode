@@ -101,7 +101,7 @@ internal static class InteractiveControlsTests
             Key(ui, ConsoleKey.Escape);
             Eq(null, ui.ActiveDialog, "Esc closes studio dialog");
             Eq(false, ui.SidePanelOpen, "cancelling studio restores SidePanelOpen=false");
-            Eq("sessions", ui.SidePanelId, "cancelling studio restores SidePanelId=sessions");
+            Eq("info", ui.SidePanelId, "cancelling studio restores the default extension");
             Require(Math.Abs(ui.SidePanelRatio - FuiSidePanelCatalog.DefaultRatio) < 0.001, "cancelling studio restores default ratio");
 
             // 5. Reopen, adjust via keyboard (Space toggle, Tab -> Slider -> Shift+Right), and click Save!
@@ -399,7 +399,7 @@ internal static class InteractiveControlsTests
 
         var rightSide = new FuiSidePanelView("info", false, false, 0.28, 0,
             [new("info", "ⓘ", "信息", "信")],
-            [new("会话侧栏测试行", Ink.Plain)], "提示",
+            [new("侧栏测试行", Ink.Plain)], "提示",
             FuiSidePanelSide.Right, TimelineExpanded: true);
 
         var cell = new ImageCells(10, 20, 0xE5E9F0, 0x1E222A);
@@ -570,14 +570,20 @@ internal static class InteractiveControlsTests
     }
 
     private sealed class DialogTestSession(string? project = null, IReadOnlyList<TuiLine>? history = null)
-        : ITuiSession, IFuiDialogSession, IFuiWorkbenchSession
+        : ITuiSession, IFuiDialogSession, IFuiWorkbenchSession, IFuiExtensionSession
     {
+        private readonly Lazy<TestSidebarExtensionsFixture> _sidebarFixture = new(TestSidebarExtensionsFixture.Create);
         public string Project => project ?? Environment.CurrentDirectory;
         public string Id => "dialog-session";
         public string? Model => "test-model";
         public IReadOnlyList<TuiLine> History => history ?? [];
         public Channel<TuiEvent> Channel { get; } = System.Threading.Channels.Channel.CreateUnbounded<TuiEvent>();
         public ChannelReader<TuiEvent> Events => Channel.Reader;
+        public FuFuCode.Core.Extensions.ExtensionRuntime Extensions => _sidebarFixture.Value.Runtime;
+        public void AttachExtensionInteraction(FuiExtensionInteraction.ISink sink) { }
+        public void DetachExtensionInteraction(FuiExtensionInteraction.ISink sink) { }
+        public IDisposable AttachSidebarStateProvider(FuFuCode.Core.Extensions.ISidebarSessionStateProvider provider) =>
+            _sidebarFixture.Value.AttachStateProvider(provider);
         public List<(string Id, PiExtensionUiResponse Response)> DialogResponses { get; } = [];
         public List<(string Action, string Arg)> Executed { get; } = [];
 
@@ -611,6 +617,9 @@ internal static class InteractiveControlsTests
             Executed.Add((action, argument));
             return Task.FromResult(new FuiActionResult($"已执行 {action} {argument}"));
         }
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        public async ValueTask DisposeAsync()
+        {
+            if (_sidebarFixture.IsValueCreated) await _sidebarFixture.Value.DisposeAsync();
+        }
     }
 }

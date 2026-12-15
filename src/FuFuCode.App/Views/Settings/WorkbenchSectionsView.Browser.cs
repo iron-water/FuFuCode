@@ -24,7 +24,7 @@ public sealed partial class WorkbenchSectionsView
             return;
         }
 
-        if (BuiltInBrowserSupport.IsSupportedOnCurrentOs)
+        if (Integration.AppExtensionHost.Current?.BrowserHostService is { IsSupported: true })
         {
             Group(rows, "",
                 HostToggleRow("让智能体控制内置浏览器", null,
@@ -74,6 +74,11 @@ public sealed partial class WorkbenchSectionsView
                 SettingsLayout.Note("扩展目录：" + browser.ExtensionsDirectory));
 
             Group(rows, "开发者模式", BuildCdpRow(vm));
+        }
+        else
+        {
+            Group(rows, "内置浏览器",
+                SettingsLayout.Note("内置浏览器为可选扩展，可在「扩展」中启用后配置。"));
         }
 
         Group(rows, "设备自带浏览器扩展",

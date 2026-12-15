@@ -21,13 +21,12 @@ using FuFuCode.App.Features.Plugins;
 
 namespace FuFuCode.App.Views;
 
-/// <summary>工作台动作表：注册全部命令与快捷动作，以及复制、导出、归档、前进后退等会话操作。</summary>
+/// <summary>工作台动作表：注册全部命令与快捷动作，以及复制、导出、前进后退等会话操作。</summary>
 internal sealed class WorkbenchCommands(IMainWindowShell shell)
 {
     private readonly IMainWindowShell _shell = shell;
 
     internal string BranchLabel { get; set; } = "Git：未查询";
-    private SessionPresentation _mockPresentation = new();
     private readonly List<(string? Session, AppPage Page)> _navigationHistory = new();
     private int _navigationIndex = -1;
     private bool _historyMoving;
@@ -44,8 +43,6 @@ internal sealed class WorkbenchCommands(IMainWindowShell shell)
         Now("toggle.right", "右侧边栏", "布局", () => _shell.ToggleDock(DockZone.Right));
         Now("toggle.bottom", "底部面板", "布局", () => _shell.ToggleDock(DockZone.Bottom), shortcut: "Ctrl+J");
         Now("layout.reset", "恢复默认布局", "布局", _shell.ResetDockLayout);
-        Action("page.automation", "Labmen 收件箱", "工作台", () => _shell.NavigateWorkspaceAsync(AppPage.Topology),
-            _shell.Ready, hideWhenUnavailable: true);
         Now("page.local-review", "本地审查", "项目", () => _shell.OpenDockPage("local-review", DockZone.Right),
             () => !_shell.WorkbenchPages.ContainsKey("local-review") ? "请先在设置中启用本地审查模块" :
                 _shell.ViewModel is null ? "会话尚未就绪" : !_shell.ViewModel.IsChatPage ? "返回工作区后可使用" : null, hideWhenUnavailable: true);
@@ -55,7 +52,7 @@ internal sealed class WorkbenchCommands(IMainWindowShell shell)
         Action("navigate.forward", "前进", "导航", () => MoveHistoryAsync(1), () => _navigationIndex + 1 < _navigationHistory.Count ? null : "没有下一位置");
         Action("session.previous", "上一个会话", "导航", () => AdjacentSessionAsync(-1), _shell.NavigationReady);
         Action("session.next", "下一个会话", "导航", () => AdjacentSessionAsync(1), _shell.NavigationReady);
-        Action("session.new", "新建", "工作区", _shell.Graph.NewWorkspaceAsync, _shell.Ready);
+        Action("session.new", "新对话", "工作区", NewChatAsync, _shell.Ready);
         // 多窗口：直接打开当前会话的另一个可编辑视图，共享唯一会话写入者；
         // 当前窗口即使在忙碌也不受影响。
         Action("window.new", "新建窗口", "窗口", OpenSessionInSharedWindowAsync);
@@ -75,15 +72,10 @@ internal sealed class WorkbenchCommands(IMainWindowShell shell)
         Action("speech.settings", "朗读设置", "会话", _shell.ShowSpeechSettingsAsync);
         Action("speech.start", "开始朗读", "会话", () => _shell.Speech.SpeakAsync(LastAssistantText()),
             () => SpeechReady() ?? (LastAssistantText().Length == 0 ? "没有可朗读的回复" : null), hideWhenUnavailable: true);
-        Now("session.rename", "重命名", "会话", () => _shell.ChatPage.BeginRename(), () => _shell.ViewModel?.Sidebar.IsReal == true ? null : "Mock 会话没有持久名称");
+        Now("session.rename", "重命名", "会话", () => _shell.ChatPage.BeginRename(), () => _shell.ViewModel?.Conversation.CanRename == true ? null : "Mock 会话没有持久名称");
         Now("session.search", "会话内查找", "会话", _shell.ChatPage.FindConversation, _shell.Ready);
-        Now("session.pin", "置顶/取消置顶", "会话", () => ChangeSessionPresentation(s => s with { Pinned = !s.Pinned }), _shell.Ready);
-        Now("session.unread", "标为未读", "会话", () => ChangeSessionPresentation(s => s with { Unread = true }), _shell.Ready);
-        Action("session.archive", "归档当前会话", "会话", ArchiveCurrentAsync, _shell.IdleReal);
-        Action("session.archives", "已归档会话", "会话", ShowArchivesAsync, () => _shell.Host is null ? "Mock 没有归档历史" : null);
         Action("session.fork", "分叉", "会话", () => _shell.ChatPage.ChooseForkPointAsync(), _shell.IdleReal);
         Action("session.kernel", "内核时间线", "会话", _shell.ShowKernelTimelineAsync, () => _shell.Host is null ? "Mock 会话没有内核事件日志" : null);
-        Action("session.side", "新建侧聊", "会话", _shell.SideChat.StartSideChatAsync, _shell.IdleReal);
         Action("session.schedule", "添加计划任务", "会话", _shell.ShowSchedulesAsync, _shell.Ready);
         Action("session.export", "导出为 Markdown", "会话", ExportSessionAsync, _shell.Ready);
         Action("session.export.metadata", "导出元数据", "会话", ExportSessionMetadataAsync, _shell.Ready);
@@ -97,7 +89,7 @@ internal sealed class WorkbenchCommands(IMainWindowShell shell)
         Action("copy.id", "复制会话 ID", "会话", () => CopyAsync(_shell.CurrentSessionId ?? "mock-window"), _shell.Ready);
         Action("copy.project", "复制文件夹路径", "会话", () => CopyAsync(_shell.Host?.ProjectPath ?? Environment.CurrentDirectory));
         Action("copy.task", "复制会话文件路径", "会话", () => CopyAsync(_shell.Host!.Current.Session.FilePath!), () => _shell.Host?.Current.Session.FilePath is null ? "会话尚未落盘" : null);
-        Action("copy.log", "复制日志路径", "诊断", () => CopyAsync(_shell.Host!.Current.DiagnosticFilePath), () => _shell.Host is null ? "当前没有 Pi 诊断日志" : null);
+        Action("copy.log", "复制日志路径", "诊断", () => CopyAsync(_shell.Host!.Current.DiagnosticFilePath), () => _shell.Host is null ? "当前没有会话诊断日志" : null);
         Action("copy.markdown", "复制为 Markdown", "会话", () => CopyAsync(SessionMarkdown()), _shell.Ready);
         Action("copy.workdir", "复制工作目录", "会话", () => CopyAsync(_shell.Host?.ProjectPath ?? Environment.CurrentDirectory));
         Action("copy.deeplink", "复制深度链接", "会话", () => CopyAsync(SessionDeepLink.Create(_shell.CurrentSessionId!, _shell.Host!.ProjectPath)), () => _shell.Host is null ? "Mock 没有持久会话链接" : null);
@@ -136,8 +128,7 @@ internal sealed class WorkbenchCommands(IMainWindowShell shell)
             if (_shell.Options.Mode == AppSessionMode.Real)
             {
                 if (_shell.Switching || _shell.Restarting || _shell.IsClosed || !await _shell.ConfirmLeaveSettingsAsync()) return;
-                _shell.Graph.GraphEntryPending = false;
-                _shell.Options = _shell.Options with { ProjectPath = ScratchWorkspace.Ensure(_shell.Graph.GraphLayout), SessionId = null, NewSession = true, StartGraph = false };
+                _shell.Options = _shell.Options with { ProjectPath = ScratchWorkspace.Ensure(_shell.Options.CreateAppDataLayout()), SessionId = null, NewSession = true, StartTopology = false };
                 await _shell.BootstrapRealAsync();
             }
             else
@@ -150,13 +141,7 @@ internal sealed class WorkbenchCommands(IMainWindowShell shell)
         else
         {
             if (_shell.Switching || _shell.Restarting || _shell.IsClosed) return;
-            await _shell.NavigateWorkspaceAsync(AppPage.Chat);
-            if (_shell.ViewModel?.IsChatPage != true) return;
-            var scratch = ScratchWorkspace.Ensure(_shell.Options.CreateAppDataLayout());
-            await _shell.SwitchProjectAsync(scratch);
-            if (_shell.Host is null || !RealSessionHost.PathEquals(_shell.Host.ProjectPath, scratch)) return;
             await _shell.SwitchSessionAsync(null);
-            await _shell.NavigateWorkspaceAsync(AppPage.Chat);
         }
     }
     /// <summary>同一会话的同步视图：新窗口独立选择会话，事实仍归同一个持久会话。</summary>
@@ -191,7 +176,10 @@ internal sealed class WorkbenchCommands(IMainWindowShell shell)
         if (_shell.ChatPage.IsKeyboardFocusWithin)
         {
             var page = _shell.DockLayout.Selected[DockZone.Right];
-            if (page is null || !_shell.WorkbenchPages.ContainsKey(page)) page = "files";
+            if (page is null || !_shell.WorkbenchPages.ContainsKey(page))
+                page = _shell.DockLayout.Pages[DockZone.Right].FirstOrDefault(_shell.WorkbenchPages.ContainsKey)
+                    ?? _shell.WorkbenchPages.KnownPageIds.FirstOrDefault();
+            if (page is null) return Task.CompletedTask;
             _shell.OpenDockPage(page, DockZone.Right);
             _shell.WorkbenchPages[page].Content.Focusable = true; _shell.WorkbenchPages[page].Content.Focus();
         }
@@ -202,45 +190,9 @@ internal sealed class WorkbenchCommands(IMainWindowShell shell)
     {
         var full = Path.GetFullPath(path, _shell.Host?.ProjectPath ?? Environment.CurrentDirectory);
         if (!File.Exists(full)) throw new FileNotFoundException("文件已不存在", full);
-        _shell.ViewModel?.WorkspacePanel.OpenFilePreview(full);
-        Views.BrowserView.TryPreviewFile(_shell.WorkspacePanel, full);
-        Views.BrowserView.TryPreviewFile(_shell.Window, full);
-        _shell.OpenDockPage("files", DockZone.Right);
-    }
-    private SessionPresentation CurrentPresentation => _shell.Host is null ? _mockPresentation : SessionPresentation.Load(_shell.Host.Manager.Metadata, _shell.Host.Current.Session.Id);
-    private void ChangeSessionPresentation(Func<SessionPresentation, SessionPresentation> edit)
-    {
-        var next = edit(CurrentPresentation);
-        if (_shell.Host is null) _mockPresentation = next;
-        else
-        {
-            SessionPresentation.Save(_shell.Host.Manager.Metadata, _shell.Host.Current.Session.Id, next);
-            _shell.ViewModel?.Sidebar.UpdateSessions(MainWindow.BuildSessionItems(_shell.Host), _shell.Host.Current.Session.Id, _shell.Host.Current.Session.Name ?? "");
-        }
-        _shell.ViewModel?.Sidebar.SelectedSession?.MarkUnread(next.Unread);
-        _shell.RenderOverview();
-    }
-    internal async Task ArchiveCurrentAsync()
-    {
-        if (_shell.Host is null) return;
-        var id = _shell.Host.Current.Session.Id;
-        var archivedProjects = ProjectArchive.LoadSet(_shell.Host.Manager.Metadata);
-        var next = _shell.Host.Sessions.FirstOrDefault(s => s.Id != id &&
-            !SessionArchive.IsArchived(_shell.Host.Manager.Metadata, s, archivedProjects));
-        if (next is null) await _shell.SwitchSessionAsync(null); else await _shell.SwitchSessionAsync(next.Id);
-        if (_shell.CurrentSessionId == id) throw new InvalidOperationException("当前会话未切换，不会归档正在使用的会话。");
-        SessionPresentation.Save(_shell.Host.Manager.Metadata, id, SessionPresentation.Load(_shell.Host.Manager.Metadata, id) with { Archived = true });
-        _shell.ViewModel?.Sidebar.UpdateSessions(MainWindow.BuildSessionItems(_shell.Host), _shell.Host.Current.Session.Id, _shell.Host.Current.Session.Name ?? "");
-        _shell.RenderOverview();
-    }
-    /// <summary>“已归档”入口：打开设置中的归档管理页（项目与会话统一管理）。</summary>
-    internal async Task ShowArchivesAsync()
-    {
-        if (_shell.ViewModel is null) return;
-        _shell.ViewModel.Settings.SelectCategory("storage");
-        _shell.ViewModel.Settings.OpenPage("storage.archive");
-        await _shell.NavigateWorkspaceAsync(AppPage.Settings);
-        _shell.ArchivePage?.Refresh();
+        if (_shell.ExtensionHostState?.FilePreviewService?.OpenFilePreview(full) == true) return;
+        if (_shell.ExtensionHostState?.BrowserHostService?.TryPreviewFile(full) == true) return;
+        MainWindow.OpenExternal(full);
     }
     internal void RecordNavigation()
     {
@@ -268,9 +220,7 @@ internal sealed class WorkbenchCommands(IMainWindowShell shell)
     private async Task AdjacentSessionAsync(int direction)
     {
         if (_shell.Host is null) return;
-        var archivedProjects = ProjectArchive.LoadSet(_shell.Host.Manager.Metadata);
-        var sessions = _shell.Host.Sessions.Where(s =>
-            !SessionArchive.IsArchived(_shell.Host.Manager.Metadata, s, archivedProjects)).ToArray();
+        var sessions = _shell.Host.Sessions.ToArray();
         var current = Array.FindIndex(sessions, s => s.Id == _shell.CurrentSessionId);
         var index = current + direction;
         if (index >= 0 && index < sessions.Length) await _shell.SwitchSessionAsync(sessions[index].Id);
@@ -285,7 +235,7 @@ internal sealed class WorkbenchCommands(IMainWindowShell shell)
         var payload = new
         {
             sessionId = _shell.CurrentSessionId ?? "mock-window",
-            title = _shell.ViewModel?.Sidebar.SelectedSession?.Title,
+            title = _shell.ViewModel?.Conversation.Title,
             model = _shell.ViewModel?.StatusBar.ModelText,
             project = _shell.Host?.ProjectPath,
             exportedAt = DateTimeOffset.Now,
@@ -301,7 +251,7 @@ internal sealed class WorkbenchCommands(IMainWindowShell shell)
 
     internal string SessionMarkdown()
     {
-        var text = new StringBuilder("# " + (_shell.ViewModel?.Sidebar.SelectedSession?.Title ?? "会话") + "\n\n");
+        var text = new StringBuilder("# " + (_shell.ViewModel?.Conversation.Title ?? "会话") + "\n\n");
         if (_shell.ViewModel is null) return text.ToString();
         foreach (var entry in _shell.ViewModel.Timeline.Entries)
         {
@@ -329,7 +279,7 @@ internal sealed class WorkbenchCommands(IMainWindowShell shell)
             }
         }
 
-        var title = _shell.ViewModel?.Sidebar.SelectedSession?.Title;
+        var title = _shell.ViewModel?.Conversation.Title;
         var metadata = new List<(string Label, string Value)>
         {
             ("会话", string.IsNullOrWhiteSpace(title) ? "未命名会话" : title!),
@@ -411,7 +361,7 @@ internal sealed class WorkbenchCommands(IMainWindowShell shell)
         var panel = new StackPanel { Spacing = 10, MinWidth = 380 };
         var version = typeof(MainWindow).Assembly.GetName().Version;
         panel.Children.Add(new TextBlock { Text = "FuFuCode", FontWeight = Avalonia.Media.FontWeight.SemiBold, FontSize = 16 });
-        panel.Children.Add(new TextBlock { Text = "基于官方 Pi RPC 的 Avalonia 桌面客户端", TextWrapping = Avalonia.Media.TextWrapping.Wrap });
+        panel.Children.Add(new TextBlock { Text = "基于 FUMO 内核与 Labmen 协作的 Avalonia 桌面客户端", TextWrapping = Avalonia.Media.TextWrapping.Wrap });
         panel.Children.Add(new TextBlock { Text = "版本 " + version, TextWrapping = Avalonia.Media.TextWrapping.Wrap, Opacity = .75, FontSize = 12 });
         panel.Children.Add(new TextBlock { Text = "数据目录：" + _shell.Options.CreateAppDataLayout().Root, TextWrapping = Avalonia.Media.TextWrapping.Wrap, Opacity = .75, FontSize = 12 });
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };

@@ -26,6 +26,15 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $catalog = Import-PowerShellDataFile -LiteralPath (Join-Path $PSScriptRoot 'plugins-catalog.psd1')
 $hostPatterns = @($catalog.HostStripPatterns)
+foreach ($entry in $catalog.Plugins) {
+    foreach ($project in @($entry.Project) + @($entry.ExtraProjects)) {
+        if (!$project) { continue }
+        $relative = [IO.Path]::GetRelativePath($root, [IO.Path]::GetFullPath($project, $root)).Replace('\', '/')
+        if ($relative -notlike 'ext/*' -or $relative -like 'ext/future/*') {
+            throw "Plugin $($entry.Id) is outside the active extension tree: $project"
+        }
+    }
+}
 
 if (!('FuFuCode.PluginPayloadCopier' -as [type])) {
     Add-Type -TypeDefinition @'
@@ -55,7 +64,8 @@ namespace FuFuCode
             string[] hostPrefixes,
             bool stripAllPdbs,
             bool clearDestination,
-            bool hostProgramOnly = false)
+            bool hostProgramOnly = false,
+            bool keepNativeRuntimes = false)
         {
             if (clearDestination && Directory.Exists(destinationDir))
                 Directory.Delete(destinationDir, true);
@@ -83,8 +93,9 @@ namespace FuFuCode
             foreach (var file in Directory.EnumerateFiles(srcFull, "*", SearchOption.AllDirectories))
             {
                 var rel = Path.GetRelativePath(srcFull, file);
-                if (rel.StartsWith("runtimes\\", StringComparison.OrdinalIgnoreCase) ||
-                    rel.StartsWith("runtimes/", StringComparison.OrdinalIgnoreCase) ||
+                if ((!keepNativeRuntimes &&
+                        (rel.StartsWith("runtimes\\", StringComparison.OrdinalIgnoreCase) ||
+                         rel.StartsWith("runtimes/", StringComparison.OrdinalIgnoreCase))) ||
                     rel.StartsWith("ref\\", StringComparison.OrdinalIgnoreCase) ||
                     rel.StartsWith("ref/", StringComparison.OrdinalIgnoreCase) ||
                     rel.StartsWith("refint\\", StringComparison.OrdinalIgnoreCase) ||
@@ -140,6 +151,7 @@ function Copy-LeanPluginPayload {
 
     $entryDll = [string]$Entry.Dll
     $hostProgramOnly = [bool]$Entry.HostProgram
+    $keepNativeRuntimes = [bool]$Entry.KeepNativeRuntimes
     $extraDlls = @($Entry.ExtraDlls | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
     $allKeep = [Collections.Generic.List[string]]::new()
     foreach ($k in @($Entry.Keep)) {
@@ -160,13 +172,13 @@ function Copy-LeanPluginPayload {
     }
     $keepArray = $allKeep.ToArray()
 
-    [FuFuCode.PluginPayloadCopier]::CopyLean($BuildOutputDir, $DestinationDir, $entryDll, $keepArray, $hostPrefixes, $StripAllPdbs, $true, $hostProgramOnly)
+    [FuFuCode.PluginPayloadCopier]::CopyLean($BuildOutputDir, $DestinationDir, $entryDll, $keepArray, $hostPrefixes, $StripAllPdbs, $true, $hostProgramOnly, $keepNativeRuntimes)
     foreach ($extraDll in $extraDlls) {
         $extraDir = $OutputByDll[$extraDll]
         if ([string]::IsNullOrWhiteSpace($extraDir) -or !(Test-Path -LiteralPath $extraDir -PathType Container)) {
             throw "未找到插件 $($Entry.Id) 的附加程序集编译输出目录（$extraDll）。"
         }
-        [FuFuCode.PluginPayloadCopier]::CopyLean($extraDir, $DestinationDir, $extraDll, $keepArray, $hostPrefixes, $StripAllPdbs, $false, $hostProgramOnly)
+        [FuFuCode.PluginPayloadCopier]::CopyLean($extraDir, $DestinationDir, $extraDll, $keepArray, $hostPrefixes, $StripAllPdbs, $false, $hostProgramOnly, $keepNativeRuntimes)
     }
 
     $projDir = Split-Path (Join-Path $root $Entry.Project) -Parent
@@ -174,15 +186,12 @@ function Copy-LeanPluginPayload {
     if (!(Test-Path -LiteralPath $manifestSrc -PathType Leaf)) {
         $manifestSrc = Join-Path (Split-Path $projDir -Parent) 'manifest.json'
     }
-    $pluginRootDir = if (Test-Path -LiteralPath $manifestSrc -PathType Leaf) { Split-Path $manifestSrc -Parent } else { $projDir }
-
+    # -NoBuild 可以复用旧程序集，但清单必须取自当前工作树，不能沿用过期启停策略。
     $manifestDest = Join-Path $DestinationDir 'manifest.json'
-    if (!(Test-Path -LiteralPath $manifestDest -PathType Leaf)) {
-        if (Test-Path -LiteralPath $manifestSrc -PathType Leaf) {
-            Copy-Item -LiteralPath $manifestSrc -Destination $manifestDest -Force
-        } else {
-            Write-Warning "$($Entry.Id): 源目录缺少 manifest.json，市场将视其为无载荷插件。"
-        }
+    Copy-Item -LiteralPath $manifestSrc -Destination $manifestDest -Force
+    $manifest = Get-Content -Raw -LiteralPath $manifestDest -Encoding utf8 | ConvertFrom-Json
+    if ($manifest.id -cne $Entry.Id -or ($Entry.BundledInNativeSetup -and ![object]::Equals($manifest.enabledByDefault, $true))) {
+        throw "Plugin $($Entry.Id) has an invalid manifest id or bundled default state."
     }
 
     if (!(Test-Path -LiteralPath (Join-Path $DestinationDir $entryDll) -PathType Leaf)) {
@@ -192,9 +201,6 @@ function Copy-LeanPluginPayload {
         if (!(Test-Path -LiteralPath (Join-Path $DestinationDir $extraDll) -PathType Leaf)) {
             throw "插件 $($Entry.Id) 裁剪后缺少附加程序集：$extraDll"
         }
-    }
-    if (!(Test-Path -LiteralPath $manifestDest -PathType Leaf)) {
-        throw "插件 $($Entry.Id) 裁剪后缺少 manifest.json：$manifestDest"
     }
 }
 
@@ -257,8 +263,7 @@ if ($standardEntries.Count -gt 0) {
             }
             if (![string]::IsNullOrWhiteSpace($AppStageDir)) {
                 $targetDir = Join-Path $AppStageDir $entry.StageSubdir
-                $stripPdbs = $StripAllPdbs -or ($BundledOnly -and $entry.Id -eq 'performance.monitor')
-                Copy-LeanPluginPayload -Entry $entry -OutputByDll $outputByDll -BuildOutputDir $buildDir -DestinationDir $targetDir -StripAllPdbs:$stripPdbs
+                Copy-LeanPluginPayload -Entry $entry -OutputByDll $outputByDll -BuildOutputDir $buildDir -DestinationDir $targetDir -StripAllPdbs:$StripAllPdbs
             }
             if (![string]::IsNullOrWhiteSpace($DistRoot)) {
                 $distTarget = Join-Path $DistRoot $entry.Id

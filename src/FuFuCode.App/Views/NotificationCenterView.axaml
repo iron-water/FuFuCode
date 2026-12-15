@@ -43,7 +43,7 @@
     <Grid RowDefinitions="Auto,Auto,*,Auto">
       <!-- 关闭由停靠区的页签 × 负责：页内不再放第二个关闭按钮。 -->
       <Grid Margin="16,12,12,8">
-        <TextBlock Classes="sectionTitle" Text="通知" VerticalAlignment="Center"/>
+        <TextBlock Classes="sectionTitle" Text="收件箱与通知" VerticalAlignment="Center"/>
       </Grid>
       <StackPanel Grid.Row="1" Spacing="8" Margin="0,0,0,8">
         <StackPanel Orientation="Horizontal" Spacing="6" Margin="16,0,16,0" AutomationProperties.Name="通知过滤">

@@ -28,20 +28,33 @@ internal sealed class ApprovalActions(IMainWindowShell shell)
         else Dispatcher.UIThread.Post(DrainActivationInbox);
     }
 
-    private void DrainActivationInbox()
+    private async void DrainActivationInbox()
     {
         if (_shell.IsClosed) return;
-        foreach (var payload in ActivationInbox.Drain())
-        {
-            if (ApprovalLink.TryParse(payload, out var action)) _ = HandleApprovalActionAsync(action);
-        }
+        foreach (var payload in ActivationInbox.Drain()) await HandleActivationPayloadAsync(payload);
     }
 
-    /// <summary>本进程即由通知按钮启动：直接处理启动链接。</summary>
-    internal async Task HandleApprovalPayloadAsync(string payload)
+    /// <summary>单实例转发和启动链接共用路由。团队通知只定位收件箱，不切换到成员所在项目。</summary>
+    internal async Task HandleActivationPayloadAsync(string payload)
     {
-        if (!ApprovalLink.TryParse(payload, out var action)) return;
-        await HandleApprovalActionAsync(action);
+        if (_shell.IsClosed) return;
+        try
+        {
+            if (ApprovalLink.TryParse(payload, out var action)) await HandleApprovalActionAsync(action);
+            else if (SessionDeepLink.TryParseInbox(payload, out var team, out var member))
+                await _shell.OpenTeamInboxAsync(team, member);
+            else if (payload == "new-session") await _shell.Actions.ExecuteAsync("session.new");
+            else if (payload.StartsWith("resume:", StringComparison.Ordinal) && Guid.TryParse(payload[7..], out _))
+            {
+                var target = payload[7..];
+                if (_shell.CurrentSessionId != target) await _shell.SwitchSessionAsync(target);
+                if (_shell.CurrentSessionId == target) await _shell.NavigateWorkspaceAsync(ViewModels.AppPage.Chat);
+            }
+        }
+        catch (Exception error)
+        {
+            if (!_shell.IsClosed) _shell.ViewModel?.Timeline.AddNotification("打开激活目标失败：" + error.GetBaseException().Message);
+        }
     }
 
     /// <summary>

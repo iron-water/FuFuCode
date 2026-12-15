@@ -1,0 +1,16 @@
+{
+  "sdk": 2,
+  "id": "workspace.notifications",
+  "version": "2.0.0",
+  "name": "收件箱与通知",
+  "description": "在同一停靠页查看收件箱、回合完成、失败、待审批通知与活动记录，同步未读徽标。",
+  "category": "workspace",
+  "author": "FuFuCode Team",
+  "enabledByDefault": true,
+  "permissions": [
+    "读取并管理应用内收件箱、通知与活动记录"
+  ],
+  "faces": {
+    "app": "FuFuCode.Extensions.Notifications.dll"
+  }
+}

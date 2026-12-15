@@ -13,7 +13,6 @@ internal static class FuzzyPickerTests
         Unicode();
         LargeList();
         Identity();
-        TreeFocus();
     }
 
     private static void Ranking()
@@ -132,24 +131,6 @@ internal static class FuzzyPickerTests
         Eq("另一个-id", picker.Current?.Value, "End retains filtered navigation");
         picker.Edit(Key(ConsoleKey.Home), 4);
         Eq("真实-id", picker.Current?.Value, "Home retains filtered navigation");
-    }
-
-    private static void TreeFocus()
-    {
-        FuiChoice[] branches =
-        [
-            new("child", "子节点", ParentSessionId: "branch"),
-            new("branch", "分支"),
-            new("sibling", "兄弟")
-        ];
-        var picker = new FuiPicker("树", branches, currentTreeSession: "child");
-        Eq("child", picker.Current?.Value, "current tree row starts focused");
-        Type(picker, "兄弟");
-        Eq("sibling", picker.Current?.Value, "tree search can rank a different row");
-        picker.Edit(Key(ConsoleKey.U, true), 4);
-        Eq("child", picker.Current?.Value, "clearing tree search restores previous focus");
-        Eq("branch,child,sibling", string.Join(',', picker.View.Items.Select(c => c.Value)),
-            "clearing search does not collapse the tree");
     }
 
     private static string Values(FuiPicker picker) => string.Join(',', picker.View.Items.Select(c => c.Value));

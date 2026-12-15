@@ -26,9 +26,8 @@ internal static class FuiCommands
         // 会话与内核
         new("team", "Labmen 协作拓扑与收件箱", "会话与内核", CommandKind.Session, "[summon 目标]"),
         new("new", "新建会话", "会话与内核", CommandKind.Session),
-        new("resume", "恢复会话与分支树", "会话与内核", CommandKind.Session, "[ID|all|tree]", Picker: true),
+        new("resume", "恢复会话", "会话与内核", CommandKind.Session, "[ID|all]", Picker: true),
         new("fork", "从历史消息分叉", "会话与内核", CommandKind.Session, "[节点]", Picker: true),
-        new("move", "移动会话到项目或文件夹", "会话与内核", CommandKind.Session, "[项目或路径]", Picker: true),
         new("rename", "重命名会话（按命名模式执行，或 /rename <名称> / /rename auto）", "会话与内核", CommandKind.Session, "[名称|auto|manual]"),
         new("compact", "压缩会话上下文", "会话与内核", CommandKind.Session, "[force]"),
         new("kernel", "热重载或回退内核代", "会话与内核", CommandKind.Session, "[reload|rollback]"),
@@ -43,7 +42,7 @@ internal static class FuiCommands
         new("queue", "查看或追加跟进消息", "回合与作业", CommandKind.Session, "[文本]"),
         new("stop", "停止回合", "回合与作业"),
         new("retry", "重发上一条用户消息", "回合与作业"),
-        new("jobs", "子代理与后台作业", "回合与作业", Argument: "[resume <jobId> [说明]|stop <jobId>]"),
+        new("jobs", "后台命令", "回合与作业", Argument: "[命令 ID]"),
         // 工作流、项目与阅读（9）
         new("plan", "计划与待办清单", "工作流、项目与阅读", Argument: "[expand|collapse|hide|show]"),
         new("context", "上下文、统计与导出", "工作流、项目与阅读", Argument: "[export [文件]|usage|stats|info]"),
@@ -59,7 +58,6 @@ internal static class FuiCommands
     private static readonly Dictionary<string, string> Aliases = new(StringComparer.OrdinalIgnoreCase)
     {
         ["clear"] = "new",
-        ["mv"] = "move",
         ["effort"] = "thinking",
         ["ext"] = "extensions",
         ["config"] = "settings",

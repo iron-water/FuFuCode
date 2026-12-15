@@ -128,7 +128,7 @@ internal sealed partial class HubSession : IAsyncDisposable
         get
         {
             lock (_gate)
-                return _pins > 0 || _state.Busy || _approvals.Count > 0 || _dialogs.Count > 0;
+                return _pins > 0 || _state.Busy || _state.BackgroundCommands.Count > 0 || _approvals.Count > 0 || _dialogs.Count > 0;
         }
     }
 
@@ -322,6 +322,8 @@ internal sealed partial class HubSession : IAsyncDisposable
         RefreshState();
         if (!string.IsNullOrWhiteSpace(notice))
             Publish(HostProtocol.Frames.Notice, HostProtocol.ToElement(new HostNotice("background", notice)));
+        // A detached command owns a live worker but not a model turn slot. Re-arm idle eviction only after it exits.
+        if (commands.Count == 0) _maybeIdle(this);
     }
 
     /// <summary>从会话属性重算状态，变了就推。命令执行后与非事件通知后调用。</summary>
@@ -334,7 +336,7 @@ internal sealed partial class HubSession : IAsyncDisposable
 
     private sealed record Props(string? Model, bool CanSend, string? ThinkingLevel, string? ExecutionMode, string? Title,
         IReadOnlyList<string> Recoverable, string? Plan, IReadOnlyList<HostBackgroundCommand> Background,
-        IReadOnlyList<NativeSubagentJobSnapshot> Subagents, UsageTotals? Usage,
+        UsageTotals? Usage,
         long? ContextTokens, double? CompactionThreshold);
 
     // 用量按整段历史计算；只在消息落定与回合结束时重算，流式与其他边界沿用上次结果。
@@ -359,7 +361,6 @@ internal sealed partial class HubSession : IAsyncDisposable
             Session.Coordinator.Snapshot.RecoverableQueue.ToArray(),
             native?.CurrentPlanSnippet,
             native?.BackgroundCommands.Select(c => new HostBackgroundCommand(c.Id, c.Command, c.StartedAt)).ToArray() ?? [],
-            native?.ListSubagentJobs() ?? [],
             _usage,
             contextTokens,
             native?.CompactionThreshold);
@@ -394,7 +395,7 @@ internal sealed partial class HubSession : IAsyncDisposable
         var busy = _workerPending || _activity != SessionActivity.Idle || _queue.Count > 0 || _maintenance > 0;
         return new(_connection, _activity, _lastOutcome, busy, props.CanSend && !busy,
             _activity != SessionActivity.Idle || _queue.Count > 0 || _workerPending, props.Model, props.ThinkingLevel,
-            props.ExecutionMode, props.Title, _queue, props.Recoverable, props.Plan, props.Background, props.Subagents,
+            props.ExecutionMode, props.Title, _queue, props.Recoverable, props.Plan, props.Background,
             _previousRunInterrupted, ImagesAllowed(props.Model), ContextWindowFor(props.Model, startProbe: !_closed), props.Usage,
             props.ContextTokens, props.CompactionThreshold);
     }

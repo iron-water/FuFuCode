@@ -1,0 +1,125 @@
+<Styles xmlns="https://github.com/avaloniaui">
+  <!-- 管理分组与子项使用同一悬停反馈。 -->
+  <Style Selector="Button.overviewHeading">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
+    <Setter Property="Transitions">
+      <Transitions>
+        <BrushTransition Property="Background" Duration="0:0:0.1" Easing="CubicEaseOut"/>
+      </Transitions>
+    </Setter>
+  </Style>
+  <Style Selector="Button.overviewHeading:pointerover">
+    <Setter Property="Background" Value="{DynamicResource AppHover}"/>
+  </Style>
+  <Style Selector="Button.overviewHeading:pressed">
+    <Setter Property="Background" Value="{DynamicResource AppHover}"/>
+  </Style>
+  <Style Selector="Button.overviewHeading /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="Transparent"/>
+  </Style>
+  <Style Selector="Button.overviewHeading:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource AppHover}"/>
+  </Style>
+  <Style Selector="Button.overviewHeading:pressed /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource AppHover}"/>
+  </Style>
+
+  <!-- 会话管理只保留三层：页底 → 项目组面板（项目栏与会话同色）→ 悬停高亮。
+       不再给单行套卡片/描边，避免多层 box 叠在一起。 -->
+  <!-- 分组只做间距容器；每条项目/会话行自带二级色卡片，悬停与选中升三级色。 -->
+  <Style Selector="Border.overviewSession.selected">
+    <Setter Property="BorderBrush" Value="{DynamicResource AppAccent}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+  </Style>
+  <Style Selector="Border.overviewGroup">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
+    <Setter Property="Padding" Value="0"/>
+    <Setter Property="Margin" Value="0,4,0,6"/>
+  </Style>
+  <Style Selector="Button.overviewProject">
+    <Setter Property="Background" Value="{DynamicResource AppCardBackground}"/>
+    <Setter Property="Margin" Value="0,0,0,4"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
+    <Setter Property="MinHeight" Value="36"/>
+    <Setter Property="Padding" Value="8,4"/>
+    <Setter Property="HorizontalAlignment" Value="Stretch"/>
+    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+    <Setter Property="Cursor" Value="Hand"/>
+  </Style>
+  <Style Selector="Button.overviewProject:pointerover">
+    <Setter Property="Background" Value="{DynamicResource AppHover}"/>
+  </Style>
+  <Style Selector="Button.overviewProject /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="Transparent"/>
+  </Style>
+  <Style Selector="Button.overviewProject:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource AppHover}"/>
+  </Style>
+  <Style Selector="Button.overviewProject:pressed /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
+  </Style>
+  <Style Selector="Button.overviewHeading, Button.overviewProject">
+    <Setter Property="Background" Value="{DynamicResource AppCardBackground}"/>
+    <Setter Property="MinHeight" Value="32"/>
+    <Setter Property="Padding" Value="8,2"/>
+    <Setter Property="Margin" Value="0,0,0,4"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="BorderBrush" Value="Transparent"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
+    <Setter Property="VerticalContentAlignment" Value="Center"/>
+  </Style>
+  <Style Selector="Button.overviewHeading /template/ ContentPresenter#PART_ContentPresenter,
+                   Button.overviewProject /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource AppCardBackground}"/>
+    <Setter Property="BorderBrush" Value="Transparent"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
+  </Style>
+  <Style Selector="Button.overviewHeading:focus-visible, Button.overviewProject:focus-visible,
+                   Button.overviewProject.selected">
+    <Setter Property="BorderBrush" Value="{DynamicResource AppAccent}"/>
+    <Setter Property="FocusAdorner" Value="{x:Null}"/>
+  </Style>
+  <Style Selector="Button.overviewHeading:pointerover /template/ ContentPresenter#PART_ContentPresenter,
+                   Button.overviewProject:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource AppHover}"/>
+  </Style>
+  <Style Selector="Button.overviewHeading:focus-visible /template/ ContentPresenter#PART_ContentPresenter,
+                   Button.overviewProject:focus-visible /template/ ContentPresenter#PART_ContentPresenter,
+                   Button.overviewProject.selected /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="BorderBrush" Value="{DynamicResource AppAccent}"/>
+  </Style>
+  <Style Selector="Border.overviewSession">
+    <Setter Property="Background" Value="{DynamicResource AppCardBackground}"/>
+    <Setter Property="Margin" Value="0,0,0,4"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
+    <Setter Property="MinHeight" Value="32"/>
+    <Setter Property="Padding" Value="8,2"/>
+  </Style>
+  <!-- 悬停高亮由代码在整行 Border 上加 hover 类，保证覆盖标题与右侧快捷图标同一块底，
+       不再依赖子按钮的 :pointerover（那只画标题列）。 -->
+  <Style Selector="Border.overviewSession.hover">
+    <Setter Property="Background" Value="{DynamicResource AppHover}"/>
+  </Style>
+  <!-- 伪类兜底：覆盖子树，行内任意位置悬停都亮（不依赖手动 PointerEntered）。 -->
+  <Style Selector="Border.overviewSession:pointerover">
+    <Setter Property="Background" Value="{DynamicResource AppHover}"/>
+  </Style>
+  <!-- 会话行内的标题按钮只负责点击与文本，不能再画自己的悬停底色：
+       否则高亮只覆盖标题列，宽度与右侧快捷图标对不齐。 -->
+  <Style Selector="Border.overviewSession Button:pointerover">
+    <Setter Property="Background" Value="Transparent"/>
+  </Style>
+  <Style Selector="Border.overviewSession Button:pressed">
+    <Setter Property="Background" Value="Transparent"/>
+  </Style>
+  <Style Selector="Border.overviewSession Button:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="Transparent"/>
+  </Style>
+</Styles>

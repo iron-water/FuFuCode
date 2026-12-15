@@ -88,7 +88,7 @@ internal sealed class SessionLaunches
 
 /// <summary>
 /// 会话级反向桥接：把内核产生的每轮检查点通知与受管客户端委派工具调用转发给对应的活 <see cref="HubSession"/>。
-/// 宿主本身不认识具体领域（如 AutoDev Graph），仅按声明的 <see cref="HostToolSpec"/> 登记通用能力。
+/// 宿主本身不认识具体领域，仅按声明的 <see cref="HostToolSpec"/> 登记通用能力。
 /// </summary>
 internal sealed class SessionBridges
 {

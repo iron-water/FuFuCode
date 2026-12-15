@@ -516,7 +516,6 @@ public sealed class RemoteSessionCoordinator : ISessionCoordinator
     public string? ApprovalDiagnostic => _chat.ApprovalDiagnostic;
     public bool IsInIdleMaintenance { get { lock (_gate) return _idleMaintenance; } }
     public bool CanSendPrompt { get { lock (_gate) return !_idleMaintenance && _chat.CanSend; } }
-    public RpcProcessExit? LastProcessExit => null;
 
     public SessionUsageReport GetUsage()
     {
@@ -645,13 +644,6 @@ public sealed class RemoteSessionCoordinator : ISessionCoordinator
                 description = t.Description,
                 source = "extension",
                 origin = t.ExtensionId
-            }));
-            commands.AddRange(facts.Subagents.Select(a => (object)new
-            {
-                name = "subagent:" + a.Name,
-                description = "[" + a.Mode + "] " + a.Description,
-                source = "subagent",
-                origin = "gateway:subagent"
             }));
             commands.AddRange(facts.Skills.Select(s => (object)new
             {
@@ -782,6 +774,7 @@ public sealed class RemoteSessionCoordinator : ISessionCoordinator
             SessionOutcome.Completed => TaskResult.Completed,
             SessionOutcome.Failed => TaskResult.Failed,
             SessionOutcome.Interrupted => TaskResult.Interrupted,
+            SessionOutcome.Suspended => TaskResult.Unknown,
             _ => TaskResult.Unknown,
         };
         return new SessionSnapshot(

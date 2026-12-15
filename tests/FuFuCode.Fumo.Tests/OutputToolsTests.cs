@@ -718,13 +718,16 @@ internal static class OutputToolsTests
             "kernel cannot be shadowed by dynamic script tool");
 
         // ScriptCatalog returns clean tool error results (not unhandled exceptions) for unknown action/missing script name
-        var badScriptAction = await scriptTool.Execute(new("sa0", "script", """{"action":"list"}"""), default);
+        var listScripts = await scriptTool.Execute(new("sa_list", "script", """{"action":"list"}"""), default);
+        var badScriptAction = await scriptTool.Execute(new("sa0", "script", """{"action":"unknown_action"}"""), default);
         var missingScriptCall = await scriptTool.Execute(new("sa1", "script", """{"action":"call","name":"nope"}"""), default);
         var missingNameCall = await scriptTool.Execute(new("sa2", "script", """{"action":"call"}"""), default);
-        checks.Check(!badScriptAction.Success && badScriptAction.Content.Contains("未知 action") &&
+        checks.Check(listScripts.Success &&
+                     scriptTool.Descriptor.PlanSafeFor(new("sa_list0", "script", "{}")) &&
+                     !badScriptAction.Success && badScriptAction.Content.Contains("未知 action") &&
                      !missingScriptCall.Success && missingScriptCall.Content.Contains("未找到") &&
                      !missingNameCall.Success && missingNameCall.Content.Contains("'name'"),
-            "ScriptCatalog returns clean PureToolResult errors instead of throwing on bad action or missing script");
+            "ScriptCatalog supports read-only list and returns clean PureToolResult errors on bad action or missing script");
 
         // kernel(tighten_approval) & kernel(configure) clean error handling
         checks.Check(!(await kernelTool.Execute(new("at1", "kernel", """{"action":"tighten_approval","level":"Bogus"}"""), default)).Success,

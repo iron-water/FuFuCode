@@ -158,8 +158,6 @@ internal static class CatalogWorkbenchTests
                 new HostMcpServer(stdioMcp.Name, stdioMcp.Transport, HostMcpTargets.Describe(stdioMcp), stdioMcp.Auth?.Type, stdioMcp.Enabled, false, 0),
                 new HostMcpServer(remoteMcp.Name, remoteMcp.Transport, HostMcpTargets.Describe(remoteMcp), remoteMcp.Auth?.Type, remoteMcp.Enabled, false, 0)
             ],
-            true,
-            [new("reviewer", "review evidence", "read")],
             [
                 new HostExtension("tool.memory", "记忆", "1.0.0", ExtensionCategories.Tool, "local memory", "FuFuCode",
                     true, [], [], "/ext/memory", true, true, true, ExtensionPhase.Active, null, 1),
@@ -240,32 +238,15 @@ internal static class CatalogWorkbenchTests
     private static void JobsProjection()
     {
         var start = new DateTimeOffset(2026, 11, 26, 5, 0, 0, TimeSpan.Zero);
-        var snapshot = new FuiAgentActivitySnapshot(
-        [
-            new("job-run", "reviewer", FuiAgentState.Running, "grep done", start,
-                start.AddSeconds(8), null, 2, 1, 3,
-                [new(start, "started", "inspect"), new(start.AddSeconds(8), "tool_end", "grep")]),
-            new("job-done", "writer", FuiAgentState.Completed, "done", start.AddSeconds(-30),
-                start.AddSeconds(-20), start.AddSeconds(-20), 1, 1, 2,
-                [new(start.AddSeconds(-30), "started", "write")]),
-            new("job-failed", "tester", FuiAgentState.Failed, "failed", start.AddSeconds(-10),
-                start.AddSeconds(-5), start.AddSeconds(-5), 1, 0, 2,
-                [new(start.AddSeconds(-5), "failed", "exit 1")])
-        ], start.AddSeconds(10));
-        var choices = FuiJobsWorkbench.Choices(snapshot);
-        Check(Selectable(choices).Count == 3, "jobs view did not list every running/completed/failed job");
-        Check(choices.Count(choice => FuiJobsWorkbench.IsGroupChoice(choice)) == 3,
-            "jobs view lost status grouping");
-        var running = snapshot.Find("job-run")!;
-        var detail = FuiJobsWorkbench.Detail(snapshot, running);
-        Check(detail.Contains("工具 开始 2 / 完成 1", StringComparison.Ordinal) &&
-            detail.Contains("已运行", StringComparison.Ordinal) &&
-            detail.Contains("父作业 ID · 未提供", StringComparison.Ordinal) &&
-            detail.Contains("取消/恢复 · 不可用", StringComparison.Ordinal),
-            "jobs detail lost counts/duration or invented parent/cancel facts");
+        FuiBackgroundCommand[] commands = [new("job-run", "dotnet test", start), new("job-2", "dotnet build", start)];
+        var choices = FuiJobsWorkbench.Choices(commands);
+        Check(Selectable(choices).Count == 2 && choices.Count(FuiJobsWorkbench.IsGroupChoice) == 1,
+            "jobs lists only running background commands under one header");
+        var detail = FuiJobsWorkbench.Detail(FuiJobsWorkbench.BackgroundPrefix + "job-run", commands);
+        Check(detail is not null && detail.Contains("dotnet test") && detail.Contains("已运行"), "job details");
 
         var picker = new FuiPicker(FuiJobsWorkbench.Title, choices, options: new(
-            Detail: choice => snapshot.Find(choice.Value) is { } job ? FuiJobsWorkbench.Detail(snapshot, job) : null,
+            Detail: choice => FuiJobsWorkbench.Detail(choice.Value, commands),
             GroupHeader: FuiJobsWorkbench.IsGroupChoice,
             PreserveOrder: true,
             Footer: FuiJobsWorkbench.Footer,
@@ -329,20 +310,16 @@ internal static class CatalogWorkbenchTests
             "type filter did not cycle independently of source");
         ClosePanel(ui);
 
-        session.Emit(new TuiEvent.AgentsChanged(new FuiAgentActivitySnapshot(
-        [
-            new("job-1", "reviewer", FuiAgentState.Running, "working",
-                DateTimeOffset.UtcNow.AddSeconds(-3), DateTimeOffset.UtcNow, null, 1, 0, 1,
-                [new(DateTimeOffset.UtcNow, "started", "work")])
-        ], DateTimeOffset.UtcNow)));
         session.Emit(new TuiEvent.BackgroundCommandsUpdated([
             new("bg-1", "dotnet test", DateTimeOffset.UtcNow.AddSeconds(-2))
         ], null));
         ui.Update();
         await Command(ui, "/jobs", view => view.Overlay is { Kind: FuiOverlayKind.Jobs });
-        Check(ui.View().Overlay!.Items.Any(choice => choice.Value == "job-1") &&
-            ui.View().Overlay!.Items.Any(choice => choice.Value == FuiJobsWorkbench.BackgroundPrefix + "bg-1"),
-            "jobs command must unify subagent jobs and background shell commands");
+        Check(Selectable(ui.View().Overlay!.Items).Single().Value == FuiJobsWorkbench.BackgroundPrefix + "bg-1",
+            "jobs displays background commands");
+        session.Emit(new TuiEvent.BackgroundCommandsUpdated([], "后台命令已完成"));
+        ui.Update();
+        Check(ui.View().Overlay!.Items.Count == 0, "completed command disappears from open jobs view");
         ClosePanel(ui);
 
         var noSource = new PlainSession();
@@ -369,7 +346,7 @@ internal static class CatalogWorkbenchTests
         await Command(empty, "/jobs", view => view.Overlay is { Kind: FuiOverlayKind.Jobs });
         var jobsEmpty = empty.View().Overlay!;
         Check(jobsEmpty.Items.Count == 0 &&
-            jobsEmpty.Message!.Contains("尚无子代理", StringComparison.Ordinal),
+            jobsEmpty.Message!.Contains("尚无正在运行的后台命令", StringComparison.Ordinal),
             "jobs without events did not show an empty state");
     }
 

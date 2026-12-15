@@ -6,8 +6,8 @@ using Avalonia.Input;
 namespace FuFuCode.App.Features.Extensions;
 
 /// <summary>
-/// 停靠区工作页的宿主契约。内置页（浏览器、终端、资料库）直接实现；
-/// 扩展页面可以实现它，也可以只返回控件，由 <see cref="ControlWorkspacePage"/> 包装。
+/// 停靠区工作页的通用宿主契约。扩展页面可以实现它，也可以只返回裸控件由
+/// <see cref="ControlWorkspacePage"/> 包装。终端专属命令已独立拆分至 <see cref="ITerminalWorkspacePage"/>。
 /// </summary>
 public interface IWorkspacePage : IDisposable
 {
@@ -17,7 +17,7 @@ public interface IWorkspacePage : IDisposable
     /// <summary>可放入停靠页的内容控件。</summary>
     Control View { get; }
 
-    /// <summary>页面可见性或能力变化（例如选中页签、是否有选区）。</summary>
+    /// <summary>页面可见性或状态变化。</summary>
     event EventHandler? StateChanged;
 
     bool IsVisible { get; }
@@ -27,11 +27,18 @@ public interface IWorkspacePage : IDisposable
     /// <summary>切换项目；页面按项目路径保留自己的页面状态。</summary>
     void SetProject(string? projectPath, bool useMock);
 
-    /// <summary>终端作用域快捷键匹配；没有该概念的可选页面返回 null。</summary>
-    Func<string, KeyEventArgs, bool>? ShortcutMatches { get; set; }
+    /// <summary>宿主全局浮层覆盖或解除覆盖时通知原生 HWND 子窗口（如 WebView2）调整遮挡。</summary>
+    void SetOccluded(bool occluded) { }
 
     /// <summary>把当前快捷键绑定写进页面提示。</summary>
-    void UpdateShortcutLabels(Func<string, string> binding);
+    void UpdateShortcutLabels(Func<string, string> binding) { }
+}
+
+/// <summary>终端类停靠页的可选扩展命令面；由终端扩展实现，宿主按能力查询而非按页面 ID 特判。</summary>
+public interface ITerminalWorkspacePage : IWorkspacePage
+{
+    /// <summary>终端作用域快捷键匹配。</summary>
+    Func<string, KeyEventArgs, bool>? ShortcutMatches { get; set; }
 
     bool HasTabs { get; }
     bool HasRunningTab { get; }
@@ -50,7 +57,7 @@ public interface IWorkspacePage : IDisposable
     Task CloseSelectedAsync();
 }
 
-/// <summary>把裸控件包装成工作页契约；放置与布局由宿主停靠区负责，项目切换由扩展自己订阅。</summary>
+/// <summary>把裸控件包装成通用工作页契约；放置与布局由宿主停靠区负责。</summary>
 public sealed class ControlWorkspacePage(string pageId, Control view) : IWorkspacePage
 {
     public string PageId { get; } = pageId;
@@ -62,21 +69,6 @@ public sealed class ControlWorkspacePage(string pageId, Control view) : IWorkspa
     public void Show() => IsVisible = true;
     public void Hide() => IsVisible = false;
     public void SetProject(string? projectPath, bool useMock) { }
-
-    public Func<string, KeyEventArgs, bool>? ShortcutMatches { get; set; }
-    public void UpdateShortcutLabels(Func<string, string> binding) { }
-    public bool HasTabs => false;
-    public bool HasRunningTab => false;
-    public bool HasOutputSelection => false;
-    public Control? CommandInput => null;
-    public Task CopySelectionAsync() => Task.CompletedTask;
-    public Task PasteToDraftAsync() => Task.CompletedTask;
-    public void FindOutput() { }
-    public void ReturnToBottom() { }
-    public Task CopyOrInterruptAsync() => Task.CompletedTask;
-    public void Interrupt() { }
-    public void CreateTerminal() { }
-    public Task CloseSelectedAsync() => Task.CompletedTask;
 
     public void Dispose()
     {

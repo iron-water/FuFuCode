@@ -20,6 +20,7 @@ public sealed partial class KernelEventLog
     private bool _hasPrunedEntries;
     public Func<string>? RulesStamp { get; set; }
     public bool HasPrunedEntries { get { lock (_gate) return _hasPrunedEntries; } }
+    internal bool HasGeneration { get { lock (_gate) return _latestGenerationIndex >= 0; } }
     public long CurrentGeneration { get { lock (_gate) return _events.LastOrDefault()?.Generation ?? 1; } }
     public string? CurrentCheckpoint { get { lock (_gate) return _events.LastOrDefault()?.Checkpoint; } }
     public GenerationFrame? Frame { get { lock (_gate) return _events.FindLast(e => e.Kind is "frame" or "generation")?.Frame; } }
@@ -108,7 +109,7 @@ public sealed partial class KernelEventLog
             (result.Content.Length > 0 || result.Images is { Count: > 0 })
             ? new PureToolResult(result.Id, result.Success, "")
             {
-                Detached = result.Detached,
+                Suspension = result.Suspension,
                 Cancelled = result.Cancelled,
                 ExitCode = result.ExitCode
             }
@@ -391,6 +392,8 @@ public sealed partial class KernelEventLog
         return e with
         {
             Message = e.Message is { } message ? Message(message) : null,
+            Inbound = e.Inbound is { Images.Count: > 0 } input
+                ? input with { Images = Array.AsReadOnly(input.Images.Select(map).ToArray()) } : e.Inbound,
             View = e.View?.Select(Message).ToArray(),
             Result = e.Result is { } result ? Result(result) : null
         };

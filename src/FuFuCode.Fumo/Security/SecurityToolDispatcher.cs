@@ -6,13 +6,44 @@ namespace FuFuCode.Core.Security;
 /// <summary>Enforces native policy at the capability boundary, including child agent dispatch.</summary>
 public sealed class SecurityToolDispatcher : IGuardedToolDispatcher
 {
-    private static readonly AsyncLocal<CommandDirectoryApproval?> DirectorySlot = new();
-    private static readonly AsyncLocal<CommandEscalationApproval?> EscalationSlot = new();
+    // One scope per invocation. Deferral ends the admission attempt *before* any dispatch or session grant.
+    private sealed record Admission(PureToolCall Call, SecurityDecision Decision, string Policy, IPureToolDispatcher Dispatcher)
+    {
+        public ToolSuspension? Suspension { get; set; }
+    }
+    private static readonly AsyncLocal<Admission?> CurrentAdmission = new();
+
+    public static bool CanSuspendApproval(PureToolCall? call) =>
+        call is not null && CurrentAdmission.Value?.Call == call;
+
+    public static void SuspendApproval(PureToolCall call, ToolSuspension wait)
+    {
+        if (CurrentAdmission.Value is not { } admission || admission.Call != call || admission.Suspension != null)
+            throw new InvalidOperationException("该调用已不在审批阶段。");
+        admission.Suspension = wait with { BeforeApproval = true };
+    }
+
+    // Only this binding digest leaves the approval gate. The UI gets its own redacted summary.
+    public static string? ApprovalFingerprint
+    {
+        get
+        {
+            if (CurrentAdmission.Value is not { } pending ||
+                pending.Dispatcher.DescribeTool(pending.Call.Name) is not { } tool) return null;
+            var binding = new
+            {
+                pending.Call, pending.Decision, pending.Policy,
+                tool.Definition, tool.Effects, tool.Trust, tool.Source, tool.Origin, tool.Suspendable
+            };
+            return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(binding)));
+        }
+    }
+
     public static bool SecurityApprovalRequired => ApprovalContext.SecurityApprovalRequired;
     /// <summary>当前审批还要授权的工作区外命令起始目录；审批入口据此展示目录、shell 与命令。</summary>
-    public static CommandDirectoryApproval? PendingDirectoryApproval => DirectorySlot.Value;
+    public static CommandDirectoryApproval? PendingDirectoryApproval => CurrentAdmission.Value?.Decision.DirectoryApproval;
     /// <summary>当前审批还要授权的写入隔离外执行请求（含理由与可选复用前缀）。</summary>
-    public static CommandEscalationApproval? PendingEscalationApproval => EscalationSlot.Value;
+    public static CommandEscalationApproval? PendingEscalationApproval => CurrentAdmission.Value?.Decision.EscalationApproval;
     public IPureToolDispatcher Inner { get; }
     public SecurityPolicyEvaluator Evaluator { get; }
     private readonly SecurityAuditStore _audit;
@@ -24,7 +55,8 @@ public sealed class SecurityToolDispatcher : IGuardedToolDispatcher
             ? Evaluator
             : new SecurityPolicyEvaluator(Evaluator.Store, workspaceRoot)
             {
-                ManagedWorkspaceRoot = (managedWorkspace ?? (Evaluator.ManagedWorkspaceRoot is not null)) ? workspaceRoot : null
+                ManagedWorkspaceRoot = (managedWorkspace ?? (Evaluator.ManagedWorkspaceRoot is not null)) ? workspaceRoot : null,
+                AgentGrantsProvider = Evaluator.AgentGrantsProvider
             }, _audit);
 
     public async Task<PureToolResult> ExecuteCheckedAsync(PureToolCall call,
@@ -43,27 +75,25 @@ public sealed class SecurityToolDispatcher : IGuardedToolDispatcher
             if (approvalGate is not null)
             {
                 var priorRequired = ApprovalContext.SecurityApprovalRequired;
-                var priorDirectory = DirectorySlot.Value;
-                var priorEscalation = EscalationSlot.Value;
+                var prior = CurrentAdmission.Value;
+                var admission = new Admission(call, decision, snapshot, Inner);
                 ApprovalContext.SecurityApprovalRequired = decision.Action == SecurityAction.Ask;
-                DirectorySlot.Value = decision.DirectoryApproval;
-                EscalationSlot.Value = decision.EscalationApproval;
+                CurrentAdmission.Value = admission;
                 try
                 {
                     using var suspendDeadline = InvocationDeadline.Active?.Suspend();
-                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                    timeout.CancelAfter(TimeSpan.FromMinutes(5));
                     bool approved;
-                    try { approved = await approvalGate(call, timeout.Token).WaitAsync(timeout.Token).ConfigureAwait(false); }
+                    try { approved = await approvalGate(call, ct).WaitAsync(ct).ConfigureAwait(false); }
                     catch (OperationCanceledException) { approved = false; }
+                    if (admission.Suspension is { } wait)
+                        return new(call.Id, true, "等待人工审批，工具尚未执行。") { Suspension = wait };
                     if (!approved)
-                        return Reject(call, new(SecurityAction.Deny, "approval", "人工确认被拒绝、超时或取消。"));
+                        return Reject(call, new(SecurityAction.Deny, "approval", "人工确认被拒绝或取消。"));
                 }
                 finally
                 {
                     ApprovalContext.SecurityApprovalRequired = priorRequired;
-                    DirectorySlot.Value = priorDirectory;
-                    EscalationSlot.Value = priorEscalation;
+                    CurrentAdmission.Value = prior;
                 }
             }
         }
@@ -90,6 +120,8 @@ public sealed class SecurityToolDispatcher : IGuardedToolDispatcher
         try
         {
             var result = await Inner.DispatchAsync(call, cancellationToken).ConfigureAwait(false);
+            if (result.Suspension is { BeforeApproval: true })
+                return Reject(call, new(SecurityAction.Deny, "approval", "已派发的工具不能申请审批前挂起。"));
             return FilterOutput(result, decision);
         }
         catch (SecurityPolicyException) { return new(call.Id, false, "安全策略读取失败，工具结果已隐藏。"); }

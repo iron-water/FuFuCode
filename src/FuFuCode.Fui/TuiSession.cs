@@ -74,7 +74,6 @@ internal abstract record TuiEvent
         IReadOnlyList<string>? Options = null, string? Placeholder = null, string? Prefill = null,
         string? PayloadJson = null) : TuiEvent;
     public sealed record DialogClosed(string Id) : TuiEvent;
-    public sealed record AgentsChanged(FuiAgentActivitySnapshot Snapshot) : TuiEvent;
     public sealed record TurnFinished(FuiTurnOutcome Outcome, string? Summary) : TuiEvent;
     public sealed record QueueUpdated(IReadOnlyList<FuiQueueEntry> Entries) : TuiEvent;
     public sealed record BackgroundCommandsUpdated(IReadOnlyList<FuiBackgroundCommand> Commands, string? Notice) : TuiEvent;
@@ -247,81 +246,4 @@ internal interface IFuiTabSession
     Task<ITuiSession> CloneTabAsync(string tabId, CancellationToken ct);
     Task<ITuiSession> OpenTabAsync(string tabId, string? sessionId, CancellationToken ct);
     void NotifyFocused() { }
-}
-
-/// <summary>提供子代理线程真实控制事实源（列表查询、单作业取消、单作业后台恢复续跑）的会话。</summary>
-internal interface IFuiSubagentControlSession
-{
-    IReadOnlyList<FuFuCode.Core.Backend.NativeSubagentJobSnapshot> ListSubagentJobs();
-    Task<FuFuCode.Core.Backend.NativeSubagentControlResult> StopSubagentAsync(string jobId, CancellationToken ct);
-    Task<FuFuCode.Core.Backend.NativeSubagentControlResult> ResumeSubagentAsync(string jobId, string? prompt, CancellationToken ct);
-}
-
-internal sealed record FuiSessionEntry(
-    string Id,
-    string ProjectId,
-    string ProjectPath,
-    string ProjectName,
-    string? SectionId,
-    string? ParentSessionId,
-    int Depth,
-    string Title,
-    DateTimeOffset LastActivityUtc,
-    bool Pinned,
-    bool Unread,
-    bool Archived,
-    bool IsCurrent,
-    bool IsBusy,
-    bool HasPendingApproval);
-
-internal sealed record FuiSessionProjectNode(
-    string Id,
-    string Name,
-    string Folder,
-    string? SectionId,
-    IReadOnlyList<FuiSessionEntry> Sessions);
-
-internal sealed record FuiSessionSectionNode(
-    string Id,
-    string Name,
-    IReadOnlyList<FuiSessionProjectNode> Projects,
-    IReadOnlyList<FuiSessionEntry> LooseSessions);
-
-internal sealed record FuiSessionDirectorySnapshot(
-    IReadOnlyList<FuiSessionEntry> PinnedSessions,
-    IReadOnlyList<FuiSessionSectionNode> Sections,
-    IReadOnlyList<FuiSessionProjectNode> UnsectionedProjects,
-    IReadOnlyList<FuiSessionEntry> LooseSessions,
-    IReadOnlyList<FuiSessionEntry> ArchivedSessions,
-    IReadOnlyList<FuiSessionProjectNode> AllProjects,
-    IReadOnlyList<FuFuCode.Core.SessionSectionRecord> AllSections,
-    string? DataRoot,
-    string? CheckpointsMode,
-    string? RestoreError = null)
-{
-    internal static FuiSessionDirectorySnapshot Empty { get; } =
-        new([], [], [], [], [], [], [], null, null);
-}
-
-/// <summary>
-/// 会话管理侧栏的统一数据与操作接口：与桌面端共享 <c>desktop.db</c>（分区/项目/置顶/未读/归档）与 <c>FumoHost</c>（改名/分叉/跨项目迁移/实时状态）。
-/// </summary>
-internal interface IFuiSessionDirectorySession
-{
-    Task<FuiSessionDirectorySnapshot> LoadSessionDirectoryAsync(CancellationToken ct);
-    Task RenameAnySessionAsync(string sessionId, string newName, CancellationToken ct);
-    void ToggleSessionPinned(string sessionId);
-    void ToggleSessionUnread(string sessionId);
-    void MarkSessionRead(string sessionId);
-    void SetSessionArchived(string sessionId, bool archived);
-    Task<IReadOnlyList<FuFuCode.Core.SessionForkPoint>> ForkPointsForSessionAsync(string sessionId, CancellationToken ct);
-    Task<string> ForkAnySessionAsync(string sessionId, string entryId, CancellationToken ct);
-    Task<string> MoveAnySessionToProjectAsync(string sessionId, string? targetProjectId, CancellationToken ct);
-    void PlaceSessionInSection(string sessionId, string? sectionId);
-    FuFuCode.Core.SessionSectionRecord CreateSection(string name);
-    void RenameSection(string sectionId, string name);
-    void SetProjectSection(string projectId, string? sectionId);
-    void DeleteSession(string sessionId);
-    Task<ITuiSession> OpenNewSessionInProjectAsync(string tabId, string projectPath, CancellationToken ct);
-    Task<ITuiSession> SwitchToNewSessionInProjectAsync(string projectPath, CancellationToken ct);
 }

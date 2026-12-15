@@ -23,6 +23,7 @@ internal sealed class NotificationDeliveryModule(IMainWindowShell shell)
     private bool _notificationDeliveryRefreshing;
     internal NotificationDeliveryViewModel NotificationDeliveryForTesting => ViewModel;
     internal Func<NotificationItemViewModel, Task<WindowsToastResult>>? WindowsNoticeDeliveryForTesting { get; set; }
+    internal Func<bool>? PageVisibilityObserver { get; set; }
 
     internal void InitializeNotificationDelivery()
     {
@@ -39,30 +40,11 @@ internal sealed class NotificationDeliveryModule(IMainWindowShell shell)
             if (e.NewItems is not null) foreach (NotificationItemViewModel item in e.NewItems) item.PropertyChanged += OnNotificationReadChanged;
             RefreshNotificationChannel();
         };
-        foreach (var dock in _shell.FloatingDock.AllDockHosts()) dock.BadgeText = NotificationBadge;
         RefreshNotificationChannel();
     }
 
     private void OnNotificationReadChanged(object? sender, PropertyChangedEventArgs e)
     { if (e.PropertyName == nameof(NotificationItemViewModel.IsRead)) RefreshNotificationChannel(); }
-    private string? NotificationBadge(string id) => id == "notifications" && ViewModel?.DeliversToPage == true &&
-        _shell.Notifications.UnreadCount > 0 ? _shell.Notifications.UnreadCount.ToString() : null;
-
-    internal void SeedNotificationMigration()
-    {
-        if (ViewModel is null || _shell.LayoutContext is null || _shell.DockLayout.NotificationMigrationApplied) return;
-        _shell.DockLayout.NotificationMigrationApplied = true;
-        if (ViewModel.LegacyPosition is not { } position || _shell.DockLayout.Find("notifications") is not null ||
-            _shell.DockLayout.FindFloating("notifications") is not null) return;
-        var previousSelection = _shell.DockLayout.Selected[DockZone.Right];
-        var previousHidden = _shell.DockLayout.Hidden[DockZone.Right];
-        _shell.DockLayout.Open("notifications", DockZone.Right);
-        var state = _shell.DockLayout.FloatPage("notifications")!;
-        _shell.DockLayout.Selected[DockZone.Right] = previousSelection;
-        _shell.DockLayout.Hidden[DockZone.Right] = previousHidden;
-        state.Width = position.Width; state.Height = position.Height;
-        state.X = position.X; state.Y = position.Y; state.Hidden = true;
-    }
 
     internal void RefreshNotificationChannel()
     {
@@ -72,10 +54,9 @@ internal sealed class NotificationDeliveryModule(IMainWindowShell shell)
         {
             _shell.SetNotificationPromptVisible(_shell.Notifications.HasPrompt && (ViewModel.DeliversToToast ||
                 (ViewModel.DeliversToWindows && _shell.Notifications.LatestPrompt is { } latest && _windowsFallbackKeys.Contains(latest.Key))));
-            Avalonia.Automation.AutomationProperties.SetHelpText(_shell.CaptionNotifications, "切换对话 / 协作拓扑");
             _shell.NotificationsView.ShowChannelPrompt(ViewModel.DeliversToPage
                 ? _shell.Notifications.Items.FirstOrDefault(item => item.IsProactive && !item.IsRead && (!item.IsApproval || item.RequiresAction)) : null);
-            foreach (var dock in _shell.FloatingDock.AllDockHosts()) { dock.BadgeText = NotificationBadge; dock.RefreshBadges(); }
+            _shell.PluginPages.WindowBridges?.NotifyNotificationsChanged();
             if (ViewModel.DeliversToWindows && _shell.Notifications.LatestPrompt is { } notice &&
                 _windowsNoticeKeys.Add(notice.Key))
             {
@@ -131,7 +112,8 @@ internal sealed class NotificationDeliveryModule(IMainWindowShell shell)
             result = WindowsNoticeDeliveryForTesting is { } test ? await test(notice) : Program.SelfTestMode
                 ? new WindowsToastResult(false, "自测不投递系统通知，已回退应用内提醒")
                 : await WindowsToastService.SendAsync(notice.Key, notice.Title, ForwardableMessage(notice),
-                    _shell.Host is null ? null : Integration.SessionDeepLink.Create(notice.SessionId, _shell.Host.ProjectPath),
+                    notice.TeamId is { } team ? SessionDeepLink.CreateInbox(team, notice.SessionId) :
+                    _shell.Host is null ? null : SessionDeepLink.Create(notice.SessionId, _shell.Host.ProjectPath),
                     WindowsActionsFor(notice));
         }
         catch (Exception error) { result = new(false, "系统通知未送达，已回退应用内提示：" + error.GetBaseException().Message); }
@@ -144,7 +126,7 @@ internal sealed class NotificationDeliveryModule(IMainWindowShell shell)
     internal void SynchronizeAuxiliaryPageVisibility()
     {
         if (_shell.Notifications is null) return;
-        _shell.Notifications.IsOpen = _shell.NotificationsView.IsEffectivelyVisible;
+        _shell.Notifications.IsOpen = PageVisibilityObserver?.Invoke() ?? _shell.NotificationsView.IsEffectivelyVisible;
     }
 
     internal void RefreshNotificationFocus()

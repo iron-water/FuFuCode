@@ -10,17 +10,18 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/FuFuCode.Core/FuFuCode.Core.csproj" />
+    <ProjectReference Include="../../src/FuFuCode.Daemon/FuFuCode.Daemon.csproj" />
+    <ProjectReference Include="../../src/FuFuCode.App.ExtensionUi/FuFuCode.App.ExtensionUi.csproj" />
     <ProjectReference Include="../../src/FuFuCode.App/FuFuCode.App.csproj" />
+    <ProjectReference Include="../../ext/diagram-plantuml/FuFuCode.Extensions.DiagramPlantUml.csproj" />
+    <ProjectReference Include="../../ext/diagram-drawio/FuFuCode.Extensions.DiagramDrawio.csproj" />
     <ProjectReference Include="../../ext/memory/FuFuCode.Extensions.Memory.csproj" />
-    <ProjectReference Include="../../ext/speech/FuFuCode.Extensions.Speech.csproj" />
-    <ProjectReference Include="../../ext/layerfs/Core/FuFuCode.Extensions.LayerFs.csproj" />
-    <ProjectReference Include="../../ext/layerfs/Avalonia/FuFuCode.Extensions.LayerFs.Avalonia.csproj" />
-    <ProjectReference Include="../../ext/performance-monitor/Core/FuFuCode.Extensions.PerformanceMonitor.csproj" />
-    <ProjectReference Include="../../ext/performance-monitor/Avalonia/FuFuCode.Extensions.PerformanceMonitor.Avalonia.csproj" />
-    <ProjectReference Include="../../ext/terminal/FuFuCode.Extensions.Terminal.csproj" />
-    <ProjectReference Include="../../ext/browser-use/FuFuCode.Extensions.BrowserUse.csproj" />
-    <ProjectReference Include="../../ext/computer-use/FuFuCode.Extensions.ComputerUse.csproj" />
-    <ProjectReference Include="../../ext/reverse-lab/FuFuCode.Extensions.ReverseLab.csproj" />
+    <ProjectReference Include="../../ext/sidebar-info/FuFuCode.Extensions.SidebarInfo.csproj" />
+    <ProjectReference Include="../../ext/sidebar-context/FuFuCode.Extensions.SidebarContext.csproj" />
+    <ProjectReference Include="../../ext/sidebar-plan/FuFuCode.Extensions.SidebarPlan.csproj" />
+    <ProjectReference Include="../../ext/sidebar-jobs/FuFuCode.Extensions.SidebarJobs.csproj" />
+    <ProjectReference Include="../../ext/sidechat/FuFuCode.Extensions.SideChat.csproj" />
+    <ProjectReference Include="../../ext/notifications/FuFuCode.Extensions.Notifications.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Avalonia" />
@@ -28,7 +29,6 @@
     <PackageReference Include="Avalonia.Themes.Fluent" />
   </ItemGroup>
   <ItemGroup>
-    <None Include="Fixtures/seep-tools-list.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../ext/memory/manifest.json" Link="Fixtures/memory-manifest.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

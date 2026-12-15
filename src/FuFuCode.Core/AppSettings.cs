@@ -66,6 +66,9 @@ public sealed record BackgroundSettings(bool CloseToTray = false, string ExitWhi
     };
 }
 
+public sealed record TeamScheduleSettings(string Language, string Source);
+public sealed record BoardScribeSettings(int Threshold, string Model);
+
 public sealed record AppSettings(int Version = 1, string? SelectedModel = null,
     string? ThinkingLevel = null, string Theme = "system", string? ProxyUrl = null,
     CompatibleEndpoint? Endpoint = null,
@@ -83,8 +86,8 @@ public sealed record AppSettings(int Version = 1, string? SelectedModel = null,
     BackgroundSettings? Background = null,
     // 内存优化开关；null 视为全部关闭（高性能模式）。
     PerformanceSettings? Performance = null,
-    // Graph / AutoDev is a built-in mode; disabling it leaves ordinary Chat intact.
-    bool GraphEnabled = true,
+    BoardScribeSettings? BoardScribe = null,
+    TeamScheduleSettings? TeamSchedule = null,
     // FUMO 内核高级设置；旧配置没有该字段时全部跟随默认。
     FumoSettings? Fumo = null);
 
@@ -378,6 +381,10 @@ public sealed class AppSettingsStore
                 (endpoint.Api is { } api && Backend.ModelApi.Find(api) is null))
                 throw new ArgumentException("Invalid compatible endpoint.");
         }
+        if (settings.TeamSchedule is { } scheduling && (scheduling.Language is not ("js" or "lua") || string.IsNullOrWhiteSpace(scheduling.Source)))
+            throw new ArgumentException("团队调度策略须使用 js 或 lua 并提供正文。");
+        if (settings.BoardScribe is { } scribe && (scribe.Threshold < 2 || string.IsNullOrWhiteSpace(scribe.Model)))
+            throw new ArgumentException("事实板自动合并必须指定至少两项的阈值和书记模型。");
         if (settings.Fumo is { } fumo)
         {
             // 只挡脏值；跨平台或未来新增的 shell id 由运行时如实报告不可用，不让整份设置读不出来。

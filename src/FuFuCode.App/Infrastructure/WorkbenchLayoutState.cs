@@ -24,29 +24,25 @@ public sealed class FloatingDockState
 
 public sealed class WorkbenchLayoutState
 {
-    public static readonly string[] KnownPages = ["overview", "files", "changes", "browser", "local-review", "automation", "terminal", "sidechat", "notifications", "perf"];
     public Dictionary<DockZone, List<string>> Pages { get; set; } = new()
     {
-        [DockZone.Left] = ["overview", "files"],
-        // 浏览器和终端都是默认未安装的可选能力；安装/启用后由页面贡献或动作打开，
-        // 不再预置空页签。
-        [DockZone.Right] = ["changes"],
+        [DockZone.Left] = [],
+        [DockZone.Right] = [],
         [DockZone.Bottom] = [],
     };
     public Dictionary<DockZone, string?> Selected { get; set; } = new()
     {
-        [DockZone.Left] = "overview", [DockZone.Right] = "changes", [DockZone.Bottom] = null,
+        [DockZone.Left] = null, [DockZone.Right] = null, [DockZone.Bottom] = null,
     };
     public Dictionary<DockZone, bool> Hidden { get; set; } = new()
     {
-        [DockZone.Left] = false, [DockZone.Right] = false, [DockZone.Bottom] = true,
+        [DockZone.Left] = true, [DockZone.Right] = true, [DockZone.Bottom] = true,
     };
     public double LeftWidth { get; set; } = 232;
     public double RightWidth { get; set; } = 320;
     public double BottomHeight { get; set; } = 240;
     public HashSet<string> PinnedPages { get; set; } = new(StringComparer.Ordinal);
     public List<FloatingDockState> Floating { get; set; } = [];
-    public bool NotificationMigrationApplied { get; set; }
 
     public DockZone? Find(string id) => Pages.Where(pair => pair.Value.Contains(id)).Select(pair => (DockZone?)pair.Key).FirstOrDefault();
     /// <summary>当前布局里出现的全部页面 ID（含插件页），用于结构规范化时保留有效条目。</summary>
@@ -168,27 +164,30 @@ public sealed class WorkbenchLayoutState
         WorkbenchLayoutState state;
         try { state = string.IsNullOrWhiteSpace(text) ? new() : JsonSerializer.Deserialize<WorkbenchLayoutState>(text) ?? new(); }
         catch (JsonException) { return new(); }
-        state.MigrateLegacyPreview();
-        var known = (knownPages ?? KnownPages).ToHashSet(StringComparer.Ordinal);
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        state.PinnedPages = (state.PinnedPages ?? new()).Where(known.Contains).ToHashSet(StringComparer.Ordinal);
         if (state.Pages is null || state.Selected is null || state.Hidden is null) return new();
+
+        var known = knownPages?.ToHashSet(StringComparer.Ordinal);
+        bool Allowed(string? id) => !string.IsNullOrWhiteSpace(id) && (known is null || known.Contains(id));
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        state.PinnedPages = (state.PinnedPages ?? new()).Where(Allowed).ToHashSet(StringComparer.Ordinal);
         foreach (var zone in Enum.GetValues<DockZone>())
         {
             if (!state.Pages.TryGetValue(zone, out var pages) || pages is null) return new();
-            state.Pages[zone] = pages.Where(id => id is not null && known.Contains(id) && seen.Add(id)).ToList();
+            state.Pages[zone] = pages.Where(id => Allowed(id) && seen.Add(id)).ToList();
             if (!state.Selected.TryGetValue(zone, out var selected) || selected is null || !state.Pages[zone].Contains(selected))
                 state.Selected[zone] = state.Pages[zone].FirstOrDefault();
-            state.Hidden.TryAdd(zone, false);
+            state.Hidden.TryAdd(zone, state.Pages[zone].Count == 0);
         }
         var windowIds = new HashSet<string>(StringComparer.Ordinal);
         state.Floating = (state.Floating ?? []).Where(item => item is not null &&
             !string.IsNullOrWhiteSpace(item.Id) && item.Id.Length <= 80 && windowIds.Add(item.Id) && Enum.IsDefined(item.HomeZone)).ToList();
         foreach (var floating in state.Floating)
         {
-            floating.Pages = (floating.Pages ?? []).Where(id => id is not null && known.Contains(id) && seen.Add(id)).ToList();
+            floating.Pages = (floating.Pages ?? []).Where(id => Allowed(id) && seen.Add(id)).ToList();
+            var maxIdx = Math.Max(0, known?.Count ?? floating.Pages.Count);
             floating.HomeIndices = (floating.HomeIndices ?? new()).Where(pair => floating.Pages.Contains(pair.Key))
-                .ToDictionary(pair => pair.Key, pair => Math.Clamp(pair.Value, 0, known.Count), StringComparer.Ordinal);
+                .ToDictionary(pair => pair.Key, pair => Math.Clamp(pair.Value, 0, maxIdx), StringComparer.Ordinal);
             if (floating.Selected is null || !floating.Pages.Contains(floating.Selected)) floating.Selected = floating.Pages.FirstOrDefault();
             floating.Width = Dimension(floating.Width, 640, 320, 2560);
             floating.Height = Dimension(floating.Height, 480, 200, 1600);
@@ -203,77 +202,24 @@ public sealed class WorkbenchLayoutState
 
     public void Normalize(IEnumerable<string>? knownPages = null)
     {
-        MigrateLegacyPreview();
-        var known = (knownPages ?? KnownPages).ToHashSet(StringComparer.Ordinal);
-        PinnedPages.RemoveWhere(id => !known.Contains(id) || id == "preview");
+        var known = knownPages?.ToHashSet(StringComparer.Ordinal);
+        bool Allowed(string? id) => !string.IsNullOrWhiteSpace(id) && (known is null || known.Contains(id));
+
+        PinnedPages.RemoveWhere(id => !Allowed(id));
         foreach (var zone in Enum.GetValues<DockZone>())
         {
             if (!Pages.TryGetValue(zone, out var pages) || pages is null) continue;
-            pages.RemoveAll(id => id is null || !known.Contains(id) || id == "preview");
-            if (Selected.TryGetValue(zone, out var sel) && (sel is null || !pages.Contains(sel) || sel == "preview"))
+            pages.RemoveAll(id => !Allowed(id));
+            if (Selected.TryGetValue(zone, out var sel) && (sel is null || !pages.Contains(sel)))
                 Selected[zone] = pages.FirstOrDefault();
         }
         foreach (var fl in Floating)
         {
-            fl.Pages.RemoveAll(id => id is null || !known.Contains(id) || id == "preview");
-            if (fl.Selected is null || !fl.Pages.Contains(fl.Selected) || fl.Selected == "preview")
+            fl.Pages.RemoveAll(id => !Allowed(id));
+            if (fl.Selected is null || !fl.Pages.Contains(fl.Selected))
                 fl.Selected = fl.Pages.FirstOrDefault();
         }
         Floating.RemoveAll(fl => fl.Pages.Count == 0);
-    }
-
-    /// <summary>
-    /// 迁移历史布局中的 preview 状态：将固定的 preview 迁移为 files，
-    /// 浮动窗口中的 preview 保留窗口坐标/尺寸/置顶并替换为 files，
-    /// 停靠区中的 preview 映射为 files 并保留选中状态，避免直接丢弃上下文或销毁浮窗。
-    /// </summary>
-    public void MigrateLegacyPreview()
-    {
-        if (PinnedPages.Remove("preview"))
-            PinnedPages.Add("files");
-
-        var floatingHasPreview = false;
-        if (Floating is not null)
-        {
-            foreach (var fl in Floating)
-            {
-                if (fl.Pages is null) continue;
-                for (var i = 0; i < fl.Pages.Count; i++)
-                {
-                    if (fl.Pages[i] == "preview")
-                    {
-                        fl.Pages[i] = "files";
-                        floatingHasPreview = true;
-                    }
-                }
-                if (fl.Selected == "preview") fl.Selected = "files";
-                if (fl.HomeIndices is not null && fl.HomeIndices.Remove("preview", out var homeIdx) && !fl.HomeIndices.ContainsKey("files"))
-                    fl.HomeIndices["files"] = homeIdx;
-                fl.Pages = fl.Pages.Distinct(StringComparer.Ordinal).ToList();
-            }
-        }
-
-        if (Pages is not null)
-        {
-            foreach (var zone in Enum.GetValues<DockZone>())
-            {
-                if (!Pages.TryGetValue(zone, out var pages) || pages is null) continue;
-                var previewIndex = pages.IndexOf("preview");
-                if (previewIndex >= 0)
-                {
-                    var filesInZone = pages.Contains("files");
-                    var filesInOtherZone = Find("files") is { } other && other != zone;
-                    if (!floatingHasPreview && !filesInZone && !filesInOtherZone)
-                        pages[previewIndex] = "files";
-                    else
-                        pages.RemoveAt(previewIndex);
-                }
-                if (Selected.TryGetValue(zone, out var sel) && sel == "preview")
-                {
-                    Selected[zone] = pages.Contains("files") ? "files" : pages.FirstOrDefault();
-                }
-            }
-        }
     }
 
     private static double Dimension(double value, double fallback, double min, double max) =>

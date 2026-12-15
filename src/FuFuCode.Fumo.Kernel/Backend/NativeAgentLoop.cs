@@ -120,13 +120,8 @@ public sealed class NativeAgentLoop
 
             // 交互主会话不注入人为的预算提示，也不在最后一轮禁用工具。
             // 没有显式预算时只受取消、模型错误、工具超时和模型自身终态控制。
-            // Steer：在下一轮模型请求之前注入用户插队消息。
+            // 插话、回复与回合起始投递都经同一条入站消费路径，绝不拆散工具组。
             DrainInbound(iterations == 1);
-            while (NextSteering(options.TakeSteeringMessage, options.TakeSteering) is { } steerMsg)
-            {
-                AppendHistory(steerMsg);
-                options.OnMessageAppended?.Invoke(steerMsg);
-            }
 
             // 每轮请求前给宿主一次准备机会（上下文压缩等）。必须在历史写入之后、
             // 请求序列化之前执行，且不能改变本轮已经追加的用户/工具消息语义。
@@ -221,12 +216,6 @@ public sealed class NativeAgentLoop
                 // 纯文本流期间也允许插话：模型本轮结束不代表在途用户输入已处理。
                 // 先将它入历史，再继续请求，避免留到用户下一次发送才生效。
                 if (DrainInbound(false)) continue;
-                if (NextSteering(options.TakeSteeringMessage, options.TakeSteering) is { } userMessage)
-                {
-                    AppendHistory(userMessage);
-                    options.OnMessageAppended?.Invoke(userMessage);
-                    continue;
-                }
                 return new PureAgentTurnResult(PureAgentTurnStatus.Completed,
                     response with { Text = finalText },
                     allToolResults,
@@ -281,19 +270,12 @@ public sealed class NativeAgentLoop
                     allToolResults.Add(result);
                     var descriptor = Describe(call);
                     var sequence = result.Suspension is null
-                        ? options.RecordEvent?.Invoke(new("result", Call: call, Result: result, ExternalEffects: descriptor.ExternalEffects))
+                        ? options.RecordEvent?.Invoke(new("result", Call: call, Result: result, ExternalEffects: descriptor.ExternalEffects)
+                            { BatchId = assistantToolMsg.EntryId })
                         : null;
                     // 合成结果只补协议配对；UI 在回合终态发 Cancelled，不伪造工具已执行结束。
                     if (!result.Cancelled) options.OnToolCompleted?.Invoke(call, result);
-                    var toolImages = result.Images is { Count: > 0 } imgs ? imgs : null;
-                    var toolMsg = new PureAgentMessage(PureAgentRole.Tool,
-                        PruneToolResult(result.Content, options.Parameters, sequence, descriptor.MaxResultChars),
-                        ToolCallId: call.Id, Images: toolImages)
-                    {
-                        ToolIsError = !result.Success,
-                        ToolCancelled = result.Cancelled ? true : null,
-                        ToolExitCode = result.ExitCode,
-                    };
+                    var toolMsg = ToolMessage(result, options.Parameters, sequence, descriptor.MaxResultChars);
                     AppendHistory(toolMsg);
                     options.OnMessageAppended?.Invoke(toolMsg);
                 }
@@ -346,6 +328,8 @@ public sealed class NativeAgentLoop
                         toolToken.ThrowIfCancellationRequested();
                         // 审批等待期间模式可能已经切换；所有外层路由都必须重新过门。
                         if (Denied(call) is { } changed) return changed;
+                        // 无安全门的 SDK 调度器可能不经过 CapabilityBus，审批已通过，此处即派发边界。
+                        if (_toolDispatcher is not ICapabilityBus) KernelScheduler.MarkDispatched(call);
                         var result = await _toolDispatcher.DispatchAsync(call, toolToken).ConfigureAwait(false);
                         toolSpan.Tag("ok", result.Success);
                         toolSpan.Tag("outputChars", result.Content?.Length ?? 0);
@@ -361,18 +345,11 @@ public sealed class NativeAgentLoop
                     }
                 }
 
-                async Task<PureToolResult> ExecuteAndSuspendAsync(PureToolCall call, CancellationToken token)
-                {
-                    var result = await ExecuteOneAsync(call, token).ConfigureAwait(false);
-                    if (result.Suspension is not { } wait) return result;
-                    if (!Describe(call).Suspendable || options.RecordEvent is null || string.IsNullOrWhiteSpace(wait.WaitingFor))
-                        return new(call.Id, false, "工具不支持挂起、未指定等待目标或没有事件日志。");
-                    result = new(call.Id, true, wait.Placeholder) { Suspension = wait };
-                    options.RecordEvent(new("suspended", Call: call, Result: result) { BatchId = assistantToolMsg.EntryId });
-                    return result;
-                }
                 var results = await (options.Execution ?? new KernelScheduler()).RunAsync(callList, Describe,
-                    options.Workspace, ExecuteAndSuspendAsync, options, cancellationToken).ConfigureAwait(false);
+                    options.Workspace, ExecuteOneAsync, options with
+                    {
+                        BatchId = assistantToolMsg.EntryId, Guarded = _toolDispatcher is IGuardedToolDispatcher,
+                    }, cancellationToken).ConfigureAwait(false);
                 for (int i = 0; i < results.Length; i++) Record(callList[i], results[i]);
                 if(options.EndRound is not null) await options.EndRound(CancellationToken.None);
                 cancellationToken.ThrowIfCancellationRequested();
@@ -382,16 +359,6 @@ public sealed class NativeAgentLoop
 
             // 4. 结果已全部按序回填，继续进入下一轮循环，再次请求模型！
         }
-    }
-
-    private static PureAgentMessage? NextSteering(
-        Func<PureAgentMessage?>? takeSteeringMessage,
-        Func<string?>? takeSteering)
-    {
-        if (takeSteeringMessage?.Invoke() is { } rich) return rich;
-        return takeSteering?.Invoke() is { Length: > 0 } text
-            ? new PureAgentMessage(PureAgentRole.User, text)
-            : null;
     }
 
     /// <summary>
@@ -426,7 +393,16 @@ public sealed class NativeAgentLoop
     public static string PruneForTest(string content, int? maxChars, long? sequence = null) =>
         PruneToolResult(content, parameters: null, sequence: sequence, toolMaxChars: maxChars);
 
-    private static string PruneToolResult(string content, KernelParameters? parameters = null, long? sequence = null, int? toolMaxChars = null)
+    internal static PureAgentMessage ToolMessage(PureToolResult result, KernelParameters? parameters, long? sequence, int? maxChars) =>
+        new(PureAgentRole.Tool, PruneToolResult(result.Content, parameters, sequence, maxChars),
+            ToolCallId: result.Id, Images: result.Images is { Count: > 0 } images ? images : null)
+        {
+            ToolIsError = !result.Success,
+            ToolCancelled = result.Cancelled ? true : null,
+            ToolExitCode = result.ExitCode,
+        };
+
+    internal static string PruneToolResult(string content, KernelParameters? parameters = null, long? sequence = null, int? toolMaxChars = null)
     {
         int globalHead = parameters?.ToolHeadChars ?? 48 * 1024;
         int globalTail = parameters?.ToolTailChars ?? 16 * 1024;

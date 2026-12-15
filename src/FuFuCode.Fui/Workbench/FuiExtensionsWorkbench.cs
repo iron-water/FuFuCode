@@ -57,39 +57,42 @@ internal static class FuiExtensionsWorkbench
         };
     }
 
-    internal static IReadOnlyList<ExtensionEntry> InspectAll(ExtensionRuntime runtime)
+    // 无头部件不会出现在本地 Services 中，以宿主快照为准，不能把已激活的渲染器误报为“等待依赖”。
+    internal static IEnumerable<ExtensionStatus> Statuses(IFuiExtensionSession session)
     {
-        ArgumentNullException.ThrowIfNull(runtime);
-        var toolCounts = runtime.Tools.ByExtension
-            .GroupBy(item => item.ExtensionId, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(group => group.Key, group => group.Count(), StringComparer.OrdinalIgnoreCase);
-        return runtime.List()
-            .Select(status => new ExtensionEntry(
-                status,
-                toolCounts.GetValueOrDefault(status.Id),
-                runtime.Settings.For(status.Id),
-                runtime.Panels.For(status.Id)))
-            .ToArray();
+        var host = session.HostExtensionStates;
+        foreach (var local in session.Extensions.List())
+        {
+            if (local.Manifest.FaceAssembly(ExtensionFaces.Fui) is null &&
+                host?.GetValueOrDefault(local.Id) is { Offered: true } remote)
+                yield return local with { Enabled = remote.Enabled, ExplicitChoice = remote.ExplicitChoice,
+                    Phase = remote.Phase, Error = remote.Error, Offered = true };
+            else yield return local;
+        }
     }
 
-    internal static ExtensionEntry? InspectOne(ExtensionRuntime runtime, string extensionId)
+    private static ExtensionEntry Inspect(IFuiExtensionSession session, ExtensionStatus status, int localToolCount)
     {
-        ArgumentNullException.ThrowIfNull(runtime);
+        var runtime = session.Extensions;
+        var toolCount = session.HostExtensionStates?.GetValueOrDefault(status.Id)?.ToolCount ?? localToolCount;
+        return new(status, toolCount, runtime.Settings.For(status.Id), runtime.Panels.For(status.Id));
+    }
+
+    internal static ExtensionEntry? InspectOne(IFuiExtensionSession session, string extensionId)
+    {
         if (string.IsNullOrWhiteSpace(extensionId)) return null;
-        var status = runtime.Status(extensionId.Trim());
+        var status = Statuses(session).FirstOrDefault(s => s.Id.Equals(extensionId.Trim(), StringComparison.OrdinalIgnoreCase));
         if (status is null) return null;
-        var toolCount = runtime.Tools.ByExtension.Count(item =>
-            string.Equals(item.ExtensionId, status.Id, StringComparison.OrdinalIgnoreCase));
-        return new ExtensionEntry(
-            status,
-            toolCount,
-            runtime.Settings.For(status.Id),
-            runtime.Panels.For(status.Id));
+        return Inspect(session, status, session.Extensions.Tools.ByExtension.Count(item =>
+            string.Equals(item.ExtensionId, status.Id, StringComparison.OrdinalIgnoreCase)));
     }
 
-    internal static IReadOnlyList<FuiChoice> BuildListChoices(ExtensionRuntime runtime)
+    internal static IReadOnlyList<FuiChoice> BuildListChoices(IFuiExtensionSession session)
     {
-        var entries = InspectAll(runtime);
+        var runtime = session.Extensions;
+        var toolCounts = runtime.Tools.ByExtension.GroupBy(item => item.ExtensionId, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.Count(), StringComparer.OrdinalIgnoreCase);
+        var entries = Statuses(session).Select(s => Inspect(session, s, toolCounts.GetValueOrDefault(s.Id))).ToList();
         var scanErrors = runtime.Catalog.Errors;
         if (entries.Count == 0 && scanErrors.Count == 0) return [];
 
@@ -284,21 +287,38 @@ internal static class FuiExtensionsWorkbench
     }
 
     internal static async Task<string> ExecuteLifecycleActionAsync(
-        ExtensionRuntime runtime,
-        string verb,
-        string rawExtensionId,
-        CancellationToken ct)
+        IFuiExtensionSession session, string verb, string rawExtensionId, CancellationToken ct)
     {
-        ArgumentNullException.ThrowIfNull(runtime);
+        var runtime = session.Extensions;
+        var host = session.HostExtensionStates is null ? null : session.HostClient;
         if (string.Equals(verb, "rescan", StringComparison.OrdinalIgnoreCase))
         {
+            if (host is not null) await host.RescanExtensionsAsync(ct).ConfigureAwait(false);
             await runtime.RescanAsync(ct).ConfigureAwait(false);
+            await session.SyncHostExtensionsAsync(ct).ConfigureAwait(false);
             return $"已重新扫描扩展目录（共 {runtime.Catalog.All.Count} 个）";
         }
 
         var id = ResolveExtensionId(runtime, rawExtensionId);
-        var current = runtime.Status(id)!;
+        var current = InspectOne(session, id)!.Status;
         var manifest = current.Manifest;
+        if (host is not null && manifest.Fumo is not null)
+        {
+            // 宿主先完成启停，再重读显式选择和渲染器；不等待 extensions.json 文件监视器碰巧先收敛。
+            var result = await (verb.ToLowerInvariant() switch
+            {
+                "enable" => host.SetExtensionEnabledAsync(id, true, ct),
+                "disable" => host.SetExtensionEnabledAsync(id, false, ct),
+                "reset" => host.ResetExtensionAsync(id, ct),
+                "retry" => host.RetryExtensionAsync(id, ct),
+                _ => throw new ArgumentException($"未知扩展操作：{verb}")
+            }).ConfigureAwait(false);
+            if (verb == "enable" && result.Extensions.Any(e => e.Id == id && e.Phase == ExtensionPhase.Failed))
+                await host.RetryExtensionAsync(id, ct).ConfigureAwait(false);
+            await runtime.ReloadStateAsync(ct).ConfigureAwait(false);
+            await session.SyncHostExtensionsAsync(ct).ConfigureAwait(false);
+            return FormatLifecycleNotice(verb, manifest, InspectOne(session, id));
+        }
 
         switch (verb.ToLowerInvariant())
         {
@@ -329,7 +349,7 @@ internal static class FuiExtensionsWorkbench
                 throw new ArgumentException($"未知扩展操作：{verb}");
         }
 
-        var updated = InspectOne(runtime, manifest.Id);
+        var updated = InspectOne(session, manifest.Id);
         return FormatLifecycleNotice(verb, manifest, updated);
     }
 

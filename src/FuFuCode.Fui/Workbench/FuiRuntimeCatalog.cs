@@ -8,15 +8,13 @@ internal enum FuiCapabilitySource
     Native,
     Extension,
     Skill,
-    Mcp,
-    Subagent
+    Mcp
 }
 
 internal enum FuiCapabilityKind
 {
     Tool,
     Skill,
-    Agent,
     Gateway,
     Server,
     Script
@@ -32,7 +30,6 @@ internal sealed record FuiCapabilityEntry(
     internal string ChoiceValue => Kind switch
     {
         FuiCapabilityKind.Skill => "skill:" + Name,
-        FuiCapabilityKind.Agent => "subagent:" + Name,
         _ => Name
     };
 }
@@ -301,7 +298,6 @@ internal static class FuiRuntimeCatalogWorkbench
         FuiCapabilitySource.Extension => "extension",
         FuiCapabilitySource.Skill => "skill",
         FuiCapabilitySource.Mcp => "mcp",
-        FuiCapabilitySource.Subagent => "subagent",
         _ => "unknown"
     };
 
@@ -311,7 +307,6 @@ internal static class FuiRuntimeCatalogWorkbench
         FuiCapabilitySource.Extension => "扩展",
         FuiCapabilitySource.Skill => "技能",
         FuiCapabilitySource.Mcp => "MCP",
-        FuiCapabilitySource.Subagent => "子代理",
         _ => "未知"
     };
 
@@ -321,7 +316,6 @@ internal static class FuiRuntimeCatalogWorkbench
         FuiCapabilitySource.Extension => "■",
         FuiCapabilitySource.Skill => "◇",
         FuiCapabilitySource.Mcp => "◇",
-        FuiCapabilitySource.Subagent => "●",
         _ => "?"
     };
 
@@ -329,7 +323,6 @@ internal static class FuiRuntimeCatalogWorkbench
     {
         FuiCapabilityKind.Tool => "工具",
         FuiCapabilityKind.Skill => "技能",
-        FuiCapabilityKind.Agent => "代理",
         FuiCapabilityKind.Gateway => "网关",
         FuiCapabilityKind.Server => "服务器",
         FuiCapabilityKind.Script => "脚本",
@@ -340,7 +333,6 @@ internal static class FuiRuntimeCatalogWorkbench
     {
         FuiCapabilityKind.Tool => "▸",
         FuiCapabilityKind.Skill => "◇",
-        FuiCapabilityKind.Agent => "●",
         FuiCapabilityKind.Gateway => "⇄",
         FuiCapabilityKind.Server => "◇",
         FuiCapabilityKind.Script => "▸",
@@ -409,7 +401,6 @@ internal static class FuiRuntimeCatalogWorkbench
         var invocation = entry.Kind switch
         {
             FuiCapabilityKind.Skill => $"\n调用 /skill:{entry.Name}",
-            FuiCapabilityKind.Agent => $"\n调用 subagent · {entry.Name}",
             _ => ""
         };
         return $"{SourceKey(entry.Source)} · {KindLabel(entry.Kind)} · {entry.Description}{owner}{invocation}";

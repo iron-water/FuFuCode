@@ -48,6 +48,7 @@ public sealed class UpdateService : IDisposable
 
     public UpdateService(HttpClient? httpClient = null)
     {
+        // 仅探测 Release、feed 和校验清单；实际安装包下载不使用此客户端。
         _http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
         _ownsHttp = httpClient is null;
     }
@@ -114,7 +115,7 @@ public sealed class UpdateService : IDisposable
                             $"GitHub 发现新版本 v{manifest.Version}（{repository}）。");
                     }
                 }
-                catch (Exception)
+                catch (Exception) when (!cancellationToken.IsCancellationRequested)
                 {
                     // feed.json 不可用时退回资产 digest 路径。
                 }
@@ -145,7 +146,7 @@ public sealed class UpdateService : IDisposable
                     MinCompatibleVersion: "1.0.0", SignaturePolicy: "Unsigned"),
                 $"GitHub 发现新版本 v{version}（{repository}）。");
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             return new UpdateCheckResult(UpdateCheckStatus.Failed, null,
                 $"GitHub 更新检查失败：{ex.GetBaseException().Message}");
@@ -244,7 +245,7 @@ public sealed class UpdateService : IDisposable
                 $"发现新版本 v{targetVersion}（{repository}，{rid}）。",
                 latestOverall);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             return new ReleasePackageCheckResult(UpdateCheckStatus.Failed, null, default, string.Empty,
                 null, null, $"GitHub 更新检查失败：{ex.GetBaseException().Message}");
@@ -331,7 +332,7 @@ public sealed class UpdateService : IDisposable
             var text = await _http.GetStringAsync(url, cancellationToken).ConfigureAwait(false);
             return ParseSha256Sums(text);
         }
-        catch (Exception)
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {
             return new(StringComparer.OrdinalIgnoreCase);
         }
@@ -416,7 +417,7 @@ public sealed class UpdateService : IDisposable
                         IsInstaller: true);
                 }
             }
-            catch (Exception)
+            catch (Exception) when (!cancellationToken.IsCancellationRequested)
             {
                 // 忽略 feed 读取失败，退回已有 setup 资产。
             }

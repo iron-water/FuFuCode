@@ -34,8 +34,14 @@ public sealed record McpServerConfig(
     IReadOnlyDictionary<string, string>? Headers = null,
     McpAuthConfig? Auth = null,
     bool Enabled = true,
-    int TimeoutSeconds = 60,
-    string ProtocolVersion = "2025-06-18");
+    int TimeoutSeconds = 0,
+    string ProtocolVersion = "2025-06-18")
+{
+    // 只有初始协议握手保留连接探测窗口；工具发现、调用及后续消息默认不设期限。
+    internal int RequestTimeoutSeconds(string method) => TimeoutSeconds > 0
+        ? TimeoutSeconds
+        : method is "initialize" or "notifications/initialized" ? 60 : 0;
+}
 
 /// <summary>带来源作用域（<c>session</c> / <c>project</c> / <c>global</c>）的 MCP 服务器配置。</summary>
 public sealed record McpScopedServer(McpServerConfig Config, string Scope);
@@ -497,9 +503,10 @@ public static class McpConfigLoader
         var enabled = !element.TryGetProperty("enabled", out var enabledElement) ||
                       enabledElement.ValueKind != JsonValueKind.False;
         var timeout = element.TryGetProperty("timeoutSeconds", out var timeoutElement) &&
+                      timeoutElement.ValueKind == JsonValueKind.Number &&
                       timeoutElement.TryGetInt32(out var requested) && requested > 0
-            ? Math.Clamp(requested, 1, 600)
-            : 60;
+            ? requested
+            : 0;
 
         var command = String(element, "command");
         var url = String(element, "url");

@@ -1,0 +1,160 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:FuFuCode.App.ViewModels"
+             xmlns:views="using:FuFuCode.App.Views"
+             x:Class="FuFuCode.App.Views.WorkspaceChangesView"
+             x:DataType="vm:WorkspaceChangesViewModel"
+             AutomationProperties.Name="工作区变更">
+  <Grid x:Name="ChangesContent" RowDefinitions="Auto,Auto,*" Background="{DynamicResource AppMicaPageBackground}">
+    <Border Grid.Row="0" Padding="12,8,8,8">
+      <StackPanel Spacing="8">
+        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6">
+          <Border Classes="scopeSwitch">
+            <StackPanel Orientation="Horizontal">
+              <Button Classes="scopeChip" Classes.selected="{Binding IsWorkspaceScope}" Content="工作区"
+                      Command="{Binding WorkspaceScopeCommand}"
+                      AutomationProperties.Name="工作区范围"/>
+              <Button Classes="scopeChip" Classes.selected="{Binding IsSessionScope}" Content="本次会话"
+                      Command="{Binding SessionScopeCommand}"
+                      AutomationProperties.Name="会话写入范围"/>
+            </StackPanel>
+          </Border>
+          <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <TextBlock Classes="mono diffStatAdded" Text="{Binding AddedTotalText}" IsVisible="{Binding HasTotals}"/>
+            <TextBlock Classes="mono diffStatRemoved" Text="{Binding RemovedTotalText}" IsVisible="{Binding HasTotals}"/>
+            <Button Classes="iconButton" Command="{Binding RefreshChangesCommand}"
+                    AutomationProperties.Name="刷新变更">
+              <PathIcon Data="{StaticResource Icon.ArrowClockwise}" Width="14" Height="14"/>
+            </Button>
+          </StackPanel>
+        </Grid>
+        <TextBlock Classes="caption mono" Text="{Binding ChangesRoot}" TextTrimming="CharacterEllipsis" IsVisible="{Binding HasChanges}"/>
+        <ProgressBar IsIndeterminate="True" IsVisible="{Binding IsChangesLoading}" Height="2"/>
+        <TextBlock Classes="caption" Text="{Binding ChangesError}" IsVisible="{Binding HasChangesError}" TextWrapping="Wrap"/>
+        <TextBlock Classes="caption" Text="{Binding ExcludedPathsText}" IsVisible="{Binding HasExcludedPaths}" TextWrapping="Wrap"/>
+      </StackPanel>
+    </Border>
+
+    <TextBox Grid.Row="1" x:Name="ChangeSearch" Classes="searchInput" Margin="12,0,12,8" Text="{Binding ChangeFilter}"
+             PlaceholderText="筛选文件" IsVisible="{Binding HasChanges}"
+             AutomationProperties.Name="筛选变更文件"/>
+
+    <Grid Grid.Row="2" x:Name="ChangeBody" ColumnDefinitions="*,0,0">
+      <StackPanel Grid.ColumnSpan="3" IsVisible="{Binding IsChangeListEmpty}" Margin="16,24" Spacing="6">
+        <TextBlock Classes="body" Text="没有变更" IsVisible="{Binding !HasChangesError}"/>
+        <TextBlock Classes="caption" Text="工作区干净，或本次会话还没有写入文件。" TextWrapping="Wrap"/>
+      </StackPanel>
+      <TextBlock Grid.ColumnSpan="3" Classes="caption" Text="没有匹配的文件" Margin="16,16"
+                 IsVisible="{Binding HasFilteredOut}"/>
+
+      <Grid Grid.Column="0" x:Name="ChangeFilesPane" RowDefinitions="*,Auto" IsVisible="{Binding IsChangeListVisible}">
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+          <ListBox x:Name="ChangesList" Classes="changesList" ItemsSource="{Binding ChangeRows}"
+                   SelectedItem="{Binding SelectedChangeRow}"
+                   Background="Transparent" BorderThickness="0" Margin="4,0,4,4" MinHeight="80"
+                   ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                   AutomationProperties.Name="变更文件列表">
+            <ListBox.DataTemplates>
+              <DataTemplate DataType="vm:WorkspaceChangeGroupRowViewModel" x:DataType="vm:WorkspaceChangeGroupRowViewModel">
+                <Button Classes="groupRow" Click="ToggleGroup_Click" HorizontalAlignment="Stretch"
+                        HorizontalContentAlignment="Stretch" Padding="6,3" Background="Transparent">
+                  <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="4">
+                    <PathIcon Grid.Column="0" Data="{StaticResource Icon.ChevronDown}" Width="9" Height="9"
+                              VerticalAlignment="Center" IsVisible="{Binding IsExpanded}"
+                              Foreground="{DynamicResource AppTextDim}"/>
+                    <PathIcon Grid.Column="0" Data="{StaticResource Icon.ChevronRight}" Width="9" Height="9"
+                              VerticalAlignment="Center" IsVisible="{Binding IsCollapsed}"
+                              Foreground="{DynamicResource AppTextDim}"/>
+                    <TextBlock Grid.Column="1" Classes="caption mono" Text="{Binding Header}"
+                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                    <TextBlock Grid.Column="2" Classes="caption" Text="{Binding CountText}"
+                               VerticalAlignment="Center" Foreground="{DynamicResource AppTextDim}"/>
+                  </Grid>
+                </Button>
+              </DataTemplate>
+              <DataTemplate DataType="vm:WorkspacePanelChangedFileViewModel" x:DataType="vm:WorkspacePanelChangedFileViewModel">
+                <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto" ColumnSpacing="6" Margin="16,0,0,0" Height="26">
+                  <TextBlock Grid.Column="0" Classes="mono statusMark" Text="{Binding StatusMark}" VerticalAlignment="Center"/>
+                  <TextBlock Grid.Column="1" Classes="mono fileName" Text="{Binding Name}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                  <TextBlock Grid.Column="2" Classes="mono additions" FontSize="12" Text="{Binding AddedText}" IsVisible="{Binding HasAdded}" VerticalAlignment="Center"/>
+                  <TextBlock Grid.Column="3" Classes="mono deletions" FontSize="12" Text="{Binding RemovedText}" IsVisible="{Binding HasRemoved}" VerticalAlignment="Center"/>
+                  <TextBlock Grid.Column="4" Classes="caption" Text="二进制" IsVisible="{Binding IsBinary}" VerticalAlignment="Center" Foreground="{DynamicResource AppTextDim}"/>
+                </Grid>
+              </DataTemplate>
+            </ListBox.DataTemplates>
+          </ListBox>
+        </ScrollViewer>
+        <TextBlock Grid.Row="1" Classes="caption" Text="{Binding ChangesUpdatedText}" Margin="12,4,12,8"/>
+      </Grid>
+
+      <Border Grid.Column="1" IsVisible="{Binding IsChangeListVisible}" Width="1" Margin="0,0,0,0"
+              Background="{DynamicResource AppDividerSubtle}" IsHitTestVisible="False"/>
+      <Grid Grid.Column="0" Grid.ColumnSpan="3" x:Name="ChangeDiffPane" RowDefinitions="Auto,*"
+            IsVisible="{Binding HasSelectedChange}">
+        <Border Grid.Row="0" BorderThickness="0" BorderBrush="{DynamicResource AppDividerSubtle}"
+                Background="{DynamicResource AppCardBackground}" Padding="8,6">
+          <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6">
+            <Button Classes="iconButton" Click="CloseDiff_Click"
+                    IsVisible="{Binding IsChangeListNarrow}" AutomationProperties.Name="返回变更列表">
+              <PathIcon Data="{StaticResource Icon.ArrowLeft}" Width="14" Height="14"/>
+            </Button>
+            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+              <TextBlock Classes="mono" FontSize="12" Text="{Binding SelectedChange.Name}" TextTrimming="CharacterEllipsis"/>
+              <TextBlock Classes="caption mono" Text="{Binding SelectedChange.Folder}" TextTrimming="CharacterEllipsis"
+                         IsVisible="{Binding SelectedChange.HasFolder}" Foreground="{DynamicResource AppTextDim}"/>
+            </StackPanel>
+            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+              <TextBlock Classes="mono additions" FontSize="12" Text="{Binding SelectedChange.AddedText}" IsVisible="{Binding SelectedChange.HasAdded}"/>
+              <TextBlock Classes="mono deletions" FontSize="12" Text="{Binding SelectedChange.RemovedText}" IsVisible="{Binding SelectedChange.HasRemoved}"/>
+              <Button Classes="subtle" Content="打开当前文件" Padding="8,3" FontSize="12" Click="OpenSelectedChange_Click"/>
+              <Button Classes="iconButton" Click="ChangeDiffMenu_Click" AutomationProperties.Name="差异操作">
+                <PathIcon Data="{StaticResource Icon.More}" Width="14" Height="14"/>
+              </Button>
+            </StackPanel>
+          </Grid>
+        </Border>
+
+        <ProgressBar Grid.Row="1" IsIndeterminate="True" IsVisible="{Binding IsDiffLoading}" Height="2" VerticalAlignment="Top"/>
+        <TextBlock Grid.Row="1" Classes="caption" Text="{Binding DiffStatus}" Margin="12,16" TextWrapping="Wrap" IsVisible="{Binding HasDiffStatus}"/>
+
+        <ScrollViewer Grid.Row="1" x:Name="DiffScroll" IsVisible="{Binding HasDiffModel}"
+                      HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
+          <ItemsControl x:Name="DiffRowsHost" ItemsSource="{Binding DiffModel.Rows}" Margin="0,4,0,8">
+            <ItemsControl.DataTemplates>
+              <DataTemplate DataType="vm:DiffRowViewModel" x:DataType="vm:DiffRowViewModel">
+                <StackPanel>
+                  <Border Classes="diffHunkHeader" IsVisible="{Binding IsHeader}" MinWidth="{Binding MinWidth}">
+                    <TextBlock Classes="mono" FontSize="12" Text="{Binding HeaderText}" Foreground="{DynamicResource AppTextDim}" TextWrapping="NoWrap"/>
+                  </Border>
+                  <Button Classes="diffGap" IsVisible="{Binding IsGap}" Click="ExpandGap_Click" MinWidth="{Binding MinWidth}"
+                          HorizontalAlignment="Stretch" HorizontalContentAlignment="Left">
+                    <TextBlock Classes="mono" FontSize="12" Text="{Binding GapText}" Foreground="{DynamicResource AppAccentText}" Margin="8,1"/>
+                  </Button>
+                  <Border Classes="diffRow" Classes.added="{Binding IsAdded}" Classes.removed="{Binding IsRemoved}"
+                          Classes.emphasis="{Binding HasEmphasis}" IsVisible="{Binding IsBody}" MinWidth="{Binding MinWidth}">
+                    <Grid ColumnDefinitions="Auto,Auto,Auto,*">
+                      <TextBlock Grid.Column="0" Classes="mono diffGutter" Text="{Binding OldNumber}"
+                                 Width="{Binding $parent[ItemsControl].((vm:WorkspaceChangesViewModel)DataContext).DiffModel.NumberColumnWidth}"
+                                 TextAlignment="Right"/>
+                      <TextBlock Grid.Column="1" Classes="mono diffGutter" Text="{Binding NewNumber}"
+                                 Width="{Binding $parent[ItemsControl].((vm:WorkspaceChangesViewModel)DataContext).DiffModel.NumberColumnWidth}"
+                                 TextAlignment="Right"/>
+                      <TextBlock Grid.Column="2" Classes="mono diffMarker" Text="{Binding Marker}"
+                                 Classes.added="{Binding IsAdded}" Classes.removed="{Binding IsRemoved}"/>
+                      <views:DiffLineText Grid.Column="3" Classes="mono diffText" FontSize="12"
+                                          VerticalAlignment="Center"
+                                          Runs="{Binding Runs}" IsAddedRow="{Binding IsAdded}"
+                                          Wrap="{Binding Wrap}"/>
+                    </Grid>
+                  </Border>
+                </StackPanel>
+              </DataTemplate>
+            </ItemsControl.DataTemplates>
+          </ItemsControl>
+        </ScrollViewer>
+        <TextBlock Grid.Row="1" Classes="caption" Text="{Binding DiffNote}" Margin="12,0,12,8"
+                   VerticalAlignment="Bottom" IsVisible="{Binding HasDiffNote}" TextWrapping="Wrap"/>
+      </Grid>
+    </Grid>
+  </Grid>
+</UserControl>

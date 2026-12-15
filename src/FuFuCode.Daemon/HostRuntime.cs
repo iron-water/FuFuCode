@@ -135,8 +135,11 @@ internal sealed class HostRuntime : IAsyncDisposable
                 var exec = launch?.Execution;
                 var teams = services.Teams!;
                 var member = teams.Binding(session.Id);
+                var baseIdentity = member is null ? new AgentIdentity(session.Id) : member.Identity
+                    ?? throw new UnauthorizedAccessException("成员缺少宿主签发的身份，拒绝加载。");
+                if (baseIdentity.MemberId != session.Id) throw new InvalidDataException("成员身份与会话不匹配。");
                 var workingDir = teams.WorkingDirectory(member) ?? exec?.Workspace?.WorkingDirectory ?? project.Path;
-                var allowedEffects = exec?.AllowedEffects ?? ToolEffect.All;
+                var allowedEffects = (exec?.AllowedEffects ?? ToolEffect.All) & baseIdentity.Permissions.Dispatch.AllowedEffects;
                 var allowedNames = exec?.AllowedToolNames is { Count: > 0 } names
                     ? new HashSet<string>(names, StringComparer.Ordinal)
                     : null;
@@ -159,20 +162,26 @@ internal sealed class HostRuntime : IAsyncDisposable
                     : null;
                 var kernelHost = new KernelHost(exec?.Identity ?? "host", workingDir, allowedEffects)
                 {
-                    Agent = member?.Identity ?? new AgentIdentity(session.Id),
-                    LabmenCapabilities = exec is null ? () => new TeamTools(teams, session.Id, member != null).Capabilities : null,
+                    Agent = baseIdentity,
+                    ResolveAgent = member is not null ? null : () => teams.Binding(session.Id) is { } now
+                        ? AgentIdentity.Require(now.Identity, session.Id) : baseIdentity,
+                    LabmenCapabilities = () => new TeamTools(teams, session.Id,
+                            !string.IsNullOrWhiteSpace((member?.Identity ?? teams.Binding(session.Id)?.Identity)?.TeamId)).Capabilities,
                     ProcessEnvironment = launch?.Environment,
                     CheckpointsMode = launch?.CheckpointsMode,
                     WorkspaceIdentity = wi,
                     ManagedWorkspace = member?.ForkKey != null || exec?.Workspace?.ManagedWorkspace == true,
                     CheckpointPerRound = exec?.Workspace?.CheckpointPerRound == true,
-                    GrantCeiling = exec?.GrantCeiling ?? ModelGrant.All,
+                    Permissions = member?.Identity?.Permissions.Approval is { } approval
+                        ? new KernelPermissions(approval)
+                        : new KernelPermissions(),
+                    GrantCeiling = (exec?.GrantCeiling ?? ModelGrant.All) & baseIdentity.Permissions.ModelGrants,
                     Budget = new KernelBudget(launch?.MaxIterations, exec?.BudgetMinutes is > 0 ? TimeSpan.FromMinutes(exec.BudgetMinutes.Value) : null),
                     RoundCheckpoint = exec?.Workspace?.CheckpointPerRound == true
                         ? id => services.Bridges.NotifyCheckpoint(session.Id, workingDir, id)
                         : null,
                     CapabilityProviders = delegated,
-                    Authorize = member is null ? authorize : d => TeamRuntime.Permitted(member, d),
+                    Authorize = member is null ? authorize : d => (authorize?.Invoke(d) ?? true) && TeamRuntime.Permitted(member, d),
                 };
                 return exec?.BlockAllTools == true
                     ? new ChatKernelBinding(kernelHost)

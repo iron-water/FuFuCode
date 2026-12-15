@@ -11,7 +11,7 @@ using FuFuCode.Core.Shell;
 
 namespace FuFuCode.App.ViewModels;
 
-/// <summary>设置 → 高级：FUMO 内核运行参数、写入隔离、模型授权与子代理策略。</summary>
+/// <summary>设置 → 高级：FUMO 内核运行参数、写入隔离、模型授权。</summary>
 public sealed partial class AdvancedSettingsViewModel : ObservableObject
 {
     public sealed record ShellOption(string Id, string Label, bool Installed)
@@ -199,7 +199,6 @@ public sealed partial class AdvancedSettingsViewModel : ObservableObject
         WritableRoots = [],
         ModelGrants = ModelGrant.Defaults,
         ProjectModelGrants = new Dictionary<string, ModelGrant>(),
-        Subagents = new SubagentPolicy()
     });
 
     private void SetError(string message)

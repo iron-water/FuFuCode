@@ -26,6 +26,42 @@ public sealed record ExtensionSettingsSection(
     string Title,
     IReadOnlyList<ExtensionSettingField> Fields);
 
+public enum SidebarZone
+{
+    Left,
+    Right,
+    Bottom,
+}
+
+public enum SidebarPanelTone
+{
+    Plain,
+    Quiet,
+    Header,
+    Info,
+    Success,
+    Warning,
+    Error,
+    Accent,
+}
+
+/// <summary>声明式侧栏的一行富文本与可选行级交互动作。</summary>
+public sealed record SidebarPanelLine(
+    string Text,
+    SidebarPanelTone Tone = SidebarPanelTone.Plain,
+    string? ActionId = null);
+
+/// <summary>扩展面板在双端侧栏中的呈现元数据。</summary>
+public sealed record SidebarPanelOptions(
+    bool ShowInSidebar = true,
+    string Icon = "◫",
+    string AppIconKey = "AppsList",
+    string ShortTitle = "",
+    SidebarZone DefaultZone = SidebarZone.Right,
+    int Order = 100,
+    string? FullscreenCommand = null,
+    IReadOnlyList<string>? Aliases = null);
+
 public sealed record ExtensionPanelMetric(string Label, string Value);
 
 public sealed record ExtensionPanelAction(
@@ -37,12 +73,15 @@ public sealed record ExtensionPanelSnapshot(
     string Title,
     IReadOnlyList<ExtensionPanelMetric> Metrics,
     IReadOnlyList<string> Rows,
-    IReadOnlyList<ExtensionPanelAction> Actions);
+    IReadOnlyList<ExtensionPanelAction> Actions,
+    string? Badge = null,
+    IReadOnlyList<SidebarPanelLine>? Lines = null);
 
 public sealed record ExtensionPanel(
     string PanelId,
     string Title,
-    Func<ExtensionPanelSnapshot> BuildSnapshot);
+    Func<ExtensionPanelSnapshot> BuildSnapshot,
+    SidebarPanelOptions? Sidebar = null);
 
 public enum NoticeLevel
 {

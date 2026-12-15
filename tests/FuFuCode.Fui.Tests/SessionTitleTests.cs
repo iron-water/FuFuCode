@@ -234,18 +234,18 @@ internal static class SessionTitleTests
             var metadata = new DesktopMetadataStore(layout);
             var stored = metadata.GetSession(session.Id);
             Eq("重构CLI发布布局", stored.Name, "renamed title persisted in desktop.db");
-            Require(SessionPresentation.Load(metadata, session.Id).NameAutoAttempted,
+            Require(SessionNamingState.Load(metadata, session.Id).NameAutoAttempted,
                 "NameAutoAttempted persisted after successful auto-title");
 
             // Subsequent rename must immediately update SessionTitle (no stale State.Title) and clear manual lock when unlockUserSet=true.
             await ((IFuiWorkbenchSession)session).ExecuteAsync("rename", "用户手工标题", CancellationToken.None);
             Eq("用户手工标题", session.SessionTitle, "manual rename immediately updates FumoTuiSession.SessionTitle");
-            Require(SessionPresentation.Load(metadata, session.Id).NameUserSet,
+            Require(SessionNamingState.Load(metadata, session.Id).NameUserSet,
                 "manual rename sets NameUserSet lock in desktop.db");
 
             await session.RenameSessionByAiAsync("AI二次总结标题", unlockUserSet: true, CancellationToken.None);
             Eq("AI二次总结标题", session.SessionTitle, "second AI rename immediately updates FumoTuiSession.SessionTitle");
-            Require(!SessionPresentation.Load(metadata, session.Id).NameUserSet,
+            Require(!SessionNamingState.Load(metadata, session.Id).NameUserSet,
                 "explicit AI rename with unlockUserSet clears NameUserSet lock");
 
             // Verify explicit naming model hits endpoint with that exact model ID.

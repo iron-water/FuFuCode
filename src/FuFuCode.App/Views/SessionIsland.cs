@@ -11,7 +11,7 @@ using Avalonia.Media;
 
 namespace FuFuCode.App.Views;
 
-/// <summary>会话岛一帧要显示的内容；由主窗从视图模型与 Graph 状态汇总。</summary>
+/// <summary>会话岛一帧要显示的内容；由主窗从视图模型汇总。</summary>
 internal sealed record SessionIslandState(
     string Title,
     string Activity,
@@ -280,13 +280,13 @@ internal sealed class SessionIsland(
         var sessionCard = new Border { Height = 72, Tag = "会话", Child = sessionBody };
         sessionCard.Classes.Add("islandWidget");
 
-        // ── 卡 3：任务占位 ──────────────────────────────────────
-        var taskLabel = new TextBlock { Text = "Graph 项目地图", FontSize = 14, VerticalAlignment = VerticalAlignment.Top };
+        // ── 卡 3：协作拓扑 ──────────────────────────────────────
+        var taskLabel = new TextBlock { Text = "Labmen 协作拓扑", FontSize = 14, VerticalAlignment = VerticalAlignment.Top };
         taskLabel.Classes.Add("meta");
-        var graphEntry = new Button { Content = taskLabel, Command = _command("graph"),
+        var topologyEntry = new Button { Content = taskLabel, Command = _command("topology"),
             HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left };
-        Avalonia.Automation.AutomationProperties.SetAutomationId(graphEntry, "island-graph");
-        var taskCard = new Border { Height = 72, Tag = "Graph", Child = graphEntry };
+        Avalonia.Automation.AutomationProperties.SetAutomationId(topologyEntry, "island-topology");
+        var taskCard = new Border { Height = 72, Tag = "Labmen", Child = topologyEntry };
         taskCard.Classes.Add("islandWidget");
 
         // 候选卡片，用户后续拖/点加入上方三卡。

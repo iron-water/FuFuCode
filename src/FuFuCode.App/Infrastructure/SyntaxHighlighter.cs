@@ -12,9 +12,6 @@ using TextMateSharp.Themes;
 
 namespace FuFuCode.App.Infrastructure;
 
-/// <summary>一段同色文本。Color 为 null 表示主题没有为该作用域指定颜色，沿用正文色。</summary>
-public sealed record SyntaxSpan(string Text, Color? Color, bool Italic);
-
 /// <summary>
 /// 逐行语法高亮，服务于变更面板的 diff 视图。
 ///
@@ -27,7 +24,16 @@ public sealed record SyntaxSpan(string Text, Color? Color, bool Italic);
 public static class SyntaxHighlighter
 {
     /// <summary>超过这个行数就不着色：整块 re-tokenize 的成本会盖过阅读收益。</summary>
-    public const int MaximumHighlightLines = 4000;
+    public const int MaximumHighlightLines = SyntaxHighlightHost.MaximumHighlightLines;
+
+    private sealed class ServiceAdapter : ISyntaxHighlightService
+    {
+        public bool Supports(string extension) => SyntaxHighlighter.Supports(extension);
+        public IReadOnlyList<IReadOnlyList<SyntaxSpan>>? Highlight(string text, string? extension, bool dark) =>
+            SyntaxHighlighter.Highlight(text, extension, dark);
+    }
+
+    public static void RegisterHost() => SyntaxHighlightHost.Configure(new ServiceAdapter());
 
     private static readonly object Gate = new();
     private static readonly RegistryOptions SharedOptions = new(ThemeName.DarkPlus);

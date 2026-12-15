@@ -25,7 +25,7 @@ internal static class PickerPanel
         if (overlay.Kind == FuiOverlayKind.Help)
             return FuiHelpOverlay.DesiredRows(overlay);
         var count = overlay.Items.Count;
-        if (FuiAgentActivityRoster.IsJobViewTitle(overlay.Title))
+        if (overlay.Kind == FuiOverlayKind.Jobs)
             return 2 + Math.Min(count, 7) + 5;
         var footer = string.IsNullOrWhiteSpace(overlay.Footer) ? 0 : 1;
         if (count == 0) return 3 + footer;
@@ -72,9 +72,9 @@ internal static class PickerPanel
 
         var title = TerminalText.SingleLine(overlay.Title);
         var query = TerminalText.SingleLine(overlay.Query);
-        var jobView = FuiAgentActivityRoster.IsJobViewTitle(overlay.Title);
+        var jobView = overlay.Kind == FuiOverlayKind.Jobs;
         var progress = jobView && count != 0
-            ? AgentProgress(overlay, selected)
+            ? JobProgress(overlay, selected)
             : $"{(count == 0 ? 0 : selected + 1)}/{count}";
         rows[0] = TopBorder(title, query, progress, null, columns);
         for (var i = 0; i < bodyRows; i++) rows[i + 1] = Framed("", columns, Ink.Plain);
@@ -105,7 +105,7 @@ internal static class PickerPanel
             var active = index == selected;
             var choice = overlay.Items[index];
             var isGroup = FuiChoiceGroups.IsGroup(choice);
-            var baseInk = isGroup ? Ink.GroupHeader : active ? Ink.Selection : jobView ? FuiAgentActivityRoster.InkFor(choice) : Ink.Plain;
+            var baseInk = isGroup ? Ink.GroupHeader : active ? Ink.Selection : Ink.Plain;
             var rowSpans = BuildItemSpans(choice, index, startRow + i + 1, 2, innerWidth, active && !isGroup, baseInk, controlHits,
                 rightAlignSplitLabel: rightAlignSlash && !isGroup);
             rows[i + 1] = FramedSpans(rowSpans, columns, baseInk, showScrollbar, i == thumbIdx);
@@ -166,10 +166,9 @@ internal static class PickerPanel
 
         var title = TerminalText.SingleLine(overlay.Title);
         var query = TerminalText.SingleLine(overlay.Query);
-        var agentHub = FuiAgentActivityRoster.IsJobViewTitle(overlay.Title);
-        var jobsView = FuiJobsWorkbench.IsTitle(overlay.Title);
+        var jobsView = overlay.Kind == FuiOverlayKind.Jobs;
         var isSlashDocs = overlay.Kind == FuiOverlayKind.Slash;
-        var progress = agentHub ? AgentProgress(overlay, selected) : $"{selected + 1}/{count}";
+        var progress = jobsView ? JobProgress(overlay, selected) : $"{selected + 1}/{count}";
         var detailHead = overlay.Kind switch
         {
             FuiOverlayKind.Slash => "命令说明",
@@ -199,12 +198,12 @@ internal static class PickerPanel
                 FuiThinkingLevels.Format(lvl)));
             rawDetailBody = rawDetailBody.Length == 0 ? effortBlock : effortBlock + "\n\n" + rawDetailBody;
         }
-        var hasCustomDetailOptions = !agentHub && !hasEffortModel && selectedChoice.DetailOptions is { Count: > 0 };
+        var hasCustomDetailOptions = !jobsView && !hasEffortModel && selectedChoice.DetailOptions is { Count: > 0 };
         var preDetailRows = hasCustomDetailOptions
             ? BuildCustomDetailRows(selectedChoice.DetailOptionsHeader ?? "状态栏显示", selectedChoice.DetailOptions!, rightWidth)
             : [];
-        var detailText = agentHub
-            ? TerminalText.Clean(overlay.Message ?? selectedChoice.Detail ?? "尚无事件")
+        var detailText = jobsView
+            ? TerminalText.Clean(overlay.Message ?? selectedChoice.Detail ?? "尚无后台命令")
             : isSlashDocs
                 ? TerminalText.Clean(Label(selectedChoice, rightWidth) +
                     (rawDetailBody.Length > 0 ? "\n\n" + rawDetailBody : ""))
@@ -215,7 +214,6 @@ internal static class PickerPanel
             Label(selectedChoice, leftWidth),
             selectedChoice.Value == Label(selectedChoice, leftWidth) ? "" : selectedChoice.Value,
             rawDetailBody,
-            selectedChoice.TreePosition is { } position ? $"层级 {position.Depth}" : ""
         }.Where(value => value.Length != 0)));
         TerminalText.Wrap(detailText, rightWidth, 0, detail);
 
@@ -231,7 +229,7 @@ internal static class PickerPanel
             ? $" {detailScroll + 1}-{Math.Min(totalRightLines, detailScroll + bodyRows)}/{totalRightLines}"
             : "";
         var rightTitle = progress + "  " +
-            (jobsView ? "作业 · 详情" : agentHub ? "作业 · 最近事件" : detailHead) + scrollSuffix;
+            detailHead + scrollSuffix;
         rows[0] = TopBorder(title, query, rightTitle, leftWidth, columns);
 
         var visible = Math.Max(1, Math.Min(count, bodyRows));
@@ -264,7 +262,7 @@ internal static class PickerPanel
                     controlHits.Add(new(PickerControlHitKind.DetailOption, startRow + i + 1,
                         rightStartCol, rightStartCol + rightWidth, selected, pre.ActionKey));
             }
-            else if (!agentHub && hasEffortModel && bodyIdx >= 0 && bodyIdx < detail.Count)
+            else if (hasEffortModel && bodyIdx >= 0 && bodyIdx < detail.Count)
             {
                 var trimmedRight = right.Trim();
                 if (string.Equals(trimmedRight, "EFFORT", StringComparison.Ordinal))
@@ -293,8 +291,6 @@ internal static class PickerPanel
             var isGroup = choice is not null && FuiChoiceGroups.IsGroup(choice);
             var ink = isGroup ? Ink.GroupHeader
                 : active ? Ink.Selection
-                : choice is not null && agentHub
-                    ? FuiAgentActivityRoster.InkFor(choice)
                     : Ink.Plain;
             var leftSpans = choice is null
                 ? [new StyledSpan(new string(' ', leftWidth), Ink.Plain)]
@@ -709,29 +705,22 @@ internal static class PickerPanel
         return new("╰" + new string('─', leftLength) + "┴" + new string('─', rightLength) + "╯", Ink.CodeFence);
     }
 
-    private static string AgentProgress(FuiOverlay overlay, int selected)
+    private static string JobProgress(FuiOverlay overlay, int selected)
     {
         var total = 0;
         var current = 0;
         for (var i = 0; i < overlay.Items.Count; i++)
         {
-            if (FuiAgentActivityRoster.IsGroupChoice(overlay.Items[i])) continue;
+            if (FuiJobsWorkbench.IsGroupChoice(overlay.Items[i])) continue;
             total++;
             if (i <= selected) current = total;
         }
         return $"{Math.Max(1, current)}/{total}";
     }
 
-    private static string Label(FuiChoice choice, int columns)
-    {
-        var name = TerminalText.SingleLine(string.IsNullOrWhiteSpace(choice.Label) ? choice.Value : choice.Label);
-        if (choice.TreePosition is not { } position || columns < 6) return name;
-        var indentBudget = Math.Min(16, (columns - 2) / 3);
-        var indent = position.Depth <= indentBudget / 2 ? new string(' ', position.Depth * 2) :
-            TerminalText.Clip($"…{position.Depth} ", indentBudget);
-        var marker = position.Expanded switch { true => "▾ ", false => "▸ ", null => "· " };
-        return indent + marker + name;
-    }
+    private static string Label(FuiChoice choice, int columns) =>
+        TerminalText.SingleLine(string.IsNullOrWhiteSpace(choice.Label) ? choice.Value : choice.Label);
+
 
     private static string FormatRightAlignedSplitLabel(string rawLabel, int contentWidth, int rightMargin)
     {

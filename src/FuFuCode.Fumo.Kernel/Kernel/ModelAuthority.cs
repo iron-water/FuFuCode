@@ -13,7 +13,30 @@ public enum ModelGrant
 /// <summary>只有组合根能构造授权来源。交给模型的能力仅检查权利，没有写权限表或修改沙箱的入口。</summary>
 public sealed class ModelAuthority(Func<ModelGrant> grantedByUser, ModelGrant hostCeiling)
 {
-    public ModelGrant Effective => grantedByUser() & hostCeiling & ModelGrant.All;
+    // 两参数构造供直接签发权限的独立 SDK 宿主使用。绑定会话后，解析失败必须撤回全部权限。
+    private readonly Func<AgentIdentity?>? _resolveAgent;
+
+    public ModelAuthority(Func<ModelGrant> grantedByUser, ModelGrant hostCeiling, Func<AgentIdentity?> resolveAgent)
+        : this(grantedByUser, hostCeiling) => _resolveAgent = resolveAgent ?? throw new ArgumentNullException(nameof(resolveAgent));
+
+    public ModelGrant Effective
+    {
+        get
+        {
+            var allowed = hostCeiling & ModelGrant.All;
+            if (_resolveAgent is not null)
+            {
+                var agent = _resolveAgent();
+                if (!AgentIdentity.IsValid(agent)) return ModelGrant.None;
+                var p = agent.Permissions;
+                allowed &= p.ModelGrants;
+                if (!p.Dispatch.AllowScripts || !p.Grants.HasFlag(AgentGrants.DynamicTools))
+                    allowed &= ~(ModelGrant.SessionScripts | ModelGrant.SessionCSharp);
+            }
+            return grantedByUser() & allowed;
+        }
+    }
+
     public void Demand(ModelGrant right)
     {
         if (right == ModelGrant.None || (Effective & right) != right)
@@ -33,14 +56,16 @@ public sealed class ModelAuthority(Func<ModelGrant> grantedByUser, ModelGrant ho
         if (!args.TryGetProperty("value", out var value))
             return new PureToolResult(callId, false, "configure 需要必需参数 'value'。");
 
-        switch (settingElem.GetString())
+        switch (settingElem.GetString()?.Trim().ToLowerInvariant())
         {
             case "timeout":
                 Demand(ModelGrant.Timeout);
-                if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out var seconds) || seconds is < 1 or > 3600)
-                    return new PureToolResult(callId, false, "timeout 的 value 必须是 1–3600 的整数秒。");
-                if (!args.TryGetProperty("id", out var idElem) || idElem.ValueKind != JsonValueKind.String || idElem.GetString() is not { Length: > 0 } callIdArg)
+                if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out var seconds) || seconds < 1)
+                    return new PureToolResult(callId, false, "timeout 的 value 必须是正整数秒。");
+                if (!args.TryGetProperty("id", out var idElem) || idElem.ValueKind != JsonValueKind.String ||
+                    string.IsNullOrWhiteSpace(idElem.GetString()))
                     return new PureToolResult(callId, false, "timeout 需要非空字符串参数 'id'。");
+                var callIdArg = idElem.GetString()!.Trim();
                 if (!engine().Scheduler.ResetTimeout(callIdArg, TimeSpan.FromSeconds(seconds)))
                     return new PureToolResult(callId, false, "没有对应的在途调用。");
                 break;
@@ -62,7 +87,7 @@ public sealed class ModelAuthority(Func<ModelGrant> grantedByUser, ModelGrant ho
                 if (value.ValueKind != JsonValueKind.String)
                     return new PureToolResult(callId, false, "renderer 的 value 必须是 default 或 provided。");
                 var e = engine();
-                e.Rendering.Stage(value.GetString() switch
+                e.Rendering.Stage(value.GetString()?.Trim().ToLowerInvariant() switch
                 {
                     "default" => null,
                     "provided" => e.Host?.ApplicationServices?.Get<IContextRenderer>() ?? throw new InvalidOperationException("没有已注册的候选渲染器。"),

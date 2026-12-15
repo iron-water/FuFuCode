@@ -50,6 +50,9 @@ public partial class App : Application
         // 扩展对话框经宿主展示以继承当前皮肤；扩展只依赖 ExtensionUi 契约，不引用宿主内部类型。
         // 这一步也让契约程序集先于任何扩展进入默认加载上下文，扩展解析到的是宿主同一份类型。
         Features.Extensions.HostDialogs.Presenter = (dialog, owner) => Views.SkinDialog.ShowAsync<object?>(dialog, owner);
+        Infrastructure.SyntaxHighlighter.RegisterHost();
+        Features.Extensions.ExtensionHostEnvironment.Configure(
+            new Integration.AppExtensionHostEnvironment(() => _options.CreateAppDataLayout().Root));
     }
 
     public override void OnFrameworkInitializationCompleted()

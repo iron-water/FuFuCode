@@ -1,0 +1,140 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:FuFuCode.App.ViewModels"
+             xmlns:views="using:FuFuCode.App.Views"
+             x:Class="FuFuCode.App.Views.WorkspaceFilesView"
+             x:DataType="vm:WorkspaceFilesViewModel"
+             AutomationProperties.Name="项目文件">
+  <Grid x:Name="FilesContent" Background="{DynamicResource AppMicaPageBackground}">
+    <Grid.Styles>
+      <Style Selector="Button.fileTreeRow">
+        <Setter Property="Background" Value="{DynamicResource AppCardBackground}"/>
+        <Setter Property="Margin" Value="0,0,0,4"/>
+        <Setter Property="BorderThickness" Value="0"/>
+        <Setter Property="Padding" Value="0"/>
+        <Setter Property="HorizontalAlignment" Value="Stretch"/>
+        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="Template">
+          <ControlTemplate>
+            <Border x:Name="FileRowSurface" Background="{TemplateBinding Background}"
+                    BorderThickness="0" CornerRadius="{DynamicResource ControlCornerRadius}" Padding="4,0">
+              <ContentPresenter Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                                HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center"/>
+            </Border>
+          </ControlTemplate>
+        </Setter>
+      </Style>
+      <Style Selector="Button.fileTreeRow:pointerover">
+        <Setter Property="Background" Value="{DynamicResource AppHover}"/>
+      </Style>
+      <Style Selector="Button.fileTreeRow.selected">
+        <Setter Property="Background" Value="{DynamicResource AppHover}"/>
+      </Style>
+      <Style Selector="Button.fileTreeRow.selected /template/ Border#FileRowSurface,
+                       Button.fileTreeRow:focus-visible /template/ Border#FileRowSurface">
+        <Setter Property="BorderBrush" Value="{DynamicResource AppAccent}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+      </Style>
+    </Grid.Styles>
+
+    <!-- 列表态：文件目录浏览 -->
+    <Grid x:Name="FilesListContainer" IsVisible="{Binding !IsFilePreviewOpen}" RowDefinitions="Auto,*,Auto">
+      <StackPanel Grid.Row="0" Spacing="6" Margin="12,8,12,8">
+        <Grid ColumnDefinitions="*,Auto">
+          <TextBlock Classes="bodyStrong" Text="项目文件" VerticalAlignment="Center"/>
+          <Button Grid.Column="1" Classes="iconButton" Command="{Binding RefreshFilesCommand}" AutomationProperties.Name="刷新文件">
+            <PathIcon Data="{StaticResource Icon.ArrowClockwise}" Width="14" Height="14"/>
+          </Button>
+        </Grid>
+        <TextBox Classes="searchInput" Text="{Binding FileFilter}" PlaceholderText="搜索项目文件" AutomationProperties.Name="搜索项目文件"/>
+        <ProgressBar IsIndeterminate="True" IsVisible="{Binding IsFileOperationLoading}" Height="2"/>
+        <TextBlock Classes="caption" Text="{Binding FilesError}" IsVisible="{Binding HasFilesError}" TextWrapping="Wrap"/>
+        <TextBlock Classes="caption" Text="没有匹配文件" IsVisible="{Binding IsFilesEmpty}" Margin="0,8"/>
+        <TextBlock Classes="caption" Text="{Binding FileLimitText}" IsVisible="{Binding HasFileLimit}" TextWrapping="Wrap"/>
+      </StackPanel>
+      <ScrollViewer Grid.Row="1" x:Name="FilesTreeScroll" HorizontalScrollBarVisibility="Disabled"
+                    VerticalScrollBarVisibility="Auto" Margin="8,0,8,4">
+        <ItemsControl x:Name="FilesTree" ItemsSource="{Binding FileTreeSections}" KeyDown="FilesList_KeyDown"
+                      Focusable="True" AutomationProperties.Name="项目文件树">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:FileTreeSectionViewModel">
+              <Border Classes="fileTreeSection" Background="Transparent" Padding="0" Margin="0,0,0,6">
+                <views:FileTreeSectionPanel ItemsSource="{Binding Rows}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:WorkspacePanelFileItemViewModel">
+                      <Button Classes="fileTreeRow" Classes.selected="{Binding IsSelected}" Click="FileRow_Click">
+                        <Grid Margin="{Binding Indent}" ColumnDefinitions="16,18,*,Auto" ColumnSpacing="6" Height="32" Background="Transparent">
+                          <PathIcon Data="{StaticResource Icon.CaretDown}" Width="8" Height="8" IsVisible="{Binding IsExpanded}" Foreground="{DynamicResource AppTextSecondary}" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                          <PathIcon Data="{StaticResource Icon.CaretRight}" Width="8" Height="8" IsVisible="{Binding IsCollapsedDirectory}" Foreground="{DynamicResource AppTextSecondary}" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                          <PathIcon Grid.Column="1" Data="{StaticResource Icon.Folder}" Width="14" Height="14" Foreground="{DynamicResource AppTextSecondary}" IsVisible="{Binding IsDirectory}"/>
+                          <PathIcon Grid.Column="1" Data="{StaticResource Icon.Document}" Width="13" Height="13" Foreground="{DynamicResource AppTextDim}" IsVisible="{Binding !IsDirectory}"/>
+                          <TextBlock Grid.Column="2" Text="{Binding Name}" FontSize="14" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                          <TextBlock Grid.Column="3" Classes="caption" Text="{Binding Detail}" IsVisible="{Binding HasDetail}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                        </Grid>
+                      </Button>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </views:FileTreeSectionPanel>
+              </Border>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </ScrollViewer>
+    </Grid>
+
+    <!-- 统一预览宿主 -->
+    <Grid x:Name="FilesPreviewContainer" IsVisible="{Binding IsFilePreviewOpen}" RowDefinitions="Auto,Auto,*">
+      <Border Grid.Row="0" BorderBrush="{DynamicResource AppBorderBrush}" BorderThickness="0"
+              Background="{DynamicResource AppCardBackground}" Padding="8,6">
+        <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="5" VerticalAlignment="Center">
+          <Button Classes="iconButton" Content="←" Command="{Binding CloseFilePreviewCommand}"
+                  AutomationProperties.Name="返回文件列表"/>
+          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4">
+            <Button Classes="iconButton" Content="‹" Command="{Binding PreviewBackCommand}" IsEnabled="{Binding CanPreviewBack}"/>
+            <Button Classes="iconButton" Content="›" Command="{Binding PreviewForwardCommand}" IsEnabled="{Binding CanPreviewForward}"/>
+          </StackPanel>
+          <StackPanel Grid.Column="2" Margin="6,0" VerticalAlignment="Center" Spacing="2">
+            <TextBlock Classes="bodyStrong" Text="{Binding PreviewFileName}" TextTrimming="CharacterEllipsis"/>
+            <TextBlock Classes="caption mono" Text="{Binding PreviewFilePath}" TextTrimming="CharacterEllipsis"
+                       Foreground="{DynamicResource AppTextSecondary}"/>
+          </StackPanel>
+          <StackPanel Grid.Column="3" HorizontalAlignment="Right" VerticalAlignment="Center" Spacing="2">
+            <TextBlock Classes="caption mono" Text="{Binding PreviewFileSize}" HorizontalAlignment="Right" Foreground="{DynamicResource AppTextSecondary}"/>
+            <TextBlock Classes="caption" Text="{Binding PreviewFileDetail}" HorizontalAlignment="Right" Foreground="{DynamicResource AppTextSecondary}"/>
+          </StackPanel>
+        </Grid>
+      </Border>
+      <Border Grid.Row="1" BorderBrush="{DynamicResource AppDividerSubtle}" BorderThickness="0" Padding="8,4">
+        <WrapPanel Orientation="Horizontal" ItemSpacing="4" LineSpacing="4">
+          <TextBlock Classes="caption" Text="{Binding PreviewResult.DisplayType}" VerticalAlignment="Center"/>
+          <TextBlock Classes="caption mono" Text="{Binding PreviewResult.Format}" VerticalAlignment="Center"/>
+          <TextBox x:Name="PreviewFindBox" Classes="searchInput" Width="150" PlaceholderText="查找文本" Padding="6,2"
+                   IsVisible="{Binding IsTextPreviewToolbar}" TextChanged="PreviewFindBox_TextChanged"
+                   AutomationProperties.Name="预览内查找"/>
+          <Button Classes="subtle" Content="上一个" Padding="7,2" Command="{Binding FindPreviousCommand}"
+                  IsVisible="{Binding IsTextPreviewToolbar}"/>
+          <Button Classes="subtle" Content="下一个" Padding="7,2" Command="{Binding FindNextCommand}"
+                  IsVisible="{Binding IsTextPreviewToolbar}"/>
+          <TextBlock Classes="caption" Text="{Binding FindStatus}" VerticalAlignment="Center"
+                     IsVisible="{Binding IsTextPreviewToolbar}"/>
+          <Button Classes="subtle" Content="换行" Padding="7,2" Command="{Binding TogglePreviewWordWrapCommand}"
+                  IsVisible="{Binding IsTextPreviewToolbar}"/>
+          <Button Classes="subtle" Content="缩小" Padding="7,2" Command="{Binding ZoomImageOutCommand}" IsVisible="{Binding IsImagePreview}"/>
+          <Button Classes="subtle" Content="放大" Padding="7,2" Command="{Binding ZoomImageInCommand}" IsVisible="{Binding IsImagePreview}"/>
+          <Button Classes="subtle" Content="适配" Padding="7,2" Command="{Binding FitImageCommand}" IsVisible="{Binding IsImagePreview}"/>
+          <Button Classes="subtle" Content="原始尺寸" Padding="7,2" Command="{Binding OriginalImageCommand}" IsVisible="{Binding IsImagePreview}"/>
+          <Button Classes="subtle" Content="↶" Padding="7,2" Command="{Binding RotateImageLeftCommand}" IsVisible="{Binding IsImagePreview}"/>
+          <Button Classes="subtle" Content="↷" Padding="7,2" Command="{Binding RotateImageRightCommand}" IsVisible="{Binding IsImagePreview}"/>
+          <Button Classes="subtle" Content="棋盘" Padding="7,2" Command="{Binding ToggleImageCheckerboardCommand}" IsVisible="{Binding IsImagePreview}"/>
+          <Button Classes="subtle" Content="复制路径" Padding="7,2" Command="{Binding CopyPreviewPathCommand}"/>
+          <Button Classes="subtle" Content="复制源码" Padding="7,2" Command="{Binding CopyPreviewSourceCommand}" IsVisible="{Binding CanCopyPreviewSource}"/>
+          <Button Classes="subtle" Content="{Binding PreviewSourceToggleText}" Padding="7,2" Command="{Binding TogglePreviewSourceCommand}" IsVisible="{Binding CanShowPreviewSource}"/>
+          <Button Classes="subtle" Content="保存 PNG" Padding="7,2" Click="OnDownloadDiagram" IsVisible="{Binding IsDiagramPreview}"/>
+          <Button Classes="subtle" Content="系统打开" Padding="7,2" Click="OpenPreviewInSystem_Click"/>
+        </WrapPanel>
+      </Border>
+      <ContentControl x:Name="PreviewHost" Grid.Row="2" Content="{Binding PreviewHost}"/>
+    </Grid>
+  </Grid>
+</UserControl>

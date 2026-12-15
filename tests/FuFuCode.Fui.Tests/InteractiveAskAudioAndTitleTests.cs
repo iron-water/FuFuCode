@@ -317,10 +317,12 @@ internal static class InteractiveAskAudioAndTitleTests
                 }
                 """;
 
-            // Headless without handler returns clean error without hanging.
-            var noUiRes = await dispatcher.DispatchAsync(new PureToolCall("c0", "ask_user", askArgs));
-            Require(!noUiRes.Success && noUiRes.Content.Contains("交互式问答界面", StringComparison.Ordinal),
-                "ask_user fails cleanly in headless mode without blocking");
+            // A bare dispatcher has neither an interactive UI nor a host inbox to suspend on.
+            var noUiRes = await dispatcher.DispatchAsync(new PureToolCall("c0", "ask_user", askArgs))
+                .WaitAsync(TimeSpan.FromSeconds(3));
+            Require(noUiRes is { Success: false, Suspension: null } &&
+                    noUiRes.Content.Contains("文字提问", StringComparison.Ordinal),
+                "ask_user without a handler must suggest a text question instead of suspending or assuming consent");
 
             // With handler in Plan mode succeeds cleanly!
             dispatcher.AskUserHandler = (req, _) => Task.FromResult(new UserQuestionResponse(

@@ -301,30 +301,31 @@ internal static class SecurityTests
                     });
             checks.Check(fake.Calls == callsBefore, "actual agent loop rechecks policy after approval");
             second.Update(s => s with { FileRules = [new("**/read-ask.txt", SecurityAction.Ask)] });
+            var member = new AgentIdentity("operator").Delegate("reviewer", "team", "default");
+            var memberHost = new KernelHost("member", workspace, ToolEffect.Read) { Agent = member };
             var childGuard = new SecurityToolDispatcher(fake, evaluator, audit);
             var childApprovals = 0;
             var childCalls = fake.Calls;
-            using (var runner = new SubagentRunner(AgentRegistry.Discover(workspace, Path.Combine(root, "empty-home")),
-                new TestModel(readAsk), childGuard, null, workspace)
-            { ApprovalGate = (_, _) => { childApprovals++; return Task.FromResult(true); } })
+            var readRequest = new PureModelRequest([new(PureAgentRole.User, "read a protected file")], ["read_file"], "offline");
+            var approved = new PureCSharpAgentEngine(childGuard, new TestModel(readAsk))
             {
-                await runner.RunAsync(new SubagentTaskSpec("read a protected file", Agent: "explore"), default);
-            }
-            checks.Check(childApprovals == 1 && fake.Calls == childCalls + 1, "wrapped read subagent obtains its own security approval");
+                Host = memberHost,
+                ApprovalGate = (_, _) => { childApprovals++; return Task.FromResult(true); },
+            };
+            await approved.RunTurnAsync(readRequest);
+            checks.Check(childApprovals == 1 && fake.Calls == childCalls + 1, "member obtains its own security approval");
             childCalls = fake.Calls;
-            using (var runner = new SubagentRunner(AgentRegistry.Discover(workspace, Path.Combine(root, "empty-home")),
-                new TestModel(readAsk), childGuard, null, workspace))
-            {
-                await runner.RunAsync(new SubagentTaskSpec("read a protected file", Agent: "explore"), default);
-            }
-            checks.Check(fake.Calls == childCalls, "wrapped read subagent without approval still denies ask");
-            checks.Check(store.Current.Subagents is { MaxConcurrency: null, MaxDepth: null, MaxBatchSize: null }, "subagent policy defaults to unlimited");
-            try { store.Update(s => s with { Subagents = s.Subagents with { MaxConcurrency = 0 } }); checks.Check(false, "subagent policy validation"); }
-            catch (ArgumentException) { checks.Check(true, "subagent concurrency lower bound validated"); }
-            try { store.Update(s => s with { Subagents = s.Subagents with { MaxDepth = -1 } }); checks.Check(false, "subagent depth validation"); }
-            catch (ArgumentException) { checks.Check(true, "subagent depth lower bound validated"); }
-            try { store.Update(s => s with { Subagents = s.Subagents with { MaxBatchSize = 0 } }); checks.Check(false, "subagent batch validation"); }
-            catch (ArgumentException) { checks.Check(true, "subagent batch lower bound validated"); }
+            var unapproved = new PureCSharpAgentEngine(childGuard, new TestModel(readAsk)) { Host = memberHost };
+            await unapproved.RunTurnAsync(readRequest);
+            checks.Check(fake.Calls == childCalls && unapproved.Events.Read().Any(e => e.Kind == "result" && e.Result?.Success == false),
+                "another member turn without an approval listener still denies ask");
+            checks.Check(store.Current.Dispatch is { MaxConcurrency: null, MaxDepth: null, MaxBatchSize: null }, "dispatch policy defaults to unlimited");
+            checks.Throws<ArgumentException>(() => store.Update(s => s with { Dispatch = s.Dispatch with { MaxConcurrency = 0 } }),
+                "dispatch concurrency lower bound validated");
+            checks.Throws<ArgumentException>(() => store.Update(s => s with { Dispatch = s.Dispatch with { MaxDepth = -1 } }),
+                "dispatch depth lower bound validated");
+            checks.Throws<ArgumentException>(() => store.Update(s => s with { Dispatch = s.Dispatch with { MaxBatchSize = 0 } }),
+                "dispatch batch lower bound validated");
             File.WriteAllText(store.FilePath, "{broken");
             checks.Check(evaluator.Evaluate(Call("read_file", new { path = "safe.txt" })).Action == SecurityAction.Deny, "malformed policy fail closed");
             second.Update(_ => new SecuritySettings { Enabled = true });
@@ -337,66 +338,44 @@ internal static class SecurityTests
             checks.Check(ApprovalRuleStore.Remove(rulesRoot, workspace, "run_command") && ApprovalRuleStore.List(rulesRoot).Count == 0, "approval rule store removes rule");
             checks.Check(ApprovalRuleStore.Add(rulesRoot, workspace, "write_file") && ApprovalRuleStore.Clear(rulesRoot) && ApprovalRuleStore.List(rulesRoot).Count == 0, "approval rule store clears");
             var keyed = SecurityPolicyKeys.Apply(new SecuritySettings(), SecurityPolicyKeys.WriteIsolation, "true");
-            keyed = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SubagentsMaxConcurrency, "3");
-            keyed = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SubagentsEffects, "read,write,network");
-            keyed = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SubagentsAllowedModels, "deepseek-*, claude-haiku-*, DEEPSEEK-*");
-            keyed = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SubagentsAllowSkills, "false");
-            keyed = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SubagentsAllowMcp, "false");
-            keyed = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SubagentsAllowScripts, "false");
-            keyed = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SubagentsAllowExtensions, "false");
-            keyed = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SubagentsAllowMaxTurnsOverride, "false");
-            keyed = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SubagentsAllowTimeoutOverride, "false");
-            keyed = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SubagentsAllowMaxDepthOverride, "false");
-            keyed = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SubagentsAllowApprovalOverride, "false");
-            keyed = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SubagentsAllowStructuredOutput, "false");
-            keyed = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SubagentsAllowContextRefs, "false");
-            keyed = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SubagentsDefaultEffort, "low");
-            keyed = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SubagentsInlineResultChars, "4096");
-            keyed = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SubagentsMaxRetainedJobs, "128");
             keyed = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SecurityRemoteHttp, "deny");
-            checks.Check(keyed.WriteIsolation &&
-                  keyed.Subagents.MaxConcurrency == 3 &&
-                  keyed.Subagents.AllowedEffects == (ToolEffect.Read | ToolEffect.Write | ToolEffect.Network) &&
-                  Equals(SecurityPolicyKeys.Read(keyed, SecurityPolicyKeys.SubagentsEffects), "read,write,network") &&
-                  keyed.Subagents.AllowedModels.SequenceEqual(["deepseek-*", "claude-haiku-*"]) &&
-                  !keyed.Subagents.AllowSkills && !keyed.Subagents.AllowMcp && !keyed.Subagents.AllowScripts && !keyed.Subagents.AllowExtensions &&
-                  !keyed.Subagents.AllowMaxTurnsOverride && !keyed.Subagents.AllowTimeoutOverride &&
-                  !keyed.Subagents.AllowMaxDepthOverride && !keyed.Subagents.AllowApprovalOverride &&
-                  !keyed.Subagents.AllowStructuredOutput && !keyed.Subagents.AllowContextRefs &&
-                  keyed.Subagents.DefaultEffort == "low" &&
-                  keyed.Subagents.InlineResultChars == 4096 &&
-                  keyed.Subagents.MaxRetainedJobs == 128 &&
-                  keyed.RemoteHttpAction == SecurityAction.Deny,
-                "shared security policy keys apply cleanly including all subagent capability policies and thresholds");
-            var partialSubJson = """{"Enabled":true}""";
-            var deserializedPartialSub = JsonSerializer.Deserialize<SubagentPolicy>(partialSubJson)!;
-            checks.Check(deserializedPartialSub.AllowMaxTurnsOverride &&
-                         deserializedPartialSub.AllowTimeoutOverride &&
-                         deserializedPartialSub.AllowMaxDepthOverride &&
-                         deserializedPartialSub.AllowApprovalOverride &&
-                         deserializedPartialSub.AllowStructuredOutput &&
-                         deserializedPartialSub.AllowContextRefs,
-                "missing override toggle keys in legacy SubagentPolicy JSON deserialize as open (true)");
-            var clearedModels = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SubagentsAllowedModels, "null");
-            var resetEffects = SecurityPolicyKeys.Apply(clearedModels, SecurityPolicyKeys.SubagentsEffects, "all");
-            resetEffects = SecurityPolicyKeys.Apply(resetEffects, SecurityPolicyKeys.SubagentsDefaultEffort, "null");
-            resetEffects = SecurityPolicyKeys.Apply(resetEffects, SecurityPolicyKeys.SubagentsInlineResultChars, "null");
-            resetEffects = SecurityPolicyKeys.Apply(resetEffects, SecurityPolicyKeys.SubagentsMaxRetainedJobs, "null");
-            checks.Check(clearedModels.Subagents.AllowedModels.Count == 0 &&
-                  resetEffects.Subagents.AllowedEffects == ToolEffect.All &&
-                  resetEffects.Subagents.DefaultEffort is null &&
-                  resetEffects.Subagents.InlineResultChars is null &&
-                  resetEffects.Subagents.MaxRetainedJobs is null &&
-                  Equals(SecurityPolicyKeys.Read(resetEffects, SecurityPolicyKeys.SubagentsEffects), "all"),
-                "subagent allowed-models, effects, effort, and thresholds reset cleanly via null/all");
-            try { SecurityPolicyKeys.ParseEffects("bogus_effect"); checks.Check(false, "invalid subagent effect rejected"); }
-            catch (ArgumentException) { checks.Check(true, "invalid subagent effect rejected"); }
-            try { SecurityPolicyKeys.ParseOptionalEffort("ultra", SecurityPolicyKeys.SubagentsDefaultEffort); checks.Check(false, "invalid effort rejected"); }
-            catch (ArgumentException) { checks.Check(true, "invalid effort rejected"); }
-            try { SecurityPolicyKeys.Apply(new SecuritySettings(), SecurityPolicyKeys.SubagentsInlineResultChars, "512"); checks.Check(false, "inline chars lower bound rejected"); }
-            catch (ArgumentException) { checks.Check(true, "inline chars lower bound rejected"); }
-            try { SecurityPolicyKeys.Apply(new SecuritySettings(), SecurityPolicyKeys.SubagentsMaxRetainedJobs, "2048"); checks.Check(false, "max retained upper bound rejected"); }
-            catch (ArgumentException) { checks.Check(true, "max retained upper bound rejected"); }
+            checks.Check(keyed.WriteIsolation && keyed.RemoteHttpAction == SecurityAction.Deny &&
+                         Equals(SecurityPolicyKeys.Read(keyed, SecurityPolicyKeys.WriteIsolation), true),
+                "shared security policy keys still apply and read back independently of dispatch");
+            CheckLegacyDispatch(checks, Path.Combine(root, "legacy-dispatch"));
+            var saved = store.Update(s => s with
+            {
+                Dispatch = s.Dispatch with
+                {
+                    MaxConcurrency = 3,
+                    AllowedEffects = ToolEffect.Read | ToolEffect.Write | ToolEffect.Network,
+                    AllowedModels = ["deepseek-*", "claude-haiku-*", "DEEPSEEK-*"],
+                    AllowSkills = false, AllowMcp = false, AllowScripts = false, AllowExtensions = false,
+                    AllowAttach = false, AllowFork = false, DefaultEffort = "持续",
+                },
+            });
+            var dispatch = new SecurityPolicyStore(data).Current.Dispatch;
+            checks.Check(dispatch.MaxConcurrency == 3 &&
+                         dispatch.AllowedEffects == (ToolEffect.Read | ToolEffect.Write | ToolEffect.Network) &&
+                         dispatch.AllowedModels.SequenceEqual(["deepseek-*", "claude-haiku-*"]) &&
+                         !dispatch.AllowSkills && !dispatch.AllowMcp && !dispatch.AllowScripts && !dispatch.AllowExtensions &&
+                         !dispatch.AllowAttach && !dispatch.AllowFork && dispatch.DefaultEffort == "persistent" &&
+                         saved.Dispatch.DefaultEffort == dispatch.DefaultEffort,
+                "validated member dispatch limits, normalized models and effort survive policy store reload");
+            var defaults = JsonSerializer.Deserialize<DispatchPolicy>("""{"Enabled":true}""")!;
+            checks.Check(defaults.AllowAttach && defaults.AllowFork && defaults.AllowSkills && defaults.AllowMcp &&
+                         defaults.AllowScripts && defaults.AllowExtensions && defaults.AllowModelOverride,
+                "missing dispatch toggles take their unrestricted defaults");
+            var reset = store.Update(s => s with { Dispatch = defaults }).Dispatch;
+            checks.Check(reset.AllowedModels.Count == 0 && reset.AllowedEffects == ToolEffect.All &&
+                         reset.DefaultEffort is null && reset.MaxConcurrency is null,
+                "member dispatch defaults remove model, effect and concurrency limits");
+            checks.Throws<ArgumentException>(() => store.Update(s => s with { Dispatch = s.Dispatch with { AllowedEffects = (ToolEffect)256 } }),
+                "invalid dispatch effect rejected");
+            checks.Check((defaults with { DefaultEffort = "ultra" }).Validate().DefaultEffort == "ultra",
+                "dispatch policy accepts the extended ultra effort");
+            checks.Throws<ArgumentException>(() => (defaults with { DefaultEffort = "invalid effort!" }).Validate(),
+                "malformed dispatch effort rejected");
             // BrowserRelaySessionService never auto-trusts a protected project
             var relayRoot = Path.Combine(root, "relay-trust-data");
             var untrustedProj = Path.Combine(root, "relay-untrusted-proj");
@@ -427,6 +406,47 @@ internal static class SecurityTests
             Directory.Delete(root, true);
         }
         
+    }
+
+    private static void CheckLegacyDispatch(Checks checks, string data)
+    {
+        var path = Path.Combine(Directory.CreateDirectory(data).FullName, "security.json");
+        const string legacy = """
+            "Subagents": { "MaxConcurrency": 2, "MaxDepth": 5, "AllowFork": false, "AllowScripts": false,
+                "AllowedEffects": "Read, Write", "AllowedWorkspaces": "SharedRo, SharedRw", "AllowedModels": ["lab-*", "old"] }
+            """;
+        const string current = """
+            "Dispatch": { "MaxConcurrency": 6, "MaxDepth": 1, "AllowAttach": false, "AllowMcp": false,
+                "AllowedEffects": "Read, Execute", "AllowedWorkspaces": "SharedRo, Worktree", "AllowedModels": ["lab-small", "new"] }
+            """;
+        static bool HasLegacyLimits(DispatchPolicy d) =>
+            d is { Enabled: true, MaxConcurrency: 2, MaxDepth: 5, AllowFork: false, AllowScripts: false } &&
+            d.AllowedEffects == (ToolEffect.Read | ToolEffect.Write) &&
+            d.AllowedWorkspaces == (MemberWorkspaceFlags.SharedRo | MemberWorkspaceFlags.SharedRw) &&
+            d.AllowedModels.SequenceEqual(["lab-*", "old"]);
+
+        File.WriteAllText(path, "{" + legacy + "}");
+        var store = new SecurityPolicyStore(data);
+        checks.Check(HasLegacyLimits(store.Current.Dispatch), "legacy-only Subagents ceilings survive loading security.json");
+        store.Update(s => s with { AuditEnabled = true });
+        var reloaded = new SecurityPolicyStore(data).Current;
+        checks.Check(reloaded.AuditEnabled && HasLegacyLimits(reloaded.Dispatch),
+            "saving an unrelated setting preserves all legacy dispatch ceilings after reload");
+
+        foreach (var firstLegacy in new[] { true, false })
+        {
+            var fields = firstLegacy ? legacy + "," + current : current + "," + legacy;
+            File.WriteAllText(path, "{" + fields + "}");
+            var merged = store.Current.Dispatch;
+            checks.Check(merged is { Enabled: true, MaxConcurrency: 2, MaxDepth: 1, AllowFork: false, AllowScripts: false,
+                             AllowAttach: false, AllowMcp: false, AllowedEffects: ToolEffect.Read, AllowedWorkspaces: MemberWorkspaceFlags.SharedRo } &&
+                         merged.AllowedModels.SequenceEqual(["lab-small"]),
+                $"Subagents and Dispatch intersect both ceilings regardless of key order (legacy first: {firstLegacy})");
+        }
+        File.WriteAllText(path, """{"Dispatch":{"AllowedModels":["new"]},"Subagents":{"AllowedModels":["old"]}}""");
+        checks.Check(!store.Current.Dispatch.Enabled, "disjoint old and new model lists disable dispatch instead of allowing every model");
+        File.WriteAllText(path, """{"Subagents":{"Enabled":false}}""");
+        checks.Check(!store.Current.Dispatch.Enabled, "legacy-only disabled dispatch remains disabled");
     }
 
 sealed class TestModel(PureToolCall call) : IPureModelClient

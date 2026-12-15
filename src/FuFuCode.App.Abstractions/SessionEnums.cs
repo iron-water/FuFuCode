@@ -63,6 +63,8 @@ public enum SessionActivity
 public enum SessionOutcome
 {
     Completed,
+    /// <summary>回合因等待协作答复挂起，尚未完成最终交付。</summary>
+    Suspended,
     Failed,
     Interrupted,
     /// <summary>调用方显式预算耗尽；结果可能不完整，不能当作成功完成。</summary>

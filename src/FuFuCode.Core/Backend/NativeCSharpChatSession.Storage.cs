@@ -70,7 +70,7 @@ public sealed partial class NativeCSharpChatSession
             kernel.RefreshView();
             _stablePrompt = kernel.GetState().History?.FirstOrDefault(m => m.Role == PureAgentRole.System)?.Content;
             // 恢复的历史里已经带着各段落内容，_contextSections 却是空的。
-            // 不武装的话，首轮会把技能/MCP/子代理/工作区全当成“新增”重复注入一遍。
+            // 不武装的话，首轮会把技能/MCP/团队成员/工作区全当成“新增”重复注入一遍。
             _contextNotesArmed = false;
             RestoreSelection(kernel.Events.LastSelection);
             _lastDiskWriteUtc = info.LastWriteTimeUtc;
@@ -143,7 +143,6 @@ public sealed partial class NativeCSharpChatSession
             cleared = _steerQueue.Concat(_queue).Select(entry => entry.Text).ToArray();
             _queue.Clear();
             _steerQueue.Clear();
-            _subagentNotifications.Clear();
             cts = _activeCts;
             if (cts is not null && _activity != SessionActivity.Cancelling)
                 _activity = SessionActivity.Cancelling;
@@ -152,7 +151,6 @@ public sealed partial class NativeCSharpChatSession
             _retiredBackgroundCts.Add(oldBg);
             try { oldBg.Cancel(); } catch (ObjectDisposedException) { }
         }
-        _subagents?.CancelAllBackground();
         if (cleared.Length > 0)
         {
             Emit(new SessionEvent.QueueCleared(cleared));
@@ -217,12 +215,10 @@ public sealed partial class NativeCSharpChatSession
     public async ValueTask DisposeAsync()
     {
         Dispose();
-        _subagents?.CancelAllBackground();
         Task turn;
         lock (_gate) turn = _activeTurn;
         await turn.ConfigureAwait(false);
         await DrainDetachedTasksAsync(CancellationToken.None).ConfigureAwait(false);
-        if (_subagents is not null) await _subagents.DisposeAsync().ConfigureAwait(false);
         if (_scripts is not null) await _scripts.DisposeAsync().ConfigureAwait(false);
         if (_mcp is not null)
             await _mcp.DisposeAsync().ConfigureAwait(false);

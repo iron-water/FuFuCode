@@ -29,7 +29,6 @@ public sealed record HostSessionState(
     IReadOnlyList<string> RecoverableQueue,
     string? PlanSnippet,
     IReadOnlyList<HostBackgroundCommand> BackgroundCommands,
-    IReadOnlyList<NativeSubagentJobSnapshot> Subagents,
     bool PreviousRunInterrupted,
     bool CanSendImages,
     long? ContextWindow,
@@ -72,8 +71,6 @@ public sealed record HostInspection(
     ContextSnapshot? Round,
     double? CompactionThreshold = null);
 
-public sealed record HostMoved(HostSessionInfo Session, string TargetProjectPath, string TargetProjectName,
-    string? TargetSectionName, bool CreatedProject, int RelocatedAssets);
 
 /// <summary>发送方式：立即（要求空闲）、插话、后续（两者要求有回合在跑）。</summary>
 public enum HostDelivery
@@ -92,8 +89,6 @@ public sealed record HostRuntimeFacts(
     IReadOnlyList<HostExtensionTool> ExtensionTools,
     IReadOnlyList<HostSkill> Skills,
     HostMcp? Mcp,
-    bool SubagentsActive,
-    IReadOnlyList<NativeSubagentDescriptor> Subagents,
     IReadOnlyList<HostExtension> Extensions,
     IReadOnlyList<ExtensionScanError> ScanErrors,
     ProjectTrustStatus Trust,
@@ -199,7 +194,22 @@ public sealed record HostExtensionPanelSnapshot(
     string Title,
     IReadOnlyList<ExtensionPanelMetric> Metrics,
     IReadOnlyList<string> Rows,
-    IReadOnlyList<HostExtensionPanelAction> Actions);
+    IReadOnlyList<HostExtensionPanelAction> Actions,
+    string? Badge = null,
+    IReadOnlyList<SidebarPanelLine>? Lines = null);
+
+public sealed record HostSidebarPanelDescriptor(
+    string ExtensionId,
+    string PanelId,
+    string Title,
+    string ShortTitle,
+    string Icon,
+    string AppIconKey,
+    SidebarZone DefaultZone,
+    int Order,
+    string? FullscreenCommand,
+    IReadOnlyList<string> Aliases,
+    string? Badge = null);
 
 public sealed record HostExtensionPanelActionArgs(string Id, string PanelId, string ActionId);
 
@@ -308,7 +318,7 @@ public sealed record HostPendingApprovalsSnapshot(
     IReadOnlyList<HostPendingApprovalEntry> Approvals,
     IReadOnlyList<HostPendingDialogEntry> Dialogs);
 
-// ── 受管自动化会话（AutoDev Graph / 独立盲审）执行规格与反向工具调用契约 ──
+// 受管会话执行规格与反向工具调用契约
 
 public sealed record HostToolSpec(
     string Name,

@@ -144,7 +144,7 @@ public sealed partial class ProductionToolDispatcher
 
         if (hasFiles)
         {
-            if (HasAnyNonNullProperty(root, "path", "old_string", "new_string", "edits", "replace_all", "regex", "start_line", "end_line"))
+            if (HasAnyNonNullProperty(root, "path", "file_path", "old_string", "new_string", "edits", "replace_all", "regex", "start_line", "end_line"))
                 return new PureToolResult(call.Id, false, "files 与 path/old_string/new_string/edits 不能同时提供，请二选一。");
             if (filesElem.ValueKind != JsonValueKind.Array || filesElem.GetArrayLength() == 0)
                 return new PureToolResult(call.Id, false, "files 必须是非空数组。");
@@ -187,7 +187,7 @@ public sealed partial class ProductionToolDispatcher
         request = null;
         error = null;
 
-        if (!obj.TryGetProperty("path", out var pathElem) ||
+        if (!(obj.TryGetProperty("path", out var pathElem) || obj.TryGetProperty("file_path", out pathElem)) ||
             pathElem.ValueKind != JsonValueKind.String ||
             pathElem.GetString() is not { } relPath ||
             string.IsNullOrWhiteSpace(relPath))

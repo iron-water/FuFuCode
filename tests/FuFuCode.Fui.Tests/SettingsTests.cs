@@ -228,7 +228,7 @@ internal static class SettingsTests
     private static void StatusSegments()
     {
         var settings = FuiSettings.Default with { StatusSegments = ["model", "project", "queue"] };
-        var rendered = FuiStatusLine.Segments(settings, new("fui", "model-a", "FUMO", 2, 1, 3, null));
+        var rendered = FuiStatusLine.Segments(settings, new("fui", "model-a", "FUMO", 2, null));
         Eq("⬢ model-a · ▸ fui · ⇥ 2", rendered, "status segment registry render");
         Require(!rendered.Contains("FUMO", StringComparison.Ordinal),
             "disabled status segments are absent");
@@ -239,12 +239,12 @@ internal static class SettingsTests
         Require(settings.StatusSegments.Contains("runtime"), "status segment toggle enables");
 
         var all = FuiSettings.Default;
-        var text = FuiStatusLine.Segments(all, new("fui", "m", "FUMO", 1, 2, 3, null));
+        var text = FuiStatusLine.Segments(all, new("fui", "m", "FUMO", 1, null));
         Require(text.Contains("FUMO", StringComparison.Ordinal) &&
                 text.Contains("⇥ 1", StringComparison.Ordinal) &&
                 !text.Contains("∑", StringComparison.Ordinal) &&
                 !text.Contains("◇", StringComparison.Ordinal),
-            "legacy sigma usage and subagent counts are retired from status segments");
+            "legacy usage and counters are retired from status segments");
 
         // Unified tool badges in bottom-right (default context = used/compactionPoint, flexible format per tool, model-effort style toggle in tools-hub).
         var root = NewRoot();
@@ -267,11 +267,11 @@ internal static class SettingsTests
             Eq("context", view.ToolBadges[0].Action, "context badge routes click to context tool");
 
             // Near/past compaction point colors warn/error.
-            var warnBadge = FuiToolStatusCatalog.RenderBadge("context", new(750_000, 1_000_000, 0.85, "2.3.8", null, null, null, null, 0, 0, 0, 0, 0, 0, null, false, false, null));
+            var warnBadge = FuiToolStatusCatalog.RenderBadge("context", new(750_000, 1_000_000, 0.85, "2.3.8", null, null, null, null, 0, 0, 0, null, false, false, null));
             Eq(Ink.ToolWarn, warnBadge.Ink, "context badge warns near compaction threshold");
-            var overBadge = FuiToolStatusCatalog.RenderBadge("context", new(860_000, 1_000_000, 0.85, "2.3.8", null, null, null, null, 0, 0, 0, 0, 0, 0, null, false, false, null));
+            var overBadge = FuiToolStatusCatalog.RenderBadge("context", new(860_000, 1_000_000, 0.85, "2.3.8", null, null, null, null, 0, 0, 0, null, false, false, null));
             Eq(Ink.Error, overBadge.Ink, "context badge flags reaching compaction threshold");
-            var emptySample = FuiToolStatusCatalog.RenderBadge("context", new(null, 1_000_000, 0.85, "2.3.8", null, null, null, null, 0, 0, 0, 0, 0, 0, null, false, false, null));
+            var emptySample = FuiToolStatusCatalog.RenderBadge("context", new(null, 1_000_000, 0.85, "2.3.8", null, null, null, null, 0, 0, 0, null, false, false, null));
             Eq("-/850k", emptySample.Text, "unmeasured first turn shows -/compactionPoint");
 
             // Open tools-hub, verify DetailOptions + model-effort style toggle via Right/Left arrow & DetailOption click.
@@ -303,11 +303,11 @@ internal static class SettingsTests
             Require(!store.Current.StatusTools.Contains("plan"), "clicking right-pane DetailOption unpins plan badge");
             Key(ui, ConsoleKey.Escape);
 
-            // Legacy "usage" & "subagents" in statusSegments on disk still load safely without throwing.
+            // Legacy "usage" & "retired" in statusSegments on disk still load safely without throwing.
             File.WriteAllText(Path.Combine(root.FullName, "fui", "settings.json"),
-                """{"version":2,"statusSegments":["model","usage","subagents"]}""");
+                """{"version":2,"statusSegments":["model","usage","retired"]}""");
             var migrated = FuiSettingsStore.Load(root.FullName);
-            Eq("model", string.Join(',', migrated.Current.StatusSegments), "legacy usage/subagents segments load gracefully");
+            Eq("model", string.Join(',', migrated.Current.StatusSegments), "legacy usage/retired segments load gracefully");
         }
         finally { root.Delete(true); }
     }
@@ -756,7 +756,7 @@ internal static class SettingsTests
             SessionFileStats: "24.5 KB · 更新于 2026-12-07 03:54:00",
             TurnLockStatus: "空闲",
             DiagnosticLogStats: "4.2 KB",
-            DatabaseStats: "desktop.db 1.2 MB · 3 个项目 · 12 个会话（活跃 2 / 归档 10）",
+            DatabaseStats: "desktop.db 1.2 MB · 3 个项目 · 12 个会话",
             ProjectTrust: "已信任（无项目级可扩展资源）",
             DiskFreeSpace: "数据卷 C: 剩余 80.0 GB / 500.0 GB (NTFS)",
             ToolSummary: "内置 18 · 扩展 2 · 当前声明 20",
@@ -765,7 +765,6 @@ internal static class SettingsTests
             McpSummary: "共 1 个 · 已连 1 · 在途 0 · 项目信任 关（magpie[stdio:已连]）",
             McpIssues: [],
             SkillsSummary: "已加载 4 个",
-            SubagentSummary: "运行时 激活 · 定义 3 个 · 作业 运行 0 / 完成 1 / 失败 0 / 中断 0",
             BrowserRelayStatus: "运行中 · 127.0.0.1:54321 · 扩展未连 · 外部浏览器 关",
             DiagramAndMathStatus: "图表 1 个扩展渲染器（mermaid）· 外部 TeX：available",
             GitStatus: "main @ 3986898e · 工作区干净",
@@ -777,7 +776,6 @@ internal static class SettingsTests
             ClipboardStatus: "文本 有（12 字符）· 图片 无",
             TranscriptLineCount: 10,
             AttachmentCount: 1,
-            ActiveAgentJobs: 0,
             BackgroundCommandCount: 0);
         var fullReport = FuiDoctor.Format(FuiSettings.Default, wt, runtime, wtEnv, @"C:\Projects\FuFuCode", liveSnap, localCtx);
         Require(fullReport.Contains("实时快照", StringComparison.Ordinal) &&
@@ -922,29 +920,6 @@ internal static class SettingsTests
             Eq(null, new FuFuCode.Core.AppSettingsStore(new FuFuCode.Core.AppDataLayout(root.FullName)).Current.Fumo,
                 "resetting fumo.checkpoints back to auto clears default Fumo block in settings.json");
 
-            // 6 项新增子代理策略键在 FUI /settings 与全局 security.json 闭环
-            foreach (var subKey in new[]
-            {
-                FuFuCode.Core.Security.SecurityPolicyKeys.SubagentsEffects,
-                FuFuCode.Core.Security.SecurityPolicyKeys.SubagentsAllowedModels,
-                FuFuCode.Core.Security.SecurityPolicyKeys.SubagentsAllowSkills,
-                FuFuCode.Core.Security.SecurityPolicyKeys.SubagentsAllowMcp,
-                FuFuCode.Core.Security.SecurityPolicyKeys.SubagentsAllowScripts,
-                FuFuCode.Core.Security.SecurityPolicyKeys.SubagentsAllowExtensions,
-                FuFuCode.Core.Security.SecurityPolicyKeys.SubagentsAllowMaxTurnsOverride,
-                FuFuCode.Core.Security.SecurityPolicyKeys.SubagentsAllowTimeoutOverride,
-                FuFuCode.Core.Security.SecurityPolicyKeys.SubagentsAllowMaxDepthOverride,
-                FuFuCode.Core.Security.SecurityPolicyKeys.SubagentsAllowApprovalOverride,
-                FuFuCode.Core.Security.SecurityPolicyKeys.SubagentsAllowStructuredOutput,
-                FuFuCode.Core.Security.SecurityPolicyKeys.SubagentsAllowContextRefs,
-                FuFuCode.Core.Security.SecurityPolicyKeys.SubagentsDefaultEffort,
-                FuFuCode.Core.Security.SecurityPolicyKeys.SubagentsInlineResultChars,
-                FuFuCode.Core.Security.SecurityPolicyKeys.SubagentsMaxRetainedJobs,
-            })
-            {
-                Require(FuiSecuritySettingsCatalog.Find(subKey) is not null,
-                    $"FUI security settings catalog exposes {subKey}");
-            }
             Require(FuiFumoSettingsCatalog.Find("fumo.allow-command-timeout-override") is not null,
                 "FUI FUMO catalog exposes fumo.allow-command-timeout-override");
             Type(ui, "/settings set fumo.allow-command-timeout-override false");
@@ -953,49 +928,6 @@ internal static class SettingsTests
                 "FUI /settings set persists fumo.allow-command-timeout-override to global settings.json");
             Type(ui, "/settings set fumo.allow-command-timeout-override true");
             Key(ui, ConsoleKey.Enter, ctrl: true);
-            Type(ui, "/settings set fumo.subagents.effects read,write");
-            Key(ui, ConsoleKey.Enter, ctrl: true);
-            Type(ui, "/settings set fumo.subagents.allowed-models deepseek-*,gpt-*");
-            Key(ui, ConsoleKey.Enter, ctrl: true);
-            Type(ui, "/settings set fumo.subagents.allow-skills false");
-            Key(ui, ConsoleKey.Enter, ctrl: true);
-            Type(ui, "/settings set fumo.subagents.allow-mcp false");
-            Key(ui, ConsoleKey.Enter, ctrl: true);
-            Type(ui, "/settings set fumo.subagents.allow-scripts false");
-            Key(ui, ConsoleKey.Enter, ctrl: true);
-            Type(ui, "/settings set fumo.subagents.allow-extensions false");
-            Key(ui, ConsoleKey.Enter, ctrl: true);
-            Type(ui, "/settings set fumo.subagents.default-effort low");
-            Key(ui, ConsoleKey.Enter, ctrl: true);
-            Type(ui, "/settings set fumo.subagents.inline-result-chars 8192");
-            Key(ui, ConsoleKey.Enter, ctrl: true);
-            Type(ui, "/settings set fumo.subagents.max-retained-jobs 128");
-            Key(ui, ConsoleKey.Enter, ctrl: true);
-            var subPolicy = new FuFuCode.Core.Security.SecurityPolicyStore(root.FullName).Current.Subagents;
-            Require(subPolicy.AllowedEffects == (FuFuCode.Core.Backend.ToolEffect.Read | FuFuCode.Core.Backend.ToolEffect.Write) &&
-                    subPolicy.AllowedModels.SequenceEqual(["deepseek-*", "gpt-*"]) &&
-                    !subPolicy.AllowSkills && !subPolicy.AllowMcp && !subPolicy.AllowScripts && !subPolicy.AllowExtensions &&
-                    subPolicy.DefaultEffort == "low" &&
-                    subPolicy.InlineResultChars == 8192 &&
-                    subPolicy.MaxRetainedJobs == 128,
-                "FUI /settings set persists all subagent policy keys and thresholds directly to global security.json");
-            Type(ui, "/settings set fumo.subagents.allowed-models null");
-            Key(ui, ConsoleKey.Enter, ctrl: true);
-            Type(ui, "/settings set fumo.subagents.effects all");
-            Key(ui, ConsoleKey.Enter, ctrl: true);
-            Type(ui, "/settings set fumo.subagents.default-effort null");
-            Key(ui, ConsoleKey.Enter, ctrl: true);
-            Type(ui, "/settings set fumo.subagents.inline-result-chars null");
-            Key(ui, ConsoleKey.Enter, ctrl: true);
-            Type(ui, "/settings set fumo.subagents.max-retained-jobs null");
-            Key(ui, ConsoleKey.Enter, ctrl: true);
-            var subReset = new FuFuCode.Core.Security.SecurityPolicyStore(root.FullName).Current.Subagents;
-            Require(subReset.AllowedModels.Count == 0 &&
-                    subReset.AllowedEffects == FuFuCode.Core.Backend.ToolEffect.All &&
-                    subReset.DefaultEffort is null &&
-                    subReset.InlineResultChars is null &&
-                    subReset.MaxRetainedJobs is null,
-                "FUI /settings set clears allowed-models, effort, and thresholds with null and resets effects with all");
 
             // FUI CLI flags
             Eq("off", TuiOptions.Parse(["--no-checkpoints"]).CheckpointsMode, "fui --no-checkpoints parses off");

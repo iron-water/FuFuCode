@@ -23,4 +23,9 @@
     <ProjectReference Include="../FuFuCode.Core/FuFuCode.Core.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="FuFuCode.App.Tests" />
+    <InternalsVisibleTo Include="FuFuCode.Extensions.Tests" />
+  </ItemGroup>
+
 </Project>

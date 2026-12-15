@@ -67,6 +67,34 @@ internal sealed class DeferredRefsFork(Workspace workspace, WorkspaceRecord reco
             if (!finished.Task.IsCompleted) lifetime.Cancel();
     }
 
+    // Reuse the primitive's single/multi-file path claims. Prioritize every destination before the
+    // primitive computes diffs, checks preconditions or opens a file for append. Missing parents may
+    // themselves be pending files, so an ambiguous claim falls back to the whole-tree barrier.
+    internal static async Task BeforeWrite(string root, IReadOnlyList<ResourceClaim> claims, CancellationToken ct)
+    {
+        foreach (var claim in claims)
+        {
+            if (claim.Access != ResourceAccess.Write || !Directory.Exists(Path.GetDirectoryName(claim.Key)))
+            {
+                await BeforeAccess(root, null, ct).ConfigureAwait(false);
+                return;
+            }
+            await BeforeAccess(root, claim.Key, ct).ConfigureAwait(false);
+        }
+    }
+
+    internal static async Task BeforeExecution(string root, CancellationToken ct)
+    {
+        if (!Active.TryGetValue(root, out var state)) return;
+        if (!state.finished.Task.IsCompleted)
+        {
+            try { await state.fork.GetExecutionRootAsync(ct).ConfigureAwait(false); }
+            catch (ObjectDisposedException) { /* Completion released the store lease. */ }
+        }
+        // The durable Ready record must also have succeeded before starting a process.
+        await state.RequireReady(ct).ConfigureAwait(false);
+    }
+
     internal static async Task BeforeAccess(string root, string? path, CancellationToken ct)
     {
         if (!Active.TryGetValue(root, out var state)) return;
@@ -87,7 +115,12 @@ internal sealed class DeferredRefsFork(Workspace workspace, WorkspaceRecord reco
                 catch (ObjectDisposedException) { /* Completion released the store lease. */ }
             }
         }
-        if (await state.finished.Task.WaitAsync(ct).ConfigureAwait(false) is { } failure)
+        await state.RequireReady(ct).ConfigureAwait(false);
+    }
+
+    private async Task RequireReady(CancellationToken ct)
+    {
+        if (await finished.Task.WaitAsync(ct).ConfigureAwait(false) is { } failure)
             throw new IOException("工作区后台物化失败，已阻止在不完整目录上执行操作。", failure);
     }
 

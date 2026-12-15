@@ -16,5 +16,6 @@
     <InternalsVisibleTo Include="FuFuCode.Host.Tests" />
     <InternalsVisibleTo Include="FuFuCode.Fui.Tests" />
     <InternalsVisibleTo Include="FuFuCode.App.Tests" />
+    <InternalsVisibleTo Include="FuFuCode.Extensions.Tests" />
   </ItemGroup>
 </Project>

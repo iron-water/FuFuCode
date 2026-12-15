@@ -12,7 +12,7 @@ internal static class CliTests
     {
         await TestDispatchAsync();
         await TestStatusAndRenameAsync(root);
-        await TestGraphMcpStdioAsync(root, dotnet);
+        await TestTeamMcpStdioAsync(root, dotnet);
         await TestNativeSessionDeletionAsync(root);
         await TestSessionSurfaceAsync(root);
         await TestAuditRegressionsAsync(root);
@@ -150,52 +150,26 @@ internal static class CliTests
         }
     }
 
-    /// <summary>真实子进程 fufucode graph mcp 经 FUMO StdioMcpTransport + McpClient 握手、列工具与只读查询。</summary>
-    private static async Task TestGraphMcpStdioAsync(string root, string dotnet)
+    private static async Task TestTeamMcpStdioAsync(string root, string dotnet)
     {
-        var layout = new AppDataLayout(Path.Combine(root, "tmp", "cli-graph-mcp", Guid.NewGuid().ToString("N")));
-        var project = Path.Combine(layout.Root, "project");
-        Directory.CreateDirectory(Path.Combine(project, "src"));
-        await File.WriteAllTextAsync(Path.Combine(project, "src", "App.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\" />\n");
-        await File.WriteAllTextAsync(Path.Combine(project, "src", "App.cs"), "public static class App { }\n");
-
-        var oldOut = Console.Out;
-        try
-        {
-            using var scanOut = new StringWriter();
-            Console.SetOut(scanOut);
-            var scanCode = await FuFuCode.Cli.Program.Main(["graph", "scan", "--project", project, "--app-data", layout.Root]);
-            Console.SetOut(oldOut);
-            Check(scanCode == 0, "CLI graph scan initializes project graph before MCP server launch");
-        }
-        finally { Console.SetOut(oldOut); }
+        var layout = new AppDataLayout(Path.Combine(root, "tmp", "cli-labmen-mcp", Guid.NewGuid().ToString("N")));
+        var project = Directory.CreateDirectory(Path.Combine(layout.Root, "project")).FullName;
 
         var cliDll = typeof(FuFuCode.Cli.Program).Assembly.Location;
         var config = new McpServerConfig(
-            Name: "fufucode-graph",
+            Name: "labmen",
             Transport: "stdio",
             Command: dotnet,
-            Args: [cliDll, "graph", "mcp", "--project", project, "--app-data", layout.Root],
+            Args: [cliDll, "team", "mcp", "--project", project, "--app-data", layout.Root],
             WorkingDirectory: project,
             TimeoutSeconds: 30);
         await using var client = new McpClient(config, new StdioMcpTransport(config));
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
 
         var tools = await client.ListToolsAsync(cts.Token);
-        Check(tools.Count == 5 &&
-              tools.Select(t => t.Name).Order(StringComparer.Ordinal).SequenceEqual(
-                  ["graph_context", "graph_metrics", "graph_organization", "graph_read", "graph_reference"]),
-            "CLI graph mcp child process serves the 5 read-only Graph tools over real stdio MCP");
-
-        using var readArgs = JsonDocument.Parse("""{"full":true}""");
-        var readResult = await client.CallToolAsync("graph_read", readArgs.RootElement, cts.Token);
-        Check(readResult.Success && readResult.Content.Contains("App.cs", StringComparison.Ordinal),
-            "McpClient calls graph_read over stdio and receives scanned project modules");
-
-        using var writeArgs = JsonDocument.Parse("""{"title":"t","goal":"g","moduleIds":[],"acceptance":["a"]}""");
-        var writeResult = await client.CallToolAsync("graph_create_ticket", writeArgs.RootElement, cts.Token);
-        Check(!writeResult.Success,
-            "CLI graph mcp rejects unbound mutation calls over stdio with isError=true");
+        Check(tools.Any(t => t.Name == "team"), "CLI team mcp exposes collaboration over real stdio");
+        using var invalid = JsonDocument.Parse("""{"action":"policy","memberId":"other"}""");
+        await ExpectAsync<FuFuCode.Core.Backend.McpException>(() => client.CallToolAsync("team", invalid.RootElement, cts.Token));
     }
 
     /// <summary>FUMO 会话删除按 fumo/ 租约目录拒绝活会话。</summary>
@@ -370,9 +344,8 @@ internal static class CliTests
             new[] { "browser-relay", "serve", "--bind", "not-an-ip", "--app-data", work },
             new[] { "browser-relay", "devices", "revoke", "d1", "extra", "--app-data", work },
             new[] { "browser-relay", "native-host", "--bogus", "--app-data", work },
-            new[] { "graph", "bogus-cmd", "--project", project, "--app-data", work },
-            new[] { "graph", "trust", "bogus", "--project", project, "--app-data", work },
-            new[] { "graph", "reference", "999", "r1", "--project", project, "--app-data", work },
+            new[] { "trust", "bogus", "--project", project, "--app-data", work },
+            new[] { "team", "bogus-cmd", "--project", project, "--app-data", work },
         })
         {
             var res = await RunAsync(badArgs);
@@ -396,10 +369,6 @@ internal static class CliTests
         Check(helpMain.Code == 0 && helpMain.Out.Contains("FumoHost daemon commands", StringComparison.Ordinal),
             "fufucode help host exits 0 with host usage without starting a chat session");
 
-        // Ensure invalid graph commands left desktop.db/graph.db clean (no project or graph.db created).
-        Check(!File.Exists(layout.DatabasePath) &&
-              Directory.GetFiles(work, "graph.db", SearchOption.AllDirectories).Length == 0,
-            "Invalid graph commands validate before creating project or graph storage");
 
         // 2. Settings: allow-command-timeout-override, bare selectedModel, endpoint round-trip
         var epSet = await RunAsync("settings", "SET", "ENDPOINT",

@@ -45,6 +45,10 @@ public sealed class RemoteHostClient(RemoteSessionOptions options)
         RemoteSession.QueryAsync<IReadOnlyList<HostExtensionPanelSnapshot>>(Options, HostProtocol.Ops.ExtensionsPanels,
             new HostExtensionIdArgs(id), ct);
 
+    public Task<IReadOnlyList<HostSidebarPanelDescriptor>> SidebarPanelsAsync(CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<IReadOnlyList<HostSidebarPanelDescriptor>>(Options, HostProtocol.Ops.ExtensionsSidebarPanels,
+            null, ct);
+
     public async Task<string> RunExtensionPanelActionAsync(string id, string panelId, string actionId, CancellationToken ct = default) =>
         (await RemoteSession.QueryAsync<HostTextResult>(Options, HostProtocol.Ops.ExtensionsRunPanelAction,
             new HostExtensionPanelActionArgs(id, panelId, actionId), ct).ConfigureAwait(false)).Text;
@@ -147,11 +151,6 @@ public sealed class RemoteHostClient(RemoteSessionOptions options)
         RemoteSession.QueryAsync<HostForkResult>(Options, HostProtocol.Ops.Fork,
             new HostForkArgs(sessionId, entryId), ct);
 
-    public Task<HostMoved> MoveSessionAsync(string sessionId, string? targetProjectId, string? targetPath = null,
-        bool createDirectory = false, CancellationToken ct = default) =>
-        RemoteSession.QueryAsync<HostMoved>(Options, HostProtocol.Ops.Move,
-            new HostMoveArgs(sessionId, targetProjectId, targetPath, createDirectory), ct);
-
     /// <summary>
     /// 优雅（或强制）停止当前数据根的 FumoHost 并立即以当前进程权限重新拉起新宿主；
     /// 正在连接的 RemoteSession 会通过断线重连自动接管新宿主并恢复会话。
@@ -192,38 +191,24 @@ public sealed class RemoteHostClient(RemoteSessionOptions options)
 
     internal static async Task WaitForHostExitAsync(AppDataLayout layout, int pid, string? previousEpoch, CancellationToken ct)
     {
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        limit.CancelAfter(TimeSpan.FromSeconds(15));
+        ct.ThrowIfCancellationRequested();
         try
         {
-            using var proc = Process.GetProcessById(pid);
-            if (!proc.HasExited)
-                await proc.WaitForExitAsync(limit.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-        {
-            // 等待 15 秒超时后再检查端点文件；不可将内部超时当作取消。
+            if (pid != Environment.ProcessId)
+            {
+                using var proc = Process.GetProcessById(pid);
+                if (!proc.HasExited) await proc.WaitForExitAsync(ct).ConfigureAwait(false);
+                return;
+            }
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Win32Exception)
         {
-            // 普通权限客户端等待高权限 FumoHost 退出时，WaitForExitAsync 可能因跨完整性拒绝访问抛出 Win32Exception；
-            // 回退为轮询端点文件与进程存活状态。
+            // 跨完整性等待被拒绝时改查端点与进程存活状态。只有调用方取消才中断等待。
         }
 
-        while (!limit.IsCancellationRequested)
-        {
-            var current = HostEndpointFile.Read(layout);
-            if (current is null || current.Pid != pid ||
-                (!string.IsNullOrEmpty(previousEpoch) && !string.Equals(current.Epoch, previousEpoch, StringComparison.Ordinal)))
-                return;
-            try { await Task.Delay(80, limit.Token).ConfigureAwait(false); }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { break; }
-        }
+        while (HostEndpointFile.Read(layout) is { } current && current.Pid == pid &&
+            (string.IsNullOrEmpty(previousEpoch) || current.Epoch == previousEpoch))
+            await Task.Delay(80, ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
-        var leftover = HostEndpointFile.Read(layout);
-        if (leftover is null || leftover.Pid != pid ||
-            (!string.IsNullOrEmpty(previousEpoch) && !string.Equals(leftover.Epoch, previousEpoch, StringComparison.Ordinal)))
-            return;
-        throw new TimeoutException($"等待 FumoHost（PID={pid}）退出超时（15 秒）。");
     }
 }

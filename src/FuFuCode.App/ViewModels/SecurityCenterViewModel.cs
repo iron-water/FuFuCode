@@ -75,7 +75,7 @@ public sealed class SecurityCenterViewModel : ObservableObject
         }
     }
 
-    /// <summary>仅重置安全中心字段（保留高级页的写入隔离、模型授权与子代理策略）。</summary>
+    /// <summary>仅重置安全中心字段（保留高级页的写入隔离与模型授权）。</summary>
     public bool ResetSecurityRules()
     {
         if (_dataRoot is null) return false;

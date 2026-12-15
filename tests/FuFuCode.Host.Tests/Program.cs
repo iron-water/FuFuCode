@@ -4,6 +4,7 @@ internal static class Program
 {
     private static async Task<int> Main(string[] args)
     {
+        if (await WorkspaceScenarios.TryRunAsync(args)) return 0;
         var root = FindRepoRoot();
         var dotnet = Path.Combine(
             Path.GetFullPath(Path.Combine(Path.GetDirectoryName(typeof(object).Assembly.Location)!, "..", "..", "..")),

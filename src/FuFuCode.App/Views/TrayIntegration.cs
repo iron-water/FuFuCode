@@ -81,7 +81,7 @@ internal sealed class TrayIntegration(IMainWindowShell shell)
 
     /// <summary>
     /// 组装托盘右键菜单。NativeMenu 的 NeedsUpdate 会在每次打开前调用，
-    /// 因此固定/最近会话、当前主题色和设置状态都不会变成启动时的旧快照。
+    /// 因此窗口、当前主题色和设置状态都不会变成启动时的旧快照。
     /// </summary>
     private void FillTrayMenu(NativeMenu menu)
     {
@@ -92,14 +92,10 @@ internal sealed class TrayIntegration(IMainWindowShell shell)
             foreach (var window in ApplicationWindows.OpenWindows)
             {
                 var target = window;
-                AddTrayAction(windows, ((IMainWindowShell)target).ViewModel?.Sidebar.CurrentName is { Length: > 0 } name ? name : target.Title ?? "FuFuCode", target.ShowFromTray);
+                AddTrayAction(windows, ((IMainWindowShell)target).ViewModel?.Conversation.CurrentName is { Length: > 0 } name ? name : target.Title ?? "FuFuCode", target.ShowFromTray);
             }
             menu.Add(new NativeMenuItem("窗口") { Menu = windows });
         }
-        menu.Add(new NativeMenuItemSeparator());
-
-        menu.Add(CreateTraySessionMenu("固定会话", pinned: true));
-        menu.Add(CreateTraySessionMenu("最近会话", pinned: false));
         menu.Add(new NativeMenuItemSeparator());
 
         AddTrayAction(menu, "新建会话", () => _ = RunTrayActionAsync(async () =>
@@ -123,58 +119,6 @@ internal sealed class TrayIntegration(IMainWindowShell shell)
         var item = new NativeMenuItem(title);
         item.Click += (_, _) => action();
         menu.Add(item);
-    }
-
-    private NativeMenuItem CreateTraySessionMenu(string title, bool pinned)
-    {
-        var submenu = new NativeMenu();
-        var sessions = TraySessions(pinned);
-        if (sessions.Count == 0)
-        {
-            submenu.Add(new NativeMenuItem(pinned ? "暂无固定会话" : "暂无最近会话") { IsEnabled = false });
-        }
-        else
-        {
-            foreach (var session in sessions.Take(3))
-            {
-                var target = session;
-                var item = new NativeMenuItem(TraySessionTitle(target));
-                item.Click += (_, _) => _ = ActivateTraySessionAsync(target);
-                submenu.Add(item);
-            }
-        }
-        return new NativeMenuItem(title) { Menu = submenu };
-    }
-
-    private IReadOnlyList<SessionRecord> TraySessions(bool pinned)
-    {
-        if (_shell.Host is null) return [];
-        var metadata = _shell.Host.Manager.Metadata;
-        var archivedProjects = ProjectArchive.LoadSet(metadata);
-        var sessions = metadata.ListProjects()
-            .SelectMany(project => metadata.ListSessions(project.Id))
-            .Where(record => SessionPresence.IsEstablished(metadata, record))
-            .Where(record => !SessionArchive.IsArchived(metadata, record, archivedProjects))
-            .Select(record => (Record: record, Presentation: SessionPresentation.Load(metadata, record.Id)))
-            .Where(pair => pinned ? pair.Presentation.Pinned : !pair.Presentation.Pinned)
-            .OrderByDescending(pair => pair.Record.LastOpened)
-            .Select(pair => pair.Record)
-            .Take(3)
-            .ToArray();
-        return sessions;
-    }
-
-    private string TraySessionTitle(SessionRecord session)
-    {
-        var title = SessionTitles.Display(session);
-        if (_shell.Host is null) return title;
-        try
-        {
-            var project = _shell.Host.Manager.Metadata.GetProject(session.ProjectId);
-            var projectName = Path.GetFileName(project.Path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-            return string.IsNullOrWhiteSpace(projectName) ? title : $"{title} · {projectName}";
-        }
-        catch (Exception) { return title; }
     }
 
     private NativeMenuItem CreateTrayThemeMenu()
@@ -201,20 +145,6 @@ internal sealed class TrayIntegration(IMainWindowShell shell)
         };
         item.Click += (_, _) => _shell.Customization?.Change(current => current with { Accent = value });
         menu.Add(item);
-    }
-
-    private async Task ActivateTraySessionAsync(SessionRecord session)
-    {
-        try
-        {
-            ShowFromTray();
-            await _shell.SessionsOverview.ActivateSessionAsync(session);
-            await _shell.NavigateWorkspaceAsync(AppPage.Chat);
-        }
-        catch (Exception error)
-        {
-            _shell.ViewModel?.Timeline.AddNotification("打开托盘会话失败：" + error.GetBaseException().Message);
-        }
     }
 
     private async Task OpenSettingsFromTrayAsync()

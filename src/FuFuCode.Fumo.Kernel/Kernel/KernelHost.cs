@@ -10,6 +10,7 @@ public sealed class KernelPermissions(ApprovalLevel minimum = ApprovalLevel.Full
     private readonly Lock _gate = new();
     private readonly ApprovalLevel _minimum = minimum;
     private ApprovalLevel _level = minimum;
+    public ApprovalLevel Minimum => _minimum;
     public ApprovalLevel Level { get { lock (_gate) return _level; } }
     public bool Tighten(ApprovalLevel level)
     {
@@ -32,11 +33,14 @@ public sealed record KernelHost(string Identity, string Workspace, ToolEffect Al
 {
     /// <summary>宿主签发的长期身份。原 Identity 继续作为旧宿主的诊断标签。</summary>
     public AgentIdentity? Agent { get; init; }
-    /// <summary>只供宿主为当前会话签发协作能力，绝不交给子代理复用。</summary>
+    /// <summary>宿主实时解析的最新身份（例如普通根会话动态创建团队后的成员身份）；仅供宿主与内核边界读取。</summary>
+    public Func<AgentIdentity?>? ResolveAgent { get; init; }
+    internal AgentIdentity? EffectiveAgent => ResolveAgent == null ? Agent : ResolveAgent() ?? throw new UnauthorizedAccessException("宿主无法确认成员身份。");
+    /// <summary>只供宿主为当前会话签发协作能力，绝不交给团队成员复用。</summary>
     public Func<IEnumerable<Capability>>? LabmenCapabilities { get; init; }
     public KernelBudget Budget { get; init; } = new();
     public WorkspaceIdentity? WorkspaceIdentity { get; init; }
-    /// <summary>是否为受管隔离工作树（如 Graph 执行副本或子代理 worktree）；为 true 时启用工作树读写边界墙。普通会话默认为 false。</summary>
+    /// <summary>是否为受管隔离工作树（如 团队成员 fork）；为 true 时启用工作树读写边界墙。普通会话默认为 false。</summary>
     public bool ManagedWorkspace { get; init; }
     public bool CheckpointPerRound { get; init; }
     public Action<string>? RoundCheckpoint { get; init; }
@@ -49,7 +53,7 @@ public sealed record KernelHost(string Identity, string Workspace, ToolEffect Al
     public IReadOnlyDictionary<string, string>? ProcessEnvironment { get; init; }
     public KernelPermissions Permissions { get; init; } = new();
     public ModelGrant GrantCeiling { get; init; } = ModelGrant.All;
-    public SubagentPolicy? Subagents { get; init; }
+    public DispatchPolicy? Dispatch { get; init; }
     public Services.KernelServices? ApplicationServices { get; init; }
     /// <summary>纯 C# 宿主代码按会话注入的受管能力提供者（不得覆盖内核内置原语或元工具，不开放给动态脚本或 ext/ 扩展）。</summary>
     public Func<IEnumerable<ICapabilityProvider>>? CapabilityProviders { get; init; }
@@ -62,7 +66,7 @@ public sealed record KernelHost(string Identity, string Workspace, ToolEffect Al
             var descriptor = capability.Descriptor;
             if (!CapabilityNames.IsLabmen(descriptor.Name) || descriptor.Trust != TrustTier.Kernel || !names.Add(descriptor.Name))
                 throw new InvalidOperationException($"无效或重复的宿主协作能力 '{descriptor.Name}'。");
-            if (descriptor.Name != CapabilityNames.Team && string.IsNullOrWhiteSpace(Agent?.TeamId))
+            if (descriptor.Name != CapabilityNames.Team && string.IsNullOrWhiteSpace(EffectiveAgent?.TeamId))
                 throw new UnauthorizedAccessException("仅团队成员可使用 msg 和 board。");
             yield return capability with { Descriptor = descriptor with { Source = ToolSource.Meta, Origin = "labmen" } };
         }

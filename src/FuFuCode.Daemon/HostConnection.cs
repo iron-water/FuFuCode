@@ -13,7 +13,7 @@ namespace FuFuCode.Daemon;
 /// 队列满说明对端跟不上，直接断开，由客户端带 epoch / seq 重订阅补齐。
 /// hello 在读循环里同步处理，之后的请求并发执行，应答按请求 id 对应。
 /// </summary>
-internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IFrameSink
+internal sealed partial class HostConnection(HostRuntime runtime, WebSocket socket) : IFrameSink
 {
     // 与 HubSession.RingCapacity 对齐（4096 × 16 B = 64 KiB，严格低于 LOH，避免每条连接常驻 512 KiB LOH 数组）。
     private const int OutboundCapacity = 4096;
@@ -21,7 +21,8 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
 
     private static readonly object Responded = new();
 
-    private readonly record struct OutboundMessage(byte[]? Single, ReadOnlyMemory<byte>[]? Chunks);
+    // Payload 只在两个入队口构造，分别是 byte[] 与 ReadOnlyMemory<byte>[]；仍然是两个引用。
+    private readonly record struct OutboundMessage(object Payload, TaskCompletionSource? Flushed = null);
 
     private static readonly HashSet<string> SessionOps =
     [
@@ -29,8 +30,8 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
         HostProtocol.Ops.DequeueLast, HostProtocol.Ops.ContextNote, HostProtocol.Ops.RetryLast, HostProtocol.Ops.History,
         HostProtocol.Ops.Models, HostProtocol.Ops.ThinkingLevels, HostProtocol.Ops.SetModel, HostProtocol.Ops.SetThinking,
         HostProtocol.Ops.SetMode, HostProtocol.Ops.Reconnect, HostProtocol.Ops.Rename, HostProtocol.Ops.Compact,
-        HostProtocol.Ops.Kernel, HostProtocol.Ops.Inspect, HostProtocol.Ops.GenerateTitle, HostProtocol.Ops.StopSubagent,
-        HostProtocol.Ops.ResumeSubagent, HostProtocol.Ops.Runtime, HostProtocol.Ops.ManageDynamic,
+        HostProtocol.Ops.Kernel, HostProtocol.Ops.Inspect, HostProtocol.Ops.GenerateTitle,
+        HostProtocol.Ops.Runtime, HostProtocol.Ops.ManageDynamic,
         HostProtocol.Ops.SetProjectTrust, HostProtocol.Ops.SetMaxIterations,
         HostProtocol.Ops.ToolResult, HostProtocol.Ops.RunSummary, HostProtocol.Ops.KernelTimeline,
         HostProtocol.Ops.RestoreCheckpoint,
@@ -42,15 +43,19 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
     private readonly ConcurrentDictionary<string, HubSession> _subscriptions = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _subscriptionGate = new(1, 1);
     private readonly object _hookOwner = new();
+    private readonly HashSet<string> _externalTeams = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _externalOrigins = new(StringComparer.Ordinal);
     private Task _writer = Task.CompletedTask;
     private volatile string? _client;
     private volatile bool _closed;
+    private volatile bool _serverClosing;
 
     public string Client => _client ?? "unknown";
 
-    public bool TryDeliver(byte[] message) => _outbound.Writer.TryWrite(new(message, null));
+    public bool TryDeliver(byte[] message) => _outbound.Writer.TryWrite(new(message));
 
-    private bool TryDeliverChunks(ReadOnlyMemory<byte>[] chunks) => _outbound.Writer.TryWrite(new(null, chunks));
+    private bool TryDeliverChunks(ReadOnlyMemory<byte>[] chunks, TaskCompletionSource? flushed = null) =>
+        _outbound.Writer.TryWrite(new(chunks, flushed));
 
     /// <summary>可能在会话锁内被调用：只发出取消，实际收尾放到线程池。</summary>
     public void Lagged()
@@ -74,8 +79,10 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
             {
                 foreach (var session in _subscriptions.Values) session.Unsubscribe(this);
                 _subscriptions.Clear();
-                await runtime.Hub.Teams.Hooks.DisconnectAsync(_hookOwner, Client, serverStopping.IsCancellationRequested)
-                    .ConfigureAwait(false);
+                await StopTeamWatchAsync().ConfigureAwait(false);
+                if (_window is { } window)
+                    await runtime.Hub.Teams.Hooks.DisconnectAsync(_hookOwner, window, _serverClosing || serverStopping.IsCancellationRequested)
+                        .ConfigureAwait(false);
             }
             catch (Exception e) { runtime.Log.Write("hook disconnect failed: " + e.Message); }
             finally { _subscriptionGate.Release(); }
@@ -89,6 +96,8 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
     /// <summary>宿主退出时调用：不再接收新消息，把已排队的发完再关。</summary>
     public async Task CloseAsync()
     {
+        // HostServer 先关输出再取消 serverStopping；先标记，防止对端提前回握手被误判为用户关窗。
+        _serverClosing = true;
         _outbound.Writer.TryComplete();
         try { await _writer.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); }
         catch (TimeoutException) { }
@@ -100,10 +109,11 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
         {
             await foreach (var message in _outbound.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
             {
-                if (message.Chunks is { } chunks)
+                if (message.Payload is ReadOnlyMemory<byte>[] chunks)
                     await HostProtocol.SendChunkedAsync(socket, chunks, cancellationToken).ConfigureAwait(false);
-                else if (message.Single is { } single)
-                    await HostProtocol.SendChunkedAsync(socket, single, cancellationToken).ConfigureAwait(false);
+                else
+                    await HostProtocol.SendChunkedAsync(socket, (byte[])message.Payload, cancellationToken).ConfigureAwait(false);
+                message.Flushed?.TrySetResult();
             }
             if (socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
                 await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, null, cancellationToken).ConfigureAwait(false);
@@ -135,6 +145,7 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
             }
             if (request.Op == HostProtocol.Ops.Hello)
             {
+                if (_client is not null) { Fail(request.Id, "重复握手。"); return; }
                 if (!Hello(request)) return;
                 continue;
             }
@@ -142,6 +153,11 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
             {
                 Fail(request.Id, "先发 hello。");
                 return;
+            }
+            if (!BindChannel(request.Op))
+            {
+                Fail(request.Id, "外部操作者与本机控制通道不能混用。");
+                continue;
             }
             _ = HandleAsync(request, cancellationToken);
         }
@@ -186,21 +202,51 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
         switch (request.Op)
         {
             case HostProtocol.Ops.Status: return runtime.Status();
+            case HostProtocol.Ops.ProjectTrust:
+            {
+                var trust = Args<HostProjectTrustArgs>(request);
+                token.ThrowIfCancellationRequested();
+                return hub.Manager.SetProjectTrustDecision(trust.ProjectPath, trust.Decision);
+            }
             case HostProtocol.Ops.Team:
                 return await hub.Teams.ExecuteAsync(Args<TeamCommand>(request), null, token).ConfigureAwait(false);
+            case HostProtocol.Ops.TeamExternal:
+            {
+                var command = Args<TeamCommand>(request);
+                if (command.Policy != null || command.Action is not ("list" or "status" or "observe" or "bill" or "summon"
+                    or "wait" or "read_result" or "send" or "steer" or "stop" or "attach" or "board_list" or "read"))
+                    throw new UnauthorizedAccessException("该操作不向外部操作者开放。");
+                return await hub.Teams.ExecuteExternalAsync(command, _externalTeams, _externalOrigins, token).ConfigureAwait(false);
+            }
+            case HostProtocol.Ops.TeamSubscribe:
+            case HostProtocol.Ops.TeamUnsubscribe:
+            case HostProtocol.Ops.TeamHook:
+                return await TeamSubscriptionAsync(request, token).ConfigureAwait(false);
             case HostProtocol.Ops.Shutdown:
                 return runtime.RequestShutdown(Args<HostShutdownArgs>(request).Force)
                     ? new { accepted = true }
                     : throw new InvalidOperationException("busy");
             case HostProtocol.Ops.List: return hub.List(Args<HostListArgs>(request).ProjectPath);
-            case HostProtocol.Ops.Create: return await hub.CreateAsync(Args<HostCreateArgs>(request), token).ConfigureAwait(false);
+            case HostProtocol.Ops.Create:
+            {
+                var create = Args<HostCreateArgs>(request);
+                // MCP summon can bootstrap an ordinary origin, but cannot trust a project or override execution policy.
+                if (create != new HostCreateArgs(create.ProjectPath, CheckpointsMode: create.CheckpointsMode, MaxIterations: create.MaxIterations))
+                {
+                    if (_role == ConnectionRole.External) throw new UnauthorizedAccessException("外部操作者不能覆盖会话创建选项。");
+                    _role = ConnectionRole.Control;
+                }
+                var created = await hub.CreateAsync(create, token).ConfigureAwait(false);
+                if (_role != ConnectionRole.Control)
+                    lock (_externalOrigins) _externalOrigins.Add(created.Id);
+                return created;
+            }
             case HostProtocol.Ops.Subscribe: return await SubscribeAsync(request, token).ConfigureAwait(false);
             case HostProtocol.Ops.Unsubscribe:
                 return await UnsubscribeAsync(Args<HostSessionArgs>(request).SessionId, token).ConfigureAwait(false);
             case HostProtocol.Ops.ForkPoints:
                 return await hub.ForkPointsAsync(Args<HostSessionArgs>(request).SessionId, token).ConfigureAwait(false);
             case HostProtocol.Ops.Fork: return await hub.ForkAsync(Args<HostForkArgs>(request), token).ConfigureAwait(false);
-            case HostProtocol.Ops.Move: return await hub.MoveAsync(Args<HostMoveArgs>(request), token).ConfigureAwait(false);
             case HostProtocol.Ops.Restart:
                 await hub.RestartAsync(Args<HostSessionArgs>(request).SessionId, token).ConfigureAwait(false);
                 return new { restarted = true };
@@ -231,6 +277,8 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
                 return await runtime.ExtensionService.WriteSettingAsync(Args<HostExtensionSettingWriteArgs>(request), token).ConfigureAwait(false);
             case HostProtocol.Ops.ExtensionsPanels:
                 return runtime.ExtensionService.ReadPanels(Args<HostExtensionIdArgs>(request).Id);
+            case HostProtocol.Ops.ExtensionsSidebarPanels:
+                return runtime.ExtensionService.ReadSidebarPanels();
             case HostProtocol.Ops.ExtensionsRunPanelAction:
                 return await runtime.ExtensionService.RunPanelActionAsync(Args<HostExtensionPanelActionArgs>(request), token).ConfigureAwait(false);
             case HostProtocol.Ops.ExtensionsDiagrams:
@@ -348,11 +396,6 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
                 case HostProtocol.Ops.GenerateTitle:
                     var title = await session.GenerateTitleAsync(Args<HostTitleArgs>(request), token).ConfigureAwait(false);
                     return title is null ? null : new HostTextResult(title);
-                case HostProtocol.Ops.StopSubagent:
-                    return await session.StopSubagentAsync(Args<HostSubagentArgs>(request).JobId, token).ConfigureAwait(false);
-                case HostProtocol.Ops.ResumeSubagent:
-                    var resume = Args<HostSubagentArgs>(request);
-                    return await session.ResumeSubagentAsync(resume.JobId, resume.Prompt, token).ConfigureAwait(false);
                 case HostProtocol.Ops.Runtime: return await session.RuntimeFactsAsync(token).ConfigureAwait(false);
                 case HostProtocol.Ops.ManageDynamic:
                     return new HostTextResult(await session.ManageDynamicAsync(Args<HostManageDynamicArgs>(request), token)
@@ -384,6 +427,7 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
         try
         {
             if (_closed) return Responded;
+            if (args.ConversationHook) BindWindow(args.ConversationWindow);
             var session = await runtime.Hub.SubscribeAsync(args, this, result =>
             {
                 var chunks = HostProtocol.SerializeResponseChunks(request.Id, ok: true, result, null, out var totalBytes);
@@ -394,8 +438,9 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
             // The snapshot has already been sent. A lifetime error cannot be a second response.
             try
             {
-                await runtime.Hub.Teams.Hooks.SubscribeAsync(_hookOwner, Client, args.SessionId, args.ConversationHook)
-                    .ConfigureAwait(false);
+                if (_window is { } window && !_explicitHook)
+                    await runtime.Hub.Teams.Hooks.SubscribeAsync(_hookOwner, window, args.SessionId, args.ConversationHook)
+                        .ConfigureAwait(false);
             }
             catch (Exception e) { runtime.Log.Write("hook subscribe failed: " + e.Message); }
             return Responded;
@@ -411,7 +456,8 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
             if (_subscriptions.TryRemove(sessionId, out var session))
             {
                 session.Unsubscribe(this);
-                await runtime.Hub.Teams.Hooks.SubscribeAsync(_hookOwner, Client, sessionId, false).ConfigureAwait(false);
+                if (_window is { } window && !_explicitHook)
+                    await runtime.Hub.Teams.Hooks.SubscribeAsync(_hookOwner, window, sessionId, false).ConfigureAwait(false);
             }
             return new { unsubscribed = session is not null };
         }

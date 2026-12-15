@@ -35,10 +35,7 @@ internal sealed record FuiToolBadgeContext(
     bool? UpdateAvailable,
     int PlanCompleted,
     int PlanTotal,
-    int AgentsRunning,
-    int AgentsTotal,
     int JobsActive,
-    int JobsTotal,
     ChangeRangeReport? Changes,
     bool Busy,
     bool ClientElevated,
@@ -57,12 +54,9 @@ internal static class FuiToolStatusCatalog
         new("plan", "≡", "计划", false, "plan",
             "计划 已完成/总数（无计划时 计划 -）",
             "显示当前会话 update_plan 步骤完成度，点击直达计划面板。"),
-        new("agents", "◆", "代理", false, "agents",
-            "代理 运行数/总数（空闲时 代理 总数）",
-            "显示子代理实时并发与累计任务数，点击直达代理面板。"),
         new("jobs", "▸", "作业", false, "jobs",
-            "作业 活跃数/总数",
-            "显示后台命令与异步子代理活跃计数，点击直达作业面板。"),
+            "后台命令 运行数",
+            "显示后台命令活跃计数，点击直达作业面板。"),
         new("changes", "⌗", "变更", false, "changes",
             "变更 文件数（干净时 变更 ✓）",
             "显示当前工作区 Git 变更文件概览，点击查看完整 diff。"),
@@ -149,19 +143,9 @@ internal static class FuiToolStatusCatalog
                 var ink = ctx.PlanTotal > 0 && ctx.PlanCompleted == ctx.PlanTotal ? Ink.ToolSuccess : Ink.Quiet;
                 return new("plan", text, ink, "plan");
             }
-            case "agents":
-            {
-                var text = ctx.AgentsRunning > 0
-                    ? $"代理 {ctx.AgentsRunning}/{ctx.AgentsTotal}"
-                    : $"代理 {ctx.AgentsTotal}";
-                var ink = ctx.AgentsRunning > 0 ? Ink.ToolRunning : Ink.Quiet;
-                return new("agents", text, ink, "agents");
-            }
             case "jobs":
             {
-                var text = ctx.JobsActive > 0
-                    ? $"作业 {ctx.JobsActive}/{ctx.JobsTotal}"
-                    : $"作业 {ctx.JobsTotal}";
+                var text = $"后台命令 {ctx.JobsActive}";
                 var ink = ctx.JobsActive > 0 ? Ink.ToolRunning : Ink.Quiet;
                 return new("jobs", text, ink, "jobs");
             }

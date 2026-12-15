@@ -118,7 +118,7 @@ internal sealed partial class TuiController
             FuiDialogField.Note("load",
                 $"活会话 {snapshot.LiveSessions} 个 · 活跃回合 {snapshot.ActiveTurns} · 排队 {snapshot.WaitingTurns}"),
             FuiDialogField.Note("scope",
-                "说明：AI 工具（run_command / 文件读写 / 子代理 / 扩展）继承 FumoHost 权限；输入框手敲 ! / !! 继承当前终端权限。"),
+                "说明：AI 工具（run_command / 文件读写 / 团队成员 / 扩展）继承 FumoHost 权限；输入框手敲 ! / !! 继承当前终端权限。"),
             FuiDialogField.Note("effect",
                 mismatch
                     ? $"重启后将以「{HostElevation.Label(snapshot.ClientElevated)}」权限拉起新 FumoHost；所有打开的 FUI 标签页与桌面端会自动重连。"

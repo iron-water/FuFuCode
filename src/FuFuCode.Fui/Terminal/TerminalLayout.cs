@@ -306,6 +306,7 @@ internal sealed class TerminalLayout
             IsDark = isDark,
             ColorMode = palette == TuiPalette.Mono ? "mono" : baseMath.ColorMode
         };
+        FuiDiagramHost.Default.BeginLayout();
         var total = UpdateTranscript(view.Lines, columns, view.ExpandTools, view.DetailedTools, view.ShowThinking, view.Busy, view.Approval,
             view.Project, cell, cardLayout, view.ResolveImage, view.ImageGeneration, view.ToolOverrides, markdownOptions, mathOptions);
 
@@ -948,7 +949,7 @@ internal sealed class TerminalLayout
 
     private static int VisibleItems(FuiOverlay overlay, int bodyRows, int selected)
     {
-        var detail = FuiAgentActivityRoster.IsJobViewTitle(overlay.Title)
+        var detail = overlay.Kind == FuiOverlayKind.Jobs
             ? TerminalText.SingleLine(overlay.Items[selected].Detail ?? "")
             : TerminalText.SingleLine(overlay.Message ?? overlay.Items[selected].Detail ?? "");
         var hasDetail = detail.Length > 0 && bodyRows >= 2;
@@ -1024,7 +1025,7 @@ internal sealed class TerminalLayout
         var projectStart = col;
         AddSpan("▸ ", Ink.Quiet);
         AddSpan(path, Ink.Info);
-        if (col > projectStart) zoneList.Add(new(projectStart, col, "move"));
+        if (col > projectStart) zoneList.Add(new(projectStart, col, "resume"));
         if (titleText.Length != 0) AddSpan(titleText, Ink.Header, "rename");
         if (sessionText.Length != 0) AddSpan(sessionText, Ink.Quiet, "resume");
         if (elevationWidth > 0 || showPanelToggles)
@@ -1251,7 +1252,7 @@ internal sealed class TerminalLayout
         {
             var fallbackBadge = FuiToolStatusCatalog.RenderBadge("context", new FuiToolBadgeContext(
                 view.ContextTokens, view.ContextWindow, view.CompactionThreshold ?? 0.85,
-                "", null, null, null, null, 0, 0, 0, 0, 0, 0, null, view.Busy, view.ClientIsElevated, view.HostIsElevated));
+                "", null, null, null, null, 0, 0, 0, null, view.Busy, view.ClientIsElevated, view.HostIsElevated));
             rightBadges.Add((fallbackBadge.Text, fallbackBadge.Action, fallbackBadge.Ink));
         }
         if (!string.IsNullOrWhiteSpace(rawSegments))
@@ -1271,7 +1272,6 @@ internal sealed class TerminalLayout
                     continue;
                 string? badgeAction = null;
                 if (part.StartsWith("⇥ ", StringComparison.Ordinal)) badgeAction = "queue";
-                else if (part.StartsWith("◇ ", StringComparison.Ordinal)) badgeAction = "agents";
                 rightBadges.Add((part, badgeAction, Ink.Quiet));
             }
         }
@@ -2777,8 +2777,7 @@ internal sealed class TerminalLayout
                 ToolCardKind.Command => "命令",
                 ToolCardKind.Edit => "编辑",
                 ToolCardKind.Write => "写入",
-                ToolCardKind.Task => "代理",
-                ToolCardKind.SubagentResult => "子代理结果",
+                ToolCardKind.Team => "团队",
                 ToolCardKind.BackgroundCommand => "后台命令",
                 ToolCardKind.WebSearch or ToolCardKind.Fetch => "网络",
                 _ => tool.Verb
@@ -4077,7 +4076,7 @@ internal sealed class TerminalLayout
 
                 var sep = target.LastIndexOfAny(['/', '\\']);
                 if (sep > 0 && sep + 1 < target.Length && !target.Contains(' ') &&
-                    tool.Kind is not (ToolCardKind.Command or ToolCardKind.BackgroundCommand or ToolCardKind.SubagentResult))
+                    tool.Kind is not (ToolCardKind.Command or ToolCardKind.BackgroundCommand or ToolCardKind.MemberReport))
                 {
                     var dir = target[..(sep + 1)];
                     var name = target[(sep + 1)..];

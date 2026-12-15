@@ -9,6 +9,8 @@ internal sealed partial class TuiController
     private const string RenderPresetPrefix = "render-preset:";
     private const string RenderExtPrefix = "render-ext:";
     private const string RenderProbeDoctorValue = "render-probe:doctor";
+    private const string MissingDiagramExtensionHint =
+        "未发现图表扩展。请检查 <安装目录>/ext/<扩展目录>/manifest.json 或 FUFUCODE_EXTENSION_ROOT 指定的扩展目录。";
     private string? _keyCaptureAction;
     private string? _settingsCategory;
     private FuFuCode.Core.AppSettingsStore? _lazyAppSettings;
@@ -268,6 +270,12 @@ internal sealed partial class TuiController
         {
             case "labmen" when _labmenEdit is { } command:
                 if (raw.Length == 0 || _job is not null) return;
+                if (command.Action == "reply" && _labmen?.ReplyCommand != command)
+                {
+                    _status = "问题已失效或已答复，未发送。按 Esc 返回收件箱。";
+                    Dirty = true;
+                    return;
+                }
                 _inlineEdit = null;
                 _composer.ImportDraft(edit.SavedDraft);
                 _labmenEdit = null;
@@ -663,7 +671,7 @@ internal sealed partial class TuiController
                 SettingsCategoryPrefix + FuiFumoSettingsCatalog.CategoryId,
                 FuiFumoSettingsCatalog.CategoryTitle,
                 preview,
-                SearchText: "fumo kernel 内核 影子 git 检查点 checkpoints shell 超时 联网搜索 写入隔离 沙箱 模型授权 子代理"));
+                SearchText: "fumo kernel 内核 影子 git 检查点 checkpoints shell 超时 联网搜索 写入隔离 沙箱 模型授权"));
             var alwaysAllowCount = EffectiveDataRoot() is { Length: > 0 } r ? FuFuCode.Core.Security.ApprovalRuleStore.List(r).Count : 0;
             choices.Add(new(
                 SettingsCategoryPrefix + FuiSecuritySettingsCatalog.SecurityCategoryId,
@@ -824,14 +832,18 @@ internal sealed partial class TuiController
         };
     }
 
+    // 运行中以渲染器注册为准；未启用时仍能通过图表类别或命名空间找到开关。
+    private static IEnumerable<FuFuCode.Core.Extensions.ExtensionStatus> DiagramExtensions(IFuiExtensionSession session) =>
+        FuiExtensionsWorkbench.Statuses(session).Where(e => FuiDiagramHost.Default.HasRenderer(e.Id) ||
+            e.Manifest.Category.Equals("diagram", StringComparison.OrdinalIgnoreCase) ||
+            e.Id.StartsWith("diagram.", StringComparison.OrdinalIgnoreCase));
+
     private IReadOnlyList<FuiChoice> BuildRenderPresetChoices()
     {
         var inactiveDiagrams = 0;
         if (_active is IFuiExtensionSession extSession)
         {
-            inactiveDiagrams = extSession.Extensions.List()
-                .Count(e => e.Id.StartsWith("diagram.", StringComparison.OrdinalIgnoreCase) &&
-                            (!e.Enabled || e.Phase != FuFuCode.Core.Extensions.ExtensionPhase.Active));
+            inactiveDiagrams = DiagramExtensions(extSession).Count(e => !e.IsActive);
         }
         var maxOn = FuiSettingCatalog.IsRenderMaxEnabled(_settings) && inactiveDiagrams == 0;
         var maxLabel = _job?.Id == "settings-render-ext"
@@ -845,8 +857,8 @@ internal sealed partial class TuiController
         [
             new(RenderPresetPrefix + "max",
                 maxLabel,
-                "同步开启：Sixel/自动图形 + 行内高清公式 + 语义彩色公式 + TikZ 自动回退本机 TeX + 印刷标点 + 标题自动编号 + 代码行号 + OSC 8 超链接，并自动启用/重加载 Draw.io 与 PlantUML 图表扩展。",
-                SearchText: "render max 解锁全部 渲染能力 sixel tikz typst drawio plantuml"),
+                "同步开启：Sixel/自动图形 + 行内高清公式 + 语义彩色公式 + TikZ 自动回退本机 TeX + 印刷标点 + 标题自动编号 + 代码行号 + OSC 8 超链接，并尝试启用已安装的图表扩展。",
+                SearchText: "render max 解锁全部 渲染能力 sixel tikz typst diagram 图表 扩展"),
             new(RenderPresetPrefix + "balanced",
                 "◐ 平衡推荐模式",
                 "日常混排推荐：自动 Sixel + 简单行内公式走 Unicode/复杂公式走图形 + 显式颜色 + TikZ 自动回退 + 代码行号。",
@@ -864,8 +876,7 @@ internal sealed partial class TuiController
         var updatingDiagrams = _job?.Id == "settings-render-ext";
         if (_active is IFuiExtensionSession extSession)
         {
-            var diagramExts = extSession.Extensions.List()
-                .Where(e => e.Id.StartsWith("diagram.", StringComparison.OrdinalIgnoreCase))
+            var diagramExts = DiagramExtensions(extSession)
                 .OrderBy(e => e.Id, StringComparer.OrdinalIgnoreCase)
                 .ToArray();
             foreach (var ext in diagramExts)
@@ -879,7 +890,7 @@ internal sealed partial class TuiController
                             ? "已安装并激活（Space/Enter/点击开关可停用）"
                             : ext.Enabled
                                 ? $"已勾选启用，状态：{ext.Phase}"
-                                : "已内置安装但未启用（Space/Enter/点击开关可立即启用）";
+                                : "已安装但未启用（Space/Enter/点击开关可立即启用）";
                 items.Add(new(
                     RenderExtPrefix + ext.Id,
                     $"{ext.Manifest.Name} ({ext.Id})",
@@ -895,9 +906,9 @@ internal sealed partial class TuiController
             {
                 items.Add(new(
                     RenderPresetPrefix + "max",
-                    "Draw.io / PlantUML 扩展（点击重新扫描并启用）",
-                    "未在扩展目录中发现 diagram.* 扩展；请确认 ext/diagram.drawio 与 ext/diagram.plantuml 已部署，或点此触发重新扫描。",
-                    SearchText: "diagram drawio plantuml 扩展 扫描"));
+                    "图表扩展（点击应用全开预设并重新扫描）",
+                    MissingDiagramExtensionHint,
+                    SearchText: "diagram 图表 扩展 安装 扫描"));
             }
         }
         var termShort = FuiDoctor.ShortTerminalLabel(_terminal, TerminalState());
@@ -978,7 +989,7 @@ internal sealed partial class TuiController
         }
         if (_pickerAction == "side-panel-tabs")
         {
-            var nextTabs = FuiSidePanelCatalog.ToggleVisibleTab(_settings, key);
+            var nextTabs = FuiSidePanelCatalog.ToggleVisibleTab(_settings, SidebarRegistry, key);
             if (ReferenceEquals(nextTabs, _settings))
             {
                 _status = "侧栏至少需保留 1 个可见页签";
@@ -1233,14 +1244,14 @@ internal sealed partial class TuiController
                 Footer: "Space / 点击复选框开关分段 · Esc 返回"));
 
     private FuiChoice[] SidePanelTabChoices() =>
-        FuiSidePanelCatalog.All.Select(tab =>
+        SidebarRegistry.All.Select(tab =>
         {
-            var enabled = _settings.SidePanelTabs.Contains(tab.Id, StringComparer.OrdinalIgnoreCase);
-            var defaultTag = FuiSidePanelCatalog.DefaultVisibleTabIds.Contains(tab.Id, StringComparer.OrdinalIgnoreCase)
-                ? "默认显示"
-                : "扩展页签（默认隐藏）";
+            var enabled = !_settings.HiddenSidePanelTabs.Contains(tab.Id, StringComparer.OrdinalIgnoreCase);
+            var sourceTag = tab.Source == FuFuCode.Core.Extensions.SidebarPanelSource.Core
+                ? "核心内置"
+                : $"扩展提供（{tab.ExtensionId ?? "extension"}）";
             return new FuiChoice(tab.Id, $"{(enabled ? "✓" : "·")} {tab.Icon} {tab.Title}",
-                $"{(enabled ? "已加入侧栏" : "已隐藏")} · {defaultTag} · 命令 /panel {tab.Id}")
+                $"{(enabled ? "已加入侧栏" : "已隐藏")} · {sourceTag} · 命令 /panel {tab.Id}")
             {
                 Control = new FuiChoiceControl(FuiChoiceControlKind.Checkbox, BoolValue: enabled,
                     ValueLabel: tab.Title, SettingKey: tab.Id)
@@ -1420,7 +1431,6 @@ internal sealed partial class TuiController
             ClipboardStatus: FuiDoctor.ProbeClipboardSummary(_clipboard),
             TranscriptLineCount: _lines.Count,
             AttachmentCount: _attachments.Count,
-            ActiveAgentJobs: _agentActivity.RunningCount,
             BackgroundCommandCount: _backgroundCommands.Count);
 
         if (_active is IFuiDoctorSession doctorSession)
@@ -1583,9 +1593,7 @@ internal sealed partial class TuiController
         var isMax = preset.Trim().ToLowerInvariant() is "max" or "full" or "all";
         if (isMax && _active is IFuiExtensionSession extSession)
         {
-            var listedDiagrams = extSession.Extensions.List()
-                .Where(e => e.Id.StartsWith("diagram.", StringComparison.OrdinalIgnoreCase))
-                .ToArray();
+            var listedDiagrams = DiagramExtensions(extSession).ToArray();
             var needsExtensionWork = listedDiagrams.Length == 0 ||
                 listedDiagrams.Any(e => !e.Enabled || e.Phase != FuFuCode.Core.Extensions.ExtensionPhase.Active);
             if (needsExtensionWork && _job is null)
@@ -1593,26 +1601,17 @@ internal sealed partial class TuiController
                 Begin("settings-render-ext", async ct =>
                 {
                     if (listedDiagrams.Length == 0)
-                        await extSession.Extensions.RescanAsync(ct).ConfigureAwait(false);
-                    var targets = extSession.Extensions.List()
-                        .Where(e => e.Id.StartsWith("diagram.", StringComparison.OrdinalIgnoreCase) &&
-                                    (!e.Enabled || e.Phase != FuFuCode.Core.Extensions.ExtensionPhase.Active))
-                        .ToArray();
-                    if (targets.Length == 0)
-                    {
-                        return new Result(Action: new("未在扩展根目录找到可启用的 diagram.* 扩展（请确认 ext/diagram.drawio 与 ext/diagram.plantuml 已部署）。"));
-                    }
+                        await FuiExtensionsWorkbench.ExecuteLifecycleActionAsync(extSession, "rescan", "", ct).ConfigureAwait(false);
+                    var diagrams = DiagramExtensions(extSession).ToArray();
+                    if (diagrams.Length == 0) return new Result(Action: new(MissingDiagramExtensionHint));
+                    var targets = diagrams.Where(e => !e.Enabled || e.Phase != FuFuCode.Core.Extensions.ExtensionPhase.Active).ToArray();
+                    if (targets.Length == 0) return new Result(Action: new("已安装的图表扩展均已启用。"));
                     var activeNames = new List<string>(targets.Length);
                     var failedNotes = new List<string>();
                     foreach (var ext in targets)
                     {
-                        await extSession.Extensions.SetEnabledAsync(ext.Id, true, ct).ConfigureAwait(false);
-                        var after = extSession.Extensions.Status(ext.Id);
-                        if (after?.Phase == FuFuCode.Core.Extensions.ExtensionPhase.Failed)
-                        {
-                            await extSession.Extensions.RetryAsync(ext.Id, ct).ConfigureAwait(false);
-                            after = extSession.Extensions.Status(ext.Id);
-                        }
+                        await FuiExtensionsWorkbench.ExecuteLifecycleActionAsync(extSession, "enable", ext.Id, ct).ConfigureAwait(false);
+                        var after = FuiExtensionsWorkbench.InspectOne(extSession, ext.Id)?.Status;
                         if (after?.Phase == FuFuCode.Core.Extensions.ExtensionPhase.Active)
                             activeNames.Add(ext.Id);
                         else
@@ -1637,7 +1636,7 @@ internal sealed partial class TuiController
             Error("当前会话未挂载扩展运行时。");
             return;
         }
-        var current = extSession.Extensions.Status(extensionId);
+        var current = FuiExtensionsWorkbench.InspectOne(extSession, extensionId)?.Status;
         if (current is null)
         {
             Error($"未找到扩展：{extensionId}");
@@ -1651,11 +1650,9 @@ internal sealed partial class TuiController
         }
         Begin("settings-render-ext", async ct =>
         {
-            await extSession.Extensions.SetEnabledAsync(extensionId, targetEnable, ct).ConfigureAwait(false);
-            if (targetEnable && current.Phase == FuFuCode.Core.Extensions.ExtensionPhase.Failed)
-                await extSession.Extensions.RetryAsync(extensionId, ct).ConfigureAwait(false);
-            var label = $"{current.Manifest.Name} ({extensionId}) 已{(targetEnable ? "启用" : "停用")}";
-            return new Result(Action: new(label));
+            var notice = await FuiExtensionsWorkbench.ExecuteLifecycleActionAsync(extSession,
+                targetEnable ? "enable" : "disable", extensionId, ct).ConfigureAwait(false);
+            return new Result(Action: new(notice));
         }, cancellable: true);
         if (reopenCategory is not null)
             OpenSettings(categoryId: reopenCategory, selectedValue: RenderExtPrefix + extensionId);
@@ -1723,11 +1720,11 @@ internal sealed partial class TuiController
         _showThinking = _settings.ShowThinking;
         _planDockMode = _settings.PlanDockMode;
         _sidePanelOpen = _settings.SidePanelOpen;
-        _sidePanelId = FuiSidePanelCatalog.NormalizeId(_settings.SidePanelId);
+        _sidePanelId = FuiSidePanelCatalog.NormalizeId(SidebarRegistry, _settings.SidePanelId);
         _sidePanelRatio = _settings.SidePanelRatio;
         _sidePanelTimeline = _settings.SidePanelTimeline;
         _rightPanelOpen = _settings.RightPanelOpen;
-        _rightPanelId = FuiSidePanelCatalog.NormalizeId(_settings.RightPanelId);
+        _rightPanelId = FuiSidePanelCatalog.NormalizeId(SidebarRegistry, _settings.RightPanelId);
         _rightPanelRatio = _settings.RightPanelRatio;
         _rightPanelTimeline = _settings.RightPanelTimeline;
         if (!_sidePanelOpen) _sidePanelFocused = false;
@@ -1889,8 +1886,6 @@ internal sealed partial class TuiController
     {
         var ver = _versionSnapshot ?? FuiVersionChecker.GetQuickSnapshot(RunningFuiBuild);
         var plan = CurrentPlan;
-        var jobsRunning = _agentActivity.Jobs.Count(j => j.State == FuiAgentState.Running) + _backgroundCommands.Count;
-        var jobsTotal = _agentActivity.Jobs.Count + _backgroundCommands.Count;
         var provider = _active as IFuiStatusProvider;
         return new FuiToolBadgeContext(
             ContextTokens: CurrentContextTokens(),
@@ -1903,10 +1898,7 @@ internal sealed partial class TuiController
             UpdateAvailable: ver.UpdateAvailable,
             PlanCompleted: plan.Completed,
             PlanTotal: plan.Items.Count,
-            AgentsRunning: _agentActivity.RunningCount,
-            AgentsTotal: _agentActivity.Jobs.Count,
-            JobsActive: jobsRunning,
-            JobsTotal: jobsTotal,
+            JobsActive: _backgroundCommands.Count,
             Changes: string.Equals(_sidebarChangesProject, _active.Project, StringComparison.Ordinal) ? _sidebarChangesReport : null,
             Busy: _busy,
             ClientElevated: FuFuCode.Core.Hosting.HostElevation.IsCurrentProcessElevated(),
@@ -1960,7 +1952,7 @@ internal sealed partial class TuiController
         if (project.Length == 0) project = _active.Project;
         var snapshot = new FuiStatusLine.Snapshot(project, _active.Model ?? "未配置",
             provider?.RuntimeLabel ?? "FUMO", provider?.QueuedCount ?? 0,
-            _agentActivity.RunningCount, _agentActivity.Jobs.Count, provider?.UsageSummary,
+            provider?.UsageSummary,
             provider?.ThinkingLevel, provider?.ExecutionMode, provider?.ContextWindow);
         var value = FuiStatusLine.Segments(_settings, snapshot);
         if (_extensionStatuses.Count == 0)

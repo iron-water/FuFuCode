@@ -79,7 +79,7 @@ internal sealed class AuthenticationDialog(IMainWindowShell shell)
                 new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { no, yes } } } };
             yes.Click += (_, _) => confirm.Close(true); no.Click += (_, _) => confirm.Close(false);
             if (!await FuFuCode.App.Views.SkinDialog.ShowAsync<bool>(confirm, TopLevel.GetTopLevel(remove) as Window ?? _shell.Window)) return;
-            try { vault!.Delete(selected); status.Text = "已移除凭据库条目；未修改环境变量或 Pi auth.json。"; Refresh(); }
+            try { vault!.Delete(selected); status.Text = "已移除凭据库条目；未修改环境变量或外部配置文件。"; Refresh(); }
             catch (Exception error) { status.Text = "移除失败：" + error.Message; }
         };
         refresh.Click += (_, _) => Refresh();

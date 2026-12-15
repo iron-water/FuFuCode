@@ -30,8 +30,8 @@ public static class CliUiCommands
         TakeOption("--timeout", value =>
         {
             if (!int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var seconds) ||
-                seconds is < 1 or > 600)
-                throw new ArgumentException("--timeout must be a whole number of seconds between 1 and 600.");
+                seconds < 1)
+                throw new ArgumentException("--timeout must be a positive whole number of seconds.");
             timeoutSeconds = seconds;
         });
 
@@ -96,20 +96,19 @@ public static class CliUiCommands
         foreach (var value in positionals) start.ArgumentList.Add(value);
         foreach (var value in options) start.ArgumentList.Add(value);
         ConfigureHostEnvironment(start);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        if (timeoutSeconds is { } limit) deadline.CancelAfter(TimeSpan.FromSeconds(limit));
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Headless UI host could not start.");
         var started = Stopwatch.GetTimestamp();
         var stdout = PumpAsync(process.StandardOutput, output);
         var stderr = PumpAsync(process.StandardError, errors);
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var limit = timeoutSeconds ?? 60;
-        deadline.CancelAfter(TimeSpan.FromSeconds(limit));
         try { await process.WaitForExitAsync(deadline.Token); }
         catch (OperationCanceledException)
         {
             if (!process.HasExited) process.Kill(entireProcessTree: true);
             await process.WaitForExitAsync(); await Task.WhenAll(stdout, stderr);
             if (!cancellationToken.IsCancellationRequested)
-                throw new TimeoutException($"Headless UI host did not finish within {limit} seconds.");
+                throw new TimeoutException($"Headless UI host did not finish within {timeoutSeconds} seconds.");
             throw;
         }
         await Task.WhenAll(stdout, stderr);

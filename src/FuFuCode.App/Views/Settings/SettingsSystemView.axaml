@@ -6,31 +6,7 @@
   <StackPanel Spacing="0">
     <!-- ═══ 储存（一级） ═══ -->
     <StackPanel IsVisible="{Binding ShowStorage}" Spacing="12">
-      <StackPanel Spacing="0">
-        <TextBlock Classes="settingsGroupHeader first" Text="数据与归档"/>
-        <Border Classes="settingsGroup">
-          <Button Classes="settingsRow clickable" Command="{Binding OpenArchivePageCommand}"
-                  AutomationProperties.Name="打开已归档">
-            <Grid Classes="settingsControlRow" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="14">
-              <PathIcon Grid.Column="0" Data="{DynamicResource Icon.Archive}" Width="18" Height="18"
-                        VerticalAlignment="Center"/>
-              <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center"
-                          HorizontalAlignment="Left">
-                <TextBlock Classes="settingsRowTitle" Text="已归档"/>
-              </StackPanel>
-              <PathIcon Grid.Column="2" Data="{DynamicResource Icon.ChevronRight}" Width="12" Height="12"
-                        VerticalAlignment="Center"/>
-            </Grid>
-          </Button>
-        </Border>
-      </StackPanel>
       <ContentControl Content="{Binding StorageContent}"/>
-    </StackPanel>
-
-    <!-- ═══ 储存 → 已归档（二级） ═══ -->
-    <ContentControl IsVisible="{Binding ShowArchive}" Content="{Binding ArchiveContent}"/>
-    <StackPanel IsVisible="{Binding ShowArchiveEmpty}" Spacing="8" Margin="12,20">
-      <TextBlock Classes="subtitle" Text="归档管理尚未就绪"/>
     </StackPanel>
 
     <!-- ═══ 性能与内存 ═══ -->
@@ -179,29 +155,6 @@
         <TextBlock Classes="meta" Foreground="{DynamicResource AppCriticalForeground}"
                    Text="{Binding BackgroundSaveError}" TextWrapping="Wrap"/>
       </StackPanel>
-    </StackPanel>
-
-    <!-- ═══ 工作台模块 ═══ -->
-    <StackPanel IsVisible="{Binding ShowModules}" Spacing="0">
-      <TextBlock Classes="settingsGroupHeader first" Text="内建模块"/>
-      <Border Classes="settingsGroup">
-        <ItemsControl ItemsSource="{Binding BuiltInModules}">
-          <ItemsControl.ItemTemplate>
-            <DataTemplate x:DataType="vm:BuiltInModuleViewModel">
-              <Border Classes="settingsRow">
-                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="14">
-                  <StackPanel Spacing="2">
-                    <TextBlock Classes="settingsRowTitle" Text="{Binding Title}"/>
-                    <TextBlock Classes="settingsRowDesc" Text="{Binding Status}" TextWrapping="Wrap"/>
-                  </StackPanel>
-                  <ToggleSwitch Grid.Column="1" IsChecked="{Binding IsEnabled, Mode=TwoWay}" VerticalAlignment="Center"
-                                AutomationProperties.Name="{Binding Title}"/>
-                </Grid>
-              </Border>
-            </DataTemplate>
-          </ItemsControl.ItemTemplate>
-        </ItemsControl>
-      </Border>
     </StackPanel>
   </StackPanel>
 </UserControl>

@@ -12,6 +12,5 @@
     <ProjectReference Include="../../src/FuFuCode.Cli/FuFuCode.Cli.csproj" />
     <ProjectReference Include="../../src/FuFuCode.Daemon/FuFuCode.Daemon.csproj" />
     <ProjectReference Include="../../src/FuFuCode.App.Abstractions/FuFuCode.App.Abstractions.csproj" />
-    <ProjectReference Include="../../src/FuFuCode.AutoDev/FuFuCode.AutoDev.csproj" />
   </ItemGroup>
 </Project>

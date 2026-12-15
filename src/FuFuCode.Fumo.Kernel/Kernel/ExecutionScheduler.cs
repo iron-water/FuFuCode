@@ -148,6 +148,22 @@ public sealed class InvocationDeadline : IDisposable
 /// <summary>不同路径可以越过被挡住的等待者；同一资源必须尊重之前的等待者，未知效应两侧都不能越过。</summary>
 public sealed class KernelScheduler
 {
+    // 派发完成与插话交接竞争同一终态所有权。只有移交获胜时，延迟的 resumed 才替代总线的执行标记。
+    private sealed class Handoff(string id)
+    {
+        private int _claimed;
+        internal string Id => id;
+        internal TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal bool TryClaim() => Interlocked.Exchange(ref _claimed, 1) == 0;
+    }
+    private static readonly AsyncLocal<Handoff?> CurrentHandoff = new();
+    internal static void MarkDispatched(PureToolCall call)
+    {
+        if (CurrentHandoff.Value is { } handoff && handoff.Id == call.Id) handoff.Started.TrySetResult();
+    }
+    internal static bool TryFinishDispatch(PureToolCall call) =>
+        CurrentHandoff.Value is not { } handoff || handoff.Id != call.Id || handoff.TryClaim();
+
     private readonly ConcurrentDictionary<string, InvocationDeadline> _active = new(StringComparer.Ordinal);
     public SchedulingRules Rules { get => Volatile.Read(ref _rules); set => Volatile.Write(ref _rules, value); }
     private SchedulingRules _rules = new();
@@ -158,7 +174,7 @@ public sealed class KernelScheduler
     {
         var results = new PureToolResult?[calls.Count];
         var pending = Enumerable.Range(0, calls.Count).ToList();
-        var running = new Dictionary<int, Task<PureToolResult>>();
+        var running = new Dictionary<int, Task<(PureToolResult Result, bool Steered)>>();
         bool failed = false;
         bool Conflicts(int a, int b) => describe(calls[a]).Claims(calls[a], workspace).Any(x => describe(calls[b]).Claims(calls[b], workspace).Any(y => options.Scheduler.Conflicts(x, y)));
         try
@@ -181,9 +197,9 @@ public sealed class KernelScheduler
                 await Task.WhenAny(running.Values).ConfigureAwait(false);
                 foreach (var (i, task) in running.Where(p => p.Value.IsCompleted).ToArray())
                 {
-                    var result = await task.ConfigureAwait(false); running.Remove(i); results[i] = result;
+                    var (result, steered) = await task.ConfigureAwait(false); running.Remove(i); results[i] = result;
                     if (!result.Success && describe(calls[i]).ChangesWorkspace) failed = true;
-                    if (result.Detached) { foreach (var n in pending) results[n] = Error(calls[n], "deferred due to user steer"); pending.Clear(); }
+                    if (steered) { foreach (var n in pending) results[n] = Error(calls[n], "deferred due to user steer"); pending.Clear(); }
                 }
             }
         }
@@ -191,7 +207,7 @@ public sealed class KernelScheduler
         {
             foreach (var (i, task) in running)
             {
-                try { results[i] = await task.ConfigureAwait(false); }
+                try { results[i] = (await task.ConfigureAwait(false)).Result; }
                 catch (ToolCanceledWithReceiptException withReceipt)
                 {
                     results[i] = new PureToolResult(calls[i].Id, false, withReceipt.Receipt) { Cancelled = true };
@@ -201,38 +217,79 @@ public sealed class KernelScheduler
         }
         return calls.Select((c, i) => results[i] ?? (Error(c, "canceled before completion") with { Cancelled = true })).ToArray();
 
-        async Task<PureToolResult> Launch(int i, CapabilityDescriptor descriptor, SchedulingRules rules)
+        async Task<(PureToolResult Result, bool Steered)> Launch(int i, CapabilityDescriptor descriptor, SchedulingRules rules)
         {
             var call = calls[i];
-            var detached = descriptor.Detachable && options.WaitForSteering is not null && options.OnToolDetachedToBackground is not null;
-            var cancellation = CancellationTokenSource.CreateLinkedTokenSource(detached ? options.ToolCancellationProvider?.Invoke(call) ?? ct : ct);
-            // 父回合取消始终传递，只有确实交接给后台后才解除本回合的订阅。
-            using var link = ct.Register(() => { try { cancellation.Cancel(); } catch (ObjectDisposedException) { /* 调用已结束。 */ } });
+            var background = descriptor.SuspendOnSteer;
+            var handoff = background is { Blocking: false } && !string.IsNullOrWhiteSpace(background.WaitingFor) &&
+                options is { WaitForSteering: not null, ResumeBackground: not null, RecordEvent: not null, BatchId: not null }
+                ? new Handoff(call.Id) : null;
+            var lifetimeToken = handoff is null ? ct : options.ToolCancellationProvider?.Invoke(call) ?? CancellationToken.None;
+            var cancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetimeToken);
+            // 只有真正交接到后台才解除回合的取消订阅。任务自身继续持有容量池和计时器直到退出。
+            using var link = handoff is null ? default : ct.Register(Cancel);
+            // 等容量或等人工审批时不交接，否则审批挂起会被当作后台结果，或命中自己的未决 ID。
             var task = Invoke();
-            if (detached && !task.IsCompleted)
+            if (handoff is not null && !handoff.Started.Task.IsCompleted)
+                await Task.WhenAny(task, handoff.Started.Task).ConfigureAwait(false);
+            if (handoff is not null && !task.IsCompleted)
             {
                 using var steer = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 var signal = options.WaitForSteering!(steer.Token);
-                if (await Task.WhenAny(task, signal).ConfigureAwait(false) != task && !task.IsCompleted && !ct.IsCancellationRequested)
+                if (await Task.WhenAny(task, signal).ConfigureAwait(false) == signal && signal.IsCompletedSuccessfully &&
+                    !ct.IsCancellationRequested && !task.IsCompleted && handoff.TryClaim())
                 {
-                    await signal.ConfigureAwait(false);
-                    options.OnToolDetachedToBackground!(call, task);
-                    return new(call.Id, true, "[工具已转入后台继续运行；结果将另行追加。请先回应用户插话。]") { Detached = true };
+                    try
+                    {
+                        // 先持久化等待，再注册完成通知。即使任务此时已返回也不会先有 resumed。
+                        var placeholder = Suspend(background! with { Background = true, HasBackgroundOwner = true });
+                        options.ResumeBackground!(options.BatchId!, call, task, descriptor.MaxResultChars);
+                        return (placeholder, true);
+                    }
+                    catch
+                    {
+                        Cancel();
+                        await ((Task)task).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                        throw;
+                    }
                 }
-                await steer.CancelAsync();
+                await steer.CancelAsync().ConfigureAwait(false);
             }
-            return await task.ConfigureAwait(false);
+            var result = await task.ConfigureAwait(false);
+            if (result.Suspension is not { } wait) return (result, false);
+            // 审批等待由调度器前置的安全门发起，不要求普通读写工具自身声明可挂起。
+            var allowed = wait.BeforeApproval ? options.Guarded && wait.Blocking : descriptor.Suspendable;
+            if (!allowed || options.RecordEvent is null || options.BatchId is null || string.IsNullOrWhiteSpace(wait.WaitingFor))
+                return (Error(call, "工具不支持挂起、未指定等待目标或没有事件日志。"), false);
+            return (Suspend(wait), false);
+
+            void Cancel()
+            {
+                try { cancellation.Cancel(); } catch (ObjectDisposedException) { /* 调用已结束。 */ }
+            }
+
+            PureToolResult Suspend(ToolSuspension suspension)
+            {
+                var placeholder = new PureToolResult(call.Id, true, suspension.Placeholder) { Suspension = suspension };
+                options.RecordEvent!(new("suspended", Call: call, Result: placeholder, ExternalEffects: descriptor.ExternalEffects)
+                    { BatchId = options.BatchId });
+                return placeholder;
+            }
 
             async Task<PureToolResult> Invoke()
             {
+                using var lifetime = cancellation;
                 var initialTimeout = rules.DefaultTimeout ?? descriptor.DefaultTimeout?.Invoke(call);
                 using var timer = new InvocationDeadline(initialTimeout, cancellation.Token);
                 if (!_active.TryAdd(call.Id, timer)) return Error(call, "当前会话有同 ID 的在途调用。");
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token, timer.Token);
-                List<IDisposable> leases = []; var previous = InvocationDeadline.Current.Value;
+                List<IDisposable> leases = [];
+                var previous = InvocationDeadline.Current.Value;
+                var parentHandoff = CurrentHandoff.Value;
                 try
                 {
                     InvocationDeadline.Current.Value = timer;
+                    CurrentHandoff.Value = handoff;
                     foreach (var claim in descriptor.Pools.OrderBy(p => p.Name, StringComparer.Ordinal))
                         leases.Add(await ProcessCapacity.EnterAsync(claim, linked.Token).ConfigureAwait(false));
                     linked.Token.ThrowIfCancellationRequested();
@@ -242,7 +299,13 @@ public sealed class KernelScheduler
                 catch (OperationCanceledException) when (timer.Token.IsCancellationRequested && !cancellation.IsCancellationRequested) { return Error(call, "执行超时"); }
                 catch (OperationCanceledException) { throw; }
                 catch (Exception e) { return Error(call, e.Message); }
-                finally { InvocationDeadline.Current.Value = previous; _active.TryRemove(call.Id, out _); foreach (var lease in leases.AsEnumerable().Reverse()) lease.Dispose(); cancellation.Dispose(); }
+                finally
+                {
+                    CurrentHandoff.Value = parentHandoff;
+                    InvocationDeadline.Current.Value = previous;
+                    _active.TryRemove(call.Id, out _);
+                    foreach (var lease in leases.AsEnumerable().Reverse()) lease.Dispose();
+                }
             }
         }
     }

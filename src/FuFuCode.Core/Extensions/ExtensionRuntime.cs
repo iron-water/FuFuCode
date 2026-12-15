@@ -78,6 +78,8 @@ public sealed class ExtensionRuntime : IAsyncDisposable
         Register(Settings);
         Register(Panels);
         Register(Diagrams);
+        Register<ISidebarPanelRegistry>(SidebarPanels);
+        Panels.Changed += SyncLocalSidebarPanels;
         State.Changed += OnStateChanged;
     }
 
@@ -95,6 +97,18 @@ public sealed class ExtensionRuntime : IAsyncDisposable
     public Contributions<ExtensionSettingsSection> Settings { get; } = new();
     public Contributions<ExtensionPanel> Panels { get; } = new();
     public Contributions<DiagramRenderer> Diagrams { get; } = new();
+    public SidebarPanelRegistry SidebarPanels { get; } = new();
+
+    private void SyncLocalSidebarPanels()
+    {
+        var list = new List<SidebarPanelDescriptor>();
+        foreach (var (extId, panel) in Panels.Entries)
+        {
+            if (panel.Sidebar is { ShowInSidebar: false }) continue;
+            list.Add(SidebarPanelDescriptor.FromExtensionPanel(extId, panel, SidebarPanelSource.LocalExtension));
+        }
+        SidebarPanels.ReplaceLocalPanels(list);
+    }
 
     /// <summary>启停、激活结果或目录变化后触发；在后台线程、锁外。</summary>
     public event Action? Changed;

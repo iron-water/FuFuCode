@@ -39,10 +39,14 @@ public sealed class OAuthTokenProvider
             $"{config.TokenUrl}|{config.AuthorizationUrl}|{config.ClientId}")))[..8].ToLowerInvariant();
         _cachePath = Path.Combine(userHome ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
             ".fumo", "mcp-tokens", $"{SafeName(serverName)}-{identity}.json");
-        _http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+        _http = httpClient ?? new HttpClient(new SocketsHttpHandler { ConnectTimeout = TimeSpan.FromSeconds(30) })
+        {
+            Timeout = Timeout.InfiniteTimeSpan
+        };
         _openBrowser = openBrowser ?? (url =>
         {
-            try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch { }
+            // 启动失败必须立即交回调用方，否则根本不会有回调。
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true })?.Dispose();
             return Task.CompletedTask;
         });
     }
@@ -146,7 +150,8 @@ public sealed class OAuthTokenProvider
             if (_config.Scopes is { Count: > 0 } scopes) query["scope"] = string.Join(' ', scopes);
             var authorizationUrl = AppendQuery(_config.AuthorizationUrl, query);
 
-            await _openBrowser(authorizationUrl).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            await _openBrowser(authorizationUrl).WaitAsync(cancellationToken).ConfigureAwait(false);
             var code = await WaitForCodeAsync(listener, state, cancellationToken).ConfigureAwait(false);
 
             var parameters = new Dictionary<string, string>
@@ -170,12 +175,11 @@ public sealed class OAuthTokenProvider
     private static async Task<string> WaitForCodeAsync(TcpListener listener, string expectedState,
         CancellationToken cancellationToken)
     {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromMinutes(5));
-        using var client = await listener.AcceptTcpClientAsync(timeout.Token).ConfigureAwait(false);
+        // 等待用户完成授权没有期限；取消时终止本次监听和回调读写。
+        using var client = await listener.AcceptTcpClientAsync(cancellationToken).ConfigureAwait(false);
         await using var stream = client.GetStream();
         using var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
-        var requestLine = await reader.ReadLineAsync(timeout.Token).ConfigureAwait(false) ?? string.Empty;
+        var requestLine = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false) ?? string.Empty;
         var parts = requestLine.Split(' ');
         var path = parts.Length >= 2 ? parts[1] : "/";
 
@@ -190,7 +194,7 @@ public sealed class OAuthTokenProvider
             : "<html><body><h3>授权失败。</h3></body></html>";
         var response = $"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {Encoding.UTF8.GetByteCount(body)}\r\nConnection: close\r\n\r\n{body}";
         var bytes = Encoding.UTF8.GetBytes(response);
-        await stream.WriteAsync(bytes, timeout.Token).ConfigureAwait(false);
+        await stream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
 
         if (state != expectedState) throw new McpException("OAuth 回调 state 不匹配。");
         if (string.IsNullOrWhiteSpace(code)) throw new McpException("OAuth 回调缺少 code。");

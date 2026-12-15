@@ -72,8 +72,11 @@ public sealed partial class CommandPaletteViewModel : ViewModelBase, IDisposable
     partial void OnSearchTextChanged(string value) => Refresh();
     partial void OnFeedbackChanged(string? value) => OnPropertyChanged(nameof(HasFeedback));
 
+    private IReadOnlyList<CommandPaletteItemViewModel> _sessionResults = [];
+
     public void Open()
     {
+        _sessionResults = SessionSource?.Invoke() ?? [];
         SelectedItem = null;
         SearchText = string.Empty;
         Feedback = null;
@@ -150,8 +153,7 @@ public sealed partial class CommandPaletteViewModel : ViewModelBase, IDisposable
                 action.Id, action.Title, action.Group, action.Description, action.Shortcut,
                 Registry.GetDisabledReason(action.Id), action.IsDestructive, false, CommandPaletteItemKind.Action)));
 
-        if (SessionSource?.Invoke() is { } sessions)
-            Append(sessions.Where(item => Matches(query, item.Title, item.Group, item.Description, item.Shortcut, item.SearchText)));
+        Append(_sessionResults.Where(item => Matches(query, item.Title, item.Group, item.Description, item.Shortcut, item.SearchText)));
 
         if (SettingSource?.Invoke() is { } settings)
             Append(settings.Where(item => Matches(query, item.Title, item.Group, item.Description, item.Shortcut, item.SearchText)));

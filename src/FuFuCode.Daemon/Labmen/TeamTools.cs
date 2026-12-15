@@ -19,9 +19,9 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
     };
 
     private static readonly Surface Team = new(CapabilityNames.Team,
-        "调集成员用 summon + goal 或 tasks[]。用 list/status 查看团队，向 memberId 发送 send/steer、wait 等待或 stop 停止。connect 指定 memberId 和 otherId。policy + memberId + policy 对空闲下属逐项收紧，未指定项继承，标志用逗号分隔。",
-        ["summon", "send", "steer", "wait", "stop", "status", "list", "read_result", "connect", "observe", "bill", "policy"],
-        ["memberId", "goal", "tasks", "workspace", "doneWhen", "body", "otherId", "timeoutSeconds", "refs", "policy"]);
+        "调集成员用 summon + goal 或 tasks[]。用 list/status 查看团队，向 memberId 发送 send/steer、wait 等待、reply 答复、publish 发布或 stop 停止。connect 指定 memberId 和 otherId。policy + memberId 可在宿主授权内调整空闲下属未锁定的值。status 查当前值、预填值和锁。未指定项保持，标志用逗号分隔。",
+        ["summon", "send", "steer", "wait", "stop", "status", "list", "read_result", "connect", "observe", "bill", "policy", "reply", "publish"],
+        ["memberId", "goal", "tasks", "workspace", "doneWhen", "body", "inReplyTo", "otherId", "timeoutSeconds", "refs", "policy"]);
     private static readonly Surface Msg = new(CapabilityNames.Msg,
         "沿连接边给 memberId 发 body。ask 默认阻塞，可设 blocking=false。reply 用 inReplyTo 关联问题。",
         ["send", "ask", "reply"], ["memberId", "body", "inReplyTo", "blocking", "refs"]);
@@ -40,11 +40,32 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
         }
     }
 
+    internal static bool IsReadOnly(PureToolCall call)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(call.ArgumentsJson) ? "{}" : call.ArgumentsJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object ||
+                !doc.RootElement.TryGetProperty("action", out var action) ||
+                action.ValueKind != JsonValueKind.String)
+                return false;
+            var name = action.GetString()?.Trim();
+            return call.Name switch
+            {
+                CapabilityNames.Team => name is "list" or "status" or "observe" or "bill" or "read_result",
+                CapabilityNames.Board => name is "list" or "read",
+                _ => false,
+            };
+        }
+        catch (JsonException) { return false; }
+    }
+
     private Capability Bind(Surface surface)
     {
         var descriptor = CapabilityDescriptor.Meta(surface.Definition, ToolEffect.Session, origin: "host:labmen") with
         {
             Suspendable = surface != Board,
+            IsReadOnlyCall = IsReadOnly,
             Resources = [new("labmen:" + sessionId, ResourceAccess.Exclusive)],
         };
         return new(descriptor, async (call, token) =>
@@ -79,8 +100,12 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
             if (!surface.Fields.Contains(field.Name)) throw new ArgumentException($"不允许的参数 {field.Name}。");
         var command = doc.RootElement.Deserialize<TeamCommand>(Json) ?? throw new JsonException();
         if (!surface.Actions.Contains(command.Action)) throw new ArgumentException("该工具不支持此动作。");
-        if (command.Policy?.Reset == true || (command.Action == "policy") != (command.Policy != null))
-            throw new ArgumentException("仅 policy 动作可提交收紧补丁，模型不能恢复授权。");
+        if (doc.RootElement.TryGetProperty("policy", out var policy) &&
+            (policy.ValueKind != JsonValueKind.Object || policy.TryGetProperty("locks", out _) || policy.TryGetProperty("reset", out _) ||
+             policy.TryGetProperty("transferable", out _) || command.Policy is { } patch && (patch.Restore & AgentPolicyField.Transferable) != 0))
+            throw new ArgumentException("模型不能提交锁、传递掩码或重置预填值。");
+        if ((command.Action == "policy") != (command.Policy != null) || command.Policy == new TeamPolicy())
+            throw new ArgumentException("仅 policy 动作可提交非空的权限补丁。");
         if (command.TimeoutSeconds is <= 0) throw new ArgumentException("timeoutSeconds 必须为正整数。");
         if (command.Tasks is { } tasks && (tasks.Length == 0 || tasks.Any(t => string.IsNullOrWhiteSpace(t?.Prompt))))
             throw new ArgumentException("tasks 必须包含有效的 prompt。");
@@ -103,13 +128,20 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
         {
             "board_list" => result.Teams.SelectMany(t => t.Board).Select(e => e with { Body = null }),
             "post" or "read" => new { result.Entry, result.Message },
-            "send" or "steer" or "ask" or "reply" => new { result.Message },
+            "send" or "steer" or "ask" or "reply" or "publish" => new { result.Message },
             "policy" => new { result.Policy },
+            "status" or "observe" => new { result.Message, teams = result.Teams.Select(t => new
+            {
+                t.Id, t.Goal, t.Edges, members = t.Members.Select(m => new
+                {
+                    m.Id, m.Name, m.State, m.OperatorId, m.WaitingFor, m.Policy, m.PolicyPrefill,
+                }),
+            }) },
             "bill" => result.Teams.Select(t => new { t.Id, t.Bill }),
             "list" => result.Teams.Select(t => new { t.Id, t.Goal, t.Updated }),
             "read_result" or "wait" => result.Teams.SelectMany(t => t.Members)
                 .Where(m => command.MemberId is null || m.Id == command.MemberId)
-                .Select(m => new { m.Id, m.Name, m.State, m.Result, m.Tokens }),
+                .Select(m => new { m.Id, m.Name, m.State, m.Result, m.OutputWarning, m.Tokens }),
             _ => new { result.Message, teams = result.Teams.Select(t => new
             {
                 t.Id, t.Goal, t.Edges, members = t.Members.Select(m => new { m.Id, m.Name, m.State, m.OperatorId, m.WaitingFor }),
@@ -146,7 +178,11 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
                         {
                             approval = new { type = "string", @enum = Enum.GetNames<ApprovalLevel>() },
                             effects = Flags<ToolEffect>(), grants = Flags<AgentGrants>(), edges = Flags<AgentEdges>(),
-                            workspaces = Flags<SubagentWorkspaceFlags>(), tools = new { type = "array", items = text },
+                            modelGrants = Flags<ModelGrant>(), allowModelOverride = toggle,
+                            defaultModel = text, defaultEffort = text, allowedModels = new { type = "array", items = text },
+                            maxTurnsCeiling = positive,
+                            restore = new { type = "string", description = "恢复到宿主授权上限，可用逗号分隔 Tools, MaxDepth, MaxConcurrency, MaxBatchSize, MaxTurnsCeiling, DefaultModel, DefaultEffort" },
+                            workspaces = Flags<MemberWorkspaceFlags>(), tools = new { type = "array", items = text },
                             enabled = toggle, allowAttach = toggle, allowFork = toggle, requirePublishCheck = toggle,
                             allowMcp = toggle, allowSkills = toggle, allowScripts = toggle, allowExtensions = toggle,
                             maxDepth = new { type = "integer", minimum = 0 }, maxConcurrency = positive, maxBatchSize = positive,
@@ -156,7 +192,8 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
                     "tasks" => new { type = "array", minItems = 1, items = new
                     {
                         type = "object", additionalProperties = false, required = new[] { "prompt" },
-                        properties = new { prompt = text, name = text, workspace, template = text },
+                        properties = new { prompt = text, name = text, workspace, template = text,
+                            outputSchema = text, schemaMode = new { type = "string", @enum = new[] { "Permissive", "Strict" } } },
                     } },
                     "blocking" => new { type = "boolean" },
                     "timeoutSeconds" => new { type = "integer", minimum = 1 },

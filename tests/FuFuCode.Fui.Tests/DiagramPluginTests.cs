@@ -1,7 +1,9 @@
 using System.IO.Compression;
 using System.Security;
 using System.Text;
+using FuFuCode.Core;
 using FuFuCode.Core.Extensions;
+using FuFuCode.Daemon;
 using SkiaSharp;
 
 namespace FuFuCode.Fui.Tests;
@@ -13,6 +15,8 @@ internal static class DiagramPluginTests
         await TestMissingExtensionsReportNotApplicableAsync();
         await TestDisabledAndEnabledStateInExtensionsJsonAsync();
         await TestManifestValidationAndEnvVarDiscoveryAsync();
+        await TestAsyncRendererReuseAsync();
+        await TestFuiHostDiagramRoutingAsync();
         await TestPlantUmlDiagramsAndThemesAsync();
         await TestDrawioRawCompressedFilesAndPassthroughAsync();
     }
@@ -82,10 +86,12 @@ internal static class DiagramPluginTests
             await runtime.StartAsync(projectPath: null);
             using var host = new FuiDiagramHost(runtime);
 
-            // 1. Default disabled (enabledByDefault: false) -> NotApplicable
-            var status = runtime.Status("diagram.plantuml");
-            Check(status is { Enabled: false, Phase: ExtensionPhase.Disabled },
-                "diagram.plantuml must default to disabled");
+            // 1. The default renderer is active. An explicit user override still takes precedence.
+            Check(runtime.Status("diagram.plantuml") is { Enabled: true, ExplicitChoice: false, Phase: ExtensionPhase.Active },
+                "diagram.plantuml must activate by default without persisting an explicit choice");
+            await runtime.SetEnabledAsync("diagram.plantuml", false);
+            Check(runtime.Status("diagram.plantuml") is { Enabled: false, ExplicitChoice: true, Phase: ExtensionPhase.Disabled },
+                "explicit disable must override the enabled default");
             var disabledRes = host.RenderFence("plantuml", "Alice -> Bob : hello", 80, cell);
             Check(disabledRes.Status == DiagramHostStatus.NotApplicable && disabledRes.Raster is null,
                 $"disabled extension must return NotApplicable, got {disabledRes.Status}");
@@ -127,13 +133,13 @@ internal static class DiagramPluginTests
             var pumlManifest = ExtensionManifest.Load(Path.Combine(pumlDir, "manifest.json"));
             Check(pumlManifest.Id == "diagram.plantuml" &&
                   pumlManifest.Fumo == "FuFuCode.Extensions.DiagramPlantUml.dll" &&
-                  !pumlManifest.EnabledByDefault,
+                  pumlManifest.EnabledByDefault,
                 "diagram.plantuml manifest must parse via Core ExtensionManifest v2");
 
             var drawioManifest = ExtensionManifest.Load(Path.Combine(drawioDir, "manifest.json"));
             Check(drawioManifest.Id == "diagram.drawio" &&
                   drawioManifest.Fumo == "FuFuCode.Extensions.DiagramDrawio.dll" &&
-                  !drawioManifest.EnabledByDefault,
+                  drawioManifest.EnabledByDefault,
                 "diagram.drawio manifest must parse via Core ExtensionManifest v2");
 
             // Discover via FUFUCODE_EXTENSION_ROOT environment variable
@@ -150,8 +156,8 @@ internal static class DiagramPluginTests
                   runtime.Catalog.Find("diagram.drawio") is not null,
                 "FUFUCODE_EXTENSION_ROOT must discover both diagram extensions");
 
-            await runtime.SetEnabledAsync("diagram.plantuml", true);
-            await runtime.SetEnabledAsync("diagram.drawio", true);
+            Check(runtime.IsActive("diagram.plantuml") && runtime.IsActive("diagram.drawio"),
+                "both headless diagrams must activate from the manifests without an explicit enable");
             using var host = new FuiDiagramHost(runtime);
 
             var puml = host.RenderFencePayload("puml", "Alice -> Bob : env ok", isDark: true);
@@ -165,6 +171,102 @@ internal static class DiagramPluginTests
         finally
         {
             Environment.SetEnvironmentVariable(ExtensionCatalog.RootVariable, previousEnv);
+            DeleteQuietly(root);
+        }
+    }
+
+    private static async Task TestAsyncRendererReuseAsync()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        using var remote = new FuiRemoteDiagrams([new("fixture.renderer", ["example"], [".eg"])],
+            async (args, ct) =>
+            {
+                Interlocked.Increment(ref calls);
+                started.TrySetResult();
+                await release.Task.WaitAsync(ct);
+                return new(true, true, "fixture.renderer", "image/svg+xml", Convert.ToBase64String("<svg/>"u8), null);
+            }, () => completed.TrySetResult());
+        var renderer = remote.Renderers.Single().Renderer;
+        DiagramRenderResult Render() => renderer.Render(new(".eg", "sample", "sample"u8.ToArray(), "test.eg", true, 320, 180));
+        Check(ReferenceEquals(Render(), FuiRemoteDiagrams.Pending), "the layout thread must not block on renderer RPC");
+        await started.Task.WaitAsync(timeout.Token);
+        remote.BeginLayout();
+        Check(ReferenceEquals(Render(), FuiRemoteDiagrams.Pending), "redrawing while pending must not resubmit the file");
+        release.TrySetResult();
+        await completed.Task.WaitAsync(timeout.Token);
+        remote.BeginLayout();
+        Check(Render().Ok && calls == 1, "file contents, not byte-array object identity, determine the cache key");
+    }
+
+    private static async Task TestFuiHostDiagramRoutingAsync()
+    {
+        var root = NewTempDir("diag-host");
+        var previousData = Environment.GetEnvironmentVariable(AppDataLayout.RootEnvironmentVariable);
+        var previousExt = Environment.GetEnvironmentVariable(ExtensionCatalog.RootVariable);
+        var previousStart = FumoClientRuntime.StartHostForTesting;
+        try
+        {
+            var layout = new AppDataLayout(root.CreateSubdirectory("data").FullName);
+            var extRoot = root.CreateSubdirectory("ext").FullName;
+            var project = root.CreateSubdirectory("project").FullName;
+            CopyBuiltExtensionTo(extRoot, "diagram-plantuml", "FuFuCode.Extensions.DiagramPlantUml");
+            CopyBuiltExtensionTo(extRoot, "diagram-drawio", "FuFuCode.Extensions.DiagramDrawio");
+            Environment.SetEnvironmentVariable(AppDataLayout.RootEnvironmentVariable, layout.Root);
+            Environment.SetEnvironmentVariable(ExtensionCatalog.RootVariable, extRoot);
+            FumoClientRuntime.StartHostForTesting = false;
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            var ct = timeout.Token;
+            await using var daemon = await HostRuntime.StartAsync(new(layout) { ExtensionRoots = [extRoot] }, ct);
+            await using var session = await FumoTuiSession.OpenAsync(project, layout.Root, null, false, ct);
+            var host = FuiDiagramHost.Default;
+            Check(!session.Extensions.LoadsFumoParts && session.Extensions.Diagrams.Entries.Count == 0,
+                "the production FUI must never execute the daemon's headless plugins locally");
+            Check(host.CanHandleLanguage("puml") && host.CanHandleLanguage("mxgraph") && host.CanHandleFile("test.drawio"),
+                "FUI must see both host renderers without an explicit enable");
+            Check(FuiExtensionsWorkbench.InspectOne(session, "diagram.drawio")?.Status.IsActive == true,
+                "extension UI must use host activation, not local waiting state");
+
+            async Task CheckSvg(Func<DiagramHostResult> render, string id)
+            {
+                var result = render();
+                while (result.Status == DiagramHostStatus.NotApplicable)
+                {
+                    await Task.Delay(15, ct);
+                    result = render();
+                }
+                Check(result.Status == DiagramHostStatus.Rendered && result.ExtensionId == id &&
+                    result.Payload?.SvgText?.Contains("<svg", StringComparison.Ordinal) == true,
+                    $"host did not render {id}: {result.Notice}");
+            }
+            await CheckSvg(() => host.RenderFencePayload("puml", "Alice -> Bob : host ok"), "diagram.plantuml");
+            var rows = new RichRows();
+            void Project() => rows.Project("```plantuml\nAlice -> Bob: async\n```", 80,
+                new ImageCells(10, 20, 0xF2F1EE, 0x10141A), allowMarkdown: true, allowMath: true, resolveImage: null);
+            Project();
+            Check(rows.Rows.Any(r => r.Text.Contains("Alice")), "pending host rendering must preserve the source");
+            while (!rows.Rows.Any(r => r.Images?.Count > 0))
+            {
+                await Task.Delay(15, ct);
+                Project();
+            }
+            var bytes = Encoding.UTF8.GetBytes(BuildSampleRawMxGraphXml());
+            await CheckSvg(() => host.RenderFileBytesPayload(bytes, "test.drawio"), "diagram.drawio");
+            await FuiExtensionsWorkbench.ExecuteLifecycleActionAsync(session, "disable", "diagram.plantuml", ct);
+            Check(!host.CanHandleLanguage("puml") && host.CanHandleLanguage("mxgraph"),
+                "disabling a renderer on the host must revoke only its formats in the client");
+            await FuiExtensionsWorkbench.ExecuteLifecycleActionAsync(session, "reset", "diagram.plantuml", ct);
+            Check(host.CanHandleLanguage("puml") && session.Extensions.Diagrams.Entries.Count == 0,
+                "reset restores the host default without loading a second copy");
+        }
+        finally
+        {
+            FumoClientRuntime.StartHostForTesting = previousStart;
+            Environment.SetEnvironmentVariable(ExtensionCatalog.RootVariable, previousExt);
+            Environment.SetEnvironmentVariable(AppDataLayout.RootEnvironmentVariable, previousData);
             DeleteQuietly(root);
         }
     }
@@ -502,7 +604,7 @@ internal static class DiagramPluginTests
         return data.ToArray();
     }
 
-    private static string CopyBuiltExtensionTo(string extRoot, string projectSlug, string assemblyName)
+    internal static string CopyBuiltExtensionTo(string extRoot, string projectSlug, string assemblyName)
     {
         var builtDir = FindBuiltExtensionDirectory(projectSlug, assemblyName);
         var targetDir = Directory.CreateDirectory(Path.Combine(extRoot, projectSlug)).FullName;
@@ -516,13 +618,19 @@ internal static class DiagramPluginTests
     {
         var dllName = assemblyName + ".dll";
         var candidates = new List<string>();
+        // --artifacts-path places sibling projects under bin/<project>/<configuration>.
+        var current = new DirectoryInfo(AppContext.BaseDirectory);
+        if (current.Parent?.Name == "FuFuCode.Fui.Tests" && current.Parent.Parent is { } bin)
+            candidates.Add(Path.Combine(bin.FullName, assemblyName, current.Name));
 
         var repoRoot = FindRepoRoot();
         if (repoRoot is not null)
         {
-            candidates.Add(Path.Combine(repoRoot, "out", "ext", projectSlug));
+            if (current.Name == "net11.0" && current.Parent is { } configuration)
+                candidates.Add(Path.Combine(repoRoot, "ext", projectSlug, "bin", configuration.Name, current.Name));
             candidates.Add(Path.Combine(repoRoot, "ext", projectSlug, "bin", "Release", "net11.0"));
             candidates.Add(Path.Combine(repoRoot, "ext", projectSlug, "bin", "Debug", "net11.0"));
+            candidates.Add(Path.Combine(repoRoot, "out", "ext", projectSlug));
         }
 
         foreach (var dir in candidates)

@@ -109,7 +109,6 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
             McpSummary: capabilityStats.Mcp,
             McpIssues: capabilityStats.McpIssues,
             SkillsSummary: capabilityStats.Skills,
-            SubagentSummary: capabilityStats.Subagents,
             BrowserRelayStatus: capabilityStats.BrowserRelay,
             DiagramAndMathStatus: capabilityStats.DiagramAndMath,
             GitStatus: gitStatus,
@@ -486,11 +485,7 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
             var dbSize = File.Exists(dbPath) ? FuiDoctor.FormatBytes(new FileInfo(dbPath).Length) : "未创建";
             var projects = meta.ListProjects();
             var allSessions = meta.ListAllSessions();
-            var archivedProjects = ProjectArchive.LoadSet(meta);
-            var presentations = SessionPresentation.LoadAll(meta);
-            var archivedCount = allSessions.Count(s => SessionArchive.IsArchived(presentations, s, archivedProjects));
-            var activeCount = allSessions.Count - archivedCount;
-            database = $"desktop.db {dbSize} · {projects.Count} 个项目 · {allSessions.Count} 个会话（活跃 {activeCount} / 归档 {archivedCount}）";
+            database = $"desktop.db {dbSize} · {projects.Count} 个项目 · {allSessions.Count} 个会话";
         }
         catch (Exception ex)
         {
@@ -570,7 +565,6 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
         string Mcp,
         IReadOnlyList<string> McpIssues,
         string Skills,
-        string Subagents,
         string BrowserRelay,
         string DiagramAndMath);
 
@@ -604,7 +598,6 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
         string mcpSummary;
         var mcpIssues = new List<string>();
         string skillsSummary;
-        string subagentsSummary;
 
         if (facts is null)
         {
@@ -613,12 +606,6 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
             extensionsSummary = reason;
             mcpSummary = reason;
             skillsSummary = reason;
-            var jobs = ListSubagentJobs();
-            var running = jobs.Count(j => j.State == "running");
-            var completed = jobs.Count(j => j.State == "completed");
-            var failed = jobs.Count(j => j.State == "failed");
-            var stopped = jobs.Count(j => j.State is "stopped" or "incomplete");
-            subagentsSummary = $"运行时 未知 · 作业 运行 {running} / 完成 {completed} / 失败 {failed} / 中断 {stopped}";
         }
         else
         {
@@ -689,22 +676,6 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
             }
 
             skillsSummary = $"已加载 {facts.Skills.Count} 个";
-
-            try
-            {
-                var rtActive = facts.SubagentsActive;
-                var defCount = rtActive ? facts.Subagents.Count : 0;
-                var jobs = ListSubagentJobs();
-                var running = jobs.Count(j => j.State == "running");
-                var completed = jobs.Count(j => j.State == "completed");
-                var failed = jobs.Count(j => j.State == "failed");
-                var stopped = jobs.Count(j => j.State is "stopped" or "incomplete");
-                subagentsSummary = $"运行时 {(rtActive ? "激活" : "未激活")} · 定义 {defCount} 个 · 作业 运行 {running} / 完成 {completed} / 失败 {failed} / 中断 {stopped}";
-            }
-            catch (Exception ex)
-            {
-                subagentsSummary = "读取失败（" + TerminalText.SingleLine(ex.GetBaseException().Message) + "）";
-            }
         }
 
         string diagramAndMath;
@@ -721,7 +692,7 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
         }
 
         return new(toolsSummary, extensionsSummary, extensionIssues, mcpSummary, mcpIssues,
-            skillsSummary, subagentsSummary, relaySummary, diagramAndMath);
+            skillsSummary, relaySummary, diagramAndMath);
     }
 
     private static async Task<string> ProbeGitWorkspaceAsync(string projectPath, CancellationToken ct)

@@ -1,0 +1,16 @@
+{
+  "sdk": 2,
+  "id": "sidebar.jobs",
+  "version": "1.0.0",
+  "name": "后台命令侧栏",
+  "description": "查看当前会话正在运行的后台命令。",
+  "category": "workspace",
+  "author": "FuFuCode",
+  "permissions": [],
+  "enabledByDefault": true,
+  "fumo": "FuFuCode.Extensions.SidebarJobs.dll",
+  "faces": {
+    "fui": "FuFuCode.Extensions.SidebarJobs.dll",
+    "app": "FuFuCode.Extensions.SidebarJobs.dll"
+  }
+}

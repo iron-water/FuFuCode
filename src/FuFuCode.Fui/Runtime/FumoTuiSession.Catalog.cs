@@ -10,13 +10,23 @@ internal sealed partial class FumoTuiSession
 
     public FuFuCode.Core.Hosting.RemoteHostClient? HostClient => _runtime.Host;
 
+    public FuFuCode.Core.Hosting.RemoteTeamClient TeamClient => _runtime.Teams;
+
     public void AttachExtensionInteraction(FuiExtensionInteraction.ISink sink) =>
         _runtime.Interaction.Attach(sink);
 
     public void DetachExtensionInteraction(FuiExtensionInteraction.ISink sink) =>
         _runtime.Interaction.Detach(sink);
 
-    /// <summary>能力目录按宿主里这条会话的实际运行时事实构建（本轮声明的工具、技能、MCP、子代理与扩展）。</summary>
+    public IDisposable AttachSidebarStateProvider(ISidebarSessionStateProvider provider) =>
+        _runtime.AttachSidebarStateProvider(provider);
+
+    public IReadOnlyDictionary<string, FuFuCode.Core.Hosting.HostExtension>? HostExtensionStates => _runtime.HostExtensionStates;
+
+    public Task SyncHostExtensionsAsync(CancellationToken ct = default) =>
+        _runtime.SyncHostExtensionsAsync(ct);
+
+    /// <summary>能力目录按宿主里这条会话的实际运行时事实构建（本轮声明的工具、技能、MCP 与扩展）。</summary>
     public async Task<FuiRuntimeCatalog> ReadRuntimeCatalogAsync(CancellationToken ct)
     {
         using var operation = BeginOperation(ct);

@@ -5,9 +5,6 @@ using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using System.Threading.Channels;
-using FuFuCode.App.Abstractions;
-using FuFuCode.Core.Extensions;
 using FuFuCode.Core.Hosting;
 
 namespace FuFuCode.Core.BrowserRelay;
@@ -15,80 +12,48 @@ namespace FuFuCode.Core.BrowserRelay;
 /// <summary>
 /// Chrome Native Messaging 标准输入/输出宿主（参照 OMP stdio 4 字节小端长度帧 + 分片重组）：
 /// - Chrome 仅允许 AllowedOrigins 列表内的扩展通过 chrome.runtime.connectNative("sh.fufucode.browser") 唤起；
-/// - 因此无需端口与 PIN，即可零配置列举本机 App / FUI / CLI 活跃宿主、读写工作区与会话树，
-///   并在扩展侧栏独立打开/续接 FUMO 会话（含反向调用 agent.browser-use 操控标签页）。
+/// - 可独立应答探活、列举宿主；会话、工作区与 Git 操作只转发给同一数据根下的 Daemon 网关。
+///   反向浏览器控制由网关的 /api/reverse-browser 提供，不在这里启动第二份内核。
 /// </summary>
 public sealed class BrowserRelayNativeHost : IAsyncDisposable
 {
     private const int MaxInboundBytes = 1024 * 1024;
     private const int MaxChunkChars = 240 * 1024;
-    private static readonly TimeSpan ReverseCommandTimeout = TimeSpan.FromSeconds(60);
 
     private readonly AppDataLayout _layout;
     private readonly Stream _input;
     private readonly Stream _output;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
-    private readonly SemaphoreSlim _reverseGate = new(1, 1);
-    private readonly ConcurrentDictionary<string, TaskCompletionSource<string>> _pendingReverse = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, ChunkBuffer> _inboundChunks = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, IAsyncDisposable> _sessionPumps = new(StringComparer.Ordinal);
     private readonly bool _autoStartHost;
-    private readonly bool _allowHostPipe;
-    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(45) };
+    private readonly HttpClient _http = new() { Timeout = Timeout.InfiniteTimeSpan };
     private readonly SemaphoreSlim _hostResolveGate = new(1, 1);
 
-    private PersistentSessionManager? _ownedManager;
-    private ExtensionRuntime? _ownedExtensions;
-    private BrowserRelaySessionService? _sessions;
     private BrowserRelayEndpoint? _hostEndpoint;
-    private readonly NativeRelayBrowserBridge _reverseBridge;
-    private Task? _extensionsStarted;
-    private bool _closed;
 
     public BrowserRelayNativeHost(
         AppDataLayout layout,
         Stream? input = null,
         Stream? output = null,
-        BrowserRelaySessionService? sessionService = null,
         bool autoStartHost = false)
     {
         _layout = layout ?? throw new ArgumentNullException(nameof(layout));
         _input = input ?? Console.OpenStandardInput();
         _output = output ?? Console.OpenStandardOutput();
-        _reverseBridge = new NativeRelayBrowserBridge(this);
         _autoStartHost = autoStartHost;
-
-        if (sessionService is not null)
-        {
-            _sessions = sessionService;
-            _allowHostPipe = false;
-        }
-        else
-        {
-            _allowHostPipe = true;
-        }
     }
 
-    /// <summary>是否已回退创建进程内本地会话服务；直连 FumoHost 管道时为 false。</summary>
-    public bool HasLocalSessionService => _sessions is not null;
+    /// <summary>兼容原有宿主诊断：Native Messaging 永不持有本地会话服务。</summary>
+    public bool HasLocalSessionService => false;
 
-    private BrowserRelaySessionService EnsureLocalSessions()
-    {
-        if (_sessions is { } existing) return existing;
-        var manager = new PersistentSessionManager(_layout);
-        manager.ClientName = "browser-relay";
-        var extensions = new ExtensionRuntime(new() { DataRoot = _layout.Root });
-        manager.BindKernel = (project, _) => extensions.Bind(new("cli", project.Path));
-        _ownedExtensions = extensions;
-        _ownedManager = manager;
-        _sessions = new BrowserRelaySessionService(_layout, manager);
-        return _sessions;
-    }
+    private async Task<BrowserRelayEndpoint> RequireHostEndpointAsync(CancellationToken ct) =>
+        await TryResolveHostEndpointAsync(ct).ConfigureAwait(false)
+        ?? throw new InvalidOperationException("无法连接 FuFuCode Daemon，请确认同一数据根的宿主和浏览器网关已启动。");
 
-    /// <summary>H7：优先连到同数据根下运行中的 FumoHost 统一浏览器网关（必要时按需拉起），避免再起一份会话管理器与扩展运行时。</summary>
     private async Task<BrowserRelayEndpoint?> TryResolveHostEndpointAsync(CancellationToken ct)
     {
-        if (!_allowHostPipe) return null;
+        ct.ThrowIfCancellationRequested();
         var current = _hostEndpoint;
         if (current is not null)
         {
@@ -113,7 +78,7 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
                         .ConfigureAwait(false);
                     endpoint = FindHostRelayEndpoint();
                 }
-                catch { }
+                catch (Exception) when (!ct.IsCancellationRequested) { /* 探活可报告离线；业务请求由 RequireHostEndpointAsync 拒绝。 */ }
             }
             _hostEndpoint = endpoint;
             return endpoint;
@@ -153,7 +118,7 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
         return string.IsNullOrWhiteSpace(body) ? ToElement(new { ok = true }) : ParseRaw(body);
     }
 
-    private async Task<JsonElement?> TryDispatchViaHostAsync(BrowserRelayEndpoint ep, string action, JsonElement p, CancellationToken ct)
+    private async Task<JsonElement> DispatchViaHostAsync(BrowserRelayEndpoint ep, string action, JsonElement p, CancellationToken ct)
     {
         switch (action)
         {
@@ -287,7 +252,7 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
                     $"/api/git/diff?project={Uri.EscapeDataString(proj)}&file={Uri.EscapeDataString(file)}", null, ct).ConfigureAwait(false);
             }
             default:
-                return null;
+                throw new InvalidOperationException($"未知的 Native Messaging 动作：{action}");
         }
     }
 
@@ -308,6 +273,7 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var inFlight = new ConcurrentDictionary<long, Task>();
         long opCounter = 0;
+        var endOfInput = false;
 
         try
         {
@@ -315,7 +281,10 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
             {
                 var raw = await ReadFrameAsync(linked.Token).ConfigureAwait(false);
                 if (raw is null)
+                {
+                    endOfInput = true;
                     break;
+                }
 
                 JsonDocument doc;
                 try
@@ -342,16 +311,6 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
                     root = innerDoc.RootElement.Clone();
                 }
 
-                // 反向命令回执直接唤醒对应等待者，避免阻塞调度循环
-                if (IsAction(root, "reverseResult"))
-                {
-                    CompleteReverseCommand(root);
-                    var reqId = ReadString(root, "id");
-                    if (!string.IsNullOrEmpty(reqId))
-                        _ = WriteEnvelopeAsync(new { id = reqId, ok = true, data = new { accepted = true } }, linked.Token);
-                    continue;
-                }
-
                 var seqId = Interlocked.Increment(ref opCounter);
                 var task = Task.Run(async () =>
                 {
@@ -369,20 +328,13 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
         }
         finally
         {
-            _closed = true;
-            foreach (var pending in _pendingReverse.Values)
-                pending.TrySetCanceled();
-            _pendingReverse.Clear();
-            if (!cancellationToken.IsCancellationRequested && !inFlight.IsEmpty)
-            {
-                try { await Task.WhenAll(inFlight.Values).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); }
-                catch { }
-            }
-            await linked.CancelAsync().ConfigureAwait(false);
+            // 正常 EOF 只是输入半关闭，仍须答复已收帧。读取出错则立即取消；调用方取消一直由 linked 传递。
+            if (!endOfInput) await linked.CancelAsync().ConfigureAwait(false);
             if (!inFlight.IsEmpty)
             {
-                try { await Task.WhenAll(inFlight.Values).WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); }
-                catch { }
+                try { await Task.WhenAll(inFlight.Values).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (linked.IsCancellationRequested) { }
+                catch (IOException) { /* 输出端也已断开。 */ }
             }
         }
     }
@@ -407,7 +359,7 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
         }
     }
 
-    private async Task<JsonElement?> DispatchActionAsync(string action, JsonElement p, CancellationToken ct)
+    private async Task<JsonElement> DispatchActionAsync(string action, JsonElement p, CancellationToken ct)
     {
         switch (action)
         {
@@ -462,10 +414,8 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
                     }
                     catch { }
                 }
-                var hostEp = await TryResolveHostEndpointAsync(ct).ConfigureAwait(false);
-                var tree = hostEp is not null
-                    ? await ForwardHostHttpAsync(hostEp, HttpMethod.Get, "/api/workspace/tree", null, ct).ConfigureAwait(false)
-                    : ParseRaw(EnsureLocalSessions().WorkspaceTreeJson());
+                var hostEp = await RequireHostEndpointAsync(ct).ConfigureAwait(false);
+                var tree = await ForwardHostHttpAsync(hostEp, HttpMethod.Get, "/api/workspace/tree", null, ct).ConfigureAwait(false);
                 return ToElement(new
                 {
                     dataRoot = _layout.Root,
@@ -483,277 +433,8 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
             }
         }
 
-        if (await TryResolveHostEndpointAsync(ct).ConfigureAwait(false) is { } pipeEp)
-        {
-            var forwarded = await TryDispatchViaHostAsync(pipeEp, action, p, ct).ConfigureAwait(false);
-            if (forwarded is not null) return forwarded;
-        }
-
-        var localSessions = EnsureLocalSessions();
-        switch (action)
-        {
-            case "workspaceTree":
-                return ParseRaw(localSessions.WorkspaceTreeJson());
-
-            case "pastSessions":
-            {
-                List<string>? cwds = null;
-                if (p.TryGetProperty("cwds", out var arr) && arr.ValueKind == JsonValueKind.Array)
-                    cwds = arr.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!).ToList();
-                return ParseRaw(localSessions.PastSessionsJson(cwds));
-            }
-
-            case "registerProject":
-            {
-                var path = ReadString(p, "path") ?? throw new ArgumentException("缺少 path。");
-                return ParseRaw(localSessions.RegisterProjectJson(path));
-            }
-
-            case "createSession":
-            {
-                await EnsureExtensionsStartedAsync().ConfigureAwait(false);
-                var project = ReadString(p, "project") ?? ReadString(p, "projectId") ?? ReadString(p, "path") ?? string.Empty;
-                var backend = ReadString(p, "backend");
-                var name = ReadString(p, "name");
-                var snapJson = await localSessions.CreateSessionJsonAsync(project, backend, name, ct).ConfigureAwait(false);
-                var el = ParseRaw(snapJson);
-                if (el.TryGetProperty("session", out var sess) && sess.TryGetProperty("id", out var sidEl) &&
-                    sidEl.GetString() is { Length: > 0 } createdId)
-                    await EnsureSubscribedAsync(createdId, ct).ConfigureAwait(false);
-                return el;
-            }
-
-            case "openSession" or "getSnapshot":
-            {
-                await EnsureExtensionsStartedAsync().ConfigureAwait(false);
-                var sid = RequireSessionId(p);
-                var snapJson = await localSessions.GetSnapshotJsonAsync(sid, ct).ConfigureAwait(false);
-                await EnsureSubscribedAsync(sid, ct).ConfigureAwait(false);
-                return ParseRaw(snapJson);
-            }
-
-            case "getEntries":
-            {
-                var sid = RequireSessionId(p);
-                var before = ReadString(p, "before");
-                var limit = p.TryGetProperty("limit", out var limEl) && limEl.TryGetInt32(out var l) ? l : 30;
-                return ParseRaw(await localSessions.GetEntriesJsonAsync(sid, before, limit, ct).ConfigureAwait(false));
-            }
-
-            case "patchSession":
-            {
-                var sid = RequireSessionId(p);
-                var name = ReadString(p, "name");
-                bool? archived = p.TryGetProperty("archived", out var archEl) && archEl.ValueKind is JsonValueKind.True or JsonValueKind.False
-                    ? archEl.GetBoolean()
-                    : null;
-                return ParseRaw(await localSessions.PatchSessionJsonAsync(sid, name, archived, ct).ConfigureAwait(false));
-            }
-
-            case "forkSession":
-            {
-                await EnsureExtensionsStartedAsync().ConfigureAwait(false);
-                var sid = RequireSessionId(p);
-                var entryId = ReadString(p, "entryId");
-                var snapJson = await localSessions.ForkSessionJsonAsync(sid, entryId, ct).ConfigureAwait(false);
-                var el = ParseRaw(snapJson);
-                if (el.TryGetProperty("session", out var sess) && sess.TryGetProperty("id", out var sidEl) &&
-                    sidEl.GetString() is { Length: > 0 } forkedId)
-                    await EnsureSubscribedAsync(forkedId, ct).ConfigureAwait(false);
-                return el;
-            }
-
-            case "deleteSession":
-            {
-                var sid = RequireSessionId(p);
-                if (_sessionPumps.TryRemove(sid, out var pump))
-                    await pump.DisposeAsync().ConfigureAwait(false);
-                await localSessions.DeleteSessionAsync(sid).ConfigureAwait(false);
-                return ToElement(new { ok = true, sessionId = sid });
-            }
-
-            case "prompt" or "steer":
-            {
-                await EnsureExtensionsStartedAsync().ConfigureAwait(false);
-                var sid = RequireSessionId(p);
-                await EnsureSubscribedAsync(sid, ct).ConfigureAwait(false);
-                var text = ReadString(p, "text") ?? string.Empty;
-                var steer = action == "steer" || ReadBool(p, "steer");
-                var followUp = ReadBool(p, "followUp");
-                var images = ReadImages(p);
-                await localSessions.SendPromptAsync(sid, text, images, steer, followUp, ct).ConfigureAwait(false);
-                return ToElement(new { ok = true, accepted = true });
-            }
-
-            case "stop":
-            {
-                var sid = RequireSessionId(p);
-                await localSessions.StopAsync(sid, ct).ConfigureAwait(false);
-                return ToElement(new { ok = true });
-            }
-
-            case "dequeueLast":
-            {
-                var sid = RequireSessionId(p);
-                return ParseRaw(await localSessions.DequeueLastJsonAsync(sid, ct).ConfigureAwait(false));
-            }
-
-            case "getModels":
-            {
-                var sid = ReadString(p, "sessionId");
-                return ParseRaw(await localSessions.GetModelsJsonAsync(sid, ct).ConfigureAwait(false));
-            }
-
-            case "setModel":
-            {
-                var sid = RequireSessionId(p);
-                var modelId = ReadString(p, "modelId") ?? throw new ArgumentException("缺少 modelId。");
-                var provider = ReadString(p, "provider") ?? "fumo";
-                return ParseRaw(await localSessions.SetModelJsonAsync(sid, provider, modelId, ct).ConfigureAwait(false));
-            }
-
-            case "setThinking":
-            {
-                var sid = RequireSessionId(p);
-                var level = ReadString(p, "level") ?? "off";
-                return ParseRaw(await localSessions.SetThinkingLevelJsonAsync(sid, level, ct).ConfigureAwait(false));
-            }
-
-            case "setMode":
-            {
-                var sid = RequireSessionId(p);
-                var mode = ReadString(p, "mode") ?? "manual";
-                return ParseRaw(await localSessions.SetExecutionModeJsonAsync(sid, mode, ct).ConfigureAwait(false));
-            }
-
-            case "compact":
-            {
-                var sid = RequireSessionId(p);
-                var force = ReadBool(p, "force");
-                return ParseRaw(await localSessions.CompactAsync(sid, force, ct).ConfigureAwait(false));
-            }
-
-            case "uiResponse":
-            {
-                var sid = RequireSessionId(p);
-                var requestId = ReadString(p, "requestId") ?? ReadString(p, "approvalId") ?? string.Empty;
-                var decision = ReadString(p, "decision");
-                var value = ReadString(p, "value");
-                var cancelled = ReadBool(p, "cancelled");
-                return ParseRaw(await localSessions.RespondUiJsonAsync(sid, requestId, decision, value, cancelled, ct).ConfigureAwait(false));
-            }
-
-            case "gitChanges":
-            {
-                var project = ReadString(p, "project") ?? ReadString(p, "projectId") ?? ReadString(p, "path") ?? string.Empty;
-                return ParseRaw(await localSessions.GetGitChangesJsonAsync(project, ct).ConfigureAwait(false));
-            }
-
-            case "gitDiff":
-            {
-                var project = ReadString(p, "project") ?? ReadString(p, "projectId") ?? ReadString(p, "path") ?? string.Empty;
-                var filePath = ReadString(p, "file") ?? ReadString(p, "relativePath") ?? ReadString(p, "filePath") ?? string.Empty;
-                return ParseRaw(await localSessions.GetGitDiffJsonAsync(project, filePath, ct).ConfigureAwait(false));
-            }
-
-            default:
-                throw new InvalidOperationException($"未知的 Native Messaging 动作：{action}");
-        }
-    }
-
-    /// <summary>首次需要会话时启动扩展；激活失败记在扩展状态里，不阻断基本会话。</summary>
-    private Task EnsureExtensionsStartedAsync()
-    {
-        if (_ownedExtensions is not { } extensions) return Task.CompletedTask;
-        return LazyInitializer.EnsureInitialized(ref _extensionsStarted, async () =>
-        {
-            await extensions.ProvideAsync<ExternalBrowserBridge>(_reverseBridge).ConfigureAwait(false);
-            await extensions.StartAsync(null).ConfigureAwait(false);
-        });
-    }
-
-    private async Task EnsureSubscribedAsync(string sessionId, CancellationToken ct)
-    {
-        if (_sessionPumps.ContainsKey(sessionId)) return;
-        var (_, _, live, sub) = await EnsureLocalSessions().SubscribeSessionAsync(sessionId, null, ct).ConfigureAwait(false);
-        var pump = new SessionPump(this, sessionId, live, sub);
-        if (!_sessionPumps.TryAdd(sessionId, pump))
-        {
-            await pump.DisposeAsync().ConfigureAwait(false);
-            return;
-        }
-        pump.Start();
-    }
-
-    internal async Task<string> DispatchReverseCommandAsync(string action, string argumentsJson, CancellationToken ct)
-    {
-        if (_closed)
-            return JsonSerializer.Serialize(new { ok = false, error = "Chrome 扩展 Native Messaging 通道已关闭。" });
-
-        await _reverseGate.WaitAsync(ct).ConfigureAwait(false);
-        try
-        {
-            var reqId = Guid.NewGuid().ToString("N");
-            var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _pendingReverse[reqId] = tcs;
-            try
-            {
-                JsonElement argsEl;
-                try
-                {
-                    using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(argumentsJson) ? "{}" : argumentsJson);
-                    argsEl = doc.RootElement.Clone();
-                }
-                catch
-                {
-                    argsEl = ToElement(new { raw = argumentsJson });
-                }
-
-                await WriteEnvelopeAsync(new
-                {
-                    t = "reverseCommand",
-                    id = reqId,
-                    action,
-                    arguments = argsEl
-                }, ct).ConfigureAwait(false);
-
-                var requestedMs = argsEl.ValueKind == JsonValueKind.Object &&
-                                  argsEl.TryGetProperty("timeoutMs", out var tEl) &&
-                                  tEl.TryGetInt32(out var ms) ? ms : 0;
-                var cmdTimeout = TimeSpan.FromMilliseconds(Math.Clamp(requestedMs > 0 ? requestedMs + 10_000 : (int)ReverseCommandTimeout.TotalMilliseconds, 60_000, 120_000));
-                using var timeout = new CancellationTokenSource(cmdTimeout);
-                using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
-                return await tcs.Task.WaitAsync(linked.Token).ConfigureAwait(false);
-            }
-            finally
-            {
-                _pendingReverse.TryRemove(reqId, out _);
-            }
-        }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-        {
-            return JsonSerializer.Serialize(new { ok = false, error = "等待 Chrome 扩展执行超时。" });
-        }
-        finally
-        {
-            _reverseGate.Release();
-        }
-    }
-
-    private void CompleteReverseCommand(JsonElement root)
-    {
-        var hasP = root.TryGetProperty("params", out var p) && p.ValueKind == JsonValueKind.Object;
-        var src = hasP ? p : root;
-        var targetId = ReadString(src, "requestId") ?? ReadString(src, "commandId") ?? ReadString(root, "commandId");
-        if (string.IsNullOrWhiteSpace(targetId) || !_pendingReverse.TryRemove(targetId, out var tcs))
-            return;
-
-        string payload;
-        if (src.TryGetProperty("result", out var resEl))
-            payload = resEl.ValueKind == JsonValueKind.String ? (resEl.GetString() ?? "{}") : resEl.GetRawText();
-        else
-            payload = src.GetRawText();
-        tcs.TrySetResult(payload);
+        var endpoint = await RequireHostEndpointAsync(ct).ConfigureAwait(false);
+        return await DispatchViaHostAsync(endpoint, action, p, ct).ConfigureAwait(false);
     }
 
     private string? TryAppendChunk(JsonElement chunk)
@@ -884,36 +565,12 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
     private static string RequireSessionId(JsonElement p) =>
         ReadString(p, "sessionId") ?? throw new ArgumentException("缺少 sessionId。");
 
-    private static bool IsAction(JsonElement root, string expected) =>
-        root.TryGetProperty("action", out var a) &&
-        string.Equals(a.GetString(), expected, StringComparison.Ordinal);
-
     private static string? ReadString(JsonElement obj, string prop) =>
         obj.ValueKind == JsonValueKind.Object &&
         obj.TryGetProperty(prop, out var el) &&
         el.ValueKind == JsonValueKind.String
             ? el.GetString()
             : null;
-
-    private static bool ReadBool(JsonElement obj, string prop) =>
-        obj.ValueKind == JsonValueKind.Object &&
-        obj.TryGetProperty(prop, out var el) &&
-        el.ValueKind == JsonValueKind.True;
-
-    private static IReadOnlyList<ChatImage>? ReadImages(JsonElement obj)
-    {
-        if (!obj.TryGetProperty("images", out var arr) || arr.ValueKind != JsonValueKind.Array)
-            return null;
-        var list = new List<ChatImage>();
-        foreach (var item in arr.EnumerateArray())
-        {
-            var data = ReadString(item, "data");
-            var mime = ReadString(item, "mimeType") ?? "image/png";
-            if (!string.IsNullOrWhiteSpace(data))
-                list.Add(new ChatImage(data, mime));
-        }
-        return list.Count == 0 ? null : list;
-    }
 
     private static JsonElement ParseRaw(string json)
     {
@@ -925,69 +582,18 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        _closed = true;
         foreach (var pump in _sessionPumps.Values)
             await pump.DisposeAsync().ConfigureAwait(false);
         _sessionPumps.Clear();
-        if (_sessions is not null)
-            await _sessions.DisposeAsync().ConfigureAwait(false);
-        if (_ownedExtensions is not null)
-            await _ownedExtensions.DisposeAsync().ConfigureAwait(false);
         _http.Dispose();
         _hostResolveGate.Dispose();
         _writeLock.Dispose();
-        _reverseGate.Dispose();
     }
 
     private sealed class ChunkBuffer
     {
         public Dictionary<int, string> Parts { get; } = new();
         public int TotalChars { get; set; }
-    }
-
-    private sealed class SessionPump(
-        BrowserRelayNativeHost host,
-        string sessionId,
-        ChannelReader<BrowserRelayStreamFrame> reader,
-        IDisposable subscription) : IAsyncDisposable
-    {
-        private readonly CancellationTokenSource _cts = new();
-        private Task? _loop;
-
-        public void Start()
-        {
-            _loop = Task.Run(async () =>
-            {
-                try
-                {
-                    await foreach (var frame in reader.ReadAllAsync(_cts.Token).ConfigureAwait(false))
-                    {
-                        await host.WriteEnvelopeAsync(new
-                        {
-                            t = "relayEvent",
-                            sessionId,
-                            seq = frame.Seq,
-                            eventType = frame.Type,
-                            payload = frame.Payload,
-                            timestampUtc = frame.TimestampUtc
-                        }, _cts.Token).ConfigureAwait(false);
-                    }
-                }
-                catch { }
-            }, CancellationToken.None);
-        }
-
-        public async ValueTask DisposeAsync()
-        {
-            await _cts.CancelAsync().ConfigureAwait(false);
-            subscription.Dispose();
-            if (_loop is not null)
-            {
-                try { await _loop.WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false); }
-                catch { }
-            }
-            _cts.Dispose();
-        }
     }
 
     private sealed class HostWebSocketPump(
@@ -1008,7 +614,7 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
                     new Uri($"ws://127.0.0.1:{endpoint.Port}/api/sessions/{Uri.EscapeDataString(sessionId)}/events"),
                     ct).ConfigureAwait(false);
             }
-            catch
+            catch (Exception) when (!ct.IsCancellationRequested)
             {
                 return;
             }
@@ -1072,14 +678,5 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
             _ws.Dispose();
             _cts.Dispose();
         }
-    }
-
-    private sealed class NativeRelayBrowserBridge(BrowserRelayNativeHost host) : ExternalBrowserBridge
-    {
-        public override bool IsConnected => !host._closed;
-        public override string? LastPageHost => null;
-
-        public override Task<string> ExecuteAsync(string action, string argumentsJson, CancellationToken cancellationToken = default) =>
-            host.DispatchReverseCommandAsync(action, argumentsJson, cancellationToken);
     }
 }

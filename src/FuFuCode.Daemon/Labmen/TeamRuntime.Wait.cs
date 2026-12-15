@@ -7,11 +7,40 @@ namespace FuFuCode.Daemon;
 
 internal sealed partial class TeamRuntime
 {
+    // Pending answers still block a wait, but only an active turn consumes dispatch quota.
+    internal static bool OccupiesSlot(TeamMember member) => member.State == "running";
     private static bool Unsettled(TeamMember member) => member.State is "running" or "suspended" or "waiting";
+
+    private InvalidOperationException Deadlock(string id, string from, string target)
+    {
+        var notice = new TeamNotice(Key(), "host", from, $"等待 {target} 会形成循环，已拒绝。", "deadlock", DateTimeOffset.UtcNow);
+        var current = Get(id);
+        Save(current with { Inbox = [.. current.Inbox, notice] }, "deadlock", notice);
+        return new InvalidOperationException(notice.Body);
+    }
 
     private static TeamMember[] WaitTargets(TeamSnapshot team, string? actor, string? target) =>
         target != null ? [Member(team, target)] : team.Members.Where(m =>
             actor == null ? m.OperatorId != null : m.OperatorId == actor).ToArray();
+
+    // A wait without memberId depends on every unsettled direct child. Treat those implicit edges
+    // exactly like an ask, but do not mistake a diamond in the dependency graph for a cycle.
+    internal static bool WouldDeadlock(TeamSnapshot team, string waiter, IEnumerable<string> targets)
+    {
+        var members = team.Members.ToDictionary(m => m.Id, StringComparer.Ordinal);
+        var children = team.Members.Where(Unsettled).ToLookup(m => m.OperatorId);
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        var pending = new Stack<string>(targets);
+        while (pending.TryPop(out var id))
+        {
+            if (id == waiter) return true;
+            if (!visited.Add(id) || !members.TryGetValue(id, out var next)) continue;
+            if (next.WaitingFor != null) pending.Push(next.WaitingFor);
+            else if (next.WaitCall != null)
+                foreach (var child in children[id]) pending.Push(child.Id);
+        }
+        return false;
+    }
 
     private async Task<TeamResult> WaitAsync(string id, TeamCommand command, string? actor, CancellationToken token)
     {
@@ -32,12 +61,8 @@ internal sealed partial class TeamRuntime
                 {
                     if (waiter.WaitCall != null || waiter.WaitingFor != null || waiter.State is "ended" or "canceled")
                         throw new InvalidOperationException("成员已结束或已有等待中的调用。");
-                    foreach (var target in targets.Where(Unsettled))
-                    {
-                        var seen = new HashSet<string> { waiter.Id };
-                        for (string? next = target.Id; next != null && next != "human"; next = Member(team, next).WaitingFor)
-                            if (!seen.Add(next)) throw new InvalidOperationException("成员之间不能循环等待。");
-                    }
+                    if (WouldDeadlock(team, waiter.Id, targets.Where(Unsettled).Select(t => t.Id)))
+                        throw Deadlock(team.Id, waiter.Id, command.MemberId ?? "所有下属");
                     // K1 records the suspension after this tool returns. Delivery waits for that record.
                     Save(Replace(team, waiter with { State = "suspended", WaitCall = Require(command.Id),
                         WaitingFor = command.MemberId }), "wait");
@@ -55,24 +80,43 @@ internal sealed partial class TeamRuntime
         }
     }
 
-    internal void Settled(HubSession session)
+    internal void Settled(HubSession session) => SettleTurn(session, null, 0);
+
+    private void SettleTurn(HubSession session, SessionOutcome? recovered, long terminalSequence)
     {
         if (_shutdown.IsCancellationRequested) return;
         var id = session.Info.Id;
-        var snapshot = List().FirstOrDefault(t => t.Members.Any(m => m.Id == id));
+        var snapshot = _store.ForMember(id);
         if (snapshot == null) return;
         var member = Member(snapshot, id);
         var state = session.State;
         if (state.Busy || member.State == "ended") return;
-        var blocked = session.Session.Chat is NativeCSharpChatSession { KernelEvents: KernelEventLog { IsBlocked: true } };
-        var result = blocked ? null : session.RunSummary().LastAssistantText;
-        var status = state.LastOutcome switch
+        var log = (session.Session.Chat as NativeCSharpChatSession)?.KernelEvents as KernelEventLog;
+        var blocked = log?.IsBlocked == true;
+        var recent = log?.Read(member.SettledThrough);
+        if (recovered == null) terminalSequence = recent?.LastOrDefault(e => e.Kind == "settled")?.Sequence ?? 0;
+        if (log != null && terminalSequence <= member.SettledThrough) return;
+        var start = recent?.LastOrDefault(e => e.Kind == "turn-started")?.Sequence ?? 0;
+        var result = blocked ? null : recent == null ? session.RunSummary().LastAssistantText :
+            recent.LastOrDefault(e => e.Sequence > start && e.Sequence <= terminalSequence &&
+                e.Message?.Role == PureAgentRole.Assistant)?.Message?.Content ?? "";
+        var status = blocked ? "suspended" : (recovered ?? state.LastOutcome) switch
         {
             SessionOutcome.Completed => "idle",
+            SessionOutcome.Suspended => "suspended",
             SessionOutcome.Interrupted => "canceled",
             _ => "failed"
         };
-        if (!blocked && member.State != "canceled")
+        var canCheckpoint = !blocked && member.State != "canceled" && member.ForkKey != null;
+        if (canCheckpoint)
+        {
+            lock (_gate)
+            {
+                var current = Get(snapshot.Id);
+                canCheckpoint = !current.Members.Any(m => m.Id != id && m.ForkKey == member.ForkKey && m.State == "running");
+            }
+        }
+        if (canCheckpoint)
         {
             try { Checkpoint(member); }
             catch (OperationCanceledException) when (_shutdown.IsCancellationRequested) { return; }
@@ -83,14 +127,19 @@ internal sealed partial class TeamRuntime
             }
         }
 
+        var outputWarning = status == "idle" ? TeamOutput.Validate(result, member.OutputSchema, member.SchemaMode) : null;
+        if (outputWarning != null && member.SchemaMode == MemberSchemaMode.Strict) status = "failed";
         var notices = new List<TeamNotice>();
         lock (_gate)
         {
             if (_shutdown.IsCancellationRequested || session.State.Busy) return;
             var team = Get(snapshot.Id);
             member = Member(team, id);
-            if (member.State == "ended") return;
-            member = member with { Tokens = state.Usage?.TotalTokens.KnownSubtotal ?? member.Tokens };
+            if (member.State == "ended" || log != null && terminalSequence <= member.SettledThrough) return;
+            if (recovered != null && (member.State != "suspended" || log!.IsBlocked ||
+                log.Read(terminalSequence).Any(IsNewWork))) return;
+            member = member with { Tokens = state.Usage?.TotalTokens.KnownSubtotal ?? member.Tokens,
+                SettledThrough = terminalSequence };
             if (member.State == "canceled") status = "canceled";
             else if (blocked)
             {
@@ -112,11 +161,13 @@ internal sealed partial class TeamRuntime
                 return;
             }
 
-            member = member with { State = status, Result = result, WaitingFor = null, WaitCall = null };
+            member = member with { State = status, Result = result, OutputWarning = outputWarning, WaitingFor = null, WaitCall = null };
             team = Replace(team, member);
             if (member.OperatorId is { } parent)
             {
-                var report = new TeamNotice(Key(), id, parent, string.IsNullOrWhiteSpace(result) ? status : result,
+                var summary = string.IsNullOrWhiteSpace(result) ? status : result;
+                if (outputWarning != null) summary = $"{outputWarning}\n{summary}";
+                var report = new TeamNotice(Key(), id, parent, summary,
                     "result", DateTimeOffset.UtcNow);
                 team = team with { Inbox = [.. team.Inbox, report] };
                 var owner = Member(team, parent);
@@ -124,23 +175,44 @@ internal sealed partial class TeamRuntime
                 if (owner.State is not ("canceled" or "ended" or "failed") && owner.WaitCall == null)
                     notices.Add(report with { Delivery = "passive" });
             }
-            team = Save(team, "settled");
-            foreach (var report in notices) team = Save(team, "intent", report);
-            foreach (var waiter in team.Members)
-            {
-                if (waiter.State != "suspended" || waiter.WaitCall is not { } call) continue;
-                if (waiter.WaitingFor != id && !(waiter.WaitingFor == null && waiter.Id == member.OperatorId)) continue;
-                // An ask is only satisfied by an explicit answer, not by the recipient ending a turn.
-                if (team.Inbox.Any(n => n.From == waiter.Id && n.Delivery == "ask" && n.Id == call)) continue;
-                var targets = WaitTargets(team, waiter.Id, waiter.WaitingFor);
-                if (targets.Any(Unsettled)) continue;
-                var body = string.Join("\n", targets.Select(m => CanRoute(team, waiter, m)
-                    ? $"{m.Name} ({m.Id}) · {m.State}：{m.Result}" : $"{m.Id}：连接已失效。"));
-                var notice = new TeamNotice(Key(), id, waiter.Id, body, "reply", DateTimeOffset.UtcNow, call);
-                team = Save(Replace(team, waiter with { State = "running", WaitingFor = null, WaitCall = null }), "intent", notice);
-                notices.Add(notice);
-            }
+            team = Save(team, "settled", intents: notices.Count == 0 ? null : notices.ToArray());
+            team = WakeWaitersLocked(team, notices, id);
         }
         foreach (var notice in notices) Dispatch(snapshot.Id, notice);
+    }
+
+    /// <summary>在持锁条件下唤醒 wait 等待者与目标已终态化的 ask 提问者。</summary>
+    private TeamSnapshot WakeWaitersLocked(TeamSnapshot team, List<TeamNotice> notices, string? sourceId = null,
+        bool deferAdmission = false)
+    {
+        var nextState = deferAdmission ? "suspended" : "running";
+        foreach (var waiter in team.Members.ToArray())
+        {
+            var latestWaiter = team.Members.FirstOrDefault(m => m.Id == waiter.Id);
+            if (latestWaiter is not { State: "suspended", WaitCall: { } call }) continue;
+            if (team.Inbox.FirstOrDefault(n => n.From == latestWaiter.Id && n.Delivery == "ask" && n.Id == call) is { } question)
+            {
+                if (question.To == "human") continue;
+                var target = team.Members.FirstOrDefault(m => m.Id == question.To);
+                if (target != null && target.State is not ("failed" or "canceled" or "ended")) continue;
+                var reason = target == null
+                    ? $"提问目标 {question.To} 已不在团队内。"
+                    : $"提问目标 {target.Name} ({target.Id}) 已进入 {target.State} 状态（{(string.IsNullOrWhiteSpace(target.Result) ? "未返回结果" : target.Result)}），无法继续答复。";
+                var reply = new TeamNotice(Key(), "host", latestWaiter.Id, reason, "reply", DateTimeOffset.UtcNow, call);
+                team = Save(Replace(team with { Inbox = team.Inbox.Where(n => n.DeliveryId != question.DeliveryId).ToArray() },
+                    latestWaiter with { State = nextState, WaitingFor = null, WaitCall = null }), "intent", reply);
+                notices.Add(reply);
+                continue;
+            }
+            var targets = WaitTargets(team, latestWaiter.Id, latestWaiter.WaitingFor);
+            if (targets.Any(Unsettled)) continue;
+            var body = string.Join("\n", targets.Select(m => CanRoute(team, latestWaiter, m)
+                ? $"{m.Name} ({m.Id}) · {m.State}：{m.Result}" : $"{m.Id}：连接已失效。"));
+            var from = sourceId ?? latestWaiter.WaitingFor ?? "host";
+            var notice = new TeamNotice(Key(), from, latestWaiter.Id, body, "reply", DateTimeOffset.UtcNow, call);
+            team = Save(Replace(team, latestWaiter with { State = nextState, WaitingFor = null, WaitCall = null }), "intent", notice);
+            notices.Add(notice);
+        }
+        return team;
     }
 }

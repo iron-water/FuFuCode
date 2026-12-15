@@ -58,7 +58,7 @@ internal sealed partial class TuiController
 
     private void Stats()
     {
-        var local = FuiStats.From(_lines, _attachments, _agentActivity, CurrentExecutionMode);
+        var local = FuiStats.From(_lines, _attachments, CurrentExecutionMode);
         if (_active is not IFuiWorkbenchSession backend)
         {
             Info(local.Detail(null));

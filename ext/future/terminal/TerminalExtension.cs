@@ -1,0 +1,16 @@
+using FuFuCode.App.Features.Extensions;
+using FuFuCode.Core.Extensions;
+
+namespace FuFuCode.Extensions.Terminal;
+
+/// <summary>交互终端的 App 部件：登记终端停靠页，设置存于扩展数据目录。</summary>
+public sealed class TerminalExtension : IExtension
+{
+    public Task ActivateAsync(IExtensionScope scope, CancellationToken cancellationToken)
+    {
+        var dataDirectory = scope.Context.DataDirectory;
+        scope.AddPage(new ExtensionPage("terminal", "终端", "Terminal", () => new TerminalDockPage(dataDirectory),
+            DefaultZone: SidebarZone.Bottom, Order: 40, ShortTitle: "终", TuiIcon: "▸"));
+        return Task.CompletedTask;
+    }
+}

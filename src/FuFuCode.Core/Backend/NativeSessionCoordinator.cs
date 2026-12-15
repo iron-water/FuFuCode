@@ -83,7 +83,6 @@ public sealed class NativeSessionCoordinator : ISessionCoordinator
     public string? ApprovalDiagnostic => "FUMO 不使用外部审批桥；工具权限由执行模式与 Plan 只读守卫控制。";
     public bool IsInIdleMaintenance { get { lock (_gate) return _idleMaintenance; } }
     public bool CanSendPrompt { get { lock (_gate) return !_idleMaintenance; } }
-    public RpcProcessExit? LastProcessExit => null;
 
     private long _usageInput, _usageOutput, _usageCacheRead, _usageCacheWrite;
     private int _usageMessages;
@@ -300,16 +299,6 @@ public sealed class NativeSessionCoordinator : ISessionCoordinator
             }
         }
 
-        if (_session.Subagents is { } subagents)
-        {
-            commands.AddRange(subagents.Agents.Select(agent => (object)new
-            {
-                name = "subagent:" + agent.Name,
-                description = "[" + agent.Mode + "] " + agent.Description,
-                source = "subagent",
-                origin = (string?)"gateway:subagent"
-            }));
-        }
         if (_session.Skills is { } skills)
         {
             commands.AddRange(skills.All
@@ -426,6 +415,7 @@ public sealed class NativeSessionCoordinator : ISessionCoordinator
                         SessionOutcome.Completed => TaskResult.Completed,
                         SessionOutcome.Failed => TaskResult.Failed,
                         SessionOutcome.Interrupted => TaskResult.Interrupted,
+                        SessionOutcome.Suspended => TaskResult.Unknown,
                         SessionOutcome.Truncated => TaskResult.Unknown,
                         _ => TaskResult.Unknown,
                     };

@@ -1,12 +1,6 @@
-using System.Text.Json;
-
 namespace FuFuCode.Core;
 
-/// <summary>
-/// 会话协调器的统一契约。UI 与视图模型只依赖本接口：
-/// Pi/OMP 的 RPC 协调器与 FUMO 原生协调器都实现同一组会话能力，
-/// 调用方不再知道当前会话走的是外部进程还是纯 C# 引擎。
-/// </summary>
+/// <summary>原生会话与远程宿主共用的会话协调契约。</summary>
 public interface ISessionCoordinator : IAsyncDisposable
 {
     /// <summary>会话后端标识（持久化口径）。</summary>
@@ -21,12 +15,12 @@ public interface ISessionCoordinator : IAsyncDisposable
     /// <summary>快照变化通知；可能在非 UI 线程触发。</summary>
     event Action<SessionSnapshot>? SnapshotChanged;
 
-    /// <summary>扩展 UI 对话框请求（Pi 通道使用；FUMO 不产生）。</summary>
+    /// <summary>审批和交互对话框请求。</summary>
     event Action<ExtensionUiRequest>? ExtensionUiRequestReceived;
     event Action<ExtensionUiRequest>? ExtensionUiRequestClosed;
     event Action<PiExtensionErrorEvent>? ExtensionError;
 
-    /// <summary>审批桥状态文本（FUMO 恒为 NotApplicable 语义）。</summary>
+    /// <summary>审批通道的可用性与诊断信息。</summary>
     ApprovalAvailability ApprovalAvailability { get; }
     string? ApprovalDiagnostic { get; }
 
@@ -39,10 +33,7 @@ public interface ISessionCoordinator : IAsyncDisposable
     /// <summary>当前会话累计用量。</summary>
     SessionUsageReport GetUsage();
 
-    /// <summary>最近一次进程退出（FUMO 恒为 null）。</summary>
-    RpcProcessExit? LastProcessExit { get; }
-
-    /// <summary>启动会话（FUMO 为幂等的空操作）。</summary>
+    /// <summary>启动会话。</summary>
     Task StartAsync(CancellationToken cancellationToken = default);
 
     /// <summary>发送 prompt；在命令被接受时返回，不等待模型运行结束。</summary>

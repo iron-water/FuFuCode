@@ -13,8 +13,6 @@ internal sealed record FuiRuntimeCatalogInput(
     bool HasMcpFactSource,
     bool McpAvailable,
     IReadOnlyList<HostMcpServer> McpServers,
-    bool SubagentsActive,
-    IReadOnlyList<NativeSubagentDescriptor> Subagents,
     IReadOnlyList<HostExtension> Extensions,
     IReadOnlyList<ExtensionScanError>? ScanErrors = null,
     Func<string, bool>? HostToolAllowed = null,
@@ -30,8 +28,6 @@ internal sealed record FuiRuntimeCatalogInput(
         facts.Mcp is not null,
         facts.Mcp?.Servers.Any(server => server.Enabled) == true,
         facts.Mcp?.Servers ?? [],
-        facts.SubagentsActive,
-        facts.Subagents,
         facts.Extensions,
         facts.ScanErrors,
         facts.DeclaredTools is { } declared ? declared.ToHashSet(StringComparer.Ordinal).Contains : null,
@@ -66,13 +62,6 @@ internal static class FuiRuntimeCatalogBuilder
             if (input.McpAvailable && input.HostToolAllowed?.Invoke(McpGatewayDispatcher.ToolName) != false)
                 capabilities.Add(new(McpGatewayDispatcher.ToolName, McpGatewayDispatcher.Definition.Description,
                     FuiCapabilitySource.Mcp, FuiCapabilityKind.Gateway));
-
-            if (input.SubagentsActive && input.HostToolAllowed?.Invoke(NativeSubagentContract.ToolName) != false)
-                foreach (var agent in input.Subagents)
-                    capabilities.Add(new(agent.Name,
-                        $"[{agent.Mode}] {agent.Description}",
-                        FuiCapabilitySource.Subagent,
-                        FuiCapabilityKind.Agent));
         }
 
         var toolCounts = input.ExtensionTools

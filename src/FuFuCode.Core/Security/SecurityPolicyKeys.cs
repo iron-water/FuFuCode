@@ -13,33 +13,25 @@ public static class SecurityPolicyKeys
     public const string DisableIsolationInFull = "fumo.disable-isolation-in-full";
     public const string WritableRoots = "fumo.writable-roots";
     public const string ModelGrants = "fumo.model-grants";
-    public const string SubagentsEnabled = "fumo.subagents.enabled";
-    public const string SubagentsWorkspaces = "fumo.subagents.workspaces";
-    public const string SubagentsEffects = "fumo.subagents.effects";
-    public const string SubagentsMaxConcurrency = "fumo.subagents.max-concurrency";
-    public const string SubagentsMaxDepth = "fumo.subagents.max-depth";
-    public const string SubagentsMaxBatchSize = "fumo.subagents.max-batch-size";
-    public const string SubagentsAllowBackground = "fumo.subagents.allow-background";
-    public const string SubagentsAllowFork = "fumo.subagents.allow-fork";
-    public const string SubagentsAllowAdHoc = "fumo.subagents.allow-ad-hoc";
-    public const string SubagentsAllowModelOverride = "fumo.subagents.allow-model-override";
-    public const string SubagentsAllowMaxTurnsOverride = "fumo.subagents.allow-max-turns-override";
-    public const string SubagentsAllowTimeoutOverride = "fumo.subagents.allow-timeout-override";
-    public const string SubagentsAllowMaxDepthOverride = "fumo.subagents.allow-max-depth-override";
-    public const string SubagentsAllowApprovalOverride = "fumo.subagents.allow-approval-override";
-    public const string SubagentsAllowStructuredOutput = "fumo.subagents.allow-structured-output";
-    public const string SubagentsAllowContextRefs = "fumo.subagents.allow-context-refs";
-    public const string SubagentsDefaultModel = "fumo.subagents.default-model";
-    public const string SubagentsDefaultEffort = "fumo.subagents.default-effort";
-    public const string SubagentsAllowedModels = "fumo.subagents.allowed-models";
-    public const string SubagentsAllowSkills = "fumo.subagents.allow-skills";
-    public const string SubagentsAllowMcp = "fumo.subagents.allow-mcp";
-    public const string SubagentsAllowScripts = "fumo.subagents.allow-scripts";
-    public const string SubagentsAllowExtensions = "fumo.subagents.allow-extensions";
-    public const string SubagentsMaxTurns = "fumo.subagents.max-turns";
-    public const string SubagentsTimeout = "fumo.subagents.timeout";
-    public const string SubagentsInlineResultChars = "fumo.subagents.inline-result-chars";
-    public const string SubagentsMaxRetainedJobs = "fumo.subagents.max-retained-jobs";
+    public const string DispatchEnabled = "fumo.dispatch.enabled";
+    public const string DispatchWorkspaces = "fumo.dispatch.workspaces";
+    public const string DispatchEffects = "fumo.dispatch.effects";
+    public const string DispatchMaxConcurrency = "fumo.dispatch.max-concurrency";
+    public const string DispatchMaxDepth = "fumo.dispatch.max-depth";
+    public const string DispatchMaxBatchSize = "fumo.dispatch.max-batch-size";
+    public const string DispatchAllowAttach = "fumo.dispatch.allow-attach";
+    public const string DispatchAllowFork = "fumo.dispatch.allow-fork";
+    public const string DispatchAllowModelOverride = "fumo.dispatch.allow-model-override";
+    public const string DispatchAllowMaxDepthOverride = "fumo.dispatch.allow-max-depth-override";
+    public const string DispatchAllowApprovalOverride = "fumo.dispatch.allow-approval-override";
+    public const string DispatchDefaultModel = "fumo.dispatch.default-model";
+    public const string DispatchDefaultEffort = "fumo.dispatch.default-effort";
+    public const string DispatchAllowedModels = "fumo.dispatch.allowed-models";
+    public const string DispatchAllowSkills = "fumo.dispatch.allow-skills";
+    public const string DispatchAllowMcp = "fumo.dispatch.allow-mcp";
+    public const string DispatchAllowScripts = "fumo.dispatch.allow-scripts";
+    public const string DispatchAllowExtensions = "fumo.dispatch.allow-extensions";
+    public const string DispatchMaxTurns = "fumo.dispatch.max-turns";
 
     public const string SecurityEnabled = "security.enabled";
     public const string SecurityHighRiskCommand = "security.high-risk-command";
@@ -52,13 +44,13 @@ public static class SecurityPolicyKeys
     public static readonly IReadOnlyList<string> AllKeys =
     [
         WriteIsolation, DisableIsolationInFull, WritableRoots, ModelGrants,
-        SubagentsEnabled, SubagentsWorkspaces, SubagentsEffects, SubagentsMaxConcurrency, SubagentsMaxDepth,
-        SubagentsMaxBatchSize, SubagentsAllowBackground, SubagentsAllowFork, SubagentsAllowAdHoc,
-        SubagentsAllowModelOverride, SubagentsAllowMaxTurnsOverride, SubagentsAllowTimeoutOverride,
-        SubagentsAllowMaxDepthOverride, SubagentsAllowApprovalOverride, SubagentsAllowStructuredOutput, SubagentsAllowContextRefs,
-        SubagentsDefaultModel, SubagentsDefaultEffort, SubagentsAllowedModels,
-        SubagentsAllowSkills, SubagentsAllowMcp, SubagentsAllowScripts, SubagentsAllowExtensions,
-        SubagentsMaxTurns, SubagentsTimeout, SubagentsInlineResultChars, SubagentsMaxRetainedJobs,
+        DispatchEnabled, DispatchWorkspaces, DispatchEffects, DispatchMaxConcurrency, DispatchMaxDepth,
+        DispatchMaxBatchSize, DispatchAllowFork, DispatchAllowAttach,
+        DispatchAllowModelOverride,
+        DispatchAllowMaxDepthOverride, DispatchAllowApprovalOverride,
+        DispatchDefaultModel, DispatchDefaultEffort, DispatchAllowedModels,
+        DispatchAllowSkills, DispatchAllowMcp, DispatchAllowScripts, DispatchAllowExtensions,
+        DispatchMaxTurns,
         SecurityEnabled, SecurityHighRiskCommand, SecurityInjectionProtection,
         SecuritySensitiveData, SecurityAudit, SecurityRemoteHttp, SecurityLocalHttp
     ];
@@ -73,33 +65,25 @@ public static class SecurityPolicyKeys
         DisableIsolationInFull => s.DisableIsolationInFullMode,
         WritableRoots => s.WritableRoots,
         ModelGrants => FormatModelGrants(s.ModelGrants),
-        SubagentsEnabled => s.Subagents.Enabled,
-        SubagentsWorkspaces => FormatWorkspaces(s.Subagents.AllowedWorkspaces),
-        SubagentsEffects => FormatEffects(s.Subagents.AllowedEffects),
-        SubagentsMaxConcurrency => s.Subagents.MaxConcurrency,
-        SubagentsMaxDepth => s.Subagents.MaxDepth,
-        SubagentsMaxBatchSize => s.Subagents.MaxBatchSize,
-        SubagentsAllowBackground => s.Subagents.AllowBackground,
-        SubagentsAllowFork => s.Subagents.AllowFork,
-        SubagentsAllowAdHoc => s.Subagents.AllowAdHoc,
-        SubagentsAllowModelOverride => s.Subagents.AllowModelOverride,
-        SubagentsAllowMaxTurnsOverride => s.Subagents.AllowMaxTurnsOverride,
-        SubagentsAllowTimeoutOverride => s.Subagents.AllowTimeoutOverride,
-        SubagentsAllowMaxDepthOverride => s.Subagents.AllowMaxDepthOverride,
-        SubagentsAllowApprovalOverride => s.Subagents.AllowApprovalOverride,
-        SubagentsAllowStructuredOutput => s.Subagents.AllowStructuredOutput,
-        SubagentsAllowContextRefs => s.Subagents.AllowContextRefs,
-        SubagentsDefaultModel => s.Subagents.DefaultModel,
-        SubagentsDefaultEffort => s.Subagents.DefaultEffort,
-        SubagentsAllowedModels => s.Subagents.AllowedModels,
-        SubagentsAllowSkills => s.Subagents.AllowSkills,
-        SubagentsAllowMcp => s.Subagents.AllowMcp,
-        SubagentsAllowScripts => s.Subagents.AllowScripts,
-        SubagentsAllowExtensions => s.Subagents.AllowExtensions,
-        SubagentsMaxTurns => s.Subagents.MaxTurnsCeiling,
-        SubagentsTimeout => s.Subagents.TimeoutCeilingSeconds,
-        SubagentsInlineResultChars => s.Subagents.InlineResultChars,
-        SubagentsMaxRetainedJobs => s.Subagents.MaxRetainedJobs,
+        DispatchEnabled => s.Dispatch.Enabled,
+        DispatchWorkspaces => FormatWorkspaces(s.Dispatch.AllowedWorkspaces),
+        DispatchEffects => FormatEffects(s.Dispatch.AllowedEffects),
+        DispatchMaxConcurrency => s.Dispatch.MaxConcurrency,
+        DispatchMaxDepth => s.Dispatch.MaxDepth,
+        DispatchMaxBatchSize => s.Dispatch.MaxBatchSize,
+        DispatchAllowAttach => s.Dispatch.AllowAttach,
+        DispatchAllowFork => s.Dispatch.AllowFork,
+        DispatchAllowModelOverride => s.Dispatch.AllowModelOverride,
+        DispatchAllowMaxDepthOverride => s.Dispatch.AllowMaxDepthOverride,
+        DispatchAllowApprovalOverride => s.Dispatch.AllowApprovalOverride,
+        DispatchDefaultModel => s.Dispatch.DefaultModel,
+        DispatchDefaultEffort => s.Dispatch.DefaultEffort,
+        DispatchAllowedModels => s.Dispatch.AllowedModels,
+        DispatchAllowSkills => s.Dispatch.AllowSkills,
+        DispatchAllowMcp => s.Dispatch.AllowMcp,
+        DispatchAllowScripts => s.Dispatch.AllowScripts,
+        DispatchAllowExtensions => s.Dispatch.AllowExtensions,
+        DispatchMaxTurns => s.Dispatch.MaxTurnsCeiling,
         SecurityEnabled => s.Enabled,
         SecurityHighRiskCommand => s.BehaviorReviewEnabled,
         SecurityInjectionProtection => s.InjectionProtectionEnabled,
@@ -116,33 +100,25 @@ public static class SecurityPolicyKeys
         DisableIsolationInFull => s with { DisableIsolationInFullMode = ParseBool(rawValue, key) },
         WritableRoots => s with { WritableRoots = ParseWritableRoots(rawValue) },
         ModelGrants => s with { ModelGrants = ParseModelGrants(rawValue) },
-        SubagentsEnabled => s with { Subagents = s.Subagents with { Enabled = ParseBool(rawValue, key) } },
-        SubagentsWorkspaces => s with { Subagents = s.Subagents with { AllowedWorkspaces = ParseWorkspaces(rawValue) } },
-        SubagentsEffects => s with { Subagents = s.Subagents with { AllowedEffects = ParseEffects(rawValue) } },
-        SubagentsMaxConcurrency => s with { Subagents = s.Subagents with { MaxConcurrency = ParseOptionalPositiveInt(rawValue, key) } },
-        SubagentsMaxDepth => s with { Subagents = s.Subagents with { MaxDepth = ParseOptionalNonNegativeInt(rawValue, key) } },
-        SubagentsMaxBatchSize => s with { Subagents = s.Subagents with { MaxBatchSize = ParseOptionalPositiveInt(rawValue, key) } },
-        SubagentsAllowBackground => s with { Subagents = s.Subagents with { AllowBackground = ParseBool(rawValue, key) } },
-        SubagentsAllowFork => s with { Subagents = s.Subagents with { AllowFork = ParseBool(rawValue, key) } },
-        SubagentsAllowAdHoc => s with { Subagents = s.Subagents with { AllowAdHoc = ParseBool(rawValue, key) } },
-        SubagentsAllowModelOverride => s with { Subagents = s.Subagents with { AllowModelOverride = ParseBool(rawValue, key) } },
-        SubagentsAllowMaxTurnsOverride => s with { Subagents = s.Subagents with { AllowMaxTurnsOverride = ParseBool(rawValue, key) } },
-        SubagentsAllowTimeoutOverride => s with { Subagents = s.Subagents with { AllowTimeoutOverride = ParseBool(rawValue, key) } },
-        SubagentsAllowMaxDepthOverride => s with { Subagents = s.Subagents with { AllowMaxDepthOverride = ParseBool(rawValue, key) } },
-        SubagentsAllowApprovalOverride => s with { Subagents = s.Subagents with { AllowApprovalOverride = ParseBool(rawValue, key) } },
-        SubagentsAllowStructuredOutput => s with { Subagents = s.Subagents with { AllowStructuredOutput = ParseBool(rawValue, key) } },
-        SubagentsAllowContextRefs => s with { Subagents = s.Subagents with { AllowContextRefs = ParseBool(rawValue, key) } },
-        SubagentsDefaultModel => s with { Subagents = s.Subagents with { DefaultModel = ParseOptionalString(rawValue) } },
-        SubagentsDefaultEffort => s with { Subagents = s.Subagents with { DefaultEffort = ParseOptionalEffort(rawValue, key) } },
-        SubagentsAllowedModels => s with { Subagents = s.Subagents with { AllowedModels = ParseAllowedModels(rawValue) } },
-        SubagentsAllowSkills => s with { Subagents = s.Subagents with { AllowSkills = ParseBool(rawValue, key) } },
-        SubagentsAllowMcp => s with { Subagents = s.Subagents with { AllowMcp = ParseBool(rawValue, key) } },
-        SubagentsAllowScripts => s with { Subagents = s.Subagents with { AllowScripts = ParseBool(rawValue, key) } },
-        SubagentsAllowExtensions => s with { Subagents = s.Subagents with { AllowExtensions = ParseBool(rawValue, key) } },
-        SubagentsMaxTurns => s with { Subagents = s.Subagents with { MaxTurnsCeiling = ParseOptionalPositiveInt(rawValue, key) } },
-        SubagentsTimeout => s with { Subagents = s.Subagents with { TimeoutCeilingSeconds = ParseOptionalPositiveInt(rawValue, key, max: 3600) } },
-        SubagentsInlineResultChars => s with { Subagents = s.Subagents with { InlineResultChars = ParseOptionalBoundedInt(rawValue, key, SubagentPolicy.MinInlineResultChars, SubagentPolicy.MaxInlineResultChars) } },
-        SubagentsMaxRetainedJobs => s with { Subagents = s.Subagents with { MaxRetainedJobs = ParseOptionalBoundedInt(rawValue, key, SubagentPolicy.MinMaxRetainedJobs, SubagentPolicy.MaxMaxRetainedJobs) } },
+        DispatchEnabled => s with { Dispatch = s.Dispatch with { Enabled = ParseBool(rawValue, key) } },
+        DispatchWorkspaces => s with { Dispatch = s.Dispatch with { AllowedWorkspaces = ParseWorkspaces(rawValue) } },
+        DispatchEffects => s with { Dispatch = s.Dispatch with { AllowedEffects = ParseEffects(rawValue) } },
+        DispatchMaxConcurrency => s with { Dispatch = s.Dispatch with { MaxConcurrency = ParseOptionalPositiveInt(rawValue, key) } },
+        DispatchMaxDepth => s with { Dispatch = s.Dispatch with { MaxDepth = ParseOptionalNonNegativeInt(rawValue, key) } },
+        DispatchMaxBatchSize => s with { Dispatch = s.Dispatch with { MaxBatchSize = ParseOptionalPositiveInt(rawValue, key) } },
+        DispatchAllowAttach => s with { Dispatch = s.Dispatch with { AllowAttach = ParseBool(rawValue, key) } },
+        DispatchAllowFork => s with { Dispatch = s.Dispatch with { AllowFork = ParseBool(rawValue, key) } },
+        DispatchAllowModelOverride => s with { Dispatch = s.Dispatch with { AllowModelOverride = ParseBool(rawValue, key) } },
+        DispatchAllowMaxDepthOverride => s with { Dispatch = s.Dispatch with { AllowMaxDepthOverride = ParseBool(rawValue, key) } },
+        DispatchAllowApprovalOverride => s with { Dispatch = s.Dispatch with { AllowApprovalOverride = ParseBool(rawValue, key) } },
+        DispatchDefaultModel => s with { Dispatch = s.Dispatch with { DefaultModel = ParseOptionalString(rawValue) } },
+        DispatchDefaultEffort => s with { Dispatch = s.Dispatch with { DefaultEffort = ParseOptionalEffort(rawValue, key) } },
+        DispatchAllowedModels => s with { Dispatch = s.Dispatch with { AllowedModels = ParseAllowedModels(rawValue) } },
+        DispatchAllowSkills => s with { Dispatch = s.Dispatch with { AllowSkills = ParseBool(rawValue, key) } },
+        DispatchAllowMcp => s with { Dispatch = s.Dispatch with { AllowMcp = ParseBool(rawValue, key) } },
+        DispatchAllowScripts => s with { Dispatch = s.Dispatch with { AllowScripts = ParseBool(rawValue, key) } },
+        DispatchAllowExtensions => s with { Dispatch = s.Dispatch with { AllowExtensions = ParseBool(rawValue, key) } },
+        DispatchMaxTurns => s with { Dispatch = s.Dispatch with { MaxTurnsCeiling = ParseOptionalPositiveInt(rawValue, key) } },
         SecurityEnabled => s with { Enabled = ParseBool(rawValue, key) },
         SecurityHighRiskCommand => s with { BehaviorReviewEnabled = ParseBool(rawValue, key) },
         SecurityInjectionProtection => s with { InjectionProtectionEnabled = ParseBool(rawValue, key) },
@@ -183,29 +159,29 @@ public static class SecurityPolicyKeys
         return result;
     }
 
-    public static string FormatWorkspaces(SubagentWorkspaceFlags flags)
+    public static string FormatWorkspaces(MemberWorkspaceFlags flags)
     {
-        if (flags == SubagentWorkspaceFlags.Empty) return "empty";
-        if (flags == SubagentWorkspaceFlags.All) return "all";
+        if (flags == MemberWorkspaceFlags.Empty) return "empty";
+        if (flags == MemberWorkspaceFlags.All) return "all";
         return string.Join(',', flags.WireNames());
     }
 
-    public static SubagentWorkspaceFlags ParseWorkspaces(string raw)
+    public static MemberWorkspaceFlags ParseWorkspaces(string raw)
     {
         var trimmed = raw.Trim();
         if (trimmed.Equals("all", StringComparison.OrdinalIgnoreCase) || trimmed.Equals("default", StringComparison.OrdinalIgnoreCase))
-            return SubagentWorkspaceFlags.All;
+            return MemberWorkspaceFlags.All;
         if (trimmed.Length == 0 || trimmed.Equals("empty", StringComparison.OrdinalIgnoreCase) || trimmed.Equals("null", StringComparison.OrdinalIgnoreCase))
-            return SubagentWorkspaceFlags.Empty;
-        var flags = SubagentWorkspaceFlags.Empty;
+            return MemberWorkspaceFlags.Empty;
+        var flags = MemberWorkspaceFlags.Empty;
         foreach (var token in trimmed.Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
-            if (SubagentWorkspaceExtensions.TryParse(token) is { } parsed)
+            if (MemberWorkspaceExtensions.TryParse(token) is { } parsed)
             {
                 flags |= parsed.ToFlag();
                 continue;
             }
-            throw new ArgumentException($"未知子代理工作区形态：{token}。可选：all、none、shared_ro、shared_rw、worktree。");
+            throw new ArgumentException($"未知团队成员工作区形态：{token}。可选：all、none、shared_ro、shared_rw、worktree。");
         }
         return flags;
     }
@@ -244,7 +220,7 @@ public static class SecurityPolicyKeys
                 effects |= parsed;
                 continue;
             }
-            throw new ArgumentException($"未知子代理工具效应：{token}。可选：all、none、read、write、execute、network、device、session、unknown。");
+            throw new ArgumentException($"未知团队成员工具效应：{token}。可选：all、none、read、write、execute、network、device、session、unknown。");
         }
         return effects;
     }
@@ -324,9 +300,10 @@ public static class SecurityPolicyKeys
         var trimmed = raw.Trim().ToLowerInvariant();
         if (trimmed.Length == 0 || trimmed is "null" or "none" or "default" or "auto" or "默认" or "跟随")
             return null;
-        if (SubagentPolicy.ValidEfforts.Contains(trimmed, StringComparer.Ordinal))
-            return trimmed;
-        throw new ArgumentException($"{key} 必须为 off / low / medium / high / xhigh / max 或 null。");
+        var normalized = ThinkingLevels.Normalize(trimmed);
+        if (DispatchPolicy.ValidEfforts.Contains(normalized, StringComparer.Ordinal))
+            return normalized;
+        throw new ArgumentException($"{key} 必须为 {string.Join(" / ", DispatchPolicy.ValidEfforts)} 或 null。");
     }
 
     public static int? ParseOptionalBoundedInt(string raw, string key, int min, int max)

@@ -309,7 +309,7 @@ public sealed partial class ToolCallBlockViewModel : BlockViewModel
     public long? ReportedDurationMs => _reportedDurationMs;
 
     /// <summary>
-    /// 写入后端测得的真实耗时。FUMO 在工具派发/完成时记录；Pi/Claude 等未提供时保持 null，
+    /// 写入后端测得的真实耗时。FUMO 在工具派发/完成时记录；后端未提供时保持 null，
     /// UI 继续使用本地近似计时。
     /// </summary>
     public void SetReportedDuration(long? durationMs)

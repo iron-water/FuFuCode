@@ -104,7 +104,7 @@ internal sealed partial class HubSession
         IDisposable? acquiredSlot = null;
         if (args.Delivery == HostDelivery.Immediate)
         {
-            await _settling.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            await _settling.WaitAsync(_lifetime.Token).ConfigureAwait(false);
             lock (_gate)
             {
                 if (_closed) throw new InvalidOperationException("会话已卸载。");
@@ -117,6 +117,7 @@ internal sealed partial class HubSession
         Origin origin;
         try
         {
+            if (args.Delivery == HostDelivery.Immediate) _services.Teams?.PrepareTurn(this);
             lock (_gate)
             {
                 if (_closed) throw new InvalidOperationException("会话已卸载。");
@@ -168,13 +169,13 @@ internal sealed partial class HubSession
             RefreshState();
             throw;
         }
+        _services.Teams?.HumanInputAccepted(this);
         try
         {
             var metadata = _services.Manager.Metadata;
-            SessionPresence.MarkEstablished(metadata, Info.Id);
             metadata.TouchSession(Info.Id);
         }
-        catch (Exception e) when (e is IOException or InvalidOperationException) { }
+        catch (Exception e) when (e is IOException or InvalidOperationException) { _services.Log.Write($"Touch {Info.Id}: {e.Message}"); }
         Publish(HostProtocol.Frames.Sent, HostProtocol.ToElement(new HostSent(client, args.Text, args.Delivery, images.Count)));
         RefreshState();
     }
@@ -266,6 +267,7 @@ internal sealed partial class HubSession
             settling = _settling;
         }
         await settling.ConfigureAwait(false);
+        await CancelSuspendedInteractionsAsync().ConfigureAwait(false);
         RefreshState();
     }
 

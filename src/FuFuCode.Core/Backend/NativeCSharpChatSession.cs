@@ -25,20 +25,14 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
     internal Func<CancellationToken, Task>? RefreshSources { get; set; }
     internal void UpdateSources(SkillRegistry skills, McpManager mcp) { _skills = skills; _mcp = mcp; }
     private readonly ScriptCatalog? _scripts;
-    private readonly INativeSubagentRuntime? _subagents;
     private readonly string? _workspaceRoot;
     private readonly string? _globalInstructionsRoot;
     /// <summary>项目约定（含全局层与祖先链）的总字符预算。</summary>
     public int ProjectInstructionsMaxChars { get; init; } = 32_000;
     private readonly object _gate = new();
     private readonly object _persistGate = new();
-    // 人工确认的超时。60 秒对"看一眼大 diff 再决定"太短，超时即拒绝会让用户
-    // 在思考时被静默驳回；放宽到 5 分钟，仍保留超时拒绝的安全语义。
-    private static readonly TimeSpan ApprovalTimeout = TimeSpan.FromMinutes(5);
-    private static readonly TimeSpan InteractiveQuestionTimeout = TimeSpan.FromMinutes(10);
     private readonly List<(string Text, IReadOnlyList<PureImageAttachment>? Images)> _queue = [];
     private readonly List<(string Text, IReadOnlyList<PureImageAttachment>? Images)> _steerQueue = [];
-    private readonly List<string> _subagentNotifications = [];
     private TaskCompletionSource<bool> _steerSignal = CreateSteerSignal();
     private CancellationTokenSource _backgroundToolsCts = new();
     private readonly List<BackgroundCommandInfo> _backgroundCommands = [];
@@ -77,9 +71,9 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
     public event Action? PromptHandled;
 
     // ── 会话内工具审批与交互问答（复用扩展 UI 请求通道，无外部审批桥） ──
-    private readonly Dictionary<string, TaskCompletionSource<(bool Approved, bool ForSession)>> _pendingApprovals =
+    private readonly Dictionary<string, TaskCompletionSource<PiExtensionUiResponse?>> _pendingApprovals =
         new(StringComparer.Ordinal);
-    private readonly Dictionary<string, TaskCompletionSource<PiExtensionUiResponse>> _pendingInteractiveUi =
+    private readonly Dictionary<string, TaskCompletionSource<PiExtensionUiResponse?>> _pendingInteractiveUi =
         new(StringComparer.Ordinal);
     private readonly List<ExtensionUiRequest> _pendingUi = [];
 
@@ -89,41 +83,11 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
     }
 
     public ApprovalAvailability ApprovalAvailability => ApprovalAvailability.Unavailable;
-    public string? ApprovalDiagnostic => "FUMO 使用会话内确认；安全规则要求确认时，无监听者、超时或取消均拒绝。";
+    public string? ApprovalDiagnostic => "FUMO 使用会话内确认；宿主无窗口时挂起等待，无审批入口或取消时拒绝。";
     public event Action<ExtensionUiRequest>? ExtensionUiRequestReceived;
     public event Action<ExtensionUiRequest>? ExtensionUiRequestClosed;
     public event Action<PiExtensionUiRequestEvent>? ExtensionUiNotification { add { } remove { } }
     public event Action<PiExtensionErrorEvent>? ExtensionError { add { } remove { } }
-
-    public Task RespondToExtensionUiAsync(ExtensionUiRequest request, PiExtensionUiResponse response,
-        CancellationToken cancellationToken = default)
-    {
-        TaskCompletionSource<PiExtensionUiResponse>? interactiveWaiter;
-        TaskCompletionSource<(bool Approved, bool ForSession)>? waiter;
-        lock (_gate)
-        {
-            _pendingInteractiveUi.TryGetValue(request.Id, out interactiveWaiter);
-            _pendingApprovals.TryGetValue(request.Id, out waiter);
-        }
-        if (interactiveWaiter is not null)
-        {
-            interactiveWaiter.TrySetResult(response);
-            return Task.CompletedTask;
-        }
-        if (waiter is null) throw new InvalidOperationException("审批请求已失效。");
-
-        var approved = response.Kind switch
-        {
-            PiExtensionUiResponseKind.Confirmation => response.Confirmed == true,
-            PiExtensionUiResponseKind.Value => true,
-            _ => false
-        };
-        // 只有工作区外起始目录的确认会把它用作本会话授权；其它确认收到该值仍只批准这一次。
-        var forSession = response.Kind == PiExtensionUiResponseKind.Value &&
-                         response.Value == Security.CommandDirectoryApproval.SessionResponse;
-        waiter.TrySetResult((approved, forSession));
-        return Task.CompletedTask;
-    }
 
     /// <summary>
     /// 工具执行前审批：manual 询问所有变更工具；auto 仅询问 Shell；
@@ -134,13 +98,41 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
         if (saved is null) return;
         if (!string.IsNullOrWhiteSpace(saved.Model)) SetModel(saved.Model);
         SetThinkingLevel(saved.Thinking);
-        RestoreExecutionMode(saved.Mode);
-        Permissions.Tighten(saved.Approval);
+        RestoreExecutionMode(saved.Mode, clampToMinimum: true);
+        if (Permissions.Tighten(saved.Approval))
+        {
+            string? alignedMode = null;
+            lock (_gate)
+            {
+                if (ExecutionMode != "plan" && ApprovalForMode(ExecutionMode) < Permissions.Level)
+                {
+                    ExecutionMode = alignedMode = ModeForApproval(Permissions.Level);
+                }
+            }
+            if (alignedMode is not null && _engine is PureCSharpAgentEngine pureEngine)
+                pureEngine.Mode = ToPermissionMode(alignedMode);
+        }
     }
     private readonly KernelPermissions _localPermissions = new();
     private KernelPermissions Permissions => Host?.Permissions ?? _localPermissions;
     private IApprover? _approver;
-    public bool TightenApproval(ApprovalLevel minimum) => Permissions.Tighten(minimum);
+    public bool TightenApproval(ApprovalLevel minimum)
+    {
+        if (!Permissions.Tighten(minimum)) return false;
+        string? alignedMode = null;
+        lock (_gate)
+        {
+            if (ExecutionMode != "plan" && ApprovalForMode(ExecutionMode) < Permissions.Level)
+                ExecutionMode = alignedMode = ModeForApproval(Permissions.Level);
+        }
+        if (alignedMode is not null)
+        {
+            if (_engine is PureCSharpAgentEngine pureEngine) pureEngine.Mode = ToPermissionMode(alignedMode);
+            PersistHistory(persistEmpty: true);
+            ExecutionModeChanged?.Invoke(alignedMode);
+        }
+        return true;
+    }
     private Task<bool> RequestApprovalAsync(PureToolCall call, CancellationToken token) =>
         (_approver ??= new SessionApprover(Permissions, c => (_engine as PureCSharpAgentEngine)?.Describe(c.Name)
             ?? ProductionToolDispatcher.Describe(c.Name), AskHumanAsync)).ApproveAsync(call, token);
@@ -207,7 +199,7 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
                 description = redactedDescription
             });
         }
-        var answer = await DispatchConfirmAsync(payload, defaultIfNoSubscriber: false, cancellationToken).ConfigureAwait(false);
+        var answer = await DispatchConfirmAsync(payload, call, cancellationToken).ConfigureAwait(false);
         if (answer is { Approved: true, ForSession: true })
         {
             directory?.RequestSessionGrant();
@@ -231,55 +223,8 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
             toolName,
             arguments = Security.SecurityContentScanner.Redact(arguments)
         });
-        var answer = await DispatchConfirmAsync(payload, defaultIfNoSubscriber: false, cancellationToken).ConfigureAwait(false);
+        var answer = await DispatchConfirmAsync(payload, null, cancellationToken).ConfigureAwait(false);
         return answer.Approved;
-    }
-
-    private async Task<(bool Approved, bool ForSession)> DispatchConfirmAsync(
-        JsonElement payload,
-        bool defaultIfNoSubscriber,
-        CancellationToken cancellationToken)
-    {
-        Action<ExtensionUiRequest>? notify;
-        ExtensionUiRequest request;
-        TaskCompletionSource<(bool Approved, bool ForSession)> waiter;
-        lock (_gate)
-        {
-            notify = ExtensionUiRequestReceived;
-            if (notify is null) return (defaultIfNoSubscriber, false);
-
-            var id = Guid.NewGuid().ToString("N");
-            request = new ExtensionUiRequest(Guid.NewGuid(), id, "confirm", payload,
-                DateTimeOffset.UtcNow, ApprovalTimeout);
-            waiter = new TaskCompletionSource<(bool Approved, bool ForSession)>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _pendingApprovals[id] = waiter;
-            _pendingUi.Add(request);
-        }
-
-        notify(request);
-        using var timeout = new CancellationTokenSource(ApprovalTimeout);
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
-        try
-        {
-            return await waiter.Task.WaitAsync(linked.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            return (false, false); // 超时或回合取消 = 拒绝
-        }
-        finally
-        {
-            TaskCompletionSource<bool>? pendingSteer = null;
-            lock (_gate)
-            {
-                _pendingApprovals.Remove(request.Id);
-                _pendingUi.Remove(request);
-                if (_pendingApprovals.Count == 0 && _pendingInteractiveUi.Count == 0 && _steerQueue.Count > 0 && !_stopRequested)
-                    pendingSteer = _steerSignal;
-            }
-            pendingSteer?.TrySetResult(true);
-            ExtensionUiRequestClosed?.Invoke(request);
-        }
     }
 
     private async Task<UserQuestionResponse> DispatchAskUserAsync(UserQuestionRequest questionRequest, CancellationToken cancellationToken)
@@ -303,11 +248,9 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
             }).ToArray()
         });
 
-        var uiResponse = await DispatchInteractiveUiAsync(
-            ProductionToolDispatcher.AskUserToolName,
-            payload,
-            InteractiveQuestionTimeout,
-            cancellationToken).ConfigureAwait(false);
+        var (uiResponse, suspension) = await DispatchHumanUiAsync(ProductionToolDispatcher.AskUserToolName,
+            payload, questionRequest.CallId, cancellationToken).ConfigureAwait(false);
+        if (suspension is not null) return new UserQuestionResponse(false, []) { Suspension = suspension };
 
         if (uiResponse is null)
             throw new InvalidOperationException("当前运行环境没有交互式界面，无法弹出问答组件。");
@@ -356,54 +299,6 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
         {
             var firstId = questionRequest.Questions.FirstOrDefault()?.Id ?? "q1";
             return new UserQuestionResponse(false, [new UserQuestionAnswer(firstId, [], rawJson)]);
-        }
-    }
-
-    private async Task<PiExtensionUiResponse?> DispatchInteractiveUiAsync(
-        string method,
-        JsonElement payload,
-        TimeSpan timeoutDuration,
-        CancellationToken cancellationToken)
-    {
-        Action<ExtensionUiRequest>? notify;
-        ExtensionUiRequest request;
-        TaskCompletionSource<PiExtensionUiResponse> waiter;
-        lock (_gate)
-        {
-            notify = ExtensionUiRequestReceived;
-            if (notify is null) return null;
-
-            var id = Guid.NewGuid().ToString("N");
-            request = new ExtensionUiRequest(Guid.NewGuid(), id, method, payload,
-                DateTimeOffset.UtcNow, timeoutDuration);
-            waiter = new TaskCompletionSource<PiExtensionUiResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _pendingInteractiveUi[id] = waiter;
-            _pendingUi.Add(request);
-        }
-
-        notify(request);
-        using var timeout = new CancellationTokenSource(timeoutDuration);
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
-        try
-        {
-            return await waiter.Task.WaitAsync(linked.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            return PiExtensionUiResponse.Cancel();
-        }
-        finally
-        {
-            TaskCompletionSource<bool>? pendingSteer = null;
-            lock (_gate)
-            {
-                _pendingInteractiveUi.Remove(request.Id);
-                _pendingUi.Remove(request);
-                if (_pendingApprovals.Count == 0 && _pendingInteractiveUi.Count == 0 && _steerQueue.Count > 0 && !_stopRequested)
-                    pendingSteer = _steerSignal;
-            }
-            pendingSteer?.TrySetResult(true);
-            ExtensionUiRequestClosed?.Invoke(request);
         }
     }
 
@@ -474,28 +369,55 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
         return Task.CompletedTask;
     }
 
-    internal void RestoreExecutionMode(string mode)
+    internal static ApprovalLevel ApprovalForMode(string mode) => mode switch
+    {
+        "full" => ApprovalLevel.Full,
+        "auto" => ApprovalLevel.Automatic,
+        "rules" => ApprovalLevel.Rules,
+        _ => ApprovalLevel.Human,
+    };
+
+    internal static string ModeForApproval(ApprovalLevel level) => level switch
+    {
+        ApprovalLevel.Full => "full",
+        ApprovalLevel.Automatic => "auto",
+        ApprovalLevel.Rules => "rules",
+        _ => "manual",
+    };
+
+    public static string ClampExecutionMode(string mode, ApprovalLevel minimum)
+    {
+        if (mode is not ("manual" or "rules" or "auto" or "full" or "plan"))
+            throw new ArgumentException($"未知执行模式：'{mode}'。", nameof(mode));
+        if (mode == "plan") return "plan";
+        var requested = ApprovalForMode(mode);
+        return requested < minimum ? ModeForApproval(minimum) : mode;
+    }
+
+    private static PermissionMode ToPermissionMode(string mode) => mode switch
+    {
+        "plan" => PermissionMode.Plan,
+        "auto" => PermissionMode.AcceptEdits,
+        "full" => PermissionMode.BypassPermissions,
+        _ => PermissionMode.Default,
+    };
+
+    internal void RestoreExecutionMode(string mode, bool clampToMinimum = false)
     {
         if (mode is not ("manual" or "rules" or "auto" or "full" or "plan"))
             throw new ArgumentException($"未知执行模式：'{mode}'。", nameof(mode));
 
+        var effectiveMode = clampToMinimum ? ClampExecutionMode(mode, Permissions.Minimum) : mode;
+        var approval = ApprovalForMode(effectiveMode);
         lock (_gate)
         {
-            Permissions.SetByHost(mode switch { "full" => ApprovalLevel.Full, "auto" => ApprovalLevel.Automatic, "rules" => ApprovalLevel.Rules, _ => ApprovalLevel.Human });
-            ExecutionMode = mode;
+            Permissions.SetByHost(approval);
+            ExecutionMode = effectiveMode;
         }
-
-        var permMode = mode switch
-        {
-            "plan" => PermissionMode.Plan,
-            "auto" => PermissionMode.AcceptEdits,
-            "full" => PermissionMode.BypassPermissions,
-            _ => PermissionMode.Default,
-        };
 
         if (_engine is PureCSharpAgentEngine pureEngine)
         {
-            pureEngine.Mode = permMode;
+            pureEngine.Mode = ToPermissionMode(effectiveMode);
         }
     }
 
@@ -564,20 +486,18 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
                content.StartsWith("【计划已更新】\n", StringComparison.Ordinal) ||
                content.StartsWith("【技能目录已更新】\n", StringComparison.Ordinal) ||
                content.StartsWith("【MCP 服务已更新】\n", StringComparison.Ordinal) ||
-               content.StartsWith("【子代理已更新】\n", StringComparison.Ordinal) ||
                content.StartsWith("【扩展提示已更新】\n", StringComparison.Ordinal) ||
                content.StartsWith("【系统提示约束已更新】\n", StringComparison.Ordinal);
     }
 
     /// <summary>
-    /// 识别内核自动注入的后台子代理完成或后台命令完成通知（以 User 角色进入模型上下文，但不是人类输入）。
+    /// 识别内核自动注入的后台命令完成通知（以 User 角色进入模型上下文，但不是人类输入）。
     /// </summary>
     public static bool IsBackgroundNotificationNote(string? content)
     {
         if (string.IsNullOrWhiteSpace(content)) return false;
         var trimmed = content.AsSpan().TrimStart();
-        return trimmed.StartsWith("<subagent_notification", StringComparison.Ordinal) ||
-               trimmed.StartsWith("<background_command_completed", StringComparison.Ordinal);
+        return trimmed.StartsWith("<background_command_completed", StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -596,6 +516,7 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
                 var message = history[i];
                 if (message.Role != PureAgentRole.User) continue;
                 if (string.IsNullOrWhiteSpace(message.Content)) continue;
+                if (_engine is PureCSharpAgentEngine pure && pure.Events.IsNonHumanInbound(message.EntryId)) continue;
                 if (message.Content.StartsWith("[预算提示]", StringComparison.Ordinal)) continue;
                 if (IsBackgroundNotificationNote(message.Content)) continue;
                 if (IsContextDeltaNote(message.Content)) continue;
@@ -611,14 +532,12 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
         {
             _modelId = modelId;
         }
-        _subagents?.UpdateDefaultModel(modelId);
     }
 
     /// <summary>
     /// Replaces the HTTP/protocol client without releasing the session lease or
     /// rebuilding history. The caller resolves credentials and owns the new client
-    /// until this method succeeds; retired clients remain alive until session close
-    /// because optional subagent runtimes may still hold the previous client.
+    /// until this method succeeds; retired clients remain alive until session close.
     /// </summary>
     public async Task ReplaceModelClientAsync(
         IPureModelClient modelClient,
@@ -645,11 +564,6 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
             _supportsImages = supportsImages;
         }
         engine.ContextLengthResolver = contextLengthResolver;
-        if (_subagents is not null)
-        {
-            _subagents.UpdateModelClient(modelClient, modelId);
-            _subagents.ContextLengthResolver = contextLengthResolver;
-        }
         var retired = Interlocked.Exchange(ref _ownedResource, modelClient as IDisposable);
         if (retired is not null) lock (_gate) _retiredResources.Add(retired);
         PersistHistory();
@@ -707,7 +621,6 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
         bool supportsImages = true,
         SkillRegistry? skills = null,
         McpManager? mcp = null,
-        INativeSubagentRuntime? subagents = null,
         string? workspaceRoot = null,
         IDisposable? ownedResource = null, ScriptCatalog? scripts = null,
         string? globalInstructionsRoot = null, int projectInstructionsMaxChars = 32_000, int rulesMaxChars = 8_000)
@@ -718,8 +631,6 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
         _supportsImages = supportsImages;
         _skills = skills;
         _mcp = mcp;
-        _subagents = subagents;
-        if (_subagents is not null) _subagents.ProjectInstructionsProvider = BuildProjectInstructionsSection;
         _workspaceRoot = workspaceRoot;
         _globalInstructionsRoot = globalInstructionsRoot;
         ProjectInstructionsMaxChars = projectInstructionsMaxChars;
@@ -729,7 +640,7 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
         _persistFilePath = persistFilePath;
         SessionId = sessionId ?? Guid.NewGuid().ToString("N");
         _modelId = modelId ?? engine.GetState().ModelId;
-        RestoreExecutionMode(Permissions.Level switch { ApprovalLevel.Full => "full", ApprovalLevel.Automatic => "auto", ApprovalLevel.Rules => "rules", _ => "manual" });
+        RestoreExecutionMode(ModeForApproval(Permissions.Level), clampToMinimum: true);
         if (engine is PureCSharpAgentEngine bound)
         {
             bound.Events.Bind(persistFilePath);
@@ -747,25 +658,12 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
                 primitives.AskUserHandler = DispatchAskUserAsync;
             pureEngine.ApprovalGate = RequestApprovalAsync;
             pureEngine.ImageInput = _ => _supportsImages;
-            pureEngine.TakeSteering = TakeSteeringMessage;
-            pureEngine.TakeSteeringMessage = TakeSteeringAgentMessage;
+            pureEngine.PollInbound = () => PollHumanInput() is { } m
+                ? new KernelInbound(Guid.NewGuid().ToString("N"), "human", m.Content, InboundAuthority.Human) { Images = m.Images }
+                : null;
             pureEngine.WaitForSteeringAsync = WaitForSteeringSignalAsync;
             pureEngine.ToolCancellationProvider = GetToolCancellationToken;
-            pureEngine.OnToolDetachedToBackground = HandleToolDetachedToBackground;
-            if (_subagents is not null)
-            {
-                _subagents.ApprovalGate = pureEngine.ApprovalGate;
-                _subagents.ParentMode = () => pureEngine.Mode;
-                _subagents.ParentApprovalLevel = () => Permissions.Level;
-                _subagents.HistoryProvider = () => pureEngine.GetState().History ?? [];
-                _subagents.ParentFrameProvider = () => pureEngine.Events.Frame;
-                _subagents.ContextLengthResolver = pureEngine.ContextLengthResolver;
-                _subagents.ImageInput = pureEngine.ImageInput;
-                _subagents.Progress = progress => Emit(new SessionEvent.SubagentUpdated(
-                    progress.JobId, progress.Agent, progress.Kind, progress.Detail, progress.ParentJobId));
-                _subagents.OnBackgroundStateChanged = HandleSubagentBackgroundStateChanged;
-                _subagents.OnBackgroundCompleted = HandleSubagentBackgroundCompleted;
-            }
+            pureEngine.OnToolSuspendedToBackground = HandleToolSuspendedToBackground;
         }
     }
 
@@ -782,11 +680,10 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
         bool supportsImages = true,
         SkillRegistry? skills = null,
         McpManager? mcp = null,
-        INativeSubagentRuntime? subagents = null,
         string? workspaceRoot = null,
         string? globalInstructionsRoot = null, int projectInstructionsMaxChars = 32_000, int rulesMaxChars = 8_000)
         : this(new PureCSharpAgentEngine(toolDispatcher, modelClient, maxIterations), sessionId, modelId,
-            extensionPrompt, extensionTools, persistFilePath, supportsImages, skills, mcp, subagents, workspaceRoot,
+            extensionPrompt, extensionTools, persistFilePath, supportsImages, skills, mcp, workspaceRoot,
             globalInstructionsRoot: globalInstructionsRoot, projectInstructionsMaxChars: projectInstructionsMaxChars,
             rulesMaxChars: rulesMaxChars)
     {
@@ -805,6 +702,4 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
     /// <summary>MCP 服务器管理器；未配置服务器时为 null 或不含服务器。</summary>
     public McpManager? Mcp => _mcp;
 
-    /// <summary>子代理运行器；未接线时为 null（不声明 subagent 工具）。</summary>
-    public INativeSubagentRuntime? Subagents => _subagents;
 }

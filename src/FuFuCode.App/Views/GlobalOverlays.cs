@@ -57,8 +57,8 @@ internal sealed class GlobalOverlays(IMainWindowShell shell)
         NotificationsView.DataContext = Notifications;
         Palette.CloseRequested += () => CloseGlobalOverlay("commands");
         Notifications.CloseRequested += () => _shell.CloseDockPage("notifications");
-        _shell.WorkbenchPages.RegisterCore("notifications", "通知", "Alert", NotificationsView);
         NotificationsView.Focusable = true;
+        Notifications.TeamRequested += async (team, member) => await _shell.OpenTeamInboxAsync(team, member);
         Notifications.SessionRequested += async id =>
         {
             if (_shell.Host is not null && _shell.Host.Current.Session.Id != id) await _shell.SwitchSessionAsync(id);
@@ -73,15 +73,12 @@ internal sealed class GlobalOverlays(IMainWindowShell shell)
 
         string? SessionUnavailable() => _shell.ViewModel is null ? "会话尚未就绪" : null;
         string? WorkAreaUnavailable() => _shell.ViewModel is null ? "会话尚未就绪" : _shell.ViewModel.IsSettingsPage ? "返回工作区后可使用" : null;
-        _shell.RegisterBrowserActions();
         _shell.Register("commands", "命令面板", "全局", "Ctrl+K / Ctrl+Shift+P", "搜索动作、会话与设置；输入框斜杠命令仍归 composer", () => { if (_overlayKind == "commands") CloseGlobalOverlay("commands"); else { OpenGlobalOverlay("commands"); Palette.Open(); } return Task.CompletedTask; });
         _shell.Register("settings", "设置", "全局", "", "切换设置与工作区", () => _shell.NavigateWorkspaceAsync(_shell.ViewModel?.IsSettingsPage == true ? _shell.SettingsReturnPage : AppPage.Settings), SessionUnavailable);
         _shell.Register("chat", "返回对话", "导航", "", "返回当前会话", () => _shell.NavigateWorkspaceAsync(AppPage.Chat), SessionUnavailable);
         _shell.Register("extensions", "扩展", "导航", "", "管理已安装的扩展", _shell.OpenExtensionMarketAsync, SessionUnavailable);
-        _shell.Register("files", "文件", "工作区", "Ctrl+P", "浏览项目文件，完整路径可复制", () => OpenWorkspaceTabAsync(WorkspacePanelKind.Files), WorkAreaUnavailable);
-        _shell.Register("changes", "变更", "工作区", "", "查看工作树或会话直接写入范围", () => OpenWorkspaceTabAsync(WorkspacePanelKind.Changes), WorkAreaUnavailable);
         _shell.Register("terminal", "交互终端", "工作区", "Ctrl+J", "独立于 Agent RPC 的项目终端（终端扩展提供）",
-            () => { _shell.OpenDockPage("terminal", DockZone.Bottom); return Task.CompletedTask; },
+            () => { if (_shell.TerminalPage is { } page) _shell.OpenDockPage(page.PageId, DockZone.Bottom); return Task.CompletedTask; },
             () => _shell.TerminalPage is null ? "未安装或未启用交互终端扩展" : WorkAreaUnavailable(), hideWhenUnavailable: true);
         string? TerminalMissing() => _shell.TerminalPage is null ? "未安装或未启用交互终端扩展" : _shell.TerminalPage.HasTabs ? null : "请先打开终端";
         _shell.Register("terminal.copy", "复制终端选区", "终端", "", "复制固定输出快照中的选择，退出后仍可用", () => _shell.TerminalPage?.CopySelectionAsync() ?? Task.CompletedTask,
@@ -92,16 +89,13 @@ internal sealed class GlobalOverlays(IMainWindowShell shell)
         _shell.Register("terminal.copy-or-interrupt", "终端复制或中断", "终端", "", "输出有选区时复制，否则中断；命令框文字选择由编辑器复制", () => _shell.TerminalPage?.CopyOrInterruptAsync() ?? Task.CompletedTask, TerminalMissing);
         _shell.Register("terminal.interrupt", "中断终端命令", "终端", "", "中断当前终端的 shell 命令", () => { _shell.TerminalPage?.Interrupt(); return Task.CompletedTask; },
             () => _shell.TerminalPage?.HasRunningTab == true ? null : "没有运行中的终端");
-        _shell.Register("terminal.new", "新建终端", "终端", "", "在当前项目新增独立终端", () => { _shell.TerminalPage?.CreateTerminal(); _shell.OpenDockPage("terminal", DockZone.Bottom); return Task.CompletedTask; },
+        _shell.Register("terminal.new", "新建终端", "终端", "", "在当前项目新增独立终端", () => { if (_shell.TerminalPage is { } page) { page.CreateTerminal(); _shell.OpenDockPage(page.PageId, DockZone.Bottom); } return Task.CompletedTask; },
             () => _shell.TerminalPage is null ? "未安装或未启用交互终端扩展" : null);
-        _shell.Register("notifications", "通知中心", "全局", "", "显示或关闭通知页", () => { ToggleNotificationCenter(); return Task.CompletedTask; });
-        _shell.Register("browser", "浏览器", "工作区", "", "内置浏览器", () => { _shell.OpenDockPage("browser", DockZone.Right); return Task.CompletedTask; },
-            () => !BuiltInBrowserSupport.IsSupportedOnCurrentOs ? "当前平台暂未提供内置浏览器"
-                : !_shell.WorkbenchPages.ContainsKey("browser") ? "浏览器模块已停用，可在设置中启用"
-                : WorkAreaUnavailable(), hideWhenUnavailable: true);
-        _shell.Graph.RegisterGraphActions();
-        _shell.CaptionCommands.Command = _shell.Actions.GetCommand("commands");
-        _shell.CaptionNotifications.Command = _shell.Actions.GetCommand("workspace.mode");
+        _shell.Register("workspace.mode", "切换对话 / 协作拓扑", "Labmen", "F6", "查看团队与收件箱",
+            () => _shell.NavigateWorkspaceAsync(_shell.ViewModel?.CurrentPage == AppPage.Topology ? AppPage.Chat : AppPage.Topology),
+            SessionUnavailable, hideWhenUnavailable: true);
+        _shell.Register("topology", "Labmen 协作拓扑", "Labmen", "", "查看成员与连接",
+            () => _shell.NavigateWorkspaceAsync(AppPage.Topology), SessionUnavailable, hideWhenUnavailable: true);
         _shell.Window.Activated += (_, _) => Notifications.SetWindowFocused(true);
         _shell.Window.Deactivated += (_, _) => Dispatcher.UIThread.Post(_shell.NoticeDelivery.RefreshNotificationFocus);
         _shell.Window.SizeChanged += (_, _) => ResizeGlobalOverlay();
@@ -109,17 +103,19 @@ internal sealed class GlobalOverlays(IMainWindowShell shell)
     }
 
 
-    /// <summary>命令面板的会话结果：只列当前项目内仍在会话列表中的条目。</summary>
+    /// <summary>搜索与恢复直接按持久索引定位，不依赖当前页或会话树。只在打开面板时取一次快照。</summary>
     private IReadOnlyList<CommandPaletteItemViewModel> PaletteSessions()
     {
-        if (_shell.ViewModel is null) return Array.Empty<CommandPaletteItemViewModel>();
-        return _shell.ViewModel.Sidebar.Sessions
-            .Where(item => item.HasId)
+        if (_shell.Host is not { HasLiveSession: true } host) return [];
+        var metadata = host.Manager.Metadata;
+        var projects = metadata.ListProjects().ToDictionary(p => p.Id, p => p.Path);
+        return metadata.ListAllSessions()
             .Select(item => new CommandPaletteItemViewModel(
-                item.Id!, item.Title, "会话", item.Subtitle, string.Empty,
+                item.Id, FuFuCode.Core.SessionTitles.Display(item), "对话",
+                $"{projects.GetValueOrDefault(item.ProjectId)} · {item.LastOpened.LocalDateTime:MM-dd HH:mm}", string.Empty,
                 null, false, false, CommandPaletteItemKind.Session)
             {
-                SearchText = item.Subtitle + " " + item.StatusDescription,
+                SearchText = "--resume " + item.Id + " 恢复会话",
             })
             .ToArray();
     }
@@ -157,31 +153,10 @@ internal sealed class GlobalOverlays(IMainWindowShell shell)
         FuFuCode.Core.Diagnostics.StartupProbe.Mark("global.customization.end", "customization attached");
     }
 
-    private async Task OpenWorkspaceTabAsync(WorkspacePanelKind kind)
-    {
-        if (_shell.ViewModel is not { } vm) return;
-        var tab = vm.WorkspacePanel.Tabs.FirstOrDefault(item => item.Kind == kind);
-        if (tab is not null) { tab.IsOpen = true; vm.WorkspacePanel.SelectedTab = tab; }
-        _shell.OpenDockPage(kind switch { WorkspacePanelKind.Files => "files", WorkspacePanelKind.Changes => "changes", _ => "files" }, DockZone.Right);
-        await vm.WorkspacePanel.RefreshAsync();
-    }
-
-    private void ToggleNotificationCenter()
-    {
-        var visible = _shell.DockLayout.FindFloating("notifications") is { Hidden: false, Selected: "notifications" } ||
-            (_shell.DockLayout.Find("notifications") is { } zone && !_shell.DockLayout.Hidden[zone] &&
-             _shell.DockLayout.Selected[zone] == "notifications" && _shell.ViewModel?.IsSettingsPage != true);
-        if (visible)
-        {
-            _shell.AnimateNextLayout = true;
-            _shell.CloseDockPage("notifications");
-        }
-        else OpenNotificationCenterOverlay();
-    }
-
-    /// <summary>打开同一通知功能页；已有浮动位置和通知历史保留。</summary>
+    /// <summary>打开通知中心页（仅当通知中心扩展已启用并挂载了停靠页时生效）。</summary>
     internal void OpenNotificationCenterOverlay()
     {
+        if (!_shell.WorkbenchPages.ContainsKey("notifications")) return;
         _shell.AnimateNextLayout = true;
         _shell.OpenDockPage("notifications", DockZone.Right);
         Notifications.Open();
@@ -227,7 +202,6 @@ internal sealed class GlobalOverlays(IMainWindowShell shell)
     internal void GlobalScrim_Click(object? sender, RoutedEventArgs e) => CloseGlobalOverlay();
     private void OnNotificationPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        Avalonia.Automation.AutomationProperties.SetHelpText(_shell.CaptionNotifications, "切换对话 / 协作拓扑");
         _shell.NotificationPrompt.DataContext = Notifications.LatestPrompt;
         // 浮层只在用户选择该渠道时出现；关掉浮层渠道后浮窗仍按原策略提醒。
         if (_shell.NoticeDelivery.ViewModel is not null) _shell.NoticeDelivery.RefreshNotificationChannel();

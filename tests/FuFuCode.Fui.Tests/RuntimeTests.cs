@@ -330,7 +330,7 @@ internal static class RuntimeTests
         var proj = new FumoEventProjection(ch.Writer);
         var state = new FuFuCode.Core.Hosting.HostSessionState(
             SessionConnection.Connected, SessionActivity.Running, null, true, false, false,
-            "test", "full", "off", "test", [], [], null, [], [], false, false, null, null);
+            "test", "full", "off", "test", [], [], null, [], false, false, null, null);
         proj.Seed(state, timeline);
         var seeded = new List<TuiEvent.Message>();
         while (ch.Reader.TryRead(out var ev))

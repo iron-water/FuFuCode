@@ -19,11 +19,10 @@ public static class NativeSessionFactory
         Func<IEnumerable<Capability>>? extensionTools = null, Func<string?>? extensionPrompt = null,
         string? persistFilePath = null, string? apiKey = null,
         bool supportsImages = true, SkillRegistry? skills = null, McpManager? mcp = null,
-        INativeSubagentRuntime? subagents = null,
         KernelHost? host = null, Func<bool>? projectTrusted = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        // run_command 的默认 shell、超时等高级设置按存储实时读取（含子代理自建的调度器）。
+        // run_command 的默认 shell、超时等高级设置按存储实时读取。
         Shell.FumoRuntimeSettings.Use(() => settings.Current.Fumo);
         var current = settings.Current;
         IPureModelClient? client = null;
@@ -48,7 +47,7 @@ public static class NativeSessionFactory
         var projectRoot = identity.ProjectPath;
         var agent = host.Agent ?? new AgentIdentity(string.IsNullOrWhiteSpace(sessionId) ? host.Identity : sessionId);
         var permissions = agent.Permissions;
-        var dispatch = permissions.Dispatch.Validate().Intersect(host.Subagents);
+        var dispatch = permissions.Dispatch.Validate().Intersect(host.Dispatch);
         var effects = permissions.Dispatch.AllowedEffects & host.Allowed;
         var effectiveApproval = (ApprovalLevel)Math.Max((int)host.Permissions.Level, (int)permissions.Approval);
         var effectiveDispatch = dispatch with { AllowedEffects = dispatch.AllowedEffects & effects };
@@ -57,15 +56,15 @@ public static class NativeSessionFactory
             WorkspaceIdentity = identity,
             Agent = agent with { Permissions = permissions with { Approval = effectiveApproval, Dispatch = effectiveDispatch } },
             Allowed = effects,
-            Subagents = effectiveDispatch,
+            Dispatch = effectiveDispatch,
             Permissions = permissions.Approval > host.Permissions.Level ? new KernelPermissions(effectiveApproval) : host.Permissions,
             GrantCeiling = permissions.Grants.HasFlag(AgentGrants.DynamicTools) ? host.GrantCeiling :
                 host.GrantCeiling & ~(ModelGrant.SessionScripts | ModelGrant.SessionCSharp),
         };
         var log = new KernelEventLog();
         log.Bind(persistFilePath);
-        // 新会话默认使用影子 Git。可通过 FUFUCODE_CHECKPOINT_BACKEND 或项目 .fumo/workspace.json
-        // 的 history 字段启用 refs / dual。已有会话优先保留原检查点格式。
+        // 新会话默认优先 FuFuReFS.Store，不可用时回退影子 Git；已有会话保留原检查点格式。
+        // FUFUCODE_CHECKPOINT_BACKEND 或项目 .fumo/workspace.json 的 history 可显式指定 shadow-git / refs / dual。
         var checkpoints = CheckpointBackends.Create(
             workspaceRoot, projectRoot, settings.DataRoot,
             current.Fumo?.Checkpoints, host.CheckpointsMode, workspaces,
@@ -80,25 +79,67 @@ public static class NativeSessionFactory
         var parameters = KernelParameters.Load(projectRoot);
         var directoryGrants = host.ManagedWorkspace ? null : new Security.CommandDirectoryGrants();
         var prefixGrants = new Security.CommandPrefixGrants();
+        AgentIdentity CurrentIdentity() => AgentIdentity.Require(host.ResolveAgent is null ? host.Agent : host.ResolveAgent(), agent.MemberId);
+        AgentGrants CurrentGrants() => CurrentIdentity().Permissions.Grants;
+        string? SharedScriptTeam()
+        {
+            var identity = CurrentIdentity();
+            return identity.Permissions.Dispatch.AllowScripts && effectiveDispatch.AllowScripts ? identity.TeamId : null;
+        }
         var evaluator = new Security.SecurityPolicyEvaluator(new(settings.DataRoot), workspaceRoot)
         {
+            AgentGrantsProvider = CurrentGrants,
             ManagedWorkspaceRoot = host.ManagedWorkspace ? workspaceRoot : null,
             CommandDirectories = directoryGrants,
             CommandPrefixes = prefixGrants
         };
         log.RulesStamp = () => $"1:{host.Allowed}:{host.Permissions.Level}:{evaluator.Store.Revision}";
         var audit = new Security.SecurityAuditStore(settings.DataRoot);
-        var authority = new ModelAuthority(() => evaluator.Store.Current.GrantsFor(projectRoot), host.GrantCeiling);
+        var authority = new ModelAuthority(() => evaluator.Store.Current.GrantsFor(projectRoot), host.GrantCeiling,
+            () => host.ResolveAgent is null ? host.Agent : host.ResolveAgent());
         var scripts = new ScriptCatalog(projectRoot, settings.DataRoot, authority, log, () => host.Permissions,
-            projectTrusted: projectTrusted);
+            projectTrusted: projectTrusted) { AgentGrantsProvider = CurrentGrants, TeamIdProvider = SharedScriptTeam };
         PureCSharpAgentEngine? activeEngine = null;
+        NativeCSharpChatSession? activeChat = null;
         var kernelTool = KernelCapability.For(
             log,
             permissions: host.Permissions,
             authority: authority,
             engine: () => activeEngine ?? throw new InvalidOperationException("会话尚未启动。"),
             scripts: scripts,
-            compactionThreshold: () => activeEngine?.CompactionThreshold ?? parameters.CompactionThreshold);
+            compactionThreshold: () => activeEngine?.CompactionThreshold ?? parameters.CompactionThreshold,
+            models: () =>
+            {
+                var snapshot = settings.Current;
+                var ep = snapshot.Endpoint;
+                var memberPolicy = evaluator.Store.Current.Dispatch.Intersect(host.Dispatch);
+                var currentModel = activeChat?.CurrentModel ?? modelId ?? snapshot.SelectedModel;
+                var currentLevel = activeChat?.ThinkingLevel ?? snapshot.ThinkingLevel;
+                var available = (ep?.AvailableModels is { Count: > 0 } epModels
+                        ? epModels
+                        : string.IsNullOrWhiteSpace(currentModel) ? Array.Empty<string>() : [currentModel])
+                    .Where(m => !string.IsNullOrWhiteSpace(m))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+                var levels = string.IsNullOrWhiteSpace(currentLevel) ||
+                             string.Equals(currentLevel, "off", StringComparison.OrdinalIgnoreCase)
+                    ? ThinkingLevels.KnownOrder
+                    : ThinkingLevels.KnownOrder
+                        .Append(ThinkingLevels.Normalize(currentLevel))
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToArray();
+                var apiName = ep is null ? null : ModelApi.Normalize(ep.Api);
+                return new KernelModelSnapshot(
+                    CurrentModel: currentModel,
+                    ThinkingLevel: currentLevel,
+                    AvailableModels: available,
+                    ThinkingLevels: levels,
+                    Provider: ep?.ProviderName,
+                    Api: apiName,
+                    MemberDefaultModel: memberPolicy.DefaultModel,
+                    MemberDefaultEffort: memberPolicy.DefaultEffort,
+                    MemberAllowedModels: memberPolicy.AllowedModels);
+            });
         var builtin = new ProductionToolDispatcher(workspaceRoot) { SecurityEvaluator = evaluator, CommandServices = host.ApplicationServices,
             ProcessEnvironment = host.ProcessEnvironment,
             WriteIsolation = call =>
@@ -126,12 +167,14 @@ public static class NativeSessionFactory
         skills ??= SkillRegistry.DiscoverLive(projectRoot, authority: authority,
             onChanged: (action, name, scope, hash) => log.Append(new("skill-changed", Detail: $"{action}:{scope}:{name}:{hash}")),
             projectTrusted: projectTrusted);
+        skills.AgentGrantsProvider = CurrentGrants;
         skills.Authority ??= authority;
         skills.OnChanged ??= (action, name, scope, hash) => log.Append(new("skill-changed", Detail: $"{action}:{scope}:{name}:{hash}"));
         mcp ??= McpManager.LoadLive(projectRoot, executionRoot: workspaceRoot, projectTrusted: projectTrusted);
         var gateway = new McpGatewayDispatcher(builtin, mcp)
         {
             Authority = authority,
+            AgentGrantsProvider = CurrentGrants,
             OnChanged = (action, name, scope) => log.Append(new("mcp-changed", Detail: $"{action}:{scope}:{name}"))
         };
         IEnumerable<Capability> BaseRoutes()
@@ -141,7 +184,7 @@ public static class NativeSessionFactory
             foreach (var script in scripts.Capabilities) yield return script;
             foreach (var c in builtin.Capabilities) yield return c;
             foreach (var tool in timeline.Tools()) yield return tool;
-            // 纯 C# 宿主按会话注入的受管能力（如 Graph）：保留宿主声明的效应与资源锁，严禁覆盖内置原语或元工具。
+            // 纯 C# 宿主按会话注入的受管能力：保留宿主声明的效应与资源锁，严禁覆盖内置原语或元工具。
             if (host.CapabilityProviders is { } hostProviders)
             {
                 foreach (var provider in hostProviders())
@@ -183,63 +226,10 @@ public static class NativeSessionFactory
                 IsReadOnlyCall = McpGatewayDispatcher.IsReadOnlyCall
             }, gateway.DispatchAsync);
         }
-        var childBus = new CapabilityBus(BaseRoutes, host) { Observe = entry => log.Append(entry) };
-        var childTools = new Security.SecurityToolDispatcher(childBus, evaluator, audit);
-        if (subagents is null && host.LabmenCapabilities is null)
-        {
-            var artifactDir = Path.Combine(settings.DataRoot, "subagent-artifacts",
-                string.IsNullOrWhiteSpace(sessionId) ? Guid.NewGuid().ToString("N")[..12] : sessionId);
-            var hostSubagentCeiling = !host.Allowed.HasFlag(ToolEffect.Write)
-                ? (host.Subagents ?? SubagentPolicy.Default) with
-                {
-                    AllowedWorkspaces = (host.Subagents ?? SubagentPolicy.Default).AllowedWorkspaces &
-                                        ~(SubagentWorkspaceFlags.SharedRw | SubagentWorkspaceFlags.Worktree),
-                    AllowedEffects = (host.Subagents ?? SubagentPolicy.Default).AllowedEffects & host.Allowed,
-                }
-                : host.Subagents is { } hs
-                    ? hs with { AllowedEffects = hs.AllowedEffects & host.Allowed }
-                    : new SubagentPolicy { AllowedEffects = host.Allowed };
-            var hooks = new SubagentHostHooks
-            {
-                LiveCapabilities = () => BaseRoutes().Where(c => host.Allows(c.Descriptor)).ToArray(),
-                TrackParentWrite = timeline.Track,
-                RunParentWriteTracked = (call, action, ct) => timeline.RunTrackedAsync(call, action, externalEffects: false, ct),
-                ProjectTrust = project =>
-                {
-                    var metadata = new DesktopMetadataStore(new AppDataLayout(workspaces.Pool.DataRoot));
-                    var sourceId = metadata.TryGetProject(project)?.Id;
-                    var trusted = sourceId is not null && metadata.GetPreference("project-trust:" + sourceId) == "trust";
-                    return (sourceId, trusted);
-                },
-                GetImageNormalizer = () => builtin.ImageNormalizer,
-                CommandServices = host.ApplicationServices,
-                // 子代理拥有自己的局部执行周期；仅向父事件日志转发 OS 进程起停以便孤儿进程审计，
-                // 不把子代理内部的 dispatching / completed / failed 写入父会话 KernelEventLog。
-                HostExecutionAudit = (call, state, pid) =>
-                {
-                    if (state is "process-started" or "process-exited")
-                        builtin.HostExecutionAudit?.Invoke(call, state, pid);
-                },
-                ProcessEnvironment = host.ProcessEnvironment,
-            };
-            subagents = new SubagentRuntime(
-                client,
-                childTools,
-                modelId,
-                workspaceRoot,
-                projectRoot,
-                workspaces,
-                policyProvider: () => evaluator.Store.Current.Subagents.Intersect(hostSubagentCeiling),
-                hooks: hooks,
-                artifactDirectory: artifactDir,
-                threadsFilePath: string.IsNullOrWhiteSpace(persistFilePath) ? null : persistFilePath + ".subagents.json");
-        }
         IEnumerable<Capability> Routes()
         {
             foreach (var c in BaseRoutes()) yield return c;
             foreach (var capability in host.GetLabmenCapabilities()) yield return capability;
-            if (subagents is { IsActive: true } && host.LabmenCapabilities is null)
-                yield return new(subagents.BuildDescriptor(), subagents.DispatchAsync);
         }
         var bus = new CapabilityBus(() => Routes().Select(timeline.Track), host)
         {
@@ -269,7 +259,7 @@ public static class NativeSessionFactory
                     string.Equals(entry.Id, target, StringComparison.OrdinalIgnoreCase))?.ContextLength;
             };
         }
-        var chat = new NativeCSharpChatSession(
+        var chat = activeChat = new NativeCSharpChatSession(
             engine, sessionId, modelId,
             extensionPrompt: extensionPrompt,
             extensionTools: extensionTools,
@@ -277,7 +267,6 @@ public static class NativeSessionFactory
             supportsImages: supportsImages,
             skills: skills,
             mcp: mcp,
-            subagents: subagents,
             workspaceRoot: workspaceRoot,
             ownedResource: client as IDisposable, scripts: scripts,
             globalInstructionsRoot: settings.DataRoot,
@@ -292,7 +281,6 @@ public static class NativeSessionFactory
             if (discoverSkills) skills.SyncIfChanged();
             if (discoverMcp) await mcp.SyncFromDiskIfChangedAsync(token).ConfigureAwait(false);
             chat.UpdateSources(skills, mcp);
-            subagents?.RefreshIfChanged();
         };
 
         if (!string.IsNullOrWhiteSpace(current.ThinkingLevel) && current.ThinkingLevel != "off")

@@ -40,7 +40,7 @@ internal sealed class SessionFork(IMainWindowShell shell)
 
     internal async Task ForkFromMessageAsync(TimelineEntryViewModel? source = null, bool retry = false, Views.ChatPage? origin = null)
     {
-        var host = _shell.Host ?? throw new InvalidOperationException("Mock 没有持久 Pi entry，无法分叉");
+        var host = _shell.Host ?? throw new InvalidOperationException("Mock 没有持久消息记录，无法分叉");
         var side = _shell.SideChat.HasPage && ReferenceEquals(origin, _shell.SideChat.Page);
         var activeVm = side ? _shell.SideChat.Page.DataContext as MainViewModel : _shell.ViewModel;
         var session = side ? _shell.SideChat.Session : host.Current;
@@ -62,7 +62,7 @@ internal sealed class SessionFork(IMainWindowShell shell)
         var confirm = new Button { Content = retry ? "分叉并重试" : "从此请求分叉", IsEnabled = selected >= 0 };
         var cancel = new Button { Content = "取消", IsCancel = true };
         picker.SelectionChanged += (_, _) => confirm.IsEnabled = picker.SelectedIndex >= 0;
-        var dialog = new Window { Title = retry ? "重试可能再次执行工具，请确认" : "选择真实 Pi 分叉点", Width = 620, Height = 420, WindowStartupLocation = WindowStartupLocation.CenterOwner };
+        var dialog = new Window { Title = retry ? "重试可能再次执行工具，请确认" : "选择对话分叉点", Width = 620, Height = 420, WindowStartupLocation = WindowStartupLocation.CenterOwner };
         var grid = new Grid { RowDefinitions = new RowDefinitions("*,Auto"), Margin = new Thickness(20), RowSpacing = 12 };
         grid.Children.Add(picker);
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right, Children = { cancel, confirm } };
@@ -74,7 +74,6 @@ internal sealed class SessionFork(IMainWindowShell shell)
         if (side)
         {
             var previousSide = _shell.SideChat.Session;
-            if (activeVm is not null) { activeVm.WorkspacePanel.Dispose(); activeVm.Sidebar.Dispose(); }
             _shell.SideChat.Session = result.Session; _shell.SideChat.AttachSideSession(result.Session);
             (_shell.SideChat.Page.DataContext as MainViewModel)!.Input.DraftText = host.Manager.Metadata.GetDraft(result.Session.Session.Id) ?? "";
             if (previousSide is not null && !ReferenceEquals(previousSide, result.Session))

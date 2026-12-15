@@ -286,14 +286,14 @@ public sealed partial class PureCSharpAgentEngine
         var covered = Events.Read().Where(e => e.Message is { } m && ids.Contains(m.EntryId)).ToArray();
         if (covered.Length != 0) summary += $"\n[原文：recall from={covered[0].Sequence} to={covered[^1].Sequence}]";
         var note = new PureAgentMessage(PureAgentRole.Assistant, summary);
-        // 未决请求保留所属完整批次，允许更晚的组继续被压缩。拿到结果但尚未消费答复时仍需保留。
-        var batches = Events.ProtectedBatches();
+        // 未决请求、未获真实助手回执的答复及其所属完整批次原样保留，其余组仍可压缩。
+        var protectedEntries = Events.ProtectedEntries();
         var kept = new List<PureAgentMessage>();
-        if (batches.Count != 0)
+        if (protectedEntries.Count != 0)
         {
             foreach (var group in groups.TakeWhile(g => g.End <= coveredThrough))
             {
-                if (batches.Contains(history[group.Start].EntryId))
+                if (protectedEntries.Contains(history[group.Start].EntryId))
                     kept.AddRange(history.GetRange(group.Start, group.End - group.Start));
             }
         }
@@ -352,7 +352,7 @@ public sealed partial class PureCSharpAgentEngine
     /// 这里按顺序保留所有用户消息，总量受字符预算约束，不做内容判断——
     /// 判断"哪句重要"需要语义理解，而代码只能保证不丢。
     /// </summary>
-    private static List<PureAgentMessage> FindPinnedInstructions(List<PureAgentMessage> history, int start)
+    private List<PureAgentMessage> FindPinnedInstructions(List<PureAgentMessage> history, int start)
     {
         const int budgetChars = 8_000;
         var pinned = new List<PureAgentMessage>();
@@ -363,13 +363,15 @@ public sealed partial class PureCSharpAgentEngine
             if (message.Role != PureAgentRole.User) continue;
             if (string.IsNullOrWhiteSpace(message.Content)) continue;
             var content = message.Content;
-            // 跳过内核自己注入的痕迹，否则第二次压缩会把台账/提示当成用户指令。
-            // `【…】` 是尾部差量注记（技能/MCP/子代理/计划/工作区）的标记，同样不是用户指令。
-            if (content.StartsWith("【", StringComparison.Ordinal)) continue;
-            if (content.StartsWith("[上下文摘要", StringComparison.Ordinal)) continue;
-            if (content.StartsWith("[压缩时保留的状态台账]", StringComparison.Ordinal)) continue;
-            if (content.StartsWith("[预算提示]", StringComparison.Ordinal)) continue;
-            if (content.StartsWith("[压缩时保留的计划快照]", StringComparison.Ordinal)) continue;
+            // 入站消息即使渲染为 User，也只有非外部的人类/操作者指令可以占用钉选预算。
+            // 来源来自日志的接收与消费关联，不受正文、渲染风格或重载影响。
+            var instruction = Events.InboundInstruction(message.EntryId);
+            if (instruction == false) continue;
+            if (instruction is null && (content.StartsWith("【", StringComparison.Ordinal) ||
+                content.StartsWith("[上下文摘要", StringComparison.Ordinal) ||
+                content.StartsWith("[压缩时保留的状态台账]", StringComparison.Ordinal) ||
+                content.StartsWith("[预算提示]", StringComparison.Ordinal) ||
+                content.StartsWith("[压缩时保留的计划快照]", StringComparison.Ordinal))) continue;
 
             if (used + content.Length > budgetChars && pinned.Count > 0) break;
             pinned.Add(message);

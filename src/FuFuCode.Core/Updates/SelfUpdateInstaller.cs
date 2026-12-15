@@ -399,6 +399,7 @@ public static class SelfUpdateInstaller
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(source);
         ArgumentException.ThrowIfNullOrWhiteSpace(destinationDirectory);
+        cancellationToken.ThrowIfCancellationRequested();
 
         Directory.CreateDirectory(destinationDirectory);
         var isRemote = Uri.TryCreate(source, UriKind.Absolute, out var uri) &&
@@ -416,7 +417,7 @@ public static class SelfUpdateInstaller
         if (isRemote)
         {
             var ownsClient = httpClient is null;
-            var client = httpClient ?? new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
+            var client = httpClient ?? new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
             try
             {
                 using var req = new HttpRequestMessage(HttpMethod.Get, uri);
@@ -448,6 +449,7 @@ public static class SelfUpdateInstaller
                 .ConfigureAwait(false);
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         var actual = Convert.ToHexString(hasher.GetHashAndReset()).ToLowerInvariant();
         if (!string.IsNullOrWhiteSpace(expectedSha256))
         {

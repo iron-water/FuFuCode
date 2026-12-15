@@ -5,7 +5,9 @@ using Avalonia.Headless;
 using Avalonia.Markup.Xaml.Styling;
 using Avalonia.Styling;
 using Avalonia.Threading;
+using FuFuCode.App.Features.Extensions;
 using FuFuCode.App.Infrastructure;
+using FuFuCode.App.Integration;
 
 namespace FuFuCode.App.Tests;
 
@@ -65,6 +67,8 @@ internal static class TestUiHost
             .WithAppTypography()
             .SetupWithoutStarting();
         AppTypography.Initialize();
+        ExtensionHostEnvironment.Configure(new AppExtensionHostEnvironment(() =>
+            FuFuCode.App.Program.SelfTestDataRoot ?? System.IO.Path.GetTempPath()));
         _uiContext = SynchronizationContext.Current;
         _initialized = true;
     }

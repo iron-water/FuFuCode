@@ -35,6 +35,10 @@ public sealed class McpGatewayDispatcher(IPureToolDispatcher inner, McpManager m
     /// <summary>可选授权来源；向 <c>project</c>/<c>global</c> 持久化会校验对应 <see cref="ModelGrant"/>。</summary>
     public ModelAuthority? Authority { get; set; }
 
+    /// <summary>动态配置需要成员授权；查看与调用已有服务器仍由 MCP 使用权限控制。</summary>
+    public Func<AgentGrants>? AgentGrantsProvider { get; set; }
+    internal static bool ChangesDefinition(string? action) => action is "upsert_server" or "remove_server" or "toggle_server";
+
     /// <summary>配置变更审计回调：<c>(action, serverName, scope)</c>。</summary>
     public Action<string, string, string>? OnChanged { get; set; }
 
@@ -95,7 +99,10 @@ public sealed class McpGatewayDispatcher(IPureToolDispatcher inner, McpManager m
             if (ContainsTrustFlag(root))
                 return new PureToolResult(call.Id, false, TrustImmutableMessage);
 
-            var action = String(root, "action") ?? "list_servers";
+            if (!ToolJsonArgs.TryGetNormalizedAction(root, "list_servers", out var action, out var actionErr))
+                return new PureToolResult(call.Id, false, actionErr!);
+            if (ChangesDefinition(action) && AgentGrantsProvider?.Invoke().HasFlag(AgentGrants.DynamicTools) == false)
+                return new PureToolResult(call.Id, false, "当前成员未获 DynamicTools 授权，不能修改 MCP 服务器配置。");
 
             switch (action)
             {

@@ -1,0 +1,68 @@
+using FuFuCode.Core.Hosting;
+
+namespace FuFuCode.Daemon;
+
+/// <summary>Fold the causal path in journal order. A branch inherits the preceding operator work;
+/// a join takes the longest prerequisite rather than adding overlapping sibling intervals.</summary>
+internal sealed class TeamActivity
+{
+    private readonly Dictionary<string, double> _paths = new(StringComparer.Ordinal);
+    private double _critical;
+    private int _humanWaiters;
+
+    internal TeamBill Advance(TeamBill previous, TeamBill totals, TeamSnapshot? old, TeamMember[] members, TeamNotice[] inbox,
+        TeamEvent change, double interval, bool firstReceipt)
+    {
+        var prior = old?.Members ?? [];
+        if (interval > 0)
+            foreach (var member in prior)
+                if (member.State == "running")
+                {
+                    var length = _paths.GetValueOrDefault(member.Id) + interval;
+                    _paths[member.Id] = length;
+                    _critical = Math.Max(_critical, length);
+                }
+
+        if (change.Members != null)
+        {
+            var byId = prior.ToDictionary(m => m.Id, StringComparer.Ordinal);
+            foreach (var index in change.Members.Items.Keys)
+            {
+                var member = members[index];
+                if (!byId.TryGetValue(member.Id, out var before))
+                {
+                    _paths[member.Id] = member.OperatorId is { } issuer ? _paths.GetValueOrDefault(issuer) : 0;
+                    continue;
+                }
+                if (before.WaitCall == null || member.WaitCall != null || member.State != "running") continue;
+                var dependency = before.WaitingFor is { } target
+                    ? _paths.GetValueOrDefault(target)
+                    : prior.Where(m => m.OperatorId == member.Id).Select(m => _paths.GetValueOrDefault(m.Id)).DefaultIfEmpty().Max();
+                _paths[member.Id] = Math.Max(dependency, _paths.GetValueOrDefault(member.Id));
+            }
+        }
+
+        var attention = _humanWaiters;
+        var added = 0;
+        if (change.Inbox != null)
+        {
+            var priorIds = (old?.Inbox ?? []).Select(n => n.DeliveryId).ToHashSet(StringComparer.Ordinal);
+            added = change.Inbox.Items.Values.Count(n => !priorIds.Contains(n.DeliveryId));
+            _humanWaiters = inbox.Where(n => n.To == "human" && n.Delivery is "ask" or "approval")
+                .Select(n => n.From).Distinct().Count();
+        }
+        var human = firstReceipt && change.Notice?.From == "human";
+        return totals with
+        {
+            CriticalSeconds = _critical,
+            HumanWaitSeconds = previous.HumanWaitSeconds + attention * interval,
+            HumanMessages = previous.HumanMessages + (human || change.Kind == "human-input" ? 1 : 0),
+            InboxItems = previous.InboxItems + added,
+            Publications = previous.Publications + (change.Kind == "publish" ? 1 : 0),
+            Exports = previous.Exports + (change.Kind == "export" ? 1 : 0),
+            Conflicts = previous.Conflicts + (change.Kind is "publish_conflict" or "workspace_conflict" ? 1 : 0),
+            Deadlocks = previous.Deadlocks + (change.Kind == "deadlock" ? 1 : 0),
+            PublicationFailures = previous.PublicationFailures + (change.Kind is "publish_error" or "export_error" ? 1 : 0),
+        };
+    }
+}

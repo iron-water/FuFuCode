@@ -4,9 +4,19 @@ namespace FuFuCode.App.Features.Extensions;
 
 /// <summary>
 /// 扩展贡献的停靠工作页。<see cref="Create"/> 可返回 <see cref="IWorkspacePage"/> 或裸控件；
-/// 宿主每次打开调用一次，页面关闭或扩展停用时释放。
+/// 宿主按需创建，页面关闭或扩展停用时释放。
+/// 当 <see cref="PageId"/> 与无头部件的 <see cref="ExtensionPanel.PanelId"/> 相同时，
+/// App 端自动用本原生富视图覆写同名声明式面板。
 /// </summary>
-public sealed record ExtensionPage(string PageId, string Title, string IconKey, Func<object> Create);
+public sealed record ExtensionPage(
+    string PageId,
+    string Title,
+    string IconKey,
+    Func<object> Create,
+    SidebarZone DefaultZone = SidebarZone.Right,
+    int Order = 100,
+    string? ShortTitle = null,
+    string? TuiIcon = null);
 
 /// <summary>消息正文里的富内容：聊天渲染遇到 <see cref="FenceLanguage"/> 围栏时交给扩展创建控件。</summary>
 public sealed record ExtensionContent(string FenceLanguage, Func<ExtensionContentContext, object> Create);

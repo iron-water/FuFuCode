@@ -1,7 +1,6 @@
 <Project>
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
-    <WebView2Version>1.0.4258.31</WebView2Version>
   </PropertyGroup>
 
   <ItemGroup>
@@ -27,11 +26,10 @@
     <PackageVersion Include="SkiaSharp.NativeAssets.Linux" Version="3.119.4" />
     <PackageVersion Include="Svg.Skia" Version="4.0.0" />
 
-    <!-- FUMO Scripting, Storage & Browser Host -->
+    <!-- FUMO Scripting & Storage -->
     <PackageVersion Include="Jint" Version="4.18.2" />
     <PackageVersion Include="LuaCSharp" Version="0.5.8" />
     <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="5.12.0" />
     <PackageVersion Include="Microsoft.Data.Sqlite" Version="11.0.0" />
-    <PackageVersion Include="Microsoft.Web.WebView2" Version="$(WebView2Version)" />
   </ItemGroup>
 </Project>

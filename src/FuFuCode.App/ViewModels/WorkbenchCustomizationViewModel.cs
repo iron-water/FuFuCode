@@ -30,19 +30,19 @@ public sealed class WorkbenchCustomizationViewModel : ViewModelBase
     public string Status { get => _status; set => SetProperty(ref _status, value); }
     public ObservableCollection<AppActionDefinition> Actions { get; } = new();
     public Func<WorkbenchLayoutState>? LayoutSnapshot { get; set; }
-    /// <summary>宿主注册的工作台页面（含插件页）；未注入时回退内建静态目录。</summary>
+    /// <summary>宿主注册的工作台扩展页；未注入时没有可选页。</summary>
     public Func<IReadOnlyList<WorkbenchPageChoice>>? PageCatalog { get; set; }
     public IReadOnlyList<WorkbenchPageChoice> Pages =>
-        PageCatalog?.Invoke() ?? WorkbenchLayoutState.KnownPages.Select(id => new WorkbenchPageChoice(id, id)).ToArray();
+        PageCatalog?.Invoke() ?? [];
     /// <summary>页面集合变化（插件启停）后由宿主通知设置页重建页面位置行。</summary>
     public event Action? PagesChanged;
     public void NotifyPagesChanged() { OnPropertyChanged(nameof(Pages)); PagesChanged?.Invoke(); }
-    /// <summary>宿主提供的功能运行状态（终端插件、自动开发模块等）。</summary>
+    /// <summary>宿主提供的功能运行状态（终端插件等）。</summary>
     public Func<string, WorkbenchFeatureStatus>? FeatureStatus { get; set; }
     public WorkbenchFeatureStatus StatusOf(string pageId) =>
         FeatureStatus?.Invoke(pageId) ?? new("未知", "宿主尚未提供该功能的运行状态。");
     public event Action? ActionsChanged;
-    private IEnumerable<string> KnownPageIds => Pages.Select(page => page.Id).Concat(WorkbenchLayoutState.KnownPages);
+    private IEnumerable<string> KnownPageIds => Pages.Select(page => page.Id).Distinct(StringComparer.Ordinal);
     public WorkbenchLayoutState Layout => WorkbenchLayoutState.Restore((Current.Layout ?? LayoutSnapshot?.Invoke() ?? new()).Serialize(), KnownPageIds);
     public void EditLayout(Action<WorkbenchLayoutState> edit)
     {
@@ -67,7 +67,7 @@ public sealed class WorkbenchCustomizationViewModel : ViewModelBase
         if (occupied.Contains(fallback)) layout.Move(fallback, zone);
         else layout.Open(fallback, zone);
     });
-    public void ResetLayout() => Change(s => s with { Layout = new() { NotificationMigrationApplied = true } });
+    public void ResetLayout() => Change(s => s with { Layout = new() });
     public void SynchronizeLayout(WorkbenchLayoutState layout)
     {
         var snapshot = WorkbenchLayoutState.Restore(layout.Serialize(), KnownPageIds);
@@ -98,7 +98,7 @@ public sealed class WorkbenchCustomizationViewModel : ViewModelBase
     public void Change(Func<WorkbenchAppearance, WorkbenchAppearance> edit) => Execute(() => _store.Save(edit(Current), ProjectScope));
     public void ApplyJson() => Execute(() => _store.Replace(Json, ProjectScope));
     public void Preset(string preset) => Change(current => WorkbenchAppearance.Preset(preset) with { Skin = current.Skin, Actions = current.Actions, Layout = current.Layout, UserName = current.UserName, AssistantName = current.AssistantName });
-    public void Reset() => Execute(() => { _store.Reset(ProjectScope); _store.Save(Current with { Layout = new() { NotificationMigrationApplied = true } }, ProjectScope); });
+    public void Reset() => Execute(() => { _store.Reset(ProjectScope); _store.Save(Current with { Layout = new() }, ProjectScope); });
     public void ClearOverrides() { ProjectScope = true; Execute(_store.ClearProjectOverrides); }
     public void Reload() { _store.Reload(); Refresh(); Applied?.Invoke(Current); }
     private void Execute(Action operation, bool? scope = null)

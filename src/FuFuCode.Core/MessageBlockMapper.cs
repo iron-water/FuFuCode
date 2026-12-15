@@ -51,8 +51,6 @@ public static class MessageBlockMapper
         PiThinkingBlock thinking => new ThinkingBlock(thinking.Thinking),
         PiToolCallBlock tool => new ToolCallBlock(tool.Id, tool.Name,
             tool.RawArgumentsJson is { Length: > 0 } rawArgs ? rawArgs : "{}", MapToolStatus(stopReason), null, null, false),
-        PiToolCallDraftBlock draft => new ToolCallBlock(draft.Id, draft.Name, draft.ArgumentsText,
-            MapToolStatus(stopReason), null, null, false),
         _ => null,
     };
 

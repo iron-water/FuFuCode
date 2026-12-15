@@ -43,7 +43,34 @@ public static class HistoryMappingTests
 
         Console.WriteLine("PASS persisted transcript MessageBlockMapper mapping");
 
+        RunDetachedHistoryMessage();
         RunSessionHistoryBatch();
+    }
+
+    private static void RunDetachedHistoryMessage()
+    {
+        PiMessage message;
+        using (var document = JsonDocument.Parse("""
+            {"role":"assistant","content":[
+                {"type":"toolCall","id":"c1","name":"read","arguments":{"path":"demo.txt"}},
+                {"type":"custom","data":"preserved"}
+            ],"usage":{"totalTokens":2147483648,"cost":{"total":0.125}}}
+            """))
+            message = PiProtocol.ParseMessage(document.RootElement);
+
+        if (message.Content is not [PiToolCallBlock call, PiOtherBlock other] ||
+            call.RawArgumentsJson != "{\"path\":\"demo.txt\"}" || other.Raw.GetProperty("data").GetString() != "preserved" ||
+            message.Usage?.TotalTokens != (long)int.MaxValue + 1 || message.Usage.TotalCost != 0.125m)
+            throw new Exception("History blocks and usage must survive disposal of the source document.");
+
+        using var invalid = JsonDocument.Parse("""{"role":"user","content":[false]}""");
+        try
+        {
+            PiProtocol.ParseMessage(invalid.RootElement);
+            throw new Exception("History parser accepted a malformed content block.");
+        }
+        catch (RpcException) { }
+        Console.WriteLine("PASS detached history content and malformed block rejection");
     }
 
     // 批量条目应用：恢复路径一次调用、只重建一次；校验去重、回滚与索引一致性。

@@ -89,7 +89,7 @@ public sealed partial class ProductionToolDispatcher
                 foreach (var item in filesElem.EnumerateArray())
                 {
                     if (item.ValueKind != JsonValueKind.Object ||
-                        !item.TryGetProperty("path", out var pElem) ||
+                        !(item.TryGetProperty("path", out var pElem) || item.TryGetProperty("file_path", out pElem)) ||
                         pElem.ValueKind != JsonValueKind.String ||
                         pElem.GetString() is not { Length: > 0 } pStr)
                         return [new("*", ResourceAccess.Barrier)];
@@ -100,7 +100,7 @@ public sealed partial class ProductionToolDispatcher
                     : [new("*", ResourceAccess.Barrier)];
             }
 
-            if (doc.RootElement.TryGetProperty("path", out var singlePath) &&
+            if ((doc.RootElement.TryGetProperty("path", out var singlePath) || doc.RootElement.TryGetProperty("file_path", out singlePath)) &&
                 singlePath.ValueKind == JsonValueKind.String &&
                 singlePath.GetString() is { Length: > 0 } sp)
             {
@@ -642,7 +642,7 @@ public sealed partial class ProductionToolDispatcher
             return new PureToolResult(call.Id, false, "工具参数必须是 JSON 对象。");
 
         var hasFiles = doc.RootElement.TryGetProperty("files", out var filesElem) && filesElem.ValueKind != JsonValueKind.Null;
-        var hasPath = doc.RootElement.TryGetProperty("path", out var pathElem) && pathElem.ValueKind != JsonValueKind.Null;
+        var hasPath = (doc.RootElement.TryGetProperty("path", out var pathElem) || doc.RootElement.TryGetProperty("file_path", out pathElem)) && pathElem.ValueKind != JsonValueKind.Null;
         var hasContent = doc.RootElement.TryGetProperty("content", out var contentElem) && contentElem.ValueKind != JsonValueKind.Null;
 
         if (hasFiles && (hasPath || hasContent))
@@ -658,7 +658,7 @@ public sealed partial class ProductionToolDispatcher
             {
                 if (item.ValueKind != JsonValueKind.Object)
                     return new PureToolResult(call.Id, false, $"files[{idx}] 必须是对象。");
-                if (!item.TryGetProperty("path", out var fpElem) || fpElem.ValueKind != JsonValueKind.String ||
+                if (!(item.TryGetProperty("path", out var fpElem) || item.TryGetProperty("file_path", out fpElem)) || fpElem.ValueKind != JsonValueKind.String ||
                     fpElem.GetString() is not { } fp || string.IsNullOrWhiteSpace(fp))
                     return new PureToolResult(call.Id, false, $"files[{idx}] 缺少必需参数 'path'。");
                 if (!item.TryGetProperty("content", out var fcElem) || fcElem.ValueKind != JsonValueKind.String ||

@@ -182,7 +182,6 @@ public sealed record PureToolResult(string Id, bool Success, string Content)
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public ToolSuspension? Suspension { get; init; }
-    public bool Detached { get; init; }
     public bool Cancelled { get; init; }
 
     /// <summary>命令执行进程的真实退出码；仅当进程正常启动并退出时填写，与工具是否成功执行区分开。</summary>
@@ -195,7 +194,7 @@ public sealed record PureToolResult(string Id, bool Success, string Content)
 }
 
 /// <summary>
-/// 工具在父回合取消时已完成中断善后，并附带结构化中断回执（例如子代理 jobId 与恢复指引）；
+/// 工具在父回合取消时已完成中断善后，并附带结构化中断回执（例如团队成员 jobId 与恢复指引）；
 /// 本身仍为 <see cref="OperationCanceledException"/>，既保持取消语义向上传播，又让调度器把回执写入父对话历史。
 /// </summary>
 public sealed class ToolCanceledWithReceiptException(string receipt, CancellationToken token)

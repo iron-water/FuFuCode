@@ -37,7 +37,6 @@ internal sealed class FuiPicker
     private readonly string _title;
     private readonly FuiPickerOptions _options;
     private readonly Composer _query = new();
-    private readonly FuiSessionTree? _tree;
     private FuiChoice[] _choices;
     private SearchItem[] _index;
     private readonly List<FuiChoice>?[] _buckets = new List<FuiChoice>?[BucketCount];
@@ -48,22 +47,19 @@ internal sealed class FuiPicker
     private int _selected;
 
     internal FuiPicker(string title, IReadOnlyList<FuiChoice> choices, string initialQuery = "",
-        string? currentTreeSession = null, FuiPickerOptions? options = null)
+        FuiPickerOptions? options = null)
     {
         _title = title;
         _options = options ?? new();
         _choices = [.. choices];
         _index = Index(_choices);
         _query.Replace(TerminalText.SingleLine(initialQuery));
-        if (currentTreeSession is not null) _tree = new(_choices, currentTreeSession);
     }
 
     public FuiOverlay View
     {
         get
         {
-            if (BrowsingTree)
-                return new(_title, _query.Text, _tree!.Rows, _tree.Selected, _tree.Rows.Count == 0 ? "暂无选项" : null);
             Filter();
             NormalizeSelection(_selected);
             var detail = _matches.Count == 0 || IsGroupHeader(_matches[_selected])
@@ -86,7 +82,6 @@ internal sealed class FuiPicker
         }
     }
 
-    private bool BrowsingTree => _tree is not null && string.IsNullOrWhiteSpace(_query.Text);
 
     internal void ReplaceChoices(IReadOnlyList<FuiChoice> choices)
     {
@@ -118,15 +113,6 @@ internal sealed class FuiPicker
             ConsoleKey.PageUp => -Math.Max(1, pageSize), ConsoleKey.PageDown => Math.Max(1, pageSize),
             ConsoleKey.Home => -int.MaxValue, ConsoleKey.End => int.MaxValue, _ => 0
         };
-        if (BrowsingTree)
-        {
-            if (step != 0) { _tree!.Move(step); return; }
-            if (key.Modifiers == 0 && key.Key is ConsoleKey.LeftArrow or ConsoleKey.RightArrow)
-            {
-                _tree!.Traverse(key.Key == ConsoleKey.RightArrow);
-                return;
-            }
-        }
         if (step != 0)
         {
             Filter();

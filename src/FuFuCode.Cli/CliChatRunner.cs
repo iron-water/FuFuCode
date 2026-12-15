@@ -221,8 +221,8 @@ public static class CliChatRunner
         }
         async Task StopAsync()
         {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            try { await chat.StopAsync(timeout.Token); }
+            // Ctrl+C 触发停止时调用方令牌已经取消，仍须把停止请求送达宿主。
+            try { await chat.StopAsync(cancellationToken.IsCancellationRequested ? CancellationToken.None : cancellationToken); }
             catch (Exception error) { await diagnostics.WriteLineAsync($"Stop failed: {error.Message}"); }
         }
         async Task RespondAsync()
@@ -271,12 +271,7 @@ public static class CliChatRunner
                         await diagnostics.FlushAsync();
                     }
                     using var read = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-                    if (request.Timeout != Timeout.InfiniteTimeSpan && request.Timeout > TimeSpan.Zero)
-                    {
-                        var remaining = request.ReceivedAt + request.Timeout - DateTimeOffset.UtcNow;
-                        if (remaining <= TimeSpan.Zero) { Fail("Approval request expired."); return; }
-                        read.CancelAfter(remaining);
-                    }
+                    // 宿主统一裁决交互寿命。CLI 仅响应关闭事件或用户取消，不再自行计算审批死线。
                     void Closed(ExtensionUiRequest closed)
                     {
                         if (!ReferenceEquals(closed, request)) return;

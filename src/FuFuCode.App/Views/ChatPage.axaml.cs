@@ -51,6 +51,10 @@ public partial class ChatPage : UserControl
     private long _lastUserInputTicks;
     private MainViewModel? _attachedViewModel;
 
+    internal Func<Task>? ChangeProjectRequested { get; set; }
+
+    internal void RefreshSessionContext() => SessionContextBar.IsVisible = ChangeProjectRequested is not null;
+
     public ChatPage()
     {
         InitializeComponent();
@@ -78,11 +82,10 @@ public partial class ChatPage : UserControl
         InputBox.AddHandler(InputElement.KeyDownEvent, InputBox_KeyDownFallback, RoutingStrategies.Bubble);
         InputBox.TemplateApplied += (_, _) => HookInputPreedit();
 
-        Loaded += (_, _) => { HookInputPreedit(); RefreshSessionContext(); };
+        Loaded += (_, _) => HookInputPreedit();
         BackToLatestButton.Click += (_, _) => HideBackToLatest();
         SessionProjectChip.Click += async (_, _) =>
         {
-            if (SessionContextRequested?.Invoke() is not { CanChangeProject: true } info) return;
             if (ChangeProjectRequested is null) return;
             await ChangeProjectRequested();
         };
@@ -277,10 +280,10 @@ public partial class ChatPage : UserControl
     private void OnOpenMessageFile(object? sender, RoutedEventArgs e)
     {
         if (sender is not Control { DataContext: MessageFileViewModel file } || !file.Exists) return;
-        if (DataContext is not MainViewModel vm || string.IsNullOrWhiteSpace(file.ResolvedPath)) return;
+        if (DataContext is not MainViewModel || string.IsNullOrWhiteSpace(file.ResolvedPath)) return;
 
-        vm.WorkspacePanel.OpenFilePreview(file.ResolvedPath);
-        if (TopLevel.GetTopLevel(this) is MainWindow window) window.OpenDockPage("files", DockZone.Right);
+        if (TopLevel.GetTopLevel(this) is MainWindow window)
+            window.PreviewArtifact(file.ResolvedPath);
     }
 
     /// <summary>
@@ -769,12 +772,12 @@ public partial class ChatPage : UserControl
 
         if (e.Key == Key.Enter)
         {
-            vm.Sidebar.SaveNameCommand.Execute(null);
+            vm.Conversation.SaveNameCommand.Execute(null);
             e.Handled = true;
         }
         else if (e.Key == Key.Escape)
         {
-            vm.Sidebar.CancelRenameCommand.Execute(null);
+            vm.Conversation.CancelRenameCommand.Execute(null);
             e.Handled = true;
         }
     }

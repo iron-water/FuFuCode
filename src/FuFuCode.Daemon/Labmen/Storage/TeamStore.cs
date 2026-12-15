@@ -14,6 +14,7 @@ internal sealed class TeamStore : IDisposable
     private static readonly JsonSerializerOptions Json = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
     private readonly Lock _gate = new();
     private readonly Dictionary<string, TeamProjection> _teams = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _membership = new(StringComparer.Ordinal);
     private readonly string _root;
     private TeamIndex? _index;
     private bool _disposed;
@@ -29,6 +30,8 @@ internal sealed class TeamStore : IDisposable
             if (team.Current is not { } s) continue;
             if (LogPath(s.Id) != path || !_teams.TryAdd(s.Id, team))
                 throw new InvalidDataException($"Mismatched Labmen log: {path}");
+            foreach (var member in s.Members)
+                if (!_membership.TryAdd(member.Id, s.Id)) throw new InvalidDataException("Ambiguous team member binding.");
         }
         try { _index = new(Path.Combine(_root, "index.sqlite"), _teams.Values.Select(p => p.Current!)); }
         catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException) { DisableIndex(ex); }
@@ -69,6 +72,61 @@ internal sealed class TeamStore : IDisposable
         }
     }
 
+    public TeamSnapshot? ForMember(string id)
+    {
+        lock (_gate) return _membership.TryGetValue(id, out var teamId) ? Get(teamId) : null;
+    }
+
+    // Resolving the current identity is on every permission check. Do not copy every teammate,
+    // inbox and board entry just to return one member. Never expose mutable baseline arrays.
+    public TeamMember? Binding(string id)
+    {
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (!_membership.TryGetValue(id, out var teamId)) return null;
+            var member = _teams[teamId].Current!.Members.First(m => m.Id == id);
+            return member with { Tools = member.Tools?.ToArray(), Excluded = member.Excluded?.ToArray() };
+        }
+    }
+
+    public bool WasSummoned(string id, string member)
+    {
+        lock (_gate) return _teams.TryGetValue(id, out var team) && team.WasSummoned(member);
+    }
+
+    public void Delete(string id)
+    {
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (!_teams.TryGetValue(id, out var existing)) throw new KeyNotFoundException("未知团队。");
+            var log = LogPath(id);
+            var folder = Path.GetDirectoryName(log)!;
+            var tools = Path.Combine(folder, "tools");
+            // Only team-scoped manifests belong to us. Never recurse through a redirect, touch
+            // project/global tools or delete unrecognized sibling files. Keep the binding on error.
+            if ((File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("团队目录不允许重定向。");
+            if (Directory.Exists(tools))
+            {
+                if ((File.GetAttributes(tools) & FileAttributes.ReparsePoint) != 0)
+                    throw new IOException("团队脚本目录不允许重定向。");
+                foreach (var file in Directory.EnumerateFiles(tools, "*.json", SearchOption.TopDirectoryOnly)) File.Delete(file);
+            }
+            File.Delete(log);
+            _teams.Remove(id);
+            foreach (var member in existing.Current!.Members) _membership.Remove(member.Id);
+            try { _index?.Remove(id); }
+            catch (SqliteException ex) { DisableIndex(ex); }
+        }
+    }
+
+    public bool IsPending(string teamId, string deliveryId)
+    {
+        lock (_gate) return _teams.TryGetValue(teamId, out var projection) && projection.IsPending(deliveryId);
+    }
+
     public TeamNotice[] Pending(string teamId)
     {
         lock (_gate)
@@ -78,7 +136,7 @@ internal sealed class TeamStore : IDisposable
         }
     }
 
-    public void Append(string teamId, string kind, TeamSnapshot snapshot, TeamNotice? notice = null)
+    public TeamSnapshot Append(string teamId, string kind, TeamSnapshot snapshot, TeamNotice? notice = null, TeamNotice[]? intents = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(teamId);
         ArgumentException.ThrowIfNullOrWhiteSpace(kind);
@@ -90,7 +148,10 @@ internal sealed class TeamStore : IDisposable
             var next = TeamProjection.Copy(snapshot);
             if (next.Members.Select(m => m.Id).Distinct(StringComparer.Ordinal).Count() != next.Members.Length)
                 throw new ArgumentException("Duplicate member ID.", nameof(snapshot));
-            var change = team.Diff(kind, next, notice);
+            foreach (var m in next.Members)
+                if (_membership.TryGetValue(m.Id, out var owner) && owner != teamId)
+                    throw new InvalidOperationException("会话已绑定其他团队。");
+            var change = team.Diff(kind, next, notice, intents);
             var path = LogPath(teamId);
             var bytes = JsonSerializer.SerializeToUtf8Bytes(change, Json);
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
@@ -111,11 +172,16 @@ internal sealed class TeamStore : IDisposable
                 }
                 team.Bytes = stream.Position;
             }
+            if (change.Members != null && team.Current is { } old)
+                foreach (var m in old.Members) _membership.Remove(m.Id);
             team.Apply(change);
             _teams[teamId] = team;
+            if (change.Members != null)
+                foreach (var m in team.Current!.Members) _membership[m.Id] = teamId;
             // A failed cache update must never make a committed command appear to have failed.
             try { _index?.Update(team.Current!, change); }
             catch (SqliteException ex) { DisableIndex(ex); }
+            return TeamProjection.Copy(team.Current!);
         }
     }
 

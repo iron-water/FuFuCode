@@ -218,7 +218,7 @@ internal static class FuiFumoSettingsCatalog
                 "允许模型覆写命令超时",
                 FuiSettingKind.Toggle,
                 [new("true", "开"), new("false", "关")],
-                "是否向主代理/子代理开放 run_command.timeout_seconds 参数（默认开；关闭后隐藏该参数，一律使用命令默认超时）。",
+                "是否向会话开放 run_command.timeout_seconds 参数（默认开；关闭后隐藏该参数，一律使用命令默认超时）。",
                 s => s.AllowCommandTimeoutOverride ? "true" : "false",
                 (s, v) => s with { AllowCommandTimeoutOverride = ParseBool(v, "fumo.allow-command-timeout-override") },
                 s => s.AllowCommandTimeoutOverride ? "开" : "关"),

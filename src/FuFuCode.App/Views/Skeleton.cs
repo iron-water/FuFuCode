@@ -142,23 +142,11 @@ internal sealed class SkeletonSurface : Grid
     }
 }
 
-/// <summary>工作台形状的骨架：会话列表、会话头、交替的消息与输入卡。用于会话启动与切换。</summary>
+/// <summary>工作台形状的骨架：对话头、交替的消息与输入卡。用于会话启动与切换。</summary>
 internal static class WorkbenchSkeleton
 {
     public static SkeletonSurface Create()
     {
-        var root = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
-        var sidebar = new StackPanel { Width = 232, Spacing = 14, Margin = new Thickness(20, 24, 16, 0) };
-        sidebar.Children.Add(SkeletonSurface.Bone(96, 14));
-        for (var i = 0; i < 7; i++)
-        {
-            var row = new StackPanel { Spacing = 6 };
-            row.Children.Add(SkeletonSurface.Line(i % 3 == 0 ? .9 : i % 3 == 1 ? .7 : .8, 12));
-            row.Children.Add(SkeletonSurface.Line(.45, 10));
-            sidebar.Children.Add(row);
-        }
-        root.Children.Add(sidebar);
-
         var chat = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto"), Margin = new Thickness(24, 0) };
         var header = new StackPanel { Spacing = 8, MaxWidth = 768, Margin = new Thickness(0, 22, 0, 0) };
         header.Children.Add(SkeletonSurface.Bone(220, 16));
@@ -177,12 +165,7 @@ internal static class WorkbenchSkeleton
         composer.MaxWidth = 768;
         composer.Margin = new Thickness(0, 0, 0, 24);
         Grid.SetRow(composer, 2); chat.Children.Add(composer);
-        Grid.SetColumn(chat, 1); root.Children.Add(chat);
-
-        var surface = new SkeletonSurface(root);
-        // 窄窗只保留会话列，与工作台的响应式一致。
-        surface.SizeChanged += (_, e) => sidebar.IsVisible = e.NewSize.Width >= 900;
-        return surface;
+        return new SkeletonSurface(chat);
     }
 
     private static Control UserTurn(double fraction)

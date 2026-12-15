@@ -15,8 +15,8 @@ namespace FuFuCode.Fui;
 internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession, IChatAttachments, IFuiStructuredPromptSession,
     IFuiPlanSession, IFuiSessionInspector, IFuiStatusProvider, IFuiRuntimeCatalogManagement, IFuiProviderSession,
     IFuiBusyPromptSession, IFuiBusyAttachmentSession, IFuiQueueControlSession, IFuiContextNoteSession,
-    IFuiSessionSyncSession, IFuiDialogSession, IFuiExtensionSession, IFuiSubagentControlSession,
-    IFuiAppSettingsSession, IFuiTabSession, IFuiHostControlSession, IFuiSessionDirectorySession
+    IFuiSessionSyncSession, IFuiDialogSession, IFuiExtensionSession,
+    IFuiAppSettingsSession, IFuiTabSession, IFuiHostControlSession
 {
     private static readonly string NativeBackend = BackendCapabilities.StorageId(BackendId.NativeCSharp);
 
@@ -194,10 +194,16 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         {
             if (hadMessages && remote.Snapshot.History.Native.Count == 0)
                 throw new InvalidDataException("FUMO 未能恢复已有历史；未打开替代会话。");
-            if (selected is not null &&
-                !File.Exists(NativeSessionFactory.SessionFilePath(runtime.Layout, selected.ProjectId, selected.Id)))
-                await FuiHostCalls.Run(() => remote.SetModeAsync(FuiPermissionModes.FullAccess, ct));
-            if (reusedEmpty) await SyncReusedEmptyDefaultsAsync(runtime.Settings.Current, remote, ct);
+            if (selected is not null)
+            {
+                var missingFile = !File.Exists(NativeSessionFactory.SessionFilePath(runtime.Layout, selected.ProjectId, selected.Id));
+                if ((missingFile || reusedEmpty) && !IsTeamMember(await runtime.Teams.TeamAsync(new("list"), ct), selected.Id))
+                {
+                    if (missingFile) await FuiHostCalls.Run(() => remote.SetModeAsync(FuiPermissionModes.FullAccess, ct));
+                    if (reusedEmpty) await SyncReusedEmptyDefaultsAsync(runtime.Settings.Current, remote, ct);
+                }
+            }
+            await runtime.SyncHostExtensionsAsync(ct).ConfigureAwait(false);
             IReadOnlyList<HostExtension>? hostExtensions = null;
             try { hostExtensions = (await runtime.Host.ListExtensionsAsync(ct)).Extensions; }
             catch (Exception ex) when (ex is not OperationCanceledException) { }
@@ -230,19 +236,20 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     {
         var owner = runtime.Metadata.TryGetProject(project);
         if (owner is null) return null;
-        var archivedProjects = ProjectArchive.LoadSet(runtime.Metadata);
         var fumoDir = Path.Combine(runtime.Layout.ProjectSessionsDirectory(owner.Id), "fumo");
         HashSet<string>? open = null;
+        TeamResult? teams = null;
         foreach (var record in runtime.Metadata.ListSessions(owner.Id))
         {
             if (record.Backend != BackendId.NativeCSharp) continue;
             if (!string.IsNullOrWhiteSpace(record.Name)) continue;
-            if (SessionArchive.IsArchived(runtime.Metadata, record, archivedProjects)) continue;
-            if (!IsKnownEmptySession(runtime.Layout, runtime.Metadata, record)) continue;
+            if (!IsKnownEmptySession(runtime.Layout, record)) continue;
             if (SessionTurnLock.IsBusy(fumoDir, record.Id, out _)) continue;
             open ??= (await LiveSessionsAsync(runtime, ct)).Where(s => s.Subscribers > 0).Select(s => s.Id)
                 .ToHashSet(StringComparer.Ordinal);
             if (open.Contains(record.Id)) continue;
+            teams ??= await runtime.Teams.TeamAsync(new("list"), ct);
+            if (IsTeamMember(teams, record.Id)) continue;
             return record;
         }
         return null;
@@ -253,9 +260,9 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         (await FuiHostCalls.Run(() => RemoteSession.QueryAsync<HostStatus>(runtime.Remote, HostProtocol.Ops.Status, null, ct)))
         .Sessions;
 
-    private static bool IsKnownEmptySession(AppDataLayout layout, DesktopMetadataStore metadata, SessionRecord record)
+    private static bool IsKnownEmptySession(AppDataLayout layout, SessionRecord record)
     {
-        if (SessionPresence.IsEstablished(metadata, record)) return false;
+        if (!string.IsNullOrWhiteSpace(record.Name)) return false;
         var path = NativeSessionFactory.SessionFilePath(layout, record.ProjectId, record.Id);
         if (!File.Exists(path)) return string.IsNullOrWhiteSpace(record.FilePath);
         try
@@ -311,14 +318,12 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         }
         // ListSessions is ordered by last_opened_utc. Skip known-empty ghost sessions so --continue
         // lands on a real conversation, while never hiding corrupt or missing persisted files.
-        var archivedProjects = ProjectArchive.LoadSet(metadata);
         if (owner is not null)
         {
             var candidates = metadata.ListSessions(owner.Id)
-                .Where(record => record.Backend == BackendId.NativeCSharp &&
-                                 !SessionArchive.IsArchived(metadata, record, archivedProjects))
+                .Where(record => record.Backend == BackendId.NativeCSharp)
                 .ToArray();
-            var nonEmpty = candidates.FirstOrDefault(record => !IsKnownEmptySession(runtime.Layout, metadata, record));
+            var nonEmpty = candidates.FirstOrDefault(record => !IsKnownEmptySession(runtime.Layout, record));
             if (nonEmpty is not null) return nonEmpty;
             var fallback = candidates.FirstOrDefault();
             if (fallback is not null) return fallback;
@@ -461,20 +466,6 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         catch (Exception e) { Notice("error", "上下文备注未能送达：" + e.Message); }
     }
 
-    public IReadOnlyList<NativeSubagentJobSnapshot> ListSubagentJobs() => _closing ? [] : _remote.State.Subagents;
-
-    public Task<NativeSubagentControlResult> StopSubagentAsync(string jobId, CancellationToken ct)
-    {
-        ThrowIfClosing();
-        return FuiHostCalls.Run(() => _remote.StopSubagentAsync(jobId, ct));
-    }
-
-    public Task<NativeSubagentControlResult> ResumeSubagentAsync(string jobId, string? prompt, CancellationToken ct)
-    {
-        ThrowIfClosing();
-        return FuiHostCalls.Run(() => _remote.ResumeSubagentAsync(jobId, prompt, ct));
-    }
-
     public async Task<FuiHostElevationSnapshot> ReadHostElevationAsync(CancellationToken ct)
     {
         ThrowIfClosing();
@@ -539,7 +530,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     {
         try
         {
-            var pres = SessionPresentation.Load(_runtime.Metadata, Id);
+            var pres = SessionNamingState.Load(_runtime.Metadata, Id);
             return !pres.NameUserSet && !pres.NameAutoAttempted;
         }
         catch { return true; }
@@ -549,7 +540,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     {
         get
         {
-            try { return SessionPresentation.Load(_runtime.Metadata, Id).NameUserSet; }
+            try { return SessionNamingState.Load(_runtime.Metadata, Id).NameUserSet; }
             catch { return false; }
         }
     }
@@ -559,9 +550,9 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         try
         {
             var metadata = _runtime.Metadata;
-            var pres = SessionPresentation.Load(metadata, Id);
+            var pres = SessionNamingState.Load(metadata, Id);
             if (!pres.NameAutoAttempted)
-                SessionPresentation.Save(metadata, Id, pres with { NameAutoAttempted = true });
+                SessionNamingState.Save(metadata, Id, pres with { NameAutoAttempted = true });
         }
         catch { }
     }
@@ -700,6 +691,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
                 break;
             case RemoteUpdate.Notice n: Notice(n.Value.Kind == "error" ? "error" : "info", n.Value.Text); break;
             case RemoteUpdate.Resynced r:
+                _runtime.OnExtensionsChanged();
                 ApplySnapshotLocked(r.Snapshot, announceHistory: true);
                 var releasedBytes = _remote.ReleaseSnapshotPayloadBytes();
                 if (releasedBytes > 0) _reclaimer.NoteBurstBytes(releasedBytes);
@@ -800,7 +792,6 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
             _settled = null;
         }
         _projection.Seed(state, snapshot.Timeline);
-        if (state.Subagents.Count > 0) _projection.SeedAgents(state.Subagents);
         _workerPending = state.Busy || _inflight > 0;
         if (announceHistory || state.Queue.Count > 0)
             _events.Writer.TryWrite(new TuiEvent.QueueUpdated(state.Queue.Select(q => new FuiQueueEntry(q.Text, q.Steering)).ToArray()));

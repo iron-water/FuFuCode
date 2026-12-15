@@ -295,7 +295,7 @@ internal sealed partial class TuiController
             "确认恢复默认配置",
             [
                 FuiDialogField.Note("desc",
-                    "将重置全部 25 项 FUI 界面/滚轮/侧栏设置与 16 项自定义快捷键为出厂默认值。\n不会删除任何会话历史、项目元数据或模型配置。")
+                    "将重置FUI 界面/滚轮/侧栏设置与自定义快捷键为出厂默认值。\n不会删除任何会话历史、项目元数据或模型配置。")
             ],
             [
                 new("confirm", "确认重置", Primary: true, Destructive: true),
@@ -325,9 +325,10 @@ internal sealed partial class TuiController
         var originalRightRatio = _rightPanelRatio;
         var originalRightTimeline = _rightPanelTimeline;
 
-        var tabOptions = FuiSidePanelCatalog.All
+        var tabOptions = SidebarRegistry.All
             .Select(t => new FuiDialogOption(t.Id, t.Title))
             .ToArray();
+        if (tabOptions.Length == 0) tabOptions = [new(FuiSidePanelCatalog.DefaultId, "尚无侧栏扩展")];
         int TabIdx(string id)
         {
             var idx = Array.FindIndex(tabOptions, o => string.Equals(o.Value, id, StringComparison.OrdinalIgnoreCase));

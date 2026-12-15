@@ -50,8 +50,8 @@ public static class Program
             string? pipedInput = null;
             if (Console.IsInputRedirected && options.Command is "" or "chat")
             {
-                var expectStdin = options.Arguments.Count == 0;
-                pipedInput = await ReadPipedStdinAsync(cancellation.Token, expectStdin);
+                var text = await Console.In.ReadToEndAsync(cancellation.Token);
+                if (!string.IsNullOrWhiteSpace(text)) pipedInput = text.Trim();
             }
 
             if (options.Detach && options.Command is not ("" or "chat"))
@@ -85,14 +85,13 @@ public static class Program
         finally
         {
             Console.CancelKeyPress -= cancel;
-            await CliExtensionHost.DisposeAsync();
         }
     }
 
     private static string UsageFor(string? topic) => topic?.ToLowerInvariant() switch
     {
         "team" => CliTeamCommands.Usage,
-        "graph" => CliGraphCommands.Usage,
+        "trust" => CliTrustCommands.Usage,
         "browser-relay" => CliBrowserRelayCommands.Usage,
         "host" => CliHostCommands.Usage,
         "update" => CliUpdateCommands.Usage,
@@ -113,7 +112,7 @@ public static class Program
             case "changes": return await CliReportCommands.ChangesAsync(options, Console.Out, cancellationToken);
             case "usage": return await CliReportCommands.UsageAsync(options, Console.Out);
             case "team": return await CliTeamCommands.RunAsync(options, active?.Session.Id, Console.Out, cancellationToken);
-            case "graph": return await CliGraphCommands.RunAsync(options, Console.Out, cancellationToken);
+            case "trust": return await CliTrustCommands.RunAsync(options, Console.Out, cancellationToken);
             case "browser-relay": return await CliBrowserRelayCommands.RunAsync(options, Console.Out, cancellationToken);
             case "host": return await CliHostCommands.RunAsync(options, Console.Out, cancellationToken);
             case "update": return await CliUpdateCommands.RunAsync(options, Console.Out, cancellationToken);
@@ -282,7 +281,7 @@ public static class Program
     {
         var sources = new List<string>();
         var dryRun = false;
-        var includeSubagents = false;
+        var includeNested = false;
         var force = false;
         var all = false;
         for (var index = 1; index < args.Count; index++)
@@ -295,8 +294,8 @@ public static class Program
                 case "--dry-run":
                     dryRun = true;
                     break;
-                case "--include-subagents":
-                    includeSubagents = true;
+                case "--include-nested":
+                    includeNested = true;
                     break;
                 case "--force":
                     force = true;
@@ -306,7 +305,7 @@ public static class Program
                     break;
                 default:
                     throw new ArgumentException(
-                        "Usage: sessions import-claude [--from <dir>]... [--all] [--dry-run] [--include-subagents] [--force] [--project <path>] [--json].");
+                        "Usage: sessions import-claude [--from <dir>]... [--all] [--dry-run] [--include-nested] [--force] [--project <path>] [--json].");
             }
         }
 
@@ -315,10 +314,10 @@ public static class Program
         if (options.ProjectSpecified) scope = options.ProjectPath;
         else if (!all && sources.Count == 0) scope = options.ProjectPath;
         var importOptions = new ClaudeImportOptions(
-            SourceDirectories: sources.Count > 0 ? sources : null,
+            sources.Count > 0 ? sources : null,
             // 只有显式 --project 才把整批历史挂到同一个项目；默认项目目录不代表用户选择。
-            ProjectPath: options.ProjectSpecified ? options.ProjectPath : null,
-            DryRun: dryRun, IncludeSubagents: includeSubagents, Force: force, ScopePath: scope);
+            options.ProjectSpecified ? options.ProjectPath : null,
+            dryRun, includeNested, Force: force, ScopePath: scope);
         var metadata = new DesktopMetadataStore(layout);
         var report = ClaudeCodeSessionImport.Run(layout, metadata, importOptions);
         if (report.Entries.Count == 0)
@@ -381,7 +380,7 @@ public static class Program
         finally { if (owned is not null) await owned.DisposeAsync(); }
     }
 
-    /// <summary>列出当前后端真实可用的命令/工具（内置、插件、MCP、子代理、技能）。</summary>
+    /// <summary>列出当前后端真实可用的命令/工具（内置、扩展、MCP、团队、技能）。</summary>
     private static async Task<int> CommandsCommandAsync(RemoteAppSession? active, CliOptions options,
         CancellationToken cancellationToken)
     {
@@ -423,11 +422,11 @@ public static class Program
             var response = await session.Coordinator.SetThinkingLevelAsync(level, cancellationToken);
             if (!response.Success)
                 throw new RpcException($"后端 {BackendCapabilities.StorageId(session.Session.Backend)} 拒绝思考等级 '{level}'：{response.Error}");
-            // 与 GUI 一致：确认后写入应用默认，后续会话继续使用。
-            new AppSettingsStore(new AppDataLayout(options.AppDataRoot))
-                .Update(current => current with { ThinkingLevel = level });
-            if (options.Json) await Console.Out.WriteLineAsync(JsonSerializer.Serialize(new { thinkingLevel = level, saved = true }));
-            else await Console.Out.WriteLineAsync($"{level} (saved as thinking level)");
+            var global = await CliSettingsCommands.SaveDefaultsAsync(new AppSettingsStore(new AppDataLayout(options.AppDataRoot)),
+                session.Session.Id, null, level, cancellationToken);
+            if (options.Json) await Console.Out.WriteLineAsync(JsonSerializer.Serialize(new
+                { thinkingLevel = level, saved = true, scope = global ? "application" : "session" }));
+            else await Console.Out.WriteLineAsync(global ? $"{level} (saved as thinking level)" : $"{level} (saved for this session)");
             return 0;
         }
         finally { if (owns) await session.DisposeAsync(); }
@@ -545,6 +544,11 @@ public static class Program
                         else if (CliOptions.IsKnownCommand(first))
                         {
                             var parsed = CliOptions.Parse(tokens);
+                            if (parsed.Help)
+                            {
+                                await Console.Error.WriteLineAsync(UsageFor(parsed.Command));
+                                continue;
+                            }
                             var commandJson = parsed.Json || options.Json;
                             if (first == "sessions" && parsed.Arguments.Count == 2 &&
                                 parsed.Arguments[0].Equals("fork", StringComparison.OrdinalIgnoreCase))
@@ -585,7 +589,8 @@ public static class Program
                                 LiteralArguments = parsed.LiteralArguments,
                                 ProjectPath = parsed.ProjectSpecified ? parsed.ProjectPath : options.ProjectPath,
                                 ProjectSpecified = parsed.ProjectSpecified || options.ProjectSpecified,
-                                SessionId = parsed.SessionId ?? session?.Session.Id ?? options.SessionId,
+                                // team 单独接收活动会话，保留显式 --session，防止把成员选择误作整队删除。
+                                SessionId = first == "team" ? parsed.SessionId : parsed.SessionId ?? session?.Session.Id ?? options.SessionId,
                                 AppDataRoot = parsed.AppDataRoot ?? options.AppDataRoot
                             };
                             var deletingCurrent = first == "sessions" && command.Arguments.Count == 2 &&
@@ -626,34 +631,6 @@ public static class Program
             return 0;
         }
         finally { if (session is not null) await session.DisposeAsync(); }
-    }
-
-    private static async Task<string?> ReadPipedStdinAsync(CancellationToken cancellationToken, bool expectStdin = true)
-    {
-        if (!Console.IsInputRedirected) return null;
-        try
-        {
-            if (!expectStdin)
-            {
-                using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
-                using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
-                var text = await Console.In.ReadToEndAsync(linked.Token);
-                return string.IsNullOrWhiteSpace(text) ? null : text.Trim();
-            }
-            else
-            {
-                var text = await Console.In.ReadToEndAsync(cancellationToken);
-                return string.IsNullOrWhiteSpace(text) ? null : text.Trim();
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            return null;
-        }
-        catch
-        {
-            return null;
-        }
     }
 
     /// <summary>
@@ -796,7 +773,7 @@ public static class Program
         {
             // 宿主不替人拍板：这里只把宿主编码换成可执行的动作，不猜用户的决定。
             throw new InvalidOperationException(
-                "项目尚未确认信任：在 fui 中打开该项目会先询问，也可以运行 fufucode graph trust trusted。", e);
+                CliTrustCommands.RequiredMessage, e);
         }
         return new RemoteAppSession(remote, metadata);
     }
@@ -877,7 +854,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
     {
         "chat", "sessions", "models", "settings", "extensions", "ext", "diag", "approve",
         "changes", "usage", "ui", "open", "runtime",
-        "status", "commands", "team", "graph", "browser-relay", "host", "update", "help"
+        "status", "commands", "team", "trust", "browser-relay", "host", "update", "help"
     };
 
     private static readonly HashSet<string> ValidPermissionModes = new(StringComparer.OrdinalIgnoreCase)
@@ -898,9 +875,9 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
           fufucode commands [--json]
           fufucode open [path] [--session ID] [--json]
           fufucode sessions list | show <id> [--live|--offline] | fork <id> <entryId> | export <id> [--format md|json] [-o <path>] | rename <id> <name> | delete <id> [options]
-          fufucode sessions import-claude [--from <dir>]... [--all] [--dry-run] [--include-subagents] [--force] [options]
+          fufucode sessions import-claude [--from <dir>]... [--all] [--dry-run] [--include-nested] [--force] [options]
           fufucode approve [--session <id>] list | accept <id> [value] | reject <id> [--json]
-          fufucode models list | set <model> | thinking [level] [options]
+          fufucode models list | set <model> | thinking [level] [options]    Team members keep session-local settings
           fufucode settings get [key] | set <key> <value> [options]
           fufucode diag export [path] [options]
           fufucode runtime status [id] | install <id> --from <zip|url> [--sha256 HEX] | remove <id>
@@ -909,7 +886,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
           fufucode changes diff <path> [--context N] [options]
           fufucode usage show [options]
           fufucode team help                             Labmen collaboration and MCP stdio
-          fufucode graph help
+          fufucode trust <trusted|untrusted> [--project PATH] [--json]
           fufucode browser-relay install|sync|status|pair|devices|serve|native-host
           fufucode host status|start|stop|restart|log|autostart [--json]
           fufucode update [check | apply] [--from <zip|tar.gz|url>] [--component all|fui|host|cli|app] [--installer] [--json]
@@ -945,7 +922,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
           /sessions fork <entryId>
           /approve list | accept <id> [value] | reject <id>
           /sessions, /models, /settings, /extensions, /diag, /changes, /usage,
-          /status, /commands, /open, /ui, /host, /runtime, /update, /team, /graph,
+          /status, /commands, /open, /ui, /host, /runtime, /update, /team, /trust,
           /browser-relay, /help, /exit, /quit
         """;
 

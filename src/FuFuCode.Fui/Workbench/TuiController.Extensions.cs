@@ -82,6 +82,7 @@ internal sealed partial class TuiController
 
     private abstract record InteractionUiPendingEvent
     {
+        public sealed record Sidebar(ITuiSession Owner, string ActionId) : InteractionUiPendingEvent;
         public sealed record Dialog(IPendingInteractionDialog Request) : InteractionUiPendingEvent;
         public sealed record DismissDialog(string Id) : InteractionUiPendingEvent;
         public sealed record Notice(string Message, NoticeLevel Level) : InteractionUiPendingEvent;
@@ -94,6 +95,8 @@ internal sealed partial class TuiController
     private readonly Dictionary<string, string> _extensionStatuses = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _interactionDialogGate = new();
     private ExtensionInteractionSink? _extensionInteractionSink;
+    private IDisposable? _sidebarStateLease;
+    private ISidebarPanelRegistry? _subscribedSidebarRegistry;
     private bool _extensionInteractionDisposed;
 
     private string? _selectedExtensionId;
@@ -103,15 +106,46 @@ internal sealed partial class TuiController
 
     private void AttachExtensionInteraction(ITuiSession session)
     {
-        if (session is not IFuiExtensionSession extSession) return;
+        if (session is not IFuiExtensionSession extSession)
+        {
+            NormalizeActiveSidebarIds();
+            return;
+        }
         _extensionInteractionSink ??= new ExtensionInteractionSink(this);
         extSession.AttachExtensionInteraction(_extensionInteractionSink);
+
+        _sidebarStateLease?.Dispose();
+        _sidebarStateLease = extSession.AttachSidebarStateProvider(new TuiSidebarStateProvider(this));
+
+        var registry = extSession.Extensions.SidebarPanels;
+        if (!ReferenceEquals(_subscribedSidebarRegistry, registry))
+        {
+            if (_subscribedSidebarRegistry is not null)
+                _subscribedSidebarRegistry.Changed -= OnSidebarRegistryChanged;
+            _subscribedSidebarRegistry = registry;
+            _subscribedSidebarRegistry.Changed += OnSidebarRegistryChanged;
+        }
+        NormalizeActiveSidebarIds();
     }
 
     private void DetachExtensionInteraction(ITuiSession session)
     {
         if (_extensionInteractionSink is { } sink && session is IFuiExtensionSession extSession)
             extSession.DetachExtensionInteraction(sink);
+        _sidebarStateLease?.Dispose();
+        _sidebarStateLease = null;
+        if (_subscribedSidebarRegistry is not null)
+        {
+            _subscribedSidebarRegistry.Changed -= OnSidebarRegistryChanged;
+            _subscribedSidebarRegistry = null;
+        }
+    }
+
+    private void OnSidebarRegistryChanged()
+    {
+        NormalizeActiveSidebarIds();
+        Dirty = true;
+        _wake?.Invoke();
     }
 
     private Task<string?> EnqueueInteractionSelectAsync(string title, IReadOnlyList<string> options, CancellationToken ct)
@@ -242,6 +276,10 @@ internal sealed partial class TuiController
             Dirty = true;
             switch (ev)
             {
+                case InteractionUiPendingEvent.Sidebar sidebar:
+                    if (ReferenceEquals(_active, sidebar.Owner) && _approvals.Count == 0 && _dialog is null && _inlineEdit is null)
+                        ActivateSidebarBodyAction(sidebar.ActionId);
+                    break;
                 case InteractionUiPendingEvent.Notice notice:
                     var noticeKind = notice.Level == NoticeLevel.Error ? "error" : "info";
                     var noticeText = notice.Level == NoticeLevel.Warning ? "[警告] " + notice.Message : notice.Message;
@@ -358,7 +396,7 @@ internal sealed partial class TuiController
                 Begin("extensions", async ct =>
                 {
                     var notice = await FuiExtensionsWorkbench.ExecuteLifecycleActionAsync(
-                        extSession.Extensions, verb, "", ct).ConfigureAwait(false);
+                        extSession, verb, "", ct).ConfigureAwait(false);
                     var catalog = await ReadCurrentRuntimeCatalogAsync(ct).ConfigureAwait(false);
                     return new Result(Action: new(notice), Runtime: catalog);
                 });
@@ -378,7 +416,7 @@ internal sealed partial class TuiController
                 Begin("extensions", async ct =>
                 {
                     var notice = await FuiExtensionsWorkbench.ExecuteLifecycleActionAsync(
-                        extSession.Extensions, verb, rest, ct).ConfigureAwait(false);
+                        extSession, verb, rest, ct).ConfigureAwait(false);
                     var catalog = await ReadCurrentRuntimeCatalogAsync(ct).ConfigureAwait(false);
                     return new Result(Action: new(notice), Runtime: catalog);
                 });
@@ -405,7 +443,7 @@ internal sealed partial class TuiController
     {
         Begin("extensions", _ =>
         {
-            var choices = FuiExtensionsWorkbench.BuildListChoices(extSession.Extensions);
+            var choices = FuiExtensionsWorkbench.BuildListChoices(extSession);
             return Task.FromResult(new Result(
                 Choices: choices,
                 Title: FuiExtensionsWorkbench.Title,
@@ -422,7 +460,7 @@ internal sealed partial class TuiController
         Begin("extension-detail", _ =>
         {
             var id = FuiExtensionsWorkbench.ResolveExtensionId(extSession.Extensions, rawId);
-            var entry = FuiExtensionsWorkbench.InspectOne(extSession.Extensions, id)!;
+            var entry = FuiExtensionsWorkbench.InspectOne(extSession, id)!;
             _selectedExtensionId = entry.Id;
             return Task.FromResult(new Result(
                 Choices: FuiExtensionsWorkbench.BuildDetailChoices(entry),
@@ -441,7 +479,7 @@ internal sealed partial class TuiController
     {
         Begin("extension-panel", _ =>
         {
-            var entry = FuiExtensionsWorkbench.InspectOne(extSession.Extensions, extensionId)
+            var entry = FuiExtensionsWorkbench.InspectOne(extSession, extensionId)
                 ?? throw new ArgumentException($"未知扩展 '{extensionId}'。");
             var panel = entry.Panels.FirstOrDefault(p =>
                     string.Equals(p.PanelId, panelId, StringComparison.OrdinalIgnoreCase))
@@ -502,9 +540,9 @@ internal sealed partial class TuiController
             Begin("extension-detail", async ct =>
             {
                 var notice = await FuiExtensionsWorkbench.ExecuteLifecycleActionAsync(
-                    extSession.Extensions, verb, extensionId, ct).ConfigureAwait(false);
+                    extSession, verb, extensionId, ct).ConfigureAwait(false);
                 var catalog = await ReadCurrentRuntimeCatalogAsync(ct).ConfigureAwait(false);
-                var updated = FuiExtensionsWorkbench.InspectOne(extSession.Extensions, extensionId)!;
+                var updated = FuiExtensionsWorkbench.InspectOne(extSession, extensionId)!;
                 return new Result(
                     Action: new(notice),
                     Choices: FuiExtensionsWorkbench.BuildDetailChoices(updated),
@@ -525,7 +563,7 @@ internal sealed partial class TuiController
 
         if (choice.Value.StartsWith("setting:", StringComparison.Ordinal))
         {
-            var entry = FuiExtensionsWorkbench.InspectOne(extSession.Extensions, extensionId);
+            var entry = FuiExtensionsWorkbench.InspectOne(extSession, extensionId);
             if (entry is null || !FuiExtensionsWorkbench.TryFindSetting(entry, choice.Value, out var section, out var field))
             {
                 Error("设置项已失效。");
@@ -647,7 +685,7 @@ internal sealed partial class TuiController
         if (_job is not null || _active is not IFuiExtensionSession extSession || string.IsNullOrWhiteSpace(_selectedExtensionId))
             return false;
         var extensionId = _selectedExtensionId;
-        var entry = FuiExtensionsWorkbench.InspectOne(extSession.Extensions, extensionId);
+        var entry = FuiExtensionsWorkbench.InspectOne(extSession, extensionId);
         if (entry is null || !FuiExtensionsWorkbench.TryFindSetting(entry, settingKey, out _, out var field))
             return false;
 
@@ -705,7 +743,7 @@ internal sealed partial class TuiController
             {
                 error = ex.GetBaseException().Message;
             }
-            var updated = FuiExtensionsWorkbench.InspectOne(extSession.Extensions, extensionId)!;
+            var updated = FuiExtensionsWorkbench.InspectOne(extSession, extensionId)!;
             return new Result(
                 Action: notice is null ? null : new(notice),
                 Choices: FuiExtensionsWorkbench.BuildDetailChoices(updated),
@@ -755,7 +793,7 @@ internal sealed partial class TuiController
             var actionId = choice.Value["action:".Length..];
             Begin("extension-panel", async ct =>
             {
-                var entry = FuiExtensionsWorkbench.InspectOne(extSession.Extensions, extensionId)
+                var entry = FuiExtensionsWorkbench.InspectOne(extSession, extensionId)
                     ?? throw new ArgumentException($"未知扩展 '{extensionId}'。");
                 var panel = entry.Panels.FirstOrDefault(p =>
                         string.Equals(p.PanelId, panelId, StringComparison.OrdinalIgnoreCase))
@@ -779,7 +817,7 @@ internal sealed partial class TuiController
                     error = ex.GetBaseException().Message;
                 }
 
-                var refreshedEntry = FuiExtensionsWorkbench.InspectOne(extSession.Extensions, extensionId)!;
+                var refreshedEntry = FuiExtensionsWorkbench.InspectOne(extSession, extensionId)!;
                 var refreshedPanel = refreshedEntry.Panels.FirstOrDefault(p =>
                         string.Equals(p.PanelId, panelId, StringComparison.OrdinalIgnoreCase)) ?? panel;
                 var nextChoices = FuiExtensionsWorkbench.BuildPanelChoices(refreshedEntry, refreshedPanel, out var nextSnapshot);

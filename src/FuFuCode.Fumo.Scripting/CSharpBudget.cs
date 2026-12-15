@@ -14,7 +14,8 @@ public static class CSharpBudget
     public static void Step()
     {
         var b = Slot.Value ?? throw new InvalidOperationException("没有调用预算。"); b.Token.ThrowIfCancellationRequested();
-        if (++b.Steps > b.Limits.Statements || Stopwatch.GetElapsedTime(b.Started).TotalMilliseconds > b.Limits.Milliseconds)
+        if (++b.Steps > b.Limits.Statements ||
+            (b.Limits.Milliseconds > 0 && Stopwatch.GetElapsedTime(b.Started).TotalMilliseconds >= b.Limits.Milliseconds))
             throw new TimeoutException("C# 调用预算耗尽。");
     }
     public static IDisposable Enter()

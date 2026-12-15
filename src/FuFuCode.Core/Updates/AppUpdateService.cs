@@ -37,7 +37,11 @@ public sealed class AppUpdateService : IAppUpdateService, IDisposable
         }
         else
         {
-            _httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
+            // 清单与下载共用客户端：仅限制建连，包传输及等待响应由调用方取消。
+            _httpClient = new HttpClient(new SocketsHttpHandler { ConnectTimeout = TimeSpan.FromSeconds(60) })
+            {
+                Timeout = Timeout.InfiniteTimeSpan
+            };
             _ownsHttpClient = true;
         }
         _pendingFilePath = Path.Combine(_layout.UpdatesDirectory, "pending-update.json");
@@ -47,6 +51,7 @@ public sealed class AppUpdateService : IAppUpdateService, IDisposable
     public async Task<UpdateCheckResult> CheckForUpdatesAsync(string currentVersion, CancellationToken ct = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(currentVersion);
+        ct.ThrowIfCancellationRequested();
 
         string? feedLocation = _settingsStore.Current.UpdateFeedUrl;
         if (string.IsNullOrWhiteSpace(feedLocation))
@@ -134,7 +139,7 @@ public sealed class AppUpdateService : IAppUpdateService, IDisposable
                 manifest,
                 $"发现新版本 v{manifest.Version}（发布于 {manifest.ReleaseDate:yyyy-MM-dd}）。");
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             return new UpdateCheckResult(
                 UpdateCheckStatus.Failed,
@@ -151,6 +156,7 @@ public sealed class AppUpdateService : IAppUpdateService, IDisposable
         ArgumentNullException.ThrowIfNull(manifest);
         ArgumentException.ThrowIfNullOrWhiteSpace(manifest.PackageUrl);
         ArgumentException.ThrowIfNullOrWhiteSpace(manifest.Sha256);
+        ct.ThrowIfCancellationRequested();
 
         var stagingDir = _layout.UpdateStagingDirectory(manifest.Version);
         Directory.CreateDirectory(stagingDir);

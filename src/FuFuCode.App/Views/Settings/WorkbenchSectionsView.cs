@@ -75,6 +75,11 @@ public sealed partial class WorkbenchSectionsView : UserControl
         if (string.Equals(Page, "browser", StringComparison.Ordinal)) Render();
     }
 
+    public void RefreshBrowserHostAvailability()
+    {
+        if (string.Equals(Page, "browser", StringComparison.Ordinal)) Render();
+    }
+
     public event Action<string>? PageRequested;
     public event Action<string>? ActionRequested;
 
@@ -155,7 +160,7 @@ public sealed partial class WorkbenchSectionsView : UserControl
             case "functions.names": RenderNames(vm, rows); break;
             case "functions.floating": RenderFloating(vm, rows); break;
             case "browser": RenderBrowserSettings(vm, rows); break;
-            case "terminal" or "files" or "automation": RenderFeatureStatus(vm, rows); break;
+            case "terminal" or "files": RenderFeatureStatus(vm, rows); break;
             default: RenderConfig(vm, rows); break;
         }
         _rows = rows;

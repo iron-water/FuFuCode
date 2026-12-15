@@ -42,7 +42,7 @@ public sealed partial class NativeCSharpChatSession
 
     private Task SteerCoreAsync(string text, IReadOnlyList<PureImageAttachment>? images, CancellationToken cancellationToken)
     {
-        if (text.Trim() is "/reload" or "/kernel rollback") return SendCoreAsync(text, images, cancellationToken);
+        if (IsControlCommand(text)) return SendCoreAsync(text, images, cancellationToken);
         if (images is not { Count: > 0 }) ArgumentException.ThrowIfNullOrWhiteSpace(text);
         cancellationToken.ThrowIfCancellationRequested();
         bool running;
@@ -50,6 +50,7 @@ public sealed partial class NativeCSharpChatSession
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            if (IsKernelBlocked()) throw new InvalidOperationException(DescribeBlockedWait());
             running = _activity is SessionActivity.Running or SessionActivity.Compacting or SessionActivity.Retrying;
             if (running)
             {
@@ -84,7 +85,7 @@ public sealed partial class NativeCSharpChatSession
 
     private CancellationToken GetToolCancellationToken(PureToolCall call)
     {
-        if ((_engine as PureCSharpAgentEngine)?.Describe(call.Name).Detachable == true)
+        if ((_engine as PureCSharpAgentEngine)?.Describe(call.Name).SuspendOnSteer is not null)
         {
             lock (_gate) return _backgroundToolsCts.Token;
         }
@@ -100,9 +101,8 @@ public sealed partial class NativeCSharpChatSession
 
     public event Action<IReadOnlyList<BackgroundCommandInfo>, string?>? BackgroundCommandsChanged;
 
-    private void HandleToolDetachedToBackground(PureToolCall call, Task<PureToolResult> task)
+    private void HandleToolSuspendedToBackground(PureToolCall call, Task<PureToolResult> task)
     {
-        var isSubagent = string.Equals(call.Name, NativeSubagentContract.ToolName, StringComparison.Ordinal);
         var label = ExtractBackgroundPreview(call);
         var info = new BackgroundCommandInfo(call.Id, label, DateTimeOffset.UtcNow);
         var trackingId = Guid.NewGuid();
@@ -113,12 +113,12 @@ public sealed partial class NativeCSharpChatSession
             if (_disposed) return;
             _backgroundCommands.Add(info);
             snapshot = _backgroundCommands.ToArray();
-            var observed = ObserveDetachedBackgroundCommandAsync(trackingId, started.Task, info, isSubagent, task);
+            var observed = ObserveDetachedBackgroundCommandAsync(trackingId, started.Task, info, task);
             _detachedTasks[trackingId] = observed;
         }
         try
         {
-            var prefix = isSubagent ? "子代理已转入后台继续运行：" : "命令已转入后台继续运行：";
+            const string prefix = "命令已转入后台继续运行：";
             NotifyBackgroundCommandsChanged(snapshot, $"{prefix}{label}");
         }
         finally
@@ -128,7 +128,7 @@ public sealed partial class NativeCSharpChatSession
     }
 
     private async Task ObserveDetachedBackgroundCommandAsync(
-        Guid trackingId, Task ready, BackgroundCommandInfo info, bool isSubagent, Task<PureToolResult> task)
+        Guid trackingId, Task ready, BackgroundCommandInfo info, Task<PureToolResult> task)
     {
         try
         {
@@ -159,24 +159,15 @@ public sealed partial class NativeCSharpChatSession
             if (disposed) return;
 
             string notice;
-            var sigil = isSubagent ? "▸ " : "$ ";
+            const string sigil = "$ ";
             if (error is not null)
             {
                 notice = $"{sigil}{info.Command} [后台{error}]";
             }
             else
             {
-                var body = result!.Content ?? "";
-                if (body.Length > 16_000) body = body[..16_000] + "\n… [后台输出已截断]";
-                var state = result.Success ? "完成" : "失败";
-                try
-                {
-                    var note = isSubagent
-                        ? $"<subagent_notification label=\"{info.Command}\" success=\"{(result.Success ? "true" : "false")}\">\n{body}\n</subagent_notification>"
-                        : $"<background_command_completed command=\"{info.Command}\" success=\"{(result.Success ? "true" : "false")}\">\n{body}\n</background_command_completed>";
-                    AddUserContextNote(note);
-                }
-                catch (ObjectDisposedException) { }
+                // The scheduler records K1 resumed and queues exactly one inbound. This observer only updates the UI.
+                var state = result!.Success ? "完成" : "失败";
                 notice = $"{sigil}{info.Command} [后台已{state} · 输出已加入上下文]";
             }
             NotifyBackgroundCommandsChanged(snapshot, notice);
@@ -189,89 +180,6 @@ public sealed partial class NativeCSharpChatSession
             }
         }
     }
-
-    private void HandleSubagentBackgroundStateChanged(string jobId, string label, bool isRunning)
-    {
-        var key = "subagent:" + jobId;
-        BackgroundCommandInfo[] snapshot;
-        lock (_gate)
-        {
-            if (_disposed) return;
-            _backgroundCommands.RemoveAll(item => string.Equals(item.Id, key, StringComparison.Ordinal));
-            if (isRunning)
-                _backgroundCommands.Add(new BackgroundCommandInfo(key, label, DateTimeOffset.UtcNow));
-            snapshot = _backgroundCommands.ToArray();
-        }
-        NotifyBackgroundCommandsChanged(snapshot, isRunning ? $"▸ 后台子代理已启动：{label}" : null);
-    }
-
-    private void HandleSubagentBackgroundCompleted(NativeSubagentNotification notification)
-    {
-        var body = notification.CardContent ?? string.Empty;
-        var inlineLimit = _subagents?.InlineResultChars ?? SubagentPolicy.DefaultInlineResultChars;
-        if (body.Length > inlineLimit)
-            body = body[..inlineLimit] + $"\n… [通知输出已截断，用 action=\"read_result\" jobId=\"{notification.JobId}\" 续读]";
-        var status = notification.Stopped ? "stopped" : !notification.Success ? "failed" : notification.Truncated ? "incomplete" : "completed";
-        var note = $"<subagent_notification jobId=\"{EscapeXmlAttr(notification.JobId)}\" agent=\"{EscapeXmlAttr(notification.Agent)}\" workspace=\"{EscapeXmlAttr(notification.Workspace)}\" turn=\"{notification.Turn}\" status=\"{status}\">\n{body}\n</subagent_notification>";
-
-        BackgroundCommandInfo[] snapshot;
-        lock (_gate)
-        {
-            snapshot = _backgroundCommands.ToArray();
-            if (!_disposed && !_stopRequested && !notification.Stopped)
-            {
-                if (_activity == SessionActivity.Idle)
-                {
-                    StartTurnLocked(note, images: null, CancellationToken.None);
-                }
-                else
-                {
-                    // 不触发 _steerSignal，避免把正在执行的前台命令误剥离到后台；
-                    // 会在父代理下一次模型请求前（TakeSteeringAgentMessage）或本回合结束时合并唤醒注入。
-                    _subagentNotifications.Add(note);
-                }
-            }
-        }
-        var label = string.IsNullOrWhiteSpace(notification.Description)
-            ? notification.Agent
-            : $"{notification.Agent} · {notification.Description}";
-        var stateText = notification.Stopped ? "停止" : !notification.Success ? "失败" : notification.Truncated ? "截断" : "完成";
-        NotifyBackgroundCommandsChanged(snapshot, $"▸ {label} [后台已{stateText}]");
-    }
-
-    public IReadOnlyList<NativeSubagentJobSnapshot> ListSubagentJobs() =>
-        _subagents?.ListJobs() ?? [];
-
-    public Task<NativeSubagentControlResult> StopSubagentAsync(string jobId, CancellationToken cancellationToken = default)
-    {
-        if (_subagents is null)
-            return Task.FromResult(new NativeSubagentControlResult(false, "当前会话未启用子代理运行时。", jobId));
-        return _subagents.StopJobAsync(jobId, cancellationToken);
-    }
-
-    public Task<NativeSubagentControlResult> ResumeSubagentAsync(
-        string jobId,
-        string? prompt = null,
-        bool background = true,
-        CancellationToken cancellationToken = default)
-    {
-        if (_subagents is null)
-            return Task.FromResult(new NativeSubagentControlResult(false, "当前会话未启用子代理运行时。", jobId));
-        lock (_gate)
-        {
-            if (_disposed)
-                return Task.FromResult(new NativeSubagentControlResult(false, "当前会话已关闭。", jobId));
-            // 用户显式恢复子代理时清除上一次 Esc 留下的停止标志，确保后台恢复完成后可正常自动唤醒主会话。
-            _stopRequested = false;
-        }
-        return _subagents.ResumeJobAsync(jobId, prompt, background, cancellationToken);
-    }
-
-    private static string EscapeXmlAttr(string value) =>
-        value.Replace("&", "&amp;", StringComparison.Ordinal)
-             .Replace("\"", "&quot;", StringComparison.Ordinal)
-             .Replace("<", "&lt;", StringComparison.Ordinal)
-             .Replace(">", "&gt;", StringComparison.Ordinal);
 
     private void NotifyBackgroundCommandsChanged(IReadOnlyList<BackgroundCommandInfo> snapshot, string? notice)
     {
@@ -293,21 +201,6 @@ public sealed partial class NativeCSharpChatSession
                 using var doc = JsonDocument.Parse(call.ArgumentsJson);
                 if (doc.RootElement.ValueKind == JsonValueKind.Object)
                 {
-                    if (string.Equals(call.Name, NativeSubagentContract.ToolName, StringComparison.Ordinal))
-                    {
-                        if (doc.RootElement.TryGetProperty("tasks", out var tasks) && tasks.ValueKind == JsonValueKind.Array)
-                            return $"subagent 并行 {tasks.GetArrayLength()} 项";
-                        foreach (var prop in new[] { "description", "name", "agent", "prompt" })
-                        {
-                            if (doc.RootElement.TryGetProperty(prop, out var value) && value.ValueKind == JsonValueKind.String)
-                            {
-                                var text = value.GetString()?.Trim();
-                                if (!string.IsNullOrEmpty(text))
-                                    return "subagent: " + (text.Length <= 64 ? text : text[..64] + "…");
-                            }
-                        }
-                        return "subagent";
-                    }
                     foreach (var prop in new[] { "command", "cmd", "CommandLine" })
                     {
                         if (doc.RootElement.TryGetProperty(prop, out var value) && value.ValueKind == JsonValueKind.String)
@@ -371,19 +264,13 @@ public sealed partial class NativeCSharpChatSession
         }
     }
 
-    internal string? TakeSteeringMessage()
-    {
-        return TakeSteeringAgentMessage()?.Content;
-    }
-
-    internal PureAgentMessage? TakeSteeringAgentMessage()
+    private PureAgentMessage? PollHumanInput()
     {
         string? steerText = null;
         IReadOnlyList<PureImageAttachment>? steerImages = null;
-        string? coalescedNotice = null;
         lock (_gate)
         {
-            if (_stopRequested) return null;
+            if (_stopRequested || IsKernelBlocked()) return null;
             if (_steerQueue.Count > 0)
             {
                 var pending = _steerQueue[0];
@@ -393,18 +280,11 @@ public sealed partial class NativeCSharpChatSession
                 if (_steerQueue.Count == 0 && _steerSignal.Task.IsCompleted)
                     _steerSignal = CreateSteerSignal();
             }
-            else if (_subagentNotifications.Count > 0)
-            {
-                coalescedNotice = string.Join("\n\n", _subagentNotifications);
-                _subagentNotifications.Clear();
-            }
             else
             {
                 return null;
             }
         }
-        if (coalescedNotice is not null)
-            return new PureAgentMessage(PureAgentRole.User, coalescedNotice);
         EmitQueueChanged();
         return new PureAgentMessage(PureAgentRole.User, steerText!, Images: steerImages);
     }
@@ -464,6 +344,8 @@ public sealed partial class NativeCSharpChatSession
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_activity == SessionActivity.Cancelling)
                 throw new InvalidOperationException("正在停止当前回合，暂不接受新消息。");
+            if (!IsControlCommand(text) && IsKernelBlocked())
+                throw new InvalidOperationException(DescribeBlockedWait());
             queued = _activity != SessionActivity.Idle;
             if (queued)
             {
@@ -534,6 +416,12 @@ public sealed partial class NativeCSharpChatSession
             }
             if (_scripts is not null) await _scripts.RefreshAsync(cts.Token).ConfigureAwait(false);
             if (RefreshSources is not null) await RefreshSources(cts.Token).ConfigureAwait(false);
+            if (text is not null && !IsControlCommand(text) && IsKernelBlocked())
+            {
+                outcome = SessionOutcome.Suspended;
+                summary = DescribeBlockedWait();
+                return;
+            }
             if (text is not null) ReplayMessage(MessageRole.User, text);
             // 会话构建请求时动态读取当前启用插件的人格片段（停用插件后下一次请求立即不再携带）。
             PureModelRequest request;
@@ -587,17 +475,22 @@ public sealed partial class NativeCSharpChatSession
                 foreach (var toolResult in result.ToolResults)
                     recorder.OnLegacyToolCompleted(toolResult);
             }
-            outcome = result.Status == PureAgentTurnStatus.Failed
-                ? SessionOutcome.Failed
-                : result.Truncated ? SessionOutcome.Truncated : SessionOutcome.Completed;
+            outcome = result.Status switch
+            {
+                PureAgentTurnStatus.Failed => SessionOutcome.Failed,
+                PureAgentTurnStatus.Suspended => SessionOutcome.Suspended,
+                _ => result.Truncated ? SessionOutcome.Truncated : SessionOutcome.Completed,
+            };
             summary = result.Error ?? (outcome switch
             {
                 SessionOutcome.Completed => "已完成",
+                SessionOutcome.Suspended => "已挂起，等待协作回复。",
                 SessionOutcome.Truncated => "外部任务预算耗尽，结果可能不完整。",
                 _ => "模型请求失败。"
             });
             turnSpan.Tag("toolCalls", result.ToolResults.Count);
             if (outcome == SessionOutcome.Failed) turnSpan.Fail(result.Error ?? "model_failed");
+            if (outcome == SessionOutcome.Suspended) turnSpan.Tag("suspended", true);
             if (outcome == SessionOutcome.Truncated) turnSpan.Tag("truncated", true);
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
@@ -621,15 +514,29 @@ public sealed partial class NativeCSharpChatSession
             turnLock?.Dispose();
 
             bool ownsTurn;
+            List<string>? blockedCleared = null;
             lock (_gate)
             {
                 ownsTurn = ReferenceEquals(_activeCts, cts);
-                if (ownsTurn) _lastOutcome = outcome;
+                if (ownsTurn)
+                {
+                    _lastOutcome = outcome;
+                    // 若回合因阻塞等待挂起，先清理非控制类排队消息再派发 TurnSettled，
+                    // 确保排队内容进入可恢复列表、不被丢弃且不让宿主误判队列非空。
+                    if (IsKernelBlocked() && (_steerQueue.Count > 0 || _queue.Count > 0))
+                    {
+                        blockedCleared = [];
+                        DrainBlockedQueue(_steerQueue, blockedCleared);
+                        DrainBlockedQueue(_queue, blockedCleared);
+                    }
+                }
                 // 保持当前所有权直到终态事件派发完毕；同步重入 Send 只能追加队列，
                 // 宿主 SettleAsync 也借此确认工作线程彻底放手后再宣布 Idle。
             }
 
             // 事件在锁外派发：订阅者可以安全地再次调用会话方法，不会被持锁回调卡住。
+            if (blockedCleared is { Count: > 0 })
+                Emit(new SessionEvent.QueueCleared(blockedCleared));
             if (outcome == SessionOutcome.Failed)
                 Emit(new SessionEvent.SessionError(SessionErrorKind.ModelFailed, summary ?? "模型请求失败。", null));
             Emit(new SessionEvent.ActivityChanged(SessionActivity.Idle));
@@ -661,30 +568,55 @@ public sealed partial class NativeCSharpChatSession
         }
     }
 
-    /// <summary>在持锁条件下按优先级推进下一条待执行请求（插话 &gt; 排队 &gt; 子代理后台通知）。</summary>
+    private static bool IsControlCommand(string? text) =>
+        text?.Trim() is "/reload" or "/kernel rollback";
+
+    private bool IsKernelBlocked() =>
+        _engine is PureCSharpAgentEngine { Events.IsBlocked: true };
+
+    private string DescribeBlockedWait()
+    {
+        if (_engine is not PureCSharpAgentEngine { Events.PendingSuspensions: { Count: > 0 } pending })
+            return "会话当前已挂起等待协作回复，请先答复或停止等待，再发送新消息。";
+        var targets = string.Join("、", pending.Where(e => e.Result?.Suspension?.Blocking == true)
+            .Select(e => e.Result?.Suspension?.WaitingFor ?? e.Call?.Name ?? "wait").Distinct());
+        return string.IsNullOrEmpty(targets)
+            ? "会话当前已挂起等待协作回复，请先答复或停止等待，再发送新消息。"
+            : $"会话正在等待协作回复（{targets}），暂不接受新消息；请先在 Labmen/收件箱答复或停止等待。";
+    }
+
+    private static void DrainBlockedQueue(
+        List<(string Text, IReadOnlyList<PureImageAttachment>? Images)> queue,
+        List<string> cleared)
+    {
+        for (var i = queue.Count - 1; i >= 0; i--)
+        {
+            if (IsControlCommand(queue[i].Text)) continue;
+            cleared.Insert(0, queue[i].Text);
+            queue.RemoveAt(i);
+        }
+    }
+
+    /// <summary>在持锁条件下按优先级推进下一条待执行请求（插话 &gt; 排队）。</summary>
     private bool TryStartNextPendingTurnLocked()
     {
-        if (_steerQueue.Count > 0)
+        var blocked = IsKernelBlocked();
+        if (_steerQueue.Count > 0 && (!blocked || IsControlCommand(_steerQueue[0].Text)))
         {
             var pending = _steerQueue[0];
             _steerQueue.RemoveAt(0);
             StartTurnLocked(pending.Text, pending.Images, CancellationToken.None);
             return true;
         }
-        if (_queue.Count > 0)
+        if (_queue.Count > 0 && (!blocked || IsControlCommand(_queue[0].Text)))
         {
             var pending = _queue[0];
             _queue.RemoveAt(0);
             StartTurnLocked(pending.Text, pending.Images, CancellationToken.None);
             return true;
         }
+        if (blocked) return false;
         if (TryStartInboundLocked()) return true;
-        if (_subagentNotifications.Count > 0)
-        {
-            var combined = string.Join("\n\n", _subagentNotifications);
-            _subagentNotifications.Clear();
-            StartTurnLocked(combined, images: null, CancellationToken.None);
-        }
         return false;
     }
 

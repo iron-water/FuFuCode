@@ -152,68 +152,6 @@ public sealed partial class WorkspaceService
         // Retain versioned data for recovery. Cleanup of closed histories is a separate, explicit retention operation.
         File.Delete(OwnerFile(view)); File.Delete(Metadata(view));
     }
-    // A caller must have reconciled a *complete* authoritative project snapshot under its host lease.
-    public async Task ReconcileGraphAsync(string projectId, IReadOnlySet<string> liveTickets, CancellationToken ct)
-    {
-        using var lease = await Pool.Enter(ct);
-        foreach (var metadata in Directory.GetFiles(Pool.Views, "*.json").Where(f => WorkspaceFiles.ShortId(Path.GetFileNameWithoutExtension(f))))
-        {
-            var view = metadata[..^5]; WorkspaceFiles.Direct(view, Pool.Views);
-            var r = WorkspaceFiles.Read<WorkspaceRecord>(metadata); if (r.Host != "graph" || r.Identity.ProjectId != projectId || !WorkspaceFiles.Comparer.Equals(view, r.Identity.ViewRoot)) continue;
-            var marker = OwnerFile(view);
-            if (!File.Exists(marker)) { if (!r.Ready && !Directory.Exists(view)) File.Delete(metadata); continue; }
-            var owner = WorkspaceFiles.Read<WorkspaceOwner>(marker);
-            if (r.Identity.TaskId == owner.TaskId && (!r.Ready || !liveTickets.Contains(owner.TaskId))) await RemoveLocked(r);
-        }
-    }
-    /// <summary>回收因进程异常退出遗留的 subagent 临时隔离视图（仅清理记录了已死亡 PID 的视图）。</summary>
-    public async Task<int> SweepOrphanSubagentsAsync(CancellationToken ct = default)
-    {
-        if (!Directory.Exists(Pool.Views)) return 0;
-        var removed = 0;
-        using var lease = await Pool.Enter(ct).ConfigureAwait(false);
-        foreach (var metadata in Directory.GetFiles(Pool.Views, "*.json").Where(f => WorkspaceFiles.ShortId(Path.GetFileNameWithoutExtension(f))))
-        {
-            var view = metadata[..^5];
-            WorkspaceRecord r;
-            try { r = WorkspaceFiles.Read<WorkspaceRecord>(metadata); }
-            catch { continue; }
-            if (r.Host != "subagent" || !WorkspaceFiles.Comparer.Equals(view, r.Identity.ViewRoot)) continue;
-            var marker = OwnerFile(view);
-            if (!File.Exists(marker))
-            {
-                if (!r.Ready && !Directory.Exists(view)) { try { File.Delete(metadata); removed++; } catch { } }
-                continue;
-            }
-            WorkspaceOwner owner;
-            try { owner = WorkspaceFiles.Read<WorkspaceOwner>(marker); }
-            catch { continue; }
-            if (owner.ProcessId is not { } pid || pid == Environment.ProcessId || IsProcessAlive(pid)) continue;
-            try { await RemoveLocked(r).ConfigureAwait(false); removed++; }
-            catch { /* 视图可能被外部句柄占用，留待下次清理。 */ }
-        }
-        return removed;
-    }
-
-    private static bool IsProcessAlive(int pid)
-    {
-        try
-        {
-            using var proc = System.Diagnostics.Process.GetProcessById(pid);
-            return !proc.HasExited;
-        }
-        catch (ArgumentException) { return false; }
-        catch (InvalidOperationException) { return false; }
-        catch { return true; }
-    }
-
-    public WorkspaceView? FindGraph(string projectId, string ticket)
-    {
-        if (!Directory.Exists(Pool.Views)) return null;
-        foreach (var marker in Directory.GetFiles(Pool.Views, "*.fumo-owner.json"))
-            if (WorkspaceFiles.Read<WorkspaceOwner>(marker).TaskId == ticket && Lookup(marker[..^".fumo-owner.json".Length]) is { Host: "graph" } r && r.Identity.ProjectId == projectId && r.Identity.TaskId == ticket) return new(this, r);
-        return null;
-    }
 }
 public sealed class WorkspaceView(WorkspaceService service, WorkspaceRecord record) : IWorkspaceView
 {

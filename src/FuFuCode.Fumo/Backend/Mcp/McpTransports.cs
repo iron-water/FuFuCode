@@ -34,6 +34,14 @@ internal static class McpJson
     public static JsonElement Params(object? value) =>
         value is null ? default : JsonSerializer.SerializeToElement(value);
 
+    public static string Message(string method, JsonElement? parameters, string? id)
+    {
+        var body = new Dictionary<string, object?> { ["jsonrpc"] = "2.0", ["method"] = method };
+        if (id is not null) body["id"] = id;
+        if (parameters is { } value) body["params"] = value;
+        return JsonSerializer.Serialize(body);
+    }
+
     public static string ErrorMessage(JsonElement error) =>
         error.ValueKind == JsonValueKind.Object &&
         error.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.String
@@ -97,7 +105,7 @@ public sealed class StdioMcpTransport : IMcpTransport
     {
         get
         {
-            try { return !_process.HasExited; }
+            try { return !_lifetime.IsCancellationRequested && !_process.HasExited; }
             catch { return false; }
         }
     }
@@ -112,53 +120,42 @@ public sealed class StdioMcpTransport : IMcpTransport
         get { lock (_stderrTail) return _stderrTail.ToString(); }
     }
 
-    public async Task<JsonElement> RequestAsync(string method, JsonElement? parameters,
+    public Task<JsonElement> RequestAsync(string method, JsonElement? parameters, CancellationToken cancellationToken) =>
+        SendAsync(method, parameters, Guid.NewGuid().ToString("N"), cancellationToken);
+
+    public Task NotifyAsync(string method, JsonElement? parameters, CancellationToken cancellationToken) =>
+        SendAsync(method, parameters, null, cancellationToken);
+
+    private async Task<JsonElement> SendAsync(string method, JsonElement? parameters, string? id,
         CancellationToken cancellationToken)
     {
-        var id = Guid.NewGuid().ToString("N");
-        var waiter = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _pending[id] = waiter;
+        cancellationToken.ThrowIfCancellationRequested();
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
+        var seconds = _config.RequestTimeoutSeconds(method);
+        if (seconds > 0) linked.CancelAfter(TimeSpan.FromSeconds(seconds));
+        TaskCompletionSource<JsonElement>? waiter = null;
+        if (id is not null)
+        {
+            waiter = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _pending[id] = waiter;
+        }
         try
         {
-            await WriteAsync(id, method, parameters, cancellationToken).ConfigureAwait(false);
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
-            timeout.CancelAfter(TimeSpan.FromSeconds(_config.TimeoutSeconds));
-            try
-            {
-                return await waiter.Task.WaitAsync(timeout.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-            {
-                throw new McpException($"MCP 请求 '{method}' 超时（{_config.TimeoutSeconds} 秒）。");
-            }
+            await WriteLineAsync(McpJson.Message(method, parameters, id), linked.Token).ConfigureAwait(false);
+            return waiter is null ? default : await waiter.Task.WaitAsync(linked.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && _lifetime.IsCancellationRequested)
+        {
+            throw new McpException($"MCP 服务器 '{_config.Name}' 连接已关闭。{StderrTail}");
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && seconds > 0 && linked.IsCancellationRequested)
+        {
+            throw new McpException($"MCP 请求 '{method}' 超时（{seconds} 秒）。");
         }
         finally
         {
-            _pending.TryRemove(id, out _);
+            if (id is not null) _pending.TryRemove(id, out _);
         }
-    }
-
-    public async Task NotifyAsync(string method, JsonElement? parameters, CancellationToken cancellationToken)
-    {
-        var payload = new Dictionary<string, object?>
-        {
-            ["jsonrpc"] = "2.0",
-            ["method"] = method
-        };
-        if (parameters is { } value) payload["params"] = value;
-        await WriteLineAsync(JsonSerializer.Serialize(payload), cancellationToken).ConfigureAwait(false);
-    }
-
-    private Task WriteAsync(string id, string method, JsonElement? parameters, CancellationToken cancellationToken)
-    {
-        var payload = new Dictionary<string, object?>
-        {
-            ["jsonrpc"] = "2.0",
-            ["id"] = id,
-            ["method"] = method
-        };
-        if (parameters is { } value) payload["params"] = value;
-        return WriteLineAsync(JsonSerializer.Serialize(payload), cancellationToken);
     }
 
     private async Task WriteLineAsync(string json, CancellationToken cancellationToken)
@@ -213,6 +210,8 @@ public sealed class StdioMcpTransport : IMcpTransport
         finally
         {
             FailPending(new McpException($"MCP 服务器 '{_config.Name}' 连接已关闭。{StderrTail}"));
+            // stdout EOF 后即使进程仍存活，也不可能再收到回执。覆盖与 FailPending 并发的新请求。
+            _lifetime.Cancel();
         }
     }
 
@@ -269,7 +268,7 @@ public sealed class HttpMcpTransport : IMcpTransport
     private readonly HttpClient _http;
     private readonly McpServerConfig _config;
     private readonly OAuthTokenProvider? _tokens;
-    private readonly SemaphoreSlim _tokenGate = new(1, 1);
+    private readonly CancellationTokenSource _lifetime = new();
     private volatile string? _sessionId;
 
     public HttpMcpTransport(McpServerConfig config, OAuthTokenProvider? tokens, HttpClient? httpClient = null)
@@ -280,68 +279,54 @@ public sealed class HttpMcpTransport : IMcpTransport
     }
 
     public string? SessionId => _sessionId;
-    public bool IsConnected => true;
+    public bool IsConnected => !_lifetime.IsCancellationRequested;
 
-    public async Task<JsonElement> RequestAsync(string method, JsonElement? parameters,
+    public Task<JsonElement> RequestAsync(string method, JsonElement? parameters, CancellationToken cancellationToken) =>
+        SendAsync(method, parameters, Guid.NewGuid().ToString("N"), cancellationToken);
+
+    public Task NotifyAsync(string method, JsonElement? parameters, CancellationToken cancellationToken) =>
+        SendAsync(method, parameters, null, cancellationToken);
+
+    private async Task<JsonElement> SendAsync(string method, JsonElement? parameters, string? id,
         CancellationToken cancellationToken)
     {
-        var id = Guid.NewGuid().ToString("N");
-        var body = new Dictionary<string, object?> { ["jsonrpc"] = "2.0", ["id"] = id, ["method"] = method };
-        if (parameters is { } value) body["params"] = value;
-
-        var response = await SendWithAuthAsync(JsonSerializer.Serialize(body), cancellationToken).ConfigureAwait(false);
-        using (response)
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
+        linked.Token.ThrowIfCancellationRequested();
+        var json = McpJson.Message(method, parameters, id);
+        var seconds = _config.RequestTimeoutSeconds(method);
+        for (var attempt = 0; ; attempt++)
         {
-            if (response.Headers.TryGetValues("Mcp-Session-Id", out var sessionValues))
-                _sessionId = sessionValues.FirstOrDefault();
-
-            if (!response.IsSuccessStatusCode)
+            linked.Token.ThrowIfCancellationRequested();
+            using var request = new HttpRequestMessage(HttpMethod.Post, _config.Url)
             {
-                var errorBody = await SafeReadAsync(response, cancellationToken).ConfigureAwait(false);
-                throw new McpException(
-                    $"MCP HTTP 请求 '{method}' 失败：HTTP {(int)response.StatusCode}。{Bound(errorBody)}");
+                Content = new StringContent(json, Encoding.UTF8, "application/json")
+            };
+            await SetHeadersAsync(request, linked.Token).ConfigureAwait(false);
+
+            // 授权可能等待用户。握手或显式预算只覆盖本次发送及 JSON/SSE 读取。
+            linked.Token.ThrowIfCancellationRequested();
+            using var timeout = seconds > 0 ? CancellationTokenSource.CreateLinkedTokenSource(linked.Token) : null;
+            timeout?.CancelAfter(TimeSpan.FromSeconds(seconds));
+            var ct = timeout?.Token ?? linked.Token;
+            try
+            {
+                using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct)
+                    .ConfigureAwait(false);
+                if (attempt != 0 || response.StatusCode != System.Net.HttpStatusCode.Unauthorized)
+                    return await ReadResponseAsync(response, method, id, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!linked.IsCancellationRequested && timeout?.IsCancellationRequested == true)
+            {
+                throw new McpException($"MCP HTTP 请求 '{method}' 超时（{seconds} 秒）。");
             }
 
-            var contentType = response.Content.Headers.ContentType?.MediaType ?? string.Empty;
-            if (contentType.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase))
-                return await ReadSseResponseAsync(response, id, cancellationToken).ConfigureAwait(false);
-
-            var json = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-            using var document = JsonDocument.Parse(json);
-            return ExtractResult(document.RootElement, id);
+            if (_tokens is null) throw new McpException("MCP 服务器要求认证，但未配置 auth。");
+            await _tokens.InvalidateAsync(linked.Token).ConfigureAwait(false);
         }
     }
 
-    public async Task NotifyAsync(string method, JsonElement? parameters, CancellationToken cancellationToken)
+    private async Task SetHeadersAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
-        var body = new Dictionary<string, object?> { ["jsonrpc"] = "2.0", ["method"] = method };
-        if (parameters is { } value) body["params"] = value;
-        using var response = await SendWithAuthAsync(JsonSerializer.Serialize(body), cancellationToken)
-            .ConfigureAwait(false);
-        if (!response.IsSuccessStatusCode)
-        {
-            var errorBody = await SafeReadAsync(response, cancellationToken).ConfigureAwait(false);
-            throw new McpException($"MCP 通知 '{method}' 失败：HTTP {(int)response.StatusCode}。{Bound(errorBody)}");
-        }
-    }
-
-    private async Task<HttpResponseMessage> SendWithAuthAsync(string json, CancellationToken cancellationToken)
-    {
-        var response = await SendOnceAsync(json, cancellationToken).ConfigureAwait(false);
-        if (response.StatusCode != System.Net.HttpStatusCode.Unauthorized) return response;
-
-        response.Dispose();
-        if (_tokens is null) throw new McpException("MCP 服务器要求认证，但未配置 auth。");
-        await _tokens.InvalidateAsync(cancellationToken).ConfigureAwait(false);
-        return await SendOnceAsync(json, cancellationToken).ConfigureAwait(false);
-    }
-
-    private async Task<HttpResponseMessage> SendOnceAsync(string json, CancellationToken cancellationToken)
-    {
-        using var request = new HttpRequestMessage(HttpMethod.Post, _config.Url)
-        {
-            Content = new StringContent(json, Encoding.UTF8, "application/json")
-        };
         request.Headers.Accept.ParseAdd("application/json");
         request.Headers.Accept.ParseAdd("text/event-stream");
         request.Headers.TryAddWithoutValidation("MCP-Protocol-Version", _config.ProtocolVersion);
@@ -352,30 +337,37 @@ public sealed class HttpMcpTransport : IMcpTransport
 
         if (_tokens is not null)
         {
-            await _tokenGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try
+            // OAuthTokenProvider 自己串行取令牌和失效操作，无需第二把锁与关闭竞争。
+            var token = await _tokens.GetAccessTokenAsync(cancellationToken).ConfigureAwait(false);
+            if (token is { Length: > 0 })
             {
-                var token = await _tokens.GetAccessTokenAsync(cancellationToken).ConfigureAwait(false);
-                if (token is { Length: > 0 })
-                {
-                    request.Headers.Remove("Authorization");
-                    request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-                }
+                request.Headers.Remove("Authorization");
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             }
-            finally { _tokenGate.Release(); }
         }
+    }
 
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(_config.TimeoutSeconds));
-        try
+    private async Task<JsonElement> ReadResponseAsync(HttpResponseMessage response, string method, string? id,
+        CancellationToken cancellationToken)
+    {
+        if (id is not null && response.Headers.TryGetValues("Mcp-Session-Id", out var sessionValues))
+            _sessionId = sessionValues.FirstOrDefault();
+
+        if (!response.IsSuccessStatusCode)
         {
-            return await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
-                .ConfigureAwait(false);
+            var errorBody = await SafeReadAsync(response, cancellationToken).ConfigureAwait(false);
+            var kind = id is null ? "通知" : "HTTP 请求";
+            throw new McpException($"MCP {kind} '{method}' 失败：HTTP {(int)response.StatusCode}。{Bound(errorBody)}");
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            throw new McpException($"MCP HTTP 请求超时（{_config.TimeoutSeconds} 秒）。");
-        }
+        if (id is null) return default;
+
+        var contentType = response.Content.Headers.ContentType?.MediaType ?? string.Empty;
+        if (contentType.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase))
+            return await ReadSseResponseAsync(response, id, cancellationToken).ConfigureAwait(false);
+
+        var json = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+        using var document = JsonDocument.Parse(json);
+        return ExtractResult(document.RootElement, id);
     }
 
     private async Task<JsonElement> ReadSseResponseAsync(HttpResponseMessage response, string id,
@@ -405,7 +397,7 @@ public sealed class HttpMcpTransport : IMcpTransport
     private static async Task<string> SafeReadAsync(HttpResponseMessage response, CancellationToken cancellationToken)
     {
         try { return await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false); }
-        catch { return string.Empty; }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested) { return string.Empty; }
     }
 
     private static string Bound(string text) =>
@@ -413,8 +405,10 @@ public sealed class HttpMcpTransport : IMcpTransport
 
     public ValueTask DisposeAsync()
     {
+        if (_lifetime.IsCancellationRequested) return ValueTask.CompletedTask;
+        _lifetime.Cancel();
         _http.Dispose();
-        _tokenGate.Dispose();
+        _lifetime.Dispose();
         return ValueTask.CompletedTask;
     }
 }

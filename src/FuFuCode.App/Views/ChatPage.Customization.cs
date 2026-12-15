@@ -29,7 +29,7 @@ public partial class ChatPage
     {
         Appearance = settings;
         ApplyResponsiveMetrics();
-        ConversationHeader.IsVisible = settings.ShowSessionHeader || (DataContext as MainViewModel)?.Sidebar.IsRenaming == true;
+        ConversationHeader.IsVisible = settings.ShowSessionHeader || (DataContext as MainViewModel)?.Conversation.IsRenaming == true;
         SetComposerExpanded(settings.Composer != "hidden");
         // 输入卡的轮廓由卡片样式/皮肤管理，不套用普通列表行的 4px 圆角。
         ComposerCard.ClearValue(Border.CornerRadiusProperty);
@@ -77,7 +77,7 @@ public partial class ChatPage
             .ToList();
 
         // 收藏按会话持久化：每次重建刻度时套用一次，重启后仍能找回固定的轮次。
-        var sessionId = vm.Sidebar.SelectedSession?.Id;
+        var sessionId = vm.Conversation.Id;
         if (!string.IsNullOrEmpty(sessionId))
         {
             var pinnedIds = PinnedTurnsStore.Load(sessionId);
@@ -192,7 +192,7 @@ public partial class ChatPage
     internal void BeginRename()
     {
         if (DataContext is not MainViewModel vm) return;
-        vm.Sidebar.BeginRenameCommand.Execute(null); ConversationHeader.IsVisible = true; RenameBox.Focus();
+        vm.Conversation.BeginRenameCommand.Execute(null); ConversationHeader.IsVisible = true; RenameBox.Focus();
     }
     internal void ToggleComposer() => _workbenchActions?.ExecuteAsync("composer.toggle");
     internal Task ChooseForkPointAsync() => TopLevel.GetTopLevel(this) is MainWindow window ? window.ForkFromMessageAsync(origin: this) : Task.CompletedTask;

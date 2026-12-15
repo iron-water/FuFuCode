@@ -41,7 +41,6 @@ internal sealed partial class TuiController
         public required Dictionary<string, FileAttachment> DetachedAtomFiles { get; set; }
         public ComposerDraftState? Draft { get; set; }
         public long SavedDraftRevision { get; set; }
-        public FuiAgentActivitySnapshot AgentActivity { get; set; } = FuiAgentActivitySnapshot.Empty;
         public Submission? Send { get; set; }
         public ComposerDraftState? PendingSendDraft { get; set; }
         public Task? Stop { get; set; }
@@ -53,7 +52,6 @@ internal sealed partial class TuiController
         public long BusyPromptRevision { get; set; }
         public FileAttachment[] BusyPromptFiles { get; set; } = [];
         public string? BusyPromptHistoryText { get; set; }
-        public Task<(bool ClosePickerOnSuccess, NativeSubagentControlResult Result)>? SubagentControlTask { get; set; }
         public string? LastFoldedPasteToken { get; set; }
         public bool PendingAutoTitle { get; set; }
 
@@ -105,7 +103,7 @@ internal sealed partial class TuiController
                 if (i == _activeTabIndex) continue;
                 var tab = _tabs[i];
                 if (tab.Send is not null || tab.Stop is not null || tab.Reply is not null ||
-                    tab.BusyPrompt is not null || tab.SubagentControlTask is not null)
+                    tab.BusyPrompt is not null)
                     return true;
             }
             return false;
@@ -131,7 +129,6 @@ internal sealed partial class TuiController
             BackgroundCommands = _backgroundCommands,
             Attachments = _attachments,
             DetachedAtomFiles = _detachedAtomFiles,
-            AgentActivity = _agentActivity,
             TokenSpeed = _tokenSpeed
         });
         _activeTabIndex = 0;
@@ -168,7 +165,6 @@ internal sealed partial class TuiController
         tab.BackgroundCommands = _backgroundCommands;
         tab.Attachments = _attachments;
         tab.DetachedAtomFiles = _detachedAtomFiles;
-        tab.AgentActivity = _agentActivity;
         tab.Send = _send;
         tab.PendingSendDraft = _pendingSendDraft;
         tab.Stop = _stop;
@@ -180,7 +176,6 @@ internal sealed partial class TuiController
         tab.BusyPromptRevision = _busyPromptRevision;
         tab.BusyPromptFiles = _busyPromptFiles;
         tab.BusyPromptHistoryText = _busyPromptHistoryText;
-        tab.SubagentControlTask = _subagentControlTask;
         tab.LastFoldedPasteToken = _lastFoldedPasteToken;
         tab.PendingAutoTitle = _pendingAutoTitle;
         if (saveDraft)
@@ -219,7 +214,6 @@ internal sealed partial class TuiController
         _backgroundCommands = tab.BackgroundCommands;
         _attachments = tab.Attachments;
         _detachedAtomFiles = tab.DetachedAtomFiles;
-        _agentActivity = tab.AgentActivity;
         _send = tab.Send;
         _pendingSendDraft = tab.PendingSendDraft;
         _stop = tab.Stop;
@@ -231,7 +225,6 @@ internal sealed partial class TuiController
         _busyPromptRevision = tab.BusyPromptRevision;
         _busyPromptFiles = tab.BusyPromptFiles;
         _busyPromptHistoryText = tab.BusyPromptHistoryText;
-        _subagentControlTask = tab.SubagentControlTask;
         _lastFoldedPasteToken = tab.LastFoldedPasteToken;
         _pendingAutoTitle = tab.PendingAutoTitle;
         if (loadDraft)
@@ -256,7 +249,6 @@ internal sealed partial class TuiController
             if (candidate.Session.Events.TryPeek(out _) ||
                 candidate.Send is { Acknowledged.IsCompleted: true } ||
                 candidate.BusyPrompt is { IsCompleted: true } ||
-                candidate.SubagentControlTask is { IsCompleted: true } ||
                 candidate.Stop is { IsCompleted: true } ||
                 candidate.Reply is { IsCompleted: true })
             {
@@ -277,7 +269,6 @@ internal sealed partial class TuiController
                 if (!tab.Session.Events.TryPeek(out _) &&
                     tab.Send is not { Acknowledged.IsCompleted: true } &&
                     tab.BusyPrompt is not { IsCompleted: true } &&
-                    tab.SubagentControlTask is not { IsCompleted: true } &&
                     tab.Stop is not { IsCompleted: true } &&
                     tab.Reply is not { IsCompleted: true })
                     continue;
@@ -286,7 +277,6 @@ internal sealed partial class TuiController
                 DrainActiveSessionEvents();
                 ObserveSend();
                 ObserveBusyPrompt();
-                ObserveSubagentControl();
                 Observe(ref _stop, () => { _stopping = false; _status = "停止失败"; });
                 Observe(ref _reply, () => _answeredApproval = null);
                 SaveActiveTab(saveDraft: false);
@@ -361,16 +351,6 @@ internal sealed partial class TuiController
         var lines = new List<TuiLine>(session.History);
         var sources = HistorySources(session).ToList();
         if (session is FumoTuiSession fumoTab) fumoTab.ReleaseInitialHistory();
-        var activity = FuiAgentActivitySnapshot.Empty;
-        if (session is IFuiSubagentControlSession control)
-        {
-            try
-            {
-                var jobs = control.ListSubagentJobs();
-                if (jobs.Count > 0) activity = new FuiAgentActivityTracker().Seed(jobs);
-            }
-            catch { }
-        }
         return new SessionTab
         {
             TabId = tabId,
@@ -385,8 +365,7 @@ internal sealed partial class TuiController
             QueuedEntries = [],
             BackgroundCommands = [],
             Attachments = [],
-            DetachedAtomFiles = new(StringComparer.Ordinal),
-            AgentActivity = activity
+            DetachedAtomFiles = new(StringComparer.Ordinal)
         };
     }
 

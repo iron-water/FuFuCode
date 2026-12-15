@@ -10,7 +10,7 @@ public enum SettingsNavTier
     /// <summary>基础类：外观、关于、网络、键盘、模型、储存。</summary>
     Basic,
 
-    /// <summary>大功能：扩展、浏览器、终端、文件管理、Graph 与自主开发。</summary>
+    /// <summary>大功能：扩展、浏览器、终端、文件管理。</summary>
     Features,
 
     /// <summary>其他：默认收纳二级小功能配置（通知、配置、性能、工作台模块等）。</summary>
@@ -64,12 +64,12 @@ public static class SettingsNavCatalog
         new("security", "安全中心", SettingsNavTier.Basic,
             "安全 规则 文件 命令 网络 敏感 密钥 注入 审批 放行 审计 约束 security permissions secrets audit allowlist", "ShieldCheckmark", "#6CCB5F"),
         new("storage", "储存", SettingsNavTier.Basic,
-            "空间 占用 缓存 日志 保留 清理 归档 已归档 storage cache logs archive", "Folder", "#8A8A8E"),
+            "空间 占用 缓存 日志 保留 清理 storage cache logs", "Folder", "#8A8A8E"),
         new("performance", "性能与内存", SettingsNavTier.Basic,
             "内存 优化 软件渲染 GPU 动画 玻璃 终端 回滚 performance memory render gpu software",
             "Speedometer", "#FF9E4C"),
         new("advanced", "高级", SettingsNavTier.Basic,
-            "高级 FUMO 内核 shell 命令解释器 PowerShell pwsh cmd Git Bash 超时 配置文件 run_command 联网 搜索 web_search native 影子 git 检查点 checkpoint checkpoints 写入隔离 沙箱 sandbox 可写目录 模型授权 子代理 subagent advanced kernel",
+            "高级 FUMO 内核 shell 命令解释器 PowerShell pwsh cmd Git Bash 超时 配置文件 run_command 联网 搜索 web_search native 影子 git 检查点 checkpoint checkpoints 写入隔离 沙箱 sandbox 可写目录 模型授权 advanced kernel",
             "Wrench", "#8A8A8E"),
 
         // ── 大功能 ──
@@ -82,8 +82,6 @@ public static class SettingsNavCatalog
             "终端 命令 shell 输出 复制 粘贴 字体 terminal shell", "Terminal", "#4CC2FF"),
         new("files", "文件管理", SettingsNavTier.Features,
             "文件 管理 预览 目录 打开 资源管理器 files explorer preview", "Document", "#FFC83D"),
-        new("automation", "Graph 与自主开发", SettingsNavTier.Features,
-            "Graph 图谱 模块 层级 工单 自主开发 预算 并发 模型 扫描 禁用 automation autodev", "Automation", "#F1707B"),
 
         // ── 其他（默认收纳二级小功能） ──
         new("notifications", "通知", SettingsNavTier.Other,
@@ -95,8 +93,6 @@ public static class SettingsNavCatalog
             "JSON 导入 导出 项目覆盖 全局 ui.json config", "Code", "#B48CFF"),
         new("perf-monitor", "性能", SettingsNavTier.Other,
             "性能 监控 耗时 延迟 卡顿 慢 追踪 trace 诊断 perf performance trace latency", "History", "#6CCB5F"),
-        new("modules", "工作台模块", SettingsNavTier.Other,
-            "浏览器 本地审查 启用 停用 内建 模块 browser module local-review", "PuzzlePiece", "#FF99A4"),
         new("functions", "会话与消息", SettingsNavTier.Other,
             "消息 摘要 头像 名称 输入区 显示 选项 功能 function detail", "AppsList", "#4CC2FF"),
         new("memory", "记忆", SettingsNavTier.Other,
@@ -128,7 +124,6 @@ public static class SettingsNavCatalog
         new("security.prompts", "系统提示约束", "提示 约束 prompt review"),
         new("security.allowlist", "始终允许放行表", "始终允许 放行 审批 allowlist approval"),
         new("security.audit", "安全审计", "审计 日志 audit"),
-        new("storage.archive", "已归档", "归档 已归档 项目 会话 恢复 打开 列表 archive archived project session restore"),
     ];
 
     /// <summary>默认选中的分类（第一个基础类条目）。</summary>

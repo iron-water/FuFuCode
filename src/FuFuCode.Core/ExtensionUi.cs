@@ -6,6 +6,9 @@ namespace FuFuCode.Core;
 public sealed record ExtensionUiRequest(Guid Generation, string Id, string Method, JsonElement Payload,
     DateTimeOffset ReceivedAt, TimeSpan Timeout);
 
+public sealed record PiExtensionUiRequestEvent(Guid Generation, string Id, string Method, JsonElement Raw);
+public sealed record PiExtensionErrorEvent(Guid Generation, string ExtensionPath, string EventName, string Error, JsonElement Raw);
+
 public enum ApprovalAvailability { Unverified, Verified, Unavailable }
 
 /// <summary>Optional UI contract alongside the frozen IChatSession chat contract.</summary>

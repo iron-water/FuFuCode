@@ -39,10 +39,10 @@ internal static class LabmenIdentityTests
         checks.Throws<UnauthorizedAccessException>(() => member.Delegate("next", "team2", "review"), "嵌套深度逐层扣减");
         checks.Throws<UnauthorizedAccessException>(() => parent.Delegate("next", "team1", "review", new() { Grants = AgentGrants.None }),
             "模板不能收紧锁定授权");
-        var denied = new SubagentPolicy { AllowedModels = ["fast-*"] }.Intersect(new() { AllowedModels = ["slow-*"] });
+        var denied = new DispatchPolicy { AllowedModels = ["fast-*"] }.Intersect(new() { AllowedModels = ["slow-*"] });
         checks.Check(!denied.Enabled, "模型白名单无交集时禁止派发");
-        var policy = new SubagentPolicy { AllowAttach = false };
-        checks.Check(!policy.Intersect(new()).AllowAttach && !SubagentPolicy.Default.Intersect(policy).AllowAttach,
+        var policy = new DispatchPolicy { AllowAttach = false };
+        checks.Check(!policy.Intersect(new()).AllowAttach && !DispatchPolicy.Default.Intersect(policy).AllowAttach,
             "接入许可双向取交集");
 
         static Capability Tool(string name) => new(CapabilityDescriptor.Meta(new(name, "test", "{}"), ToolEffect.Session),

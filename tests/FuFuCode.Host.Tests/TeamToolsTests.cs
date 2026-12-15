@@ -21,6 +21,9 @@ internal static class TeamToolsTests
             var d = capability.Descriptor;
             using var schema = JsonDocument.Parse(d.Definition.ParametersJsonSchema);
             var properties = schema.RootElement.GetProperty("properties");
+            if (d.Name == "team")
+                checks.Check(!properties.GetProperty("policy").GetProperty("properties").TryGetProperty("transferable", out _),
+                    "model schema does not advertise the human-only transfer mask");
             checks.Check(d.Source == ToolSource.Meta && d.Trust == TrustTier.Kernel &&
                 d.Suspendable == (d.Name != "board") && !schema.RootElement.GetProperty("additionalProperties").GetBoolean() &&
                 !properties.TryGetProperty("from", out _) && !properties.TryGetProperty("authority", out _),
@@ -30,6 +33,12 @@ internal static class TeamToolsTests
         static TeamCommand Parse(string tool, string args) => TeamTools.Parse(new("call-1", tool, args), tool);
         checks.Throws<ArgumentException>(() => Parse("team", """{"action":"post"}"""), "reject action outside tool");
         checks.Throws<ArgumentException>(() => Parse("team", """{"action":"summon","memberId":"other"}"""), "reject operator override");
+        checks.Throws<ArgumentException>(() => Parse("team", """{"action":"policy","memberId":"child","policy":{"transferable":"None"}}"""),
+            "even narrowing the transfer mask is human-only");
+        checks.Throws<ArgumentException>(() => Parse("team", """{"action":"policy","memberId":"child","policy":{"transferable":null,"allowFork":false}}"""),
+            "reject a null transfer mask alongside an otherwise valid patch");
+        checks.Throws<ArgumentException>(() => Parse("team", """{"action":"policy","memberId":"child","policy":{"restore":"Tools, Transferable"}}"""),
+            "restore cannot bypass the human-only transfer mask");
         checks.Throws<ArgumentException>(() => Parse("msg", """{"action":"ask","id":"spoof"}"""), "reject forged call id");
         checks.Throws<ArgumentException>(() => Parse("board", """{"action":"post","from":"human"}"""), "reject forged sender");
         checks.Throws<JsonException>(() => Parse("team", """{"action":"list","action":"summon"}"""), "reject duplicate action");
@@ -55,5 +64,23 @@ internal static class TeamToolsTests
         checks.Check(report.Contains("done") && !report.Contains("private-root"), "wait omits internal session metadata");
         var text = TeamTools.Render("call-1", list, result).Content;
         checks.Check(text.Contains("summary") && !text.Contains("secret"), "title list does not include entry bodies");
+
+        var teamDesc = capabilities.Single(c => c.Descriptor.Name == "team").Descriptor;
+        var msgDesc = capabilities.Single(c => c.Descriptor.Name == "msg").Descriptor;
+        var boardDesc = capabilities.Single(c => c.Descriptor.Name == "board").Descriptor;
+        checks.Check(
+            teamDesc.PlanSafeFor(new("t1", "team", """{"action":"status"}""")) &&
+            teamDesc.PlanSafeFor(new("t2", "team", """{"action":"list"}""")) &&
+            teamDesc.PlanSafeFor(new("t3", "team", """{"action":"read_result"}""")) &&
+            boardDesc.PlanSafeFor(new("b1", "board", """{"action":"list"}""")) &&
+            boardDesc.PlanSafeFor(new("b2", "board", """{"action":"read","id":"1"}""")) &&
+            !teamDesc.PlanSafeFor(new("t4", "team", """{"action":"summon","goal":"x"}""")) &&
+            !teamDesc.PlanSafeFor(new("t5", "team", """{"action":"publish","memberId":"child"}""")) &&
+            !teamDesc.PlanSafeFor(new("t6", "team", """{"action":"reply","inReplyTo":"q1","body":"y"}""")) &&
+            !msgDesc.PlanSafeFor(new("m1", "msg", """{"action":"ask","memberId":"root","body":"q"}""")) &&
+            !boardDesc.PlanSafeFor(new("b3", "board", """{"action":"post","title":"t","body":"b"}""")),
+            "PlanSafeFor distinguishes read-only queries from mutating team/msg/board calls");
+        checks.Equal("q1", Parse("team", """{"action":"reply","inReplyTo":"q1","body":"ok"}""").InReplyTo, "team allows root reply");
+        checks.Equal("child", Parse("team", """{"action":"publish","memberId":"child"}""").MemberId, "team allows publish");
     }
 }

@@ -26,7 +26,12 @@ public sealed record UserQuestionItem(
 /// <summary>Host-agnostic interactive Q&amp;A request issued by the <c>ask_user</c> primitive.</summary>
 public sealed record UserQuestionRequest(
     string? Title,
-    IReadOnlyList<UserQuestionItem> Questions);
+    IReadOnlyList<UserQuestionItem> Questions)
+{
+    // The correlation key is supplied by the dispatcher, never parsed from model arguments.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? CallId { get; init; }
+}
 
 /// <summary>Structured answer for one <c>ask_user</c> question.</summary>
 public sealed record UserQuestionAnswer(
@@ -38,7 +43,10 @@ public sealed record UserQuestionAnswer(
 public sealed record UserQuestionResponse(
     bool Cancelled,
     IReadOnlyList<UserQuestionAnswer> Answers,
-    string? Note = null);
+    string? Note = null)
+{
+    public ToolSuspension? Suspension { get; init; }
+}
 
 public sealed partial class ProductionToolDispatcher
 {
@@ -53,7 +61,7 @@ public sealed partial class ProductionToolDispatcher
     /// <summary>
     /// Host-injected interactive Q&amp;A callback. Wired by <c>NativeCSharpChatSession</c> to the
     /// session UI request channel so TUI/GUI hosts can render native interactive components while
-    /// keeping FUMO completely UI-agnostic. Null in headless CLI / subagent contexts.
+    /// keeping FUMO completely UI-agnostic. A host may return a durable K1 suspension instead.
     /// </summary>
     public Func<UserQuestionRequest, CancellationToken, Task<UserQuestionResponse>>? AskUserHandler { get; set; }
 
@@ -116,7 +124,7 @@ public sealed partial class ProductionToolDispatcher
                 },
                 "required": ["questions"]
             }
-            """), ToolEffect.Session) { MaxResultChars = 16 * 1024 },
+            """), ToolEffect.Session) { MaxResultChars = 16 * 1024, Suspendable = true },
         static (d, c, t) => d.ExecuteAskUserAsync(c, t));
 
     private async Task<PureToolResult> ExecuteAskUserAsync(PureToolCall call, CancellationToken cancellationToken)
@@ -128,13 +136,15 @@ public sealed partial class ProductionToolDispatcher
         if (handler is null)
         {
             return new PureToolResult(call.Id, false,
-                "当前运行环境未挂载交互式问答界面（无界面 CLI 或子代理上下文）；请直接在文本回复中向用户提问，或基于合理默认方案继续。");
+                "当前运行环境没有问答入口。请改用文字提问；不能把未答复视为同意。");
         }
 
         UserQuestionResponse response;
         try
         {
-            response = await handler(request!, cancellationToken).ConfigureAwait(false);
+            using var pause = InvocationDeadline.Active?.Suspend();
+            response = await handler(request! with { CallId = call.Id }, cancellationToken)
+                .WaitAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -144,6 +154,9 @@ public sealed partial class ProductionToolDispatcher
         {
             return new PureToolResult(call.Id, false, $"交互式问答调用失败：{ex.Message}");
         }
+
+        if (response.Suspension is { } wait)
+            return new PureToolResult(call.Id, true, "等待答复。") { Suspension = wait };
 
         if (response.Cancelled)
         {
