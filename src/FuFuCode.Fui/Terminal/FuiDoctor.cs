@@ -22,7 +22,12 @@ internal sealed record FuiTerminalRuntimeState(
     bool MouseEnabled,
     string SixelState,
     TuiTheme Theme,
-    string DataRoot);
+    string DataRoot,
+    TerminalKeyboardProtocols KeyboardProtocols = TerminalKeyboardProtocols.None,
+    string KeyboardProtocolMode = "auto",
+    string TerminalProgressMode = "auto",
+    int CellPixelWidth = 0,
+    int CellPixelHeight = 0);
 
 internal sealed record FuiDoctorLocalContext(
     string? SettingsPath,
@@ -182,8 +187,9 @@ internal static class FuiDoctor
 
         Section("终端与图形");
         Row("终端", $"{detection.Profile.Family} · {detection.Transport}");
-        Row("尺寸", runtime.Columns > 0 && runtime.Rows > 0 ? $"{runtime.Columns}×{runtime.Rows} cells" : "未知");
+        Row("尺寸", FormatGeometry(runtime));
         Row("UTF-8", $"code page {runtime.CurrentCodePage}（启动前 {runtime.OriginalCodePage}）· {runtime.EncodingName}");
+        Row("keyboard", FormatKeyboardProtocol(settings, runtime));
         Row("bracketed paste", runtime.BracketedPasteEnabled ? "已发送启用；终端应答未探测" : "关闭");
         Row("mouse", runtime.MouseEnabled ? "SGR 1006 + 滚轮" : "关闭");
         Row("Sixel", runtime.SixelState);
@@ -195,6 +201,8 @@ internal static class FuiDoctor
         });
         Row("hyperlinks", FuiTerminalDetector.HyperlinkDecision(settings, detection));
         Row("notifications", FuiTerminalDetector.NotificationDecision(settings, detection, environment));
+        Row("progress (9;4)", FuiTerminalDetector.TerminalProgressDecision(settings, detection));
+        Row("cwd sync (9;9)", FuiTerminalDetector.WorkingDirectorySyncDecision(detection));
         Row("multiplexer", detection.Multiplexers.Count == 0 ? "无" :
             string.Join(" → ", detection.Multiplexers.Select(item => item.Name)));
         if (detection.Multiplexers.Count != 0)
@@ -323,14 +331,17 @@ internal static class FuiDoctor
         var choices = new List<FuiChoice>
         {
             new("family", "终端", $"{detection.Profile.Family} · {detection.Transport}"),
-            new("geometry", "尺寸", runtime.Columns > 0 && runtime.Rows > 0 ? $"{runtime.Columns}×{runtime.Rows} cells" : "未知"),
+            new("geometry", "尺寸", FormatGeometry(runtime)),
             new("utf8", "UTF-8 / code page", $"{runtime.EncodingName} · 当前 {runtime.CurrentCodePage} · 启动前 {runtime.OriginalCodePage}"),
+            new("keyboard", "键盘协议", FormatKeyboardProtocol(settings, runtime)),
             new("paste", "bracketed paste", runtime.BracketedPasteEnabled ? "已发送启用；终端应答未探测" : "关闭"),
             new("mouse", "mouse", runtime.MouseEnabled ? "SGR 1006；滚轮由设置控制" : "关闭"),
             new("sixel", "Sixel", runtime.SixelState),
             new("color", "颜色", runtime.Theme.ColorDepth.ToString()),
             new("links", "hyperlinks", FuiTerminalDetector.HyperlinkDecision(settings, detection)),
             new("notify", "notifications", FuiTerminalDetector.NotificationDecision(settings, detection, environment)),
+            new("progress", "进度环 (OSC 9;4)", FuiTerminalDetector.TerminalProgressDecision(settings, detection)),
+            new("cwd", "目录同步 (OSC 9;9)", FuiTerminalDetector.WorkingDirectorySyncDecision(detection)),
             new("mux", "multiplexer", detection.Multiplexers.Count == 0 ? "无" :
                 string.Join(" → ", detection.Multiplexers.Select(item => item.Name))),
             new("evidence", "标识证据", detection.Profile.Evidence)
@@ -339,6 +350,30 @@ internal static class FuiDoctor
             "degrade:" + item.Id, item.Name + " 降级",
             $"通知：{item.NotificationBehavior}；图形：{item.GraphicsBehavior}；链接：{item.HyperlinkBehavior}")));
         return choices;
+    }
+
+    private static string FormatGeometry(FuiTerminalRuntimeState runtime)
+    {
+        if (runtime.Columns <= 0 || runtime.Rows <= 0) return "未知";
+        return runtime.CellPixelWidth > 0 && runtime.CellPixelHeight > 0
+            ? $"{runtime.Columns}×{runtime.Rows} cells（{runtime.CellPixelWidth}×{runtime.CellPixelHeight} px/cell）"
+            : $"{runtime.Columns}×{runtime.Rows} cells";
+    }
+
+    private static string FormatKeyboardProtocol(FuiSettings settings, FuiTerminalRuntimeState runtime)
+    {
+        var active = runtime.KeyboardProtocols switch
+        {
+            TerminalKeyboardProtocols.Win32Input => "Win32 Input (?9001h)",
+            TerminalKeyboardProtocols.Kitty => "Kitty CSI-u (>1u)",
+            TerminalKeyboardProtocols.ModifyOtherKeys => "xterm modifyOtherKeys (>4;2m)",
+            TerminalKeyboardProtocols.None => "基础 VT（未启用增强模式）",
+            _ => runtime.KeyboardProtocols.ToString()
+        };
+        var mode = string.Equals(settings.KeyboardProtocol, "auto", StringComparison.OrdinalIgnoreCase)
+            ? "auto"
+            : "手动 " + settings.KeyboardProtocol;
+        return $"{active} · 设置 {mode}";
     }
 
     internal static FuiWorkspaceStatus ResolveWorkspace(string? dataRoot, string? projectPath = null)

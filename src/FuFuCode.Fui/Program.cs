@@ -56,7 +56,9 @@ internal static class Program
             // 闸门期间 Ctrl+C 走默认终止（终端里 ReadKey 不能被取消）；进整屏之后再接管它。
             Console.CancelKeyPress += cancel;
             using (var surface = new TerminalSurface(settings.Current.Theme, terminal, onInput: SignalWake,
-                borderColor: settings.Current.BorderColor))
+                borderColor: settings.Current.BorderColor,
+                keyboardProtocol: settings.Current.KeyboardProtocol,
+                terminalProgress: settings.Current.TerminalProgress))
             {
                 var session = await FumoTuiSession.OpenAsync(options.Project, layout.Root, options.SessionId, options.Continue,
                     lifetime.Token, checkpointsMode: options.CheckpointsMode);
@@ -66,7 +68,8 @@ internal static class Program
                     osc52Copy: surface.WriteOsc52Copy,
                     wake: SignalWake,
                     soundPlayer: (timbre, sync) => FuiAudioPlayer.Play(timbre, synchronous: sync),
-                    checkpointsMode: options.CheckpointsMode);
+                    checkpointsMode: options.CheckpointsMode,
+                    terminalStateProvider: () => surface.DiagnosticsState(layout.Root));
                 try
                 {
                     var lastAnimBucket = -1L;
@@ -105,7 +108,7 @@ internal static class Program
                         }
                         var animBucket = Environment.TickCount64 / 80;
                         var animTickDue = controller.NeedsAnimation && animBucket != lastAnimBucket;
-                        if (controller.Dirty || animTickDue || surface.SizeChanged)
+                        if (controller.Dirty || animTickDue || surface.NeedsRedraw)
                         {
                             var preserveAnchor = controller.TakeScrollAnchorRequest(out var anchorRow);
                             surface.Draw(controller.View(),

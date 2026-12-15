@@ -67,6 +67,8 @@ internal static class FuiConfigGuide
         sb.AppendLine($"  \"mouseWheel\": {Bool(current.MouseWheel)}, // 鼠标滚轮滚动对话与侧栏");
         sb.AppendLine($"  \"wheelLines\": {current.WheelLines}, // 0=自动加速(Windows 跟随系统滚轮行数 3..12行), 1..20=固定行数（Alt+滚轮始终 ×5）");
         sb.AppendLine($"  \"hyperlinks\": \"{current.Hyperlinks}\", // auto | on | off（OSC 8 超链接）");
+        sb.AppendLine($"  \"terminalProgress\": \"{current.TerminalProgress}\", // auto | on | off（WT/ConPTY OSC 9;4 标签页与任务栏进度环）");
+        sb.AppendLine($"  \"keyboardProtocol\": \"{current.KeyboardProtocol}\", // auto | win32 | kitty | modifyOtherKeys（增强修饰键协议）");
         sb.AppendLine($"  \"desktopNotifications\": \"{current.DesktopNotifications}\", // auto | off | on（回合完成通知）");
         sb.AppendLine($"  \"autoTitleMode\": \"{current.AutoTitleMode}\", // first(混合·默认) | every(全自动) | semi(半自动) | off(全人工)");
         sb.AppendLine($"  \"autoTitleInterval\": {current.AutoTitleInterval}, // 全自动模式下每 X 回合重命名一次（1..20）");

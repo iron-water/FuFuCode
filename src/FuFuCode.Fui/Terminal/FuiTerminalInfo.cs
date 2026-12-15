@@ -169,6 +169,41 @@ internal static class FuiTerminalDetector
                Get(environment, "FUI_NO_DESKTOP_NOTIFY") == "1";
     }
 
+    internal static bool TerminalProgressEnabled(string? mode, FuiTerminalDetection detection) =>
+        (mode?.Trim().ToLowerInvariant()) switch
+        {
+            "off" => false,
+            "on" => true,
+            _ => detection.Multiplexers.Count == 0 && detection.Profile.Id is "windows-terminal" or "conpty"
+        };
+
+    internal static bool TerminalProgressEnabled(FuiSettings settings, FuiTerminalDetection detection) =>
+        TerminalProgressEnabled(settings.TerminalProgress, detection);
+
+    internal static string TerminalProgressDecision(FuiSettings settings, FuiTerminalDetection detection) =>
+        settings.TerminalProgress switch
+        {
+            "off" => "关闭（设置 terminalProgress=off）",
+            "on" => detection.Multiplexers.Count == 0
+                ? "开启（强制启用 OSC 9;4）"
+                : "开启（强制；多路复用器未确认透传 OSC 9;4）",
+            _ when detection.Multiplexers.Count != 0 => "关闭（多路复用器内默认不发送 OSC 9;4）",
+            _ when detection.Profile.Id is "windows-terminal" or "conpty" => "开启（OSC 9;4 标签页与任务栏进度环）",
+            _ => "关闭（当前终端未声明 OSC 9;4）"
+        };
+
+    internal static bool WorkingDirectorySyncEnabled(FuiTerminalDetection detection) =>
+        detection.Multiplexers.Count == 0 && detection.Profile.Id == "windows-terminal";
+
+    internal static string WorkingDirectorySyncDecision(FuiTerminalDetection detection)
+    {
+        if (WorkingDirectorySyncEnabled(detection))
+            return "开启（OSC 9;9 同步当前项目，分屏/复制标签页自动继承）";
+        if (detection.Multiplexers.Count != 0)
+            return "关闭（多路复用器内由外层管理工作目录）";
+        return "未启用（仅 Windows Terminal 使用 OSC 9;9）";
+    }
+
     internal static IReadOnlyDictionary<string, string?> EnvironmentDictionary()
     {
         var values = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);

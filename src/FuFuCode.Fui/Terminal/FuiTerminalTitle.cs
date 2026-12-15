@@ -105,3 +105,57 @@ internal static class FuiTerminalTitle
         return sb.ToString();
     }
 }
+
+internal enum FuiTerminalProgressState
+{
+    Clear = 0,
+    Normal = 1,
+    Error = 2,
+    Indeterminate = 3,
+    Warning = 4
+}
+
+internal static class FuiTerminalProgress
+{
+    internal const string ClearSequence = "\x1b]9;4;0\a";
+
+    internal static (FuiTerminalProgressState State, int Progress) Resolve(TuiView view)
+    {
+        ArgumentNullException.ThrowIfNull(view);
+        if (view.Approval is not null || view.Dialog is { IsExtensionDialog: true })
+            return (FuiTerminalProgressState.Warning, 100);
+        if (view.Busy || view.ShellDock is not null || view.BackgroundCommands is { Count: > 0 })
+            return (FuiTerminalProgressState.Indeterminate, 0);
+        if (!string.IsNullOrWhiteSpace(view.Status) &&
+            (view.Status.Contains("失败", StringComparison.Ordinal) ||
+             view.Status.Contains("错误", StringComparison.Ordinal)))
+            return (FuiTerminalProgressState.Error, 100);
+        return (FuiTerminalProgressState.Clear, 0);
+    }
+
+    internal static string FormatSequence(TuiView view)
+    {
+        var (state, progress) = Resolve(view);
+        return FormatSequence(state, progress);
+    }
+
+    internal static string FormatSequence(FuiTerminalProgressState state, int progress = 0) => state switch
+    {
+        FuiTerminalProgressState.Clear => ClearSequence,
+        FuiTerminalProgressState.Indeterminate => "\x1b]9;4;3\a",
+        FuiTerminalProgressState.Normal => $"\x1b]9;4;1;{Math.Clamp(progress, 0, 100)}\a",
+        FuiTerminalProgressState.Error => $"\x1b]9;4;2;{Math.Clamp(progress <= 0 ? 100 : progress, 0, 100)}\a",
+        FuiTerminalProgressState.Warning => $"\x1b]9;4;4;{Math.Clamp(progress <= 0 ? 100 : progress, 0, 100)}\a",
+        _ => ClearSequence
+    };
+}
+
+internal static class FuiTerminalWorkingDirectory
+{
+    internal static string Osc99Sequence(string? workingDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(workingDirectory)) return "";
+        var clean = FuiTerminalTitle.SanitizeOscPayload(workingDirectory).Trim();
+        return clean.Length == 0 ? "" : "\x1b]9;9;" + clean + "\a";
+    }
+}

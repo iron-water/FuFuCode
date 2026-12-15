@@ -32,6 +32,7 @@ internal sealed partial class TuiController
     private string? _previewBorderColor;
     private readonly FuiTerminalDetection _terminal;
     private readonly FuiTerminalRuntimeState? _terminalState;
+    private readonly Func<FuiTerminalRuntimeState>? _terminalStateProvider;
     private readonly Action<FuiSettings, string, string>? _notification;
     private readonly Action<string, bool>? _soundPlayer;
     private readonly Dictionary<FuiNotificationEventKind, long> _lastSoundTickByKind = [];
@@ -116,7 +117,8 @@ internal sealed partial class TuiController
         Func<double>? clock = null,
         Action<string, bool>? soundPlayer = null,
         string? checkpointsMode = null,
-        Func<string, FuiLinkOpenResult>? openLink = null)
+        Func<string, FuiLinkOpenResult>? openLink = null,
+        Func<FuiTerminalRuntimeState>? terminalStateProvider = null)
     {
         ArgumentNullException.ThrowIfNull(session);
         this.token = token;
@@ -128,6 +130,7 @@ internal sealed partial class TuiController
         _editor = CreateEditor(_settings, dataRoot, _pasteCache, session);
         _terminal = terminal ?? FuiTerminalDetector.DetectCurrent();
         _terminalState = terminalState;
+        _terminalStateProvider = terminalStateProvider;
         _notification = notification;
         _soundPlayer = soundPlayer;
         _osc52Copy = osc52Copy;
@@ -282,7 +285,9 @@ internal sealed partial class TuiController
         ClientIsElevated: HostElevation.IsCurrentProcessElevated(),
         HostIsElevated: statusProvider?.HostIsElevated,
         CompactionThreshold: CurrentCompactionThreshold(),
-        ToolBadges: CurrentToolBadges(), Labmen: VisibleLabmen);
+        ToolBadges: CurrentToolBadges(), Labmen: VisibleLabmen,
+        TerminalProgress: _settings.TerminalProgress,
+        KeyboardProtocol: _settings.KeyboardProtocol);
     }
 
     private double NowSeconds() => _clock() / 1000.0;

@@ -1376,11 +1376,14 @@ internal sealed partial class TuiController
 
     private FuiTerminalRuntimeState TerminalState()
     {
+        if (_terminalStateProvider is not null) return _terminalStateProvider();
         if (_terminalState is not null) return _terminalState;
         var codePage = Console.OutputEncoding.CodePage;
         return new(0, 0, codePage, codePage, Console.OutputEncoding.WebName,
             false, false, "未知（未连接 TerminalSurface）", TuiTheme.FromEnvironment(_settings.Theme, requestedBorderColor: _settings.BorderColor),
-            _dataRoot ?? "未知");
+            _dataRoot ?? "未知",
+            KeyboardProtocolMode: _settings.KeyboardProtocol,
+            TerminalProgressMode: _settings.TerminalProgress);
     }
 
     private void OpenTerminalPanel()

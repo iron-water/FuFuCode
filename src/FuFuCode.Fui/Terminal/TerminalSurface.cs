@@ -44,11 +44,36 @@ internal sealed class TerminalSurface : IDisposable
     private volatile bool _disposed;
     private int _focusGained;
     private int _refreshWindowsAccent;
+    private int _refreshColors;
 
-    internal bool ConsumeFocusGained() => Interlocked.Exchange(ref _focusGained, 0) != 0;
+    internal bool ConsumeFocusGained()
+    {
+        if (Interlocked.Exchange(ref _focusGained, 0) == 0) return false;
+        lock (_gate)
+        {
+            if (!_disposed && Interlocked.Exchange(ref _refreshColors, 0) != 0)
+            {
+                if (_graphics.Probe) Write(SixelSupport.Colors);
+                else if (_theme.NeedsBackgroundProbe) Write(TuiTheme.BackgroundQuery);
+                if (string.Equals(_theme.RequestedBorderColor, FuiBorderColors.WindowsId, StringComparison.Ordinal) &&
+                    Interlocked.Exchange(ref _refreshWindowsAccent, 0) != 0 &&
+                    FuiBorderColors.ReadWindowsAccentRgb() != _theme.ResolvedWindowsAccent)
+                {
+                    _theme = TuiTheme.FromEnvironment(_theme.RequestedTheme, _reportedBackground, _theme.RequestedBorderColor);
+                }
+            }
+        }
+        return true;
+    }
+
     private bool _oldCursorVisible = true;
     private bool _mouseWheel = true;
     private TerminalKeyboardProtocols _keyboardProtocols;
+    private string _keyboardProtocolMode = "auto";
+    private string _terminalProgressMode = "auto";
+    private bool _progressActive;
+    private string _lastProgressSequence = "";
+    private string? _lastReportedWorkingDirectory;
     private int _originalCodePage = Console.OutputEncoding.CodePage;
     private int? _reportedBackground;
     private string? _lastWindowTitle;
@@ -63,16 +88,19 @@ internal sealed class TerminalSurface : IDisposable
         Environment.GetEnvironmentVariable("TERM"));
 
     public TerminalSurface(string theme = "auto", FuiTerminalDetection? terminal = null, Action? onInput = null,
-        string borderColor = FuiBorderColors.DefaultId)
+        string borderColor = FuiBorderColors.DefaultId, string keyboardProtocol = "auto", string terminalProgress = "auto")
     {
         _terminal = terminal ?? FuiTerminalDetector.DetectCurrent();
         _onInput = onInput;
-        _keyboardProtocols = KeyboardReportingProtocols(_terminal);
+        _keyboardProtocolMode = string.IsNullOrWhiteSpace(keyboardProtocol) ? "auto" : keyboardProtocol;
+        _terminalProgressMode = string.IsNullOrWhiteSpace(terminalProgress) ? "auto" : terminalProgress;
+        _keyboardProtocols = KeyboardReportingProtocols(_terminal, _keyboardProtocolMode);
         _theme = TuiTheme.FromEnvironment(theme, requestedBorderColor: borderColor);
         _keys = new(_graphics.Reply, ColorReply, onFocusGained: () =>
         {
             Interlocked.Exchange(ref _focusGained, 1);
             Interlocked.Exchange(ref _refreshWindowsAccent, 1);
+            Interlocked.Exchange(ref _refreshColors, 1);
         });
         if (!IsSupported) throw new InvalidOperationException("FUI 需要交互式终端。");
         try
@@ -168,10 +196,20 @@ internal sealed class TerminalSurface : IDisposable
     public int ResolveScrollAnchor(TranscriptScrollAnchor anchor) => _layout.ResolveScrollAnchor(anchor);
     public bool SizeChanged => _previous is null || _paintedCell != _graphics.Cell || (Math.Max(1, Console.WindowWidth), Math.Max(1, Console.WindowHeight)) !=
         (_previous.Width, _previous.Rows.Length);
+    internal bool NeedsRedraw => SizeChanged || !ReferenceEquals(_paintedTheme, _theme);
     internal FuiTerminalDetection Terminal => _terminal;
 
-    internal static TerminalKeyboardProtocols KeyboardReportingProtocols(FuiTerminalDetection terminal)
+    internal static TerminalKeyboardProtocols KeyboardReportingProtocols(FuiTerminalDetection terminal) =>
+        KeyboardReportingProtocols(terminal, "auto");
+
+    internal static TerminalKeyboardProtocols KeyboardReportingProtocols(FuiTerminalDetection terminal, string? preference)
     {
+        switch (preference?.Trim().ToLowerInvariant())
+        {
+            case "win32": return TerminalKeyboardProtocols.Win32Input;
+            case "kitty": return TerminalKeyboardProtocols.Kitty;
+            case "modifyotherkeys": return TerminalKeyboardProtocols.ModifyOtherKeys;
+        }
         if (terminal.Multiplexers.Count != 0) return TerminalKeyboardProtocols.None;
         var protocols = terminal.Profile.Id switch
         {
@@ -189,6 +227,40 @@ internal sealed class TerminalSurface : IDisposable
         if (terminal.Profile.Evidence.Contains("TERM=foot", StringComparison.OrdinalIgnoreCase))
             return TerminalKeyboardProtocols.Kitty;
         return TerminalKeyboardProtocols.None;
+    }
+
+    internal static string KeyboardTransitionSequence(TerminalKeyboardProtocols previous, TerminalKeyboardProtocols next) =>
+        previous == next ? "" : KeyboardRestoreSequence(previous) + KeyboardEnableSequence(next);
+
+    internal static string ResolveProgressTransitionSequence(FuiTerminalDetection terminal, TuiView view,
+        ref string lastProgressSequence, ref bool progressActive)
+    {
+        var enabled = FuiTerminalDetector.TerminalProgressEnabled(view.TerminalProgress, terminal);
+        var next = enabled
+            ? FuiTerminalProgress.FormatSequence(view)
+            : progressActive ? FuiTerminalProgress.ClearSequence : "";
+        if (!progressActive && (next.Length == 0 || string.Equals(next, FuiTerminalProgress.ClearSequence, StringComparison.Ordinal)))
+        {
+            lastProgressSequence = next;
+            return "";
+        }
+        if (string.Equals(lastProgressSequence, next, StringComparison.Ordinal)) return "";
+        lastProgressSequence = next;
+        if (next.Length == 0) return "";
+        progressActive = !string.Equals(next, FuiTerminalProgress.ClearSequence, StringComparison.Ordinal);
+        return next;
+    }
+
+    internal static string ResolveWorkingDirectorySyncSequence(FuiTerminalDetection terminal, string? project,
+        ref string? lastReportedDirectory)
+    {
+        if (!FuiTerminalDetector.WorkingDirectorySyncEnabled(terminal) || string.IsNullOrWhiteSpace(project))
+            return "";
+        var clean = FuiTerminalTitle.SanitizeOscPayload(project).Trim();
+        if (clean.Length == 0 || string.Equals(lastReportedDirectory, clean, StringComparison.Ordinal))
+            return "";
+        lastReportedDirectory = clean;
+        return FuiTerminalWorkingDirectory.Osc99Sequence(clean);
     }
 
     internal static string KeyboardEnableSequence(TerminalKeyboardProtocols protocols) =>
@@ -218,6 +290,15 @@ internal sealed class TerminalSurface : IDisposable
                 _theme = TuiTheme.FromEnvironment(view.Theme, _reportedBackground, normalizedBorder);
             _hyperlinks = TuiHyperlinkPolicy.FromEnabled(view.Hyperlinks);
             _mouseWheel = view.MouseWheel;
+            _terminalProgressMode = string.IsNullOrWhiteSpace(view.TerminalProgress) ? "auto" : view.TerminalProgress;
+            if (!string.Equals(_keyboardProtocolMode, view.KeyboardProtocol, StringComparison.Ordinal))
+            {
+                _keyboardProtocolMode = string.IsNullOrWhiteSpace(view.KeyboardProtocol) ? "auto" : view.KeyboardProtocol;
+                var nextProtocols = KeyboardReportingProtocols(_terminal, _keyboardProtocolMode);
+                var transition = KeyboardTransitionSequence(_keyboardProtocols, nextProtocols);
+                if (transition.Length != 0) Write(transition);
+                _keyboardProtocols = nextProtocols;
+            }
             var width = Console.WindowWidth;
             var height = Console.WindowHeight;
             if (themeChanged && _theme.NeedsBackgroundProbe) Write(TuiTheme.BackgroundQuery);
@@ -242,6 +323,10 @@ internal sealed class TerminalSurface : IDisposable
                 if (OperatingSystem.IsWindows())
                     TryRestore(() => Console.Title = nextTitle);
             }
+            var progressSeq = ResolveProgressTransitionSequence(_terminal, view, ref _lastProgressSequence, ref _progressActive);
+            if (progressSeq.Length != 0) _diffBuffer.Append(progressSeq);
+            var cwdSeq = ResolveWorkingDirectorySyncSequence(_terminal, view.Project, ref _lastReportedWorkingDirectory);
+            if (cwdSeq.Length != 0) _diffBuffer.Append(cwdSeq);
             DiffInto(_diffBuffer, repaint ? null : _previous, frame, _theme, _hyperlinks);
             if (_diffBuffer.Length > 0) WriteBuffer(_diffBuffer);
             _previous = frame;
@@ -719,7 +804,12 @@ internal sealed class TerminalSurface : IDisposable
         true, MouseInput.CanEnableMouse(Console.IsInputRedirected, Console.IsOutputRedirected,
             OperatingSystem.IsWindows() && WindowsModes.Attached, OperatingSystem.IsWindows(),
             Environment.GetEnvironmentVariable("TERM")),
-        _graphics.State, _theme, dataRoot);
+        _graphics.State, _theme, dataRoot,
+        KeyboardProtocols: _keyboardProtocols,
+        KeyboardProtocolMode: _keyboardProtocolMode,
+        TerminalProgressMode: _terminalProgressMode,
+        CellPixelWidth: _graphics.HasMeasuredCell ? _graphics.MeasuredCell.Width : 0,
+        CellPixelHeight: _graphics.HasMeasuredCell ? _graphics.MeasuredCell.Height : 0);
 
     private void Write(string value)
     {
@@ -780,6 +870,7 @@ internal sealed class TerminalSurface : IDisposable
             if (_alt)
             {
                 var restore = RestoreSequence(_oldCursorVisible, _theme, _keyboardProtocols);
+                if (_progressActive) restore += FuiTerminalProgress.ClearSequence;
                 if (_lastWindowTitle is not null) restore += FuiTerminalTitle.PopTitleSequence;
                 TryRestore(() => Write(restore));
             }

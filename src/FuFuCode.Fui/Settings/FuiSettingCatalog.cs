@@ -71,6 +71,8 @@ internal static class FuiSettingCatalog
     internal static readonly string[] MathColorModeValues = ["explicit", "semantic", "mono"];
     internal static readonly string[] TikzRendererValues = ["builtin", "auto", "tex", "typst"];
     internal static readonly string[] GraphicsModeValues = ["auto", "sixel", "off"];
+    internal static readonly string[] TerminalProgressValues = ["auto", "on", "off"];
+    internal static readonly string[] KeyboardProtocolValues = ["auto", "win32", "kitty", "modifyOtherKeys"];
     internal static readonly string[] AutoTitleModeValues = ["first", "every", "semi", "off"];
     internal static readonly string[] AutoTitleIntervalValues = ["1", "2", "3", "5", "8", "10"];
     internal static readonly string[] ExitWhileRunningValues = ["ask", "background", "stop"];
@@ -111,8 +113,9 @@ internal static class FuiSettingCatalog
             "桌面通知开关、完成/问答审批/报错崩溃/后台任务的独立提示音与一键试听选色",
             ["desktop-notifications", "notification-sound", "sound-complete", "sound-attention", "sound-error", "sound-background"]),
         new("terminal", "▣", "终端与状态栏",
-            "状态栏分段、右下角工具徽标、鼠标滚轮速度、会话命名模式与退出策略",
-            ["status-segments", "status-tools", "mouse-wheel", "wheel-lines", "exit-while-running", "auto-title", "auto-title-interval", "title-model"]),
+            "状态栏分段、右下角工具徽标、标签页进度环、键盘协议、鼠标滚轮与会话命名模式",
+            ["status-segments", "status-tools", "mouse-wheel", "wheel-lines", "terminal-progress", "keyboard-protocol",
+             "exit-while-running", "auto-title", "auto-title-interval", "title-model"]),
         new("keys", "⌨", "快捷键",
             "全部可自定义安全快捷键（支持直接按键录制与冲突校验）",
             FuiKeyBindingCatalog.All.Select(a => "key." + a.Id).ToArray())
@@ -262,7 +265,12 @@ internal static class FuiSettingCatalog
             ["sidePanelTabs"] = "side-panel-tabs",
             ["panel-tabs"] = "side-panel-tabs",
             ["sessionOpenMode"] = "session-open-mode",
-            ["session-open"] = "session-open-mode"
+            ["session-open"] = "session-open-mode",
+            ["terminalProgress"] = "terminal-progress",
+            ["progress"] = "terminal-progress",
+            ["keyboardProtocol"] = "keyboard-protocol",
+            ["keyboard"] = "keyboard-protocol",
+            ["kitty"] = "keyboard-protocol"
         };
 
     internal static string AutoTitleModeLabel(string mode, int interval = 1) => mode switch
@@ -364,6 +372,8 @@ internal static class FuiSettingCatalog
         "math-brightness" => "公式笔画清晰度与亮度增益（0.8–1.6，默认 1.15）。",
         "tikz-renderer" => "TikZ 绘图后端：builtin（默认 T1 纯 C# 引擎）、auto（T1 失败回退本机 TeX）、tex（T2 本机 TeX）或 typst（T3 Typst）。",
         "graphics-mode" => "终端像素图形协议：auto（按 DA1 探测 Sixel，否则自动降级 TrueColor 半块字符）、sixel（强制启用 Sixel）或 off（仅半块字符）；修改后立即生效。",
+        "terminal-progress" => "通过 OSC 9;4 在 Windows Terminal 标签页与 Windows 任务栏显示执行进度环、审批预警（黄）与报错（红）；auto 按 WT/ConPTY 自动启用。",
+        "keyboard-protocol" => "键盘报告协议：auto（WT 用 Win32 Input、Kitty/Ghostty/WezTerm 用 CSI-u）、win32、kitty（CSI-u）或 modifyOtherKeys；修改后立即生效。",
         "markdown-typographer" => "开启后将正文直引号、--、---、... 等美化为印刷标点（代码与公式内保持原样）。",
         "markdown-numbered-headings" => "开启后自动为 Markdown 各级标题添加 1. / 1.1 层级编号。",
         "keys" => "全部可自定义安全快捷键；支持 Ctrl+Alt / Ctrl+Shift / Alt / F4–F12。",
@@ -562,6 +572,18 @@ internal static class FuiSettingCatalog
                 false, settings => settings.WheelLines.ToString(CultureInfo.InvariantCulture),
                 (settings, value) => settings with { WheelLines = ParseIntRange(value, 0, 20, "滚轮行数") },
                 InputHint: "输入整数 0–20（0 = 自动加速，跟随系统滚轮行数）"),
+            new("terminal-progress", "终端", "标签页进度环", FuiSettingKind.Choice,
+                Options(TerminalProgressValues, ("auto", "自动"), ("on", "开启"), ("off", "关闭")),
+                false, settings => settings.TerminalProgress,
+                (settings, value) => settings with { TerminalProgress = value }),
+            new("keyboard-protocol", "终端", "键盘报告协议", FuiSettingKind.Choice,
+                Options(KeyboardProtocolValues,
+                    ("auto", "自动"),
+                    ("win32", "Win32 Input"),
+                    ("kitty", "Kitty CSI-u"),
+                    ("modifyOtherKeys", "modifyOtherKeys")),
+                false, settings => settings.KeyboardProtocol,
+                (settings, value) => settings with { KeyboardProtocol = value }),
             new("exit-while-running", "终端", "退出时运行中任务", FuiSettingKind.Choice,
                 Options(ExitWhileRunningValues, ("ask", "首次询问"), ("background", "后台继续"), ("stop", "停止任务")),
                 false, settings => settings.ExitWhileRunning,

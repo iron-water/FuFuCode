@@ -463,20 +463,42 @@ internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, 
         if (args.Length > 2) return;
         var modifier = 1;
         var eventType = 1;
-        if (args.Length > 1 && !TryModifier(args[1], out modifier, out eventType)) return;
+        if (args.Length > 1 && args[1].Length != 0 && !TryModifier(args[1], out modifier, out eventType)) return;
         if (eventType == 3) return;
         var number = args[0].Length == 0 ? 0 : int.Parse(args[0]);
         ConsoleKey? code = c switch
         {
             'A' => ConsoleKey.UpArrow, 'B' => ConsoleKey.DownArrow, 'C' => ConsoleKey.RightArrow, 'D' => ConsoleKey.LeftArrow,
             'Z' => ConsoleKey.Tab,
-            'H' => ConsoleKey.Home, 'F' => ConsoleKey.End, 'P' => ConsoleKey.F1, 'Q' => ConsoleKey.F2, 'R' => ConsoleKey.F3,
-            '~' => number switch { 1 or 7 => ConsoleKey.Home, 2 => ConsoleKey.Insert, 3 => ConsoleKey.Delete, 4 or 8 => ConsoleKey.End,
-                5 => ConsoleKey.PageUp, 6 => ConsoleKey.PageDown, 11 => ConsoleKey.F1, 12 => ConsoleKey.F2, 13 => ConsoleKey.F3, _ => null },
+            'H' => ConsoleKey.Home, 'F' => ConsoleKey.End,
+            'P' => ConsoleKey.F1, 'Q' => ConsoleKey.F2, 'R' => ConsoleKey.F3, 'S' => ConsoleKey.F4,
+            '~' => number switch
+            {
+                1 or 7 => ConsoleKey.Home,
+                2 => ConsoleKey.Insert,
+                3 => ConsoleKey.Delete,
+                4 or 8 => ConsoleKey.End,
+                5 => ConsoleKey.PageUp,
+                6 => ConsoleKey.PageDown,
+                11 => ConsoleKey.F1,
+                12 => ConsoleKey.F2,
+                13 => ConsoleKey.F3,
+                14 => ConsoleKey.F4,
+                15 => ConsoleKey.F5,
+                17 => ConsoleKey.F6,
+                18 => ConsoleKey.F7,
+                19 => ConsoleKey.F8,
+                20 => ConsoleKey.F9,
+                21 => ConsoleKey.F10,
+                23 => ConsoleKey.F11,
+                24 => ConsoleKey.F12,
+                _ => null
+            },
             _ => null
         };
         if (code is null || (c != '~' && number > 1)) return;
         var bits = modifier - 1;
+        if ((bits & ~(1 | 2 | 4 | 64 | 128)) != 0) return;
         var shift = c == 'Z' || (bits & 1) != 0;
         var decoded = new ConsoleKeyInfo('\0', code.Value, shift, (bits & 2) != 0, (bits & 4) != 0);
         _ready.Enqueue((decoded, null));
@@ -487,14 +509,31 @@ internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, 
         key = default;
         var args = parameters.Split(';');
         int code, modifier;
+        var shiftedCode = 0;
+        var baseCode = 0;
         if (final == 'u')
         {
-            if (args.Length is < 1 or > 3 || !int.TryParse(args[0], out code)) return false;
+            if (args.Length is < 1 or > 3) return false;
+            var codeParts = args[0].Split(':', 3);
+            var hasShifted = codeParts.Length >= 2 && int.TryParse(codeParts[1], out shiftedCode);
+            var hasBase = codeParts.Length >= 3 && int.TryParse(codeParts[2], out baseCode);
+            if (codeParts[0].Length != 0)
+            {
+                if (!int.TryParse(codeParts[0], out code)) return false;
+            }
+            else if (hasBase)
+            {
+                code = baseCode;
+            }
+            else return false;
+
             modifier = 1;
-            if (args.Length > 1)
+            if (args.Length > 1 && args[1].Length != 0)
             {
                 if (!TryModifier(args[1], out modifier, out var eventType) || eventType == 3) return false;
             }
+            if (!hasShifted) shiftedCode = 0;
+            if (!hasBase) baseCode = 0;
         }
         else if (final == '~')
         {
@@ -503,11 +542,17 @@ internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, 
         }
         else return false;
 
-        if (modifier is < 1 or > 8) return false;
+        if (modifier is < 1 or > 256) return false;
         var bits = modifier - 1;
+        // Tolerate CapsLock (64) and NumLock (128); ignore Super/Hyper/Meta chords so OS shortcuts never fire edits.
+        if ((bits & ~(1 | 2 | 4 | 64 | 128)) != 0) return false;
         var shift = (bits & 1) != 0;
         var alt = (bits & 2) != 0;
         var control = (bits & 4) != 0;
+        if (code is >= 57344 and <= 63743)
+            return TryDecodeKittyFunctionalKey(code, shift, alt, control, out key);
+        if (code > 126 && (alt || control) && baseCode is >= 33 and <= 126)
+            code = baseCode;
         switch (code)
         {
             case 8 or 127:
@@ -527,9 +572,58 @@ internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, 
                 return true;
         }
         if (code is < 33 or > 126) return false;
-        var character = (char)code;
+        var effectiveCode = shift && !alt && !control && shiftedCode is >= 33 and <= 126
+            ? shiftedCode
+            : code;
+        var character = (char)effectiveCode;
         var identity = CharacterKey(character, alt);
         key = new(identity.KeyChar, identity.Key, shift, alt, control);
+        return true;
+    }
+
+    private static bool TryDecodeKittyFunctionalKey(int code, bool shift, bool alt, bool control, out ConsoleKeyInfo key)
+    {
+        if (code is >= 57376 and <= 57387)
+        {
+            key = new('\0', ConsoleKey.F13 + (code - 57376), shift, alt, control);
+            return true;
+        }
+        if (code is >= 57399 and <= 57408)
+        {
+            var digit = (char)('0' + (code - 57399));
+            key = new(alt || control ? '\0' : digit, ConsoleKey.NumPad0 + (code - 57399), shift, alt, control);
+            return true;
+        }
+        ConsoleKeyInfo? mapped = code switch
+        {
+            57361 => new('\0', ConsoleKey.PrintScreen, shift, alt, control),
+            57362 => new('\0', ConsoleKey.Pause, shift, alt, control),
+            57363 => new('\0', ConsoleKey.Applications, shift, alt, control),
+            57409 => new(alt || control ? '\0' : '.', ConsoleKey.Decimal, shift, alt, control),
+            57410 => new(alt || control ? '\0' : '/', ConsoleKey.Divide, shift, alt, control),
+            57411 => new(alt || control ? '\0' : '*', ConsoleKey.Multiply, shift, alt, control),
+            57412 => new(alt || control ? '\0' : '-', ConsoleKey.Subtract, shift, alt, control),
+            57413 => new(alt || control ? '\0' : '+', ConsoleKey.Add, shift, alt, control),
+            57414 => new('\r', ConsoleKey.Enter, shift, alt, control),
+            57415 => new(alt || control ? '\0' : '=', ConsoleKey.OemPlus, shift, alt, control),
+            57417 => new('\0', ConsoleKey.LeftArrow, shift, alt, control),
+            57418 => new('\0', ConsoleKey.RightArrow, shift, alt, control),
+            57419 => new('\0', ConsoleKey.UpArrow, shift, alt, control),
+            57420 => new('\0', ConsoleKey.DownArrow, shift, alt, control),
+            57421 => new('\0', ConsoleKey.PageUp, shift, alt, control),
+            57422 => new('\0', ConsoleKey.PageDown, shift, alt, control),
+            57423 => new('\0', ConsoleKey.Home, shift, alt, control),
+            57424 => new('\0', ConsoleKey.End, shift, alt, control),
+            57425 => new('\0', ConsoleKey.Insert, shift, alt, control),
+            57426 => new('\0', ConsoleKey.Delete, shift, alt, control),
+            _ => null
+        };
+        if (mapped is not { } result)
+        {
+            key = default;
+            return false;
+        }
+        key = result;
         return true;
     }
 
@@ -538,7 +632,7 @@ internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, 
         var parts = text.Split(':', 2);
         modifier = 1;
         eventType = 1;
-        return int.TryParse(parts[0], out modifier) && modifier is >= 1 and <= 8 &&
+        return int.TryParse(parts[0], out modifier) && modifier is >= 1 and <= 256 &&
             (parts.Length == 1 || int.TryParse(parts[1], out eventType)) &&
             eventType is >= 1 and <= 3;
     }

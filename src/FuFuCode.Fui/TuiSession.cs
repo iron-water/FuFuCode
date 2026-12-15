@@ -60,7 +60,9 @@ internal sealed record TuiView(string Project, string Session, string Model, str
     bool? HostIsElevated = null,
     double? CompactionThreshold = null,
     IReadOnlyList<FuiStatusToolBadge>? ToolBadges = null,
-    LabmenView? Labmen = null);
+    LabmenView? Labmen = null,
+    string TerminalProgress = "auto",
+    string KeyboardProtocol = "auto");
 
 internal abstract record TuiEvent
 {

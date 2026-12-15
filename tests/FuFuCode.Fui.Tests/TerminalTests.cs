@@ -19,6 +19,7 @@ internal static class TerminalTests
         LayoutAndDiff();
         VisualHierarchy();
         FormulaTests.Run();
+        ModernTerminalProtocolUpgrades();
     }
 
     private static void CleanAndMeasure()
@@ -689,5 +690,190 @@ internal static class TerminalTests
     private static void Eq<T>(T expected, T actual, string context)
     {
         if (!EqualityComparer<T>.Default.Equals(expected, actual)) throw new Exception($"{context}: expected [{expected}], got [{actual}]");
+    }
+
+    private static void ModernTerminalProtocolUpgrades()
+    {
+        // 1. OSC 9;4 Windows Terminal / ConPTY progress ring transitions.
+        var wtEnv = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["WT_SESSION"] = "1",
+            ["TERM_PROGRAM"] = "Windows_Terminal"
+        };
+        var wt = FuiTerminalDetector.Detect(wtEnv, true, true);
+        var iterm = FuiTerminalDetector.Detect(new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["ITERM_SESSION_ID"] = "1"
+        }, false, false);
+        var muxWt = FuiTerminalDetector.Detect(new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["WT_SESSION"] = "1",
+            ["TMUX"] = "1"
+        }, true, true);
+        var baseView = new TuiView(@"C:\Projects\FuFuCode", "sess-1", "m", "就绪", [], "", 0, 0, null);
+
+        var lastProgress = "";
+        var progressActive = false;
+        Eq("", TerminalSurface.ResolveProgressTransitionSequence(wt, baseView, ref lastProgress, ref progressActive),
+            "idle start emits no spurious OSC 9;4 clear sequence");
+        Eq(false, progressActive, "progress starts inactive");
+
+        Eq("\x1b]9;4;3\a", TerminalSurface.ResolveProgressTransitionSequence(wt, baseView with { Busy = true }, ref lastProgress, ref progressActive),
+            "busy turn activates indeterminate OSC 9;4 spinner");
+        Eq(true, progressActive, "busy turn marks progress active");
+
+        Eq("", TerminalSurface.ResolveProgressTransitionSequence(wt, baseView with { Busy = true }, ref lastProgress, ref progressActive),
+            "duplicate busy frames do not re-emit OSC 9;4");
+
+        Eq("\x1b]9;4;4;100\a", TerminalSurface.ResolveProgressTransitionSequence(wt, baseView with { Busy = true, Approval = "allow read?" }, ref lastProgress, ref progressActive),
+            "pending approval switches OSC 9;4 to yellow warning");
+
+        var askDialog = new FuiDialogView("ask", "请选择方案", null, [], [], 0, 0, 0, "", IsExtensionDialog: true);
+        Eq("", TerminalSurface.ResolveProgressTransitionSequence(wt, baseView with { Dialog = askDialog }, ref lastProgress, ref progressActive),
+            "ask_user extension dialog shares warning state cleanly");
+
+        Eq("\x1b]9;4;2;100\a", TerminalSurface.ResolveProgressTransitionSequence(wt, baseView with { Status = "回合失败" }, ref lastProgress, ref progressActive),
+            "failed turn emits red OSC 9;4 error ring");
+
+        Eq("\x1b]9;4;0\a", TerminalSurface.ResolveProgressTransitionSequence(wt, baseView with { Status = "已中断" }, ref lastProgress, ref progressActive),
+            "interrupted turn clears OSC 9;4");
+        Eq(false, progressActive, "clearing progress resets active flag");
+
+        Eq("\x1b]9;4;3\a", TerminalSurface.ResolveProgressTransitionSequence(wt, baseView with { Busy = true }, ref lastProgress, ref progressActive),
+            "reactivate busy spinner");
+        Eq("\x1b]9;4;0\a", TerminalSurface.ResolveProgressTransitionSequence(wt, baseView with { Busy = true, TerminalProgress = "off" }, ref lastProgress, ref progressActive),
+            "disabling terminalProgress while active emits one clear sequence");
+        Eq("", TerminalSurface.ResolveProgressTransitionSequence(wt, baseView with { Busy = true, TerminalProgress = "off" }, ref lastProgress, ref progressActive),
+            "disabled terminalProgress emits nothing on subsequent frames");
+
+        string itermProgress = "";
+        bool itermActive = false;
+        Eq("", TerminalSurface.ResolveProgressTransitionSequence(iterm, baseView with { Busy = true }, ref itermProgress, ref itermActive),
+            "auto leaves OSC 9;4 off on iTerm2");
+        Eq("\x1b]9;4;3\a", TerminalSurface.ResolveProgressTransitionSequence(iterm, baseView with { Busy = true, TerminalProgress = "on" }, ref itermProgress, ref itermActive),
+            "explicit on enables OSC 9;4 even on non-WT terminals");
+
+        // 2. OSC 9;9 working directory sync for Windows Terminal panes/tabs.
+        string? lastCwd = null;
+        Eq("\x1b]9;9;C:\\Projects\\FuFuCode\a", TerminalSurface.ResolveWorkingDirectorySyncSequence(wt, @"C:\Projects\FuFuCode", ref lastCwd),
+            "Windows Terminal emits OSC 9;9 on first draw");
+        Eq("", TerminalSurface.ResolveWorkingDirectorySyncSequence(wt, @"C:\Projects\FuFuCode", ref lastCwd),
+            "unchanged project does not spam OSC 9;9");
+        Eq("\x1b]9;9;D:\\Work\\Other\a", TerminalSurface.ResolveWorkingDirectorySyncSequence(wt, "D:\\Work\\Other\x1b]0;bad\a", ref lastCwd),
+            "project switch updates OSC 9;9 and strips control characters");
+        string? nonWtCwd = null;
+        Eq("", TerminalSurface.ResolveWorkingDirectorySyncSequence(iterm, @"C:\Projects\FuFuCode", ref nonWtCwd),
+            "iTerm2 never receives WT-specific OSC 9;9");
+        Eq("", TerminalSurface.ResolveWorkingDirectorySyncSequence(muxWt, @"C:\Projects\FuFuCode", ref nonWtCwd),
+            "multiplexed WT skips direct OSC 9;9");
+
+        // 3. Kitty keyboard protocol bugfixes (CapsLock/NumLock, colon subfields, F4..F12, PUA keypad keys).
+        var parser = new PasteKeys();
+        var now = 0L;
+        void Vt(string s) { foreach (var c in s) parser.Feed(new(c, (ConsoleKey)0, false, false, false), ++now); }
+        Vt("\x1b[13;129u\x1b[13;133u\x1b[97;69u\x1b[1;129A\x1b[1;130S");
+        var kNumEnter = parser.Read();
+        Eq(ConsoleKey.Enter, kNumEnter?.Key, "Kitty NumLock(128)+Enter key");
+        Eq((ConsoleModifiers)0, kNumEnter?.Modifiers, "Kitty NumLock+Enter clears modifier bits");
+        var kNumCtrlEnter = parser.Read();
+        Eq(ConsoleKey.Enter, kNumCtrlEnter?.Key, "Kitty NumLock+Ctrl+Enter key");
+        Eq(ConsoleModifiers.Control, kNumCtrlEnter?.Modifiers, "Kitty NumLock+Ctrl+Enter keeps Control");
+        var kCapsCtrlA = parser.Read();
+        Eq(ConsoleKey.A, kCapsCtrlA?.Key, "Kitty CapsLock(64)+Ctrl+A key");
+        Eq(ConsoleModifiers.Control, kCapsCtrlA?.Modifiers, "Kitty CapsLock+Ctrl+A keeps Control");
+        var kNumUp = parser.Read();
+        Eq(ConsoleKey.UpArrow, kNumUp?.Key, "CSI NumLock+UpArrow decodes");
+        Eq((ConsoleModifiers)0, kNumUp?.Modifiers, "CSI NumLock+UpArrow clears NumLock bit");
+        var kNumShiftF4 = parser.Read();
+        Eq(ConsoleKey.F4, kNumShiftF4?.Key, "CSI S F4 decodes");
+        Eq(ConsoleModifiers.Shift, kNumShiftF4?.Modifiers, "CSI S keeps Shift modifier");
+
+        // Super modifier (bit 8 -> mod 9) is safely ignored rather than acting as bare key.
+        Vt("\x1b[13;9u");
+        Eq((ConsoleKeyInfo?)null, parser.Read(), "Kitty Super+Enter is ignored cleanly");
+
+        // Colon subfields: code:shifted:base + omitted mod with text field + F4..F12 + Kitty PUA keys.
+        Vt("\x1b[97:65;2u\x1b[13;;13u\x1b[1092::114;5u\x1b[57414;5u\x1b[57404;1u\x1b[57421;1u\x1b[57425;2u\x1b[57380;1u\x1b[57358;1u");
+        var shiftedA = parser.Read();
+        Eq('A', shiftedA?.KeyChar, "Kitty colon shifted key sets uppercase KeyChar");
+        Eq(ConsoleKey.A, shiftedA?.Key, "Kitty colon shifted key sets ConsoleKey");
+        Eq(ConsoleModifiers.Shift, shiftedA?.Modifiers, "Kitty colon shifted key keeps Shift");
+        Eq(ConsoleKey.Enter, parser.Read()?.Key, "Kitty omitted modifier with associated text decodes Enter");
+        var baseLayout = parser.Read();
+        Eq(ConsoleKey.R, baseLayout?.Key, "Kitty base layout fallback rescues non-Latin Ctrl+R shortcut");
+        Eq(ConsoleModifiers.Control, baseLayout?.Modifiers, "Kitty base layout fallback preserves Control");
+        var kpCtrlEnter = parser.Read();
+        Eq(ConsoleKey.Enter, kpCtrlEnter?.Key, "Kitty KP_ENTER decodes as Enter");
+        Eq(ConsoleModifiers.Control, kpCtrlEnter?.Modifiers, "Kitty KP_ENTER preserves Control");
+        var kp5 = parser.Read();
+        Eq(ConsoleKey.NumPad5, kp5?.Key, "Kitty KP_5 decodes NumPad5");
+        Eq('5', kp5?.KeyChar, "Kitty KP_5 keeps digit char");
+        Eq(ConsoleKey.PageUp, parser.Read()?.Key, "Kitty KP_PAGE_UP decodes PageUp");
+        var kpShiftIns = parser.Read();
+        Eq(ConsoleKey.Insert, kpShiftIns?.Key, "Kitty KP_INSERT decodes Insert");
+        Eq(ConsoleModifiers.Shift, kpShiftIns?.Modifiers, "Kitty KP_INSERT keeps Shift");
+        Eq(ConsoleKey.F17, parser.Read()?.Key, "Kitty F17 PUA codepoint decodes");
+        Eq((ConsoleKeyInfo?)null, parser.Read(), "Kitty CAPS_LOCK lock key is ignored cleanly");
+
+        Vt("\x1bOS\x1b[14~\x1b[15~\x1b[17~\x1b[18~\x1b[19~\x1b[20~\x1b[21~\x1b[23~\x1b[24;4~");
+        foreach (var (expectedKey, expectedMods) in new (ConsoleKey, ConsoleModifiers)[]
+        {
+            (ConsoleKey.F4, 0), (ConsoleKey.F4, 0), (ConsoleKey.F5, 0), (ConsoleKey.F6, 0),
+            (ConsoleKey.F7, 0), (ConsoleKey.F8, 0), (ConsoleKey.F9, 0), (ConsoleKey.F10, 0),
+            (ConsoleKey.F11, 0), (ConsoleKey.F12, ConsoleModifiers.Shift | ConsoleModifiers.Alt)
+        })
+        {
+            var fk = parser.Read();
+            Eq(expectedKey, fk?.Key, $"function key {expectedKey}");
+            Eq(expectedMods, fk?.Modifiers, $"function key {expectedKey} modifiers");
+        }
+
+        // 4. Live keyboard protocol selection + CSI 16t cell pixel geometry + FuiDoctor + FuiSettings persistence.
+        Eq(TerminalKeyboardProtocols.Win32Input, TerminalSurface.KeyboardReportingProtocols(wt, "auto"), "WT auto selects Win32Input");
+        Eq(TerminalKeyboardProtocols.Kitty, TerminalSurface.KeyboardReportingProtocols(wt, "kitty"), "WT override selects Kitty CSI-u");
+        Eq(TerminalKeyboardProtocols.ModifyOtherKeys, TerminalSurface.KeyboardReportingProtocols(wt, "modifyOtherKeys"), "WT override selects modifyOtherKeys");
+        Eq("\x1b[?9001l\x1b[>1u", TerminalSurface.KeyboardTransitionSequence(TerminalKeyboardProtocols.Win32Input, TerminalKeyboardProtocols.Kitty),
+            "live keyboard protocol switch emits restore+enable");
+        Eq("", TerminalSurface.KeyboardTransitionSequence(TerminalKeyboardProtocols.Kitty, TerminalKeyboardProtocols.Kitty),
+            "identical keyboard protocol emits nothing");
+
+        var sixel = new SixelSupport("auto");
+        Eq(false, sixel.HasMeasuredCell, "unmeasured cell starts false");
+        Eq(true, sixel.Reply('t', "6;21;9"), "CSI 16t reply accepted");
+        Eq(true, sixel.HasMeasuredCell, "CSI 16t sets HasMeasuredCell");
+        Eq(9, sixel.MeasuredCell.Width, "CSI 16t width");
+        Eq(21, sixel.MeasuredCell.Height, "CSI 16t height");
+
+        var runtime = new FuiTerminalRuntimeState(160, 48, 936, 65001, "utf-8", true, true,
+            "已确认（DA1 声明 4）", TuiTheme.Resolve("dark"), @"C:\tmp\data",
+            KeyboardProtocols: TerminalKeyboardProtocols.Kitty,
+            KeyboardProtocolMode: "kitty",
+            TerminalProgressMode: "auto",
+            CellPixelWidth: 9,
+            CellPixelHeight: 21);
+        var doctorReport = FuiDoctor.Format(FuiSettings.Default with { KeyboardProtocol = "kitty" }, wt, runtime, wtEnv);
+        Eq(true, doctorReport.Contains("9×21 px/cell", StringComparison.Ordinal) &&
+                 doctorReport.Contains("Kitty CSI-u (>1u)", StringComparison.Ordinal) &&
+                 doctorReport.Contains("OSC 9;4", StringComparison.Ordinal) &&
+                 doctorReport.Contains("OSC 9;9", StringComparison.Ordinal),
+            "doctor includes CSI 16t pixels, keyboard protocol, OSC 9;4, and OSC 9;9");
+
+        var rootPath = Path.Combine(Environment.GetEnvironmentVariable("FUFUCODE_TEST_ROOT") ?? Path.GetTempPath(),
+            "fui-wt-settings-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(rootPath);
+        try
+        {
+            var store = FuiSettingsStore.Load(rootPath);
+            var update = store.Update(s => s with { TerminalProgress = "off", KeyboardProtocol = "kitty" });
+            Eq(true, update.Ok, "settings store accepts terminalProgress and keyboardProtocol");
+            var reloaded = FuiSettingsStore.Load(rootPath);
+            Eq("off", reloaded.Current.TerminalProgress, "terminalProgress persists on disk");
+            Eq("kitty", reloaded.Current.KeyboardProtocol, "keyboardProtocol persists on disk");
+            var template = FuiConfigGuide.BuildAnnotatedTemplate(reloaded.Current);
+            Eq(true, template.Contains("\"terminalProgress\": \"off\"", StringComparison.Ordinal) &&
+                     template.Contains("\"keyboardProtocol\": \"kitty\"", StringComparison.Ordinal),
+                "annotated settings template documents new terminal extension settings");
+        }
+        finally { Directory.Delete(rootPath, true); }
     }
 }

@@ -139,6 +139,8 @@ internal sealed record FuiSettings
     public double MathBrightness { get; init; } = 1.15;
     public string TikzRenderer { get; init; } = "builtin";
     public string GraphicsMode { get; init; } = "auto";
+    public string TerminalProgress { get; init; } = "auto";
+    public string KeyboardProtocol { get; init; } = "auto";
     public bool MarkdownTypographer { get; init; }
     public bool MarkdownNumberedHeadings { get; init; }
     public IReadOnlyDictionary<string, string> Keybindings { get; init; } = FuiKeyBindingCatalog.DefaultBindings;
@@ -424,6 +426,10 @@ internal sealed class FuiSettingsStore
         RequireOneOf(tikzRenderer, "tikzRenderer", FuiSettingCatalog.TikzRendererValues);
         var graphicsMode = ReadString(root, "graphicsMode", "auto");
         RequireOneOf(graphicsMode, "graphicsMode", FuiSettingCatalog.GraphicsModeValues);
+        var terminalProgress = ReadString(root, "terminalProgress", "auto");
+        RequireOneOf(terminalProgress, "terminalProgress", FuiSettingCatalog.TerminalProgressValues);
+        var keyboardProtocol = ReadString(root, "keyboardProtocol", "auto");
+        RequireOneOf(keyboardProtocol, "keyboardProtocol", FuiSettingCatalog.KeyboardProtocolValues);
         var autoTitleMode = root.TryGetProperty("autoTitleMode", out _)
             ? ReadString(root, "autoTitleMode", "first")
             : ReadBool(root, "autoTitle", true) ? "first" : "off";
@@ -496,6 +502,8 @@ internal sealed class FuiSettingsStore
             MathBrightness = ReadDouble(root, "mathBrightness", 1.15),
             TikzRenderer = tikzRenderer,
             GraphicsMode = graphicsMode,
+            TerminalProgress = terminalProgress,
+            KeyboardProtocol = keyboardProtocol,
             MarkdownTypographer = ReadBool(root, "markdownTypographer", false),
             MarkdownNumberedHeadings = ReadBool(root, "markdownNumberedHeadings", false),
             Keybindings = normalizedKeys,
@@ -514,6 +522,7 @@ internal sealed class FuiSettingsStore
         "sidePanelTimeline", "rightPanelOpen", "rightPanelId", "rightPanelRatio",
         "rightPanelTimeline", "hiddenSidePanelTabs", "sessionOpenMode", "autoTitle", "autoTitleMode", "autoTitleInterval", "titleModel", "exitWhileRunning", "mathSyntax", "inlineMathMode",
         "mathColorMode", "mathScale", "mathBrightness", "tikzRenderer", "graphicsMode",
+        "terminalProgress", "keyboardProtocol",
         "markdownTypographer", "markdownNumberedHeadings", "markdownCodeLineNumbers", "keybindings"
     };
 
@@ -549,6 +558,10 @@ internal sealed class FuiSettingsStore
             throw new ArgumentException($"无效 TikZ 渲染器：{settings.TikzRenderer}。");
         if (!FuiSettingCatalog.GraphicsModeValues.Contains(settings.GraphicsMode, StringComparer.Ordinal))
             throw new ArgumentException($"无效终端图形协议：{settings.GraphicsMode}。");
+        if (!FuiSettingCatalog.TerminalProgressValues.Contains(settings.TerminalProgress, StringComparer.Ordinal))
+            throw new ArgumentException($"无效终端进度条设置：{settings.TerminalProgress}。");
+        if (!FuiSettingCatalog.KeyboardProtocolValues.Contains(settings.KeyboardProtocol, StringComparer.Ordinal))
+            throw new ArgumentException($"无效键盘协议设置：{settings.KeyboardProtocol}。");
         var normalizedAutoTitleMode = string.Equals(settings.AutoTitleMode, "manual", StringComparison.OrdinalIgnoreCase)
             ? "off"
             : settings.AutoTitleMode;
@@ -682,6 +695,8 @@ internal sealed class FuiSettingsStore
             writer.WriteNumber("mathBrightness", Math.Round(settings.MathBrightness, 2));
             writer.WriteString("tikzRenderer", settings.TikzRenderer);
             writer.WriteString("graphicsMode", settings.GraphicsMode);
+            writer.WriteString("terminalProgress", settings.TerminalProgress);
+            writer.WriteString("keyboardProtocol", settings.KeyboardProtocol);
             writer.WriteBoolean("markdownTypographer", settings.MarkdownTypographer);
             writer.WriteBoolean("markdownNumberedHeadings", settings.MarkdownNumberedHeadings);
             writer.WriteStartObject("keybindings");

@@ -11,6 +11,7 @@ internal sealed class SixelSupport
     private bool _enabled;
     private bool _replySeen;
     private bool _supportedByReply;
+    private bool _cellMeasured;
     private ImageCells _cell = ImageCells.Default;
 
     internal SixelSupport(string? mode)
@@ -21,6 +22,8 @@ internal sealed class SixelSupport
 
     internal bool Probe => _probe;
     internal ImageCells? Cell => _enabled ? _cell : null;
+    internal ImageCells MeasuredCell => _cell;
+    internal bool HasMeasuredCell => _cellMeasured;
 
     internal void ApplyMode(string? settingsMode)
     {
@@ -65,7 +68,11 @@ internal sealed class SixelSupport
         if (command != 't') return false;
         var fields = parameters.Split(';');
         if (fields is ["6", var h, var w] && int.TryParse(h, out var height) && int.TryParse(w, out var width) &&
-            width is >= 2 and <= 96 && height is >= 4 and <= 144) _cell = _cell with { Width = width, Height = height };
+            width is >= 2 and <= 96 && height is >= 4 and <= 144)
+        {
+            _cellMeasured = true;
+            _cell = _cell with { Width = width, Height = height };
+        }
         return true;
     }
 
