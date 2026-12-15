@@ -415,6 +415,8 @@ internal sealed partial class TuiController
                     if (_picker is not null && _pickerAction == "settings")
                         _picker.ReplaceChoices(CurrentSettingsChoices());
                 }
+                if (done.Id == "compact")
+                    MarkSidebarContextDirty();
                 if (done.PreemptedByApproval) AppendLine("info", notice, images: result.Images);
                 else Info(notice, result.Images);
             }
@@ -429,6 +431,7 @@ internal sealed partial class TuiController
         {
             ClosePicker();
             if (done.Id == "shell") _status = "Shell 命令已取消";
+            else if (done.Id == "compact") _status = "已取消上下文压缩";
         }
         catch (Exception ex)
         {
@@ -693,7 +696,7 @@ internal sealed partial class TuiController
             if (c.Picker && argument.Length == 0)
                 Begin(c.Id, async ct => new(Choices: await backend.ChoicesAsync(c.Id, ct)), cancellable: true);
             else Begin(c.Id, async ct => new(Action: await backend.ExecuteAsync(c.Id, argument, ct)),
-                cancellable: c.Id == "queue" && argument.Length == 0);
+                cancellable: c.Id == "compact" || (c.Id == "queue" && argument.Length == 0));
             return;
         }
         if (c.Kind == CommandKind.Files)

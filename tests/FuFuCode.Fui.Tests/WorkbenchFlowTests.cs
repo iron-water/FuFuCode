@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Threading.Channels;
+using FuFuCode.App.Abstractions;
 using FuFuCode.Core.Security;
 
 namespace FuFuCode.Fui.Tests;
@@ -41,6 +42,7 @@ internal static partial class WorkbenchFlowTests
             Check((await files.PrepareAsync("review", [snapshot], default)).Text.Contains("other fixture"), "human prepare is not blocked by AI file rules");
             permissions.Update(_ => original);
             await CheckGitPreviewAsync(project, files);
+            CheckCompactingIdleProjection(project, data);
 
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(12));
             var s = new Session(project, "first"); var ui = new TuiController(s, cts.Token, data);
@@ -179,5 +181,32 @@ internal static partial class WorkbenchFlowTests
             Disposals++;
             return DisposeGate is { } gate ? new ValueTask(gate.Task) : ValueTask.CompletedTask;
         }
+    }
+
+    private static void CheckCompactingIdleProjection(string project, string data)
+    {
+        // Regression: /compact emits ActivityChanged(Compacting) then ActivityChanged(Idle) with NO TurnSettled.
+        // FumoEventProjection must emit Busy=false on return to Idle so FUI does not stay stuck in "正在压缩上下文"
+        // and block subsequent /model, /thinking, or /compact commands.
+        var ch = Channel.CreateUnbounded<TuiEvent>();
+        var projection = new FumoEventProjection(ch.Writer);
+        projection.OnEvent(new SessionEvent.ActivityChanged(SessionActivity.Compacting));
+        Check(ch.Reader.TryRead(out var busyEv) && busyEv is TuiEvent.Status { Busy: true, Text: "正在压缩上下文" },
+            "Compacting activity projects to busy status");
+        projection.OnEvent(new SessionEvent.ActivityChanged(SessionActivity.Idle));
+        Check(ch.Reader.TryRead(out var idleEv) && idleEv is TuiEvent.Status { Busy: false },
+            "ActivityChanged(Idle) after Compacting must emit Busy=false status");
+
+        // End-to-end through TuiController: after Compacting -> Idle, controller is not busy and allows /model.
+        var s = new Session(project, "compact-idle");
+        var ui = new TuiController(s, CancellationToken.None, data);
+        s.Emit(busyEv!);
+        ui.Update();
+        Check(ui.View().Busy && ui.View().LiveWorkingLabel == "压缩上下文",
+            "TuiController enters compacting working state");
+        s.Emit(idleEv!);
+        ui.Update();
+        Check(!ui.View().Busy && ui.View().LiveWorkingLabel is null,
+            "TuiController leaves busy/compacting state on ActivityChanged(Idle)");
     }
 }

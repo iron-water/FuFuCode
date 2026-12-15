@@ -14,6 +14,7 @@ using System.Runtime.CompilerServices;
 [assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Backend.CapacityClaim))]
 [assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Backend.ChatCompletionSseParser))]
 [assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Backend.CompiledTool))]
+[assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Backend.CompactionOutcome))]
 [assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Backend.ContextRenderer))]
 [assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Backend.ContextSnapshot))]
 [assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Backend.ContextUsageState))]

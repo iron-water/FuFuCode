@@ -48,6 +48,7 @@ internal static class Case02CompactionTests
         await CountStableButCharsShrinkAsync(checks);
         await OverflowRecoveryUsesCompactedProgressAsync(checks);
         await NoProgressOverflowDoesNotLoopAsync(checks);
+        await ManualCompactStreamsReportsErrorsAndSupportsForceFallbackAsync(checks);
     }
 
     private static async Task CoveredPrefixOnlyAsync(Checks checks)
@@ -235,6 +236,52 @@ internal static class Case02CompactionTests
                 Content(message) == "TAIL-NOPROGRESS"), "无进展后尾组仍逐字保留");
     }
 
+    private static async Task ManualCompactStreamsReportsErrorsAndSupportsForceFallbackAsync(Checks checks)
+    {
+        // 1) 流式客户端 + low 推理强度 + 压缩后清空陈旧 _lastPromptTokens
+        var streamingClient = new StreamingCapturingClient(() => "## 1. 用户目标\n流式摘要成功");
+        var streamEngine = newEngine(streamingClient);
+        var lastPromptField = typeof(PureCSharpAgentEngine)
+            .GetField("_lastPromptTokens", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        lastPromptField.SetValue(streamEngine, 237_500L);
+        streamEngine.RestoreHistory(BuildHistory(40, 7_000));
+        var streamed = await streamEngine.CompactNowDetailedAsync("gpt-6.3-astra", aggressive: false);
+        checks.Check(streamed.Compacted, "手动 /compact 在流式客户端上成功压缩");
+        checks.Check(!streamed.UsedDeterministicFallback, "流式摘要成功时未走结构化回退");
+        checks.Check(streamingClient.StreamingCalls >= 1 && streamingClient.NonStreamingCalls == 0,
+            "摘要请求优先使用流式接口而非阻塞式 GenerateAsync");
+        checks.Check(streamingClient.Requests.All(r => r.ReasoningEffort == "low"),
+            "摘要请求显式使用 low 推理强度避免触发上游超时");
+        checks.Equal(0L, (long)lastPromptField.GetValue(streamEngine)!, "压缩成功后清零陈旧 _lastPromptTokens");
+        checks.Check(streamed.AfterChars < streamed.BeforeChars / 2, "多轮推进明显压低超大历史字符量");
+        AssertToolPairing(History(streamEngine), checks);
+
+        // 2) 非 force 模式下摘要失败必须如实返回失败原因，而非误报“无需压缩”
+        var failClient = new CapturingClient(() => throw new ModelClientException(
+            ModelClientErrorKind.ServerError, "502 unexpected EOF", 502));
+        var failEngine = newEngine(failClient);
+        failEngine.RestoreHistory(BuildHistory(16, 7_000));
+        var beforeFailCount = History(failEngine).Count;
+        var failed = await failEngine.CompactNowDetailedAsync("gpt-6.3-astra", aggressive: false);
+        checks.Check(!failed.Compacted, "非 force 摘要失败不修改历史");
+        checks.Equal(beforeFailCount, History(failEngine).Count, "非 force 摘要失败保留完整历史");
+        checks.Check(!string.IsNullOrWhiteSpace(failed.FailureReason) &&
+            failed.FailureReason!.Contains("502", StringComparison.Ordinal) &&
+            failed.FailureReason.Contains("/compact force", StringComparison.Ordinal),
+            "非 force 摘要失败返回真实原因并提示 /compact force");
+
+        // 3) /compact force（aggressive=true）在摘要模型失败时自动退回确定性结构化压缩
+        var forced = await failEngine.CompactNowDetailedAsync("gpt-6.3-astra", aggressive: true);
+        checks.Check(forced.Compacted && forced.UsedDeterministicFallback,
+            "/compact force 在摘要模型 502 时启用结构化回退完成压缩");
+        checks.Check(forced.AfterChars < forced.BeforeChars, "/compact force 结构化回退确实缩小字符量");
+        checks.Check(History(failEngine).Any(m => Content(m).Contains("[上下文摘要（结构化回退）", StringComparison.Ordinal)),
+            "结构化回退写入明确摘要头");
+        checks.Check(History(failEngine).Any(m => Content(m).Contains("[压缩时保留的状态台账]", StringComparison.Ordinal)),
+            "结构化回退保留确定性状态台账");
+        AssertToolPairing(History(failEngine), checks);
+    }
+
     private static PureCSharpAgentEngine newEngine(IPureModelClient client)
     {
         var engine = new PureCSharpAgentEngine(modelClient: client);
@@ -408,6 +455,32 @@ internal static class Case02CompactionTests
                 throw new ModelClientException(ModelClientErrorKind.InvalidRequest,
                     "maximum context length exceeded", 400, "context_length_exceeded");
             return Task.FromResult(PureModelResponse.FromText("完成"));
+        }
+    }
+
+    private sealed class StreamingCapturingClient : IPureModelClient, IStreamingModelClient
+    {
+        private readonly Func<string> _reply;
+        public List<PureModelRequest> Requests { get; } = [];
+        public int StreamingCalls { get; private set; }
+        public int NonStreamingCalls { get; private set; }
+
+        public StreamingCapturingClient(Func<string> reply) => _reply = reply;
+
+        public Task<PureModelResponse> GenerateAsync(PureModelRequest request, CancellationToken cancellationToken = default)
+        {
+            NonStreamingCalls++;
+            Requests.Add(request);
+            return Task.FromResult(PureModelResponse.FromText(_reply()));
+        }
+
+        public Task<PureModelResponse> GenerateStreamingAsync(PureModelRequest request,
+            ModelStreamCallbacks? callbacks = null, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            StreamingCalls++;
+            Requests.Add(request);
+            return Task.FromResult(PureModelResponse.FromText(_reply()));
         }
     }
 }

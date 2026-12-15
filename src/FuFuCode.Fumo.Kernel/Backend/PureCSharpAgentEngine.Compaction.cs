@@ -10,10 +10,37 @@ using FuFuCode.Core.Diagnostics;
 
 namespace FuFuCode.Core.Backend;
 
+/// <summary>显式上下文压缩的结构化结果（区分真实无需压缩、失败原因与结构化回退）。</summary>
+public sealed record CompactionOutcome(
+    bool Compacted,
+    int BeforeMessages,
+    int AfterMessages,
+    long BeforeChars,
+    long AfterChars,
+    string? FailureReason = null,
+    bool UsedDeterministicFallback = false);
+
 public sealed partial class PureCSharpAgentEngine
 {
+    private static readonly TimeSpan NormalSummaryTimeout = TimeSpan.FromSeconds(90);
+    private static readonly TimeSpan AggressiveSummaryTimeout = TimeSpan.FromSeconds(45);
+
     /// <summary>主动触发一次上下文压缩（供 /compact 等显式命令使用）。</summary>
     public async Task<(bool Compacted, int BeforeMessages, int AfterMessages, long BeforeChars, long AfterChars)> CompactNowAsync(
+        string? modelId = null,
+        bool aggressive = false,
+        CancellationToken cancellationToken = default)
+    {
+        var outcome = await CompactNowDetailedAsync(modelId, aggressive, cancellationToken).ConfigureAwait(false);
+        return (outcome.Compacted, outcome.BeforeMessages, outcome.AfterMessages, outcome.BeforeChars, outcome.AfterChars);
+    }
+
+    /// <summary>
+    /// 主动触发一次上下文压缩并返回结构化结果（区分“无需压缩”与摘要失败/异常），
+    /// 供 /compact 与 /compact force 使用。大历史在手动压缩下最多连续推进 4 轮，
+    /// 避免单次 transcriptBudget 只消化冰山一角；aggressive 模式下摘要模型超时/失败时自动退回确定性结构化摘要。
+    /// </summary>
+    public async Task<CompactionOutcome> CompactNowDetailedAsync(
         string? modelId = null,
         bool aggressive = false,
         CancellationToken cancellationToken = default)
@@ -25,10 +52,47 @@ public sealed partial class PureCSharpAgentEngine
             await ResolveContextTokensAsync(effectiveModel, cancellationToken).ConfigureAwait(false);
             var beforeMessages = _history.Count;
             var beforeChars = TotalChars(_history);
-            var compacted = await CompactIfNeededAsync(_history, effectiveModel, cancellationToken,
-                force: true, aggressive: aggressive).ConfigureAwait(false);
-            if (compacted) _compactionDeferred = true;
-            return (compacted, beforeMessages, _history.Count, beforeChars, TotalChars(_history));
+
+            var compactedAny = false;
+            var usedFallback = false;
+            string? failureReason = null;
+            var limit = _contextResolved ? _resolvedContextTokens : null;
+            var targetChars = limit is { } context
+                ? (long)(context * (aggressive ? 0.25 : 0.45) * 3)
+                : (aggressive ? 60_000 : 180_000);
+
+            const int maxPasses = 4;
+            for (var pass = 0; pass < maxPasses; pass++)
+            {
+                var passBeforeChars = TotalChars(_history);
+                var step = await CompactCoreAsync(
+                    _history, effectiveModel, cancellationToken,
+                    force: true,
+                    aggressive: aggressive,
+                    allowDeterministicFallback: aggressive,
+                    adaptiveClip: true,
+                    summaryTimeout: aggressive ? AggressiveSummaryTimeout : NormalSummaryTimeout).ConfigureAwait(false);
+                if (!step.Compacted)
+                {
+                    if (!compactedAny) failureReason = step.FailureReason;
+                    break;
+                }
+                compactedAny = true;
+                usedFallback |= step.UsedDeterministicFallback;
+                _compactionDeferred = true;
+                var passAfterChars = TotalChars(_history);
+                if (passAfterChars <= targetChars || passAfterChars >= passBeforeChars)
+                    break;
+            }
+
+            return new CompactionOutcome(
+                compactedAny,
+                beforeMessages,
+                _history.Count,
+                beforeChars,
+                TotalChars(_history),
+                compactedAny ? null : failureReason,
+                usedFallback);
         }
         finally
         {
@@ -139,23 +203,42 @@ public sealed partial class PureCSharpAgentEngine
     private async Task<bool> CompactIfNeededAsync(List<PureAgentMessage> history, string? modelId,
         CancellationToken cancellationToken, bool force = false, bool aggressive = false)
     {
+        var result = await CompactCoreAsync(
+            history, modelId, cancellationToken,
+            force: force,
+            aggressive: aggressive,
+            allowDeterministicFallback: false,
+            adaptiveClip: false,
+            summaryTimeout: NormalSummaryTimeout).ConfigureAwait(false);
+        return result.Compacted;
+    }
+
+    private readonly record struct CompactionPassResult(bool Compacted, string? FailureReason = null, bool UsedDeterministicFallback = false);
+
+    private async Task<CompactionPassResult> CompactCoreAsync(List<PureAgentMessage> history, string? modelId,
+        CancellationToken cancellationToken, bool force, bool aggressive, bool allowDeterministicFallback,
+        bool adaptiveClip, TimeSpan? summaryTimeout)
+    {
         var limit = _contextResolved ? _resolvedContextTokens : null;
         // 压缩窗口同样按真实窗口缩放：未知时才使用固定的保守窗口。
         var keepRecent = aggressive ? Math.Max(1, Parameters.RecentMessages / 2) : Parameters.RecentMessages;
         var keepRecentChars = limit is { } context
             ? (long)(context * (aggressive ? 0.08 : 0.15) * 3)
             : (aggressive ? 30_000 : 120_000);
+        // 摘要输入上限控制在 120k 字符以内，避免单次摘要 prompt 过大触发中转网关读超时。
         var transcriptBudget = limit is { } contextBudget
-            ? Math.Clamp((long)(contextBudget * 0.25 * 3), 30_000, 240_000)
+            ? Math.Clamp((long)(contextBudget * 0.25 * 3), 30_000, 120_000)
             : 60_000;
         // 摘要输入必须逐条截断：单个超大工具结果若原样渲染，会永久挤不进 transcriptBudget，
         // 导致 coveredThrough 停在它之前、整个大组被原样保留，尾预算形同虚设。
-        const int summaryContentChars = 6_000;
-        const int summaryArgumentsChars = 800;
+        // 仅在手动 /compact force（allowDeterministicFallback）下进一步收紧单条截断，
+        // 保持自动 overflow 恢复与 Case02/Case06 的 6000/800 截断语义一致。
+        var summaryContentChars = allowDeterministicFallback ? 2_000 : 6_000;
+        var summaryArgumentsChars = allowDeterministicFallback ? 400 : 800;
 
         var total = TotalChars(history);
-        if (history.Count <= keepRecent + 1) return false;
-        if (!force && total <= PhysicalHistoryChars) return false;
+        if (history.Count <= keepRecent + 1) return new(false);
+        if (!force && total <= PhysicalHistoryChars) return new(false);
 
         var system = history.Count > 0 && history[0].Role == PureAgentRole.System ? history[0] : null;
         var start = system is null ? 0 : 1;
@@ -165,7 +248,9 @@ public sealed partial class PureCSharpAgentEngine
         var pinned = FindPinnedInstructions(history, start);
 
         var groups = NativeHistoryGroups.Enumerate(history, start);
-        if (groups.Count < 2 || groups.Any(group => !group.Complete)) return false;
+        if (groups.Count < 2) return new(false);
+        if (groups.Any(group => !group.Complete))
+            return new(false, "历史中存在未配对的工具调用记录，暂无法安全压缩。");
         // 至少保留最新完整组；该组自身超预算时也不拆开工具配对。
         var firstRecentGroup = groups.Count - 1;
         long recentChars = groups[firstRecentGroup].Characters;
@@ -178,6 +263,18 @@ public sealed partial class PureCSharpAgentEngine
             firstRecentGroup--;
             recentChars += previous.Characters;
             recentCount += previous.End - previous.Start;
+        }
+        if (adaptiveClip && firstRecentGroup > 0)
+        {
+            var candidateMessages = groups[firstRecentGroup - 1].End - start;
+            if (candidateMessages > 16)
+            {
+                // 手动 /compact 面对几百条超大历史时，按候选条数自适应收紧单条截断，
+                // 让 1~2 次流式摘要调用就能消化整段积压，而不是反复发多次大请求。
+                var targetPerMessage = (int)Math.Clamp(transcriptBudget / Math.Max(1, candidateMessages) - 64, 320, summaryContentChars);
+                summaryContentChars = Math.Min(summaryContentChars, targetPerMessage);
+                summaryArgumentsChars = Math.Min(summaryArgumentsChars, Math.Clamp(targetPerMessage / 2, 160, summaryArgumentsChars));
+            }
         }
         // Summary coverage is a prefix of complete groups. A group is retired only when its
         // entire transcript fit the budget; an oversized group and every later message stay live.
@@ -236,7 +333,38 @@ public sealed partial class PureCSharpAgentEngine
         }
 
         var omitted = coveredThrough - start;
-        if (omitted == 0) return false;
+        if (omitted == 0)
+        {
+            if (allowDeterministicFallback && firstRecentGroup > 0)
+            {
+                // /compact force 兜底：若最旧整组仍大于单次摘要文本预算，按确定性台账直接收束早先完整组。
+                coveredThrough = groups[firstRecentGroup - 1].End;
+                omitted = coveredThrough - start;
+                for (var i = start; i < coveredThrough; i++)
+                {
+                    var message = history[i];
+                    if (message.Role != PureAgentRole.Tool) pendingCommands.Clear();
+                    if (message.ToolCalls is { Count: > 0 } calls)
+                    {
+                        foreach (var call in calls)
+                        {
+                            CollectTouchedFile(call, filesTouched);
+                            CollectCommand(call, commands, pendingCommands);
+                        }
+                    }
+                    if (message.Role == PureAgentRole.Tool && message.Content is { Length: > 0 } toolText)
+                    {
+                        if (toolText.Contains("tool_use_error", StringComparison.Ordinal)) failedTools++;
+                        if (message.ToolCallId is { } id && pendingCommands.Remove(id, out var commandIndex))
+                            commands[commandIndex] = (commands[commandIndex].Command, TryReadExitCode(toolText));
+                    }
+                }
+            }
+            else
+            {
+                return new(false, "最旧的消息组体积超过单次摘要预算，未修改历史；请改用 /compact force 强制压缩。");
+            }
+        }
 
         var fileHint = filesTouched.Count > 0
             ? $"涉及文件（按出现顺序，最多 20 个）：{string.Join(", ", filesTouched.Take(20))}"
@@ -246,40 +374,84 @@ public sealed partial class PureCSharpAgentEngine
         var ledger = BuildStateLedger(filesTouched, commands, failedTools);
 
         string summary;
-        try
+        var usedDeterministicFallback = false;
+        if (transcript.Length == 0 && allowDeterministicFallback)
         {
-            // 压缩摘要是一次隐藏的模型调用：单独计时，避免它拉高“回合变慢”却无从定位。
-            using var summarizeSpan = PerfTracer.Step("model.summarize", "omittedMessages", PerfTracer.Invariant(omitted));
-            var response = await _modelClient.GenerateAsync(new PureModelRequest(
-                new[]
-                {
-                    new PureAgentMessage(PureAgentRole.System,
-                        "你是编码 Agent 的上下文压缩器。把以下对话压缩为可继续工作的交接摘要。" +
-                        "必须按以下标题输出，信息不足时写“无”，不要编造：\n" +
-                        "## 1. 用户目标与硬约束\n逐条列出，用户明确给出的路径/命名/格式/禁止事项保留原文。\n" +
-                        "## 2. 已完成工作\n已创建/修改/删除的文件，以及每个文件的关键改动点。\n" +
-                        "## 3. 关键决策与理由\n选择了什么方案，放弃了什么，为什么。\n" +
-                        "## 4. 错误与修复\n遇到的报错、失败命令、被拒绝的工具调用，以及是否已修复。\n" +
-                        "## 5. 验证状态\n实际运行过的测试/命令及结果；未验证项必须明确标注。\n" +
-                        "## 6. 待办与下一步\n按优先级列出未完成项与下一步动作。\n" +
-                        "## 7. 关键事实\n继续工作所需的符号名、行号、接口签名、数据形状；只写已经确认过的事实。\n" +
-                        "只输出摘要，不要评论，不要使用代码块包裹整个答复。"),
-                    new PureAgentMessage(PureAgentRole.User,
-                        $"{fileHint}\n{ledger}\n\n--- 对话记录 ---\n{transcript}")
-                },
-                Array.Empty<string>(), modelId), cancellationToken).ConfigureAwait(false);
-            // An empty answer is not a summary; never retire messages without one.
-            if (string.IsNullOrWhiteSpace(response.Text)) return false;
-            summary = $"[上下文摘要：早先 {omitted} 条消息已压缩]\n{response.Text}";
+            summary = BuildDeterministicSummary(history, start, coveredThrough, omitted, fileHint, ledger,
+                "最旧消息组超过单次摘要预算");
+            usedDeterministicFallback = true;
         }
-        catch (OperationCanceledException)
+        else
         {
-            throw;
-        }
-        catch
-        {
-            // The summarizer failed: keep the full history so a later attempt can retry.
-            return false;
+            string? summarizerError = null;
+            string? modelSummary = null;
+            using var summaryTimeoutCts = summaryTimeout is { } st && st > TimeSpan.Zero
+                ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
+                : null;
+            if (summaryTimeoutCts is not null && summaryTimeout is { } timeoutSpan)
+                summaryTimeoutCts.CancelAfter(timeoutSpan);
+            var summaryToken = summaryTimeoutCts?.Token ?? cancellationToken;
+
+            try
+            {
+                // 压缩摘要是一次隐藏的模型调用：优先走流式 + low 推理强度，避免 non-streaming 长时间静默触发网关 502/524 超时。
+                using var summarizeSpan = PerfTracer.Step("model.summarize", "omittedMessages", PerfTracer.Invariant(omitted));
+                var summaryRequest = new PureModelRequest(
+                    new[]
+                    {
+                        new PureAgentMessage(PureAgentRole.System,
+                            "你是编码 Agent 的上下文压缩器。把以下对话压缩为可继续工作的交接摘要。" +
+                            "必须按以下标题输出，信息不足时写“无”，不要编造：\n" +
+                            "## 1. 用户目标与硬约束\n逐条列出，用户明确给出的路径/命名/格式/禁止事项保留原文。\n" +
+                            "## 2. 已完成工作\n已创建/修改/删除的文件，以及每个文件的关键改动点。\n" +
+                            "## 3. 关键决策与理由\n选择了什么方案，放弃了什么，为什么。\n" +
+                            "## 4. 错误与修复\n遇到的报错、失败命令、被拒绝的工具调用，以及是否已修复。\n" +
+                            "## 5. 验证状态\n实际运行过的测试/命令及结果；未验证项必须明确标注。\n" +
+                            "## 6. 待办与下一步\n按优先级列出未完成项与下一步动作。\n" +
+                            "## 7. 关键事实\n继续工作所需的符号名、行号、接口签名、数据形状；只写已经确认过的事实。\n" +
+                            "只输出摘要，不要评论，不要使用代码块包裹整个答复。"),
+                        new PureAgentMessage(PureAgentRole.User,
+                            $"{fileHint}\n{ledger}\n\n--- 对话记录 ---\n{transcript}")
+                    },
+                    Array.Empty<string>(), modelId, ReasoningEffort: "low");
+                var response = _modelClient is IStreamingModelClient streamingClient
+                    ? await streamingClient.GenerateStreamingAsync(summaryRequest, ModelStreamCallbacks.None, summaryToken).ConfigureAwait(false)
+                    : await _modelClient.GenerateAsync(summaryRequest, summaryToken).ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(response.Text))
+                    modelSummary = response.Text;
+                else
+                    summarizerError = "摘要模型返回了空内容";
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (OperationCanceledException)
+            {
+                summarizerError = $"摘要模型请求超时（超过 {(int)(summaryTimeout?.TotalSeconds ?? 90)} 秒）";
+            }
+            catch (Exception ex)
+            {
+                summarizerError = SummarizeException(ex);
+            }
+
+            if (!string.IsNullOrWhiteSpace(modelSummary))
+            {
+                summary = $"[上下文摘要：早先 {omitted} 条消息已压缩]\n{modelSummary}";
+            }
+            else if (allowDeterministicFallback)
+            {
+                summary = BuildDeterministicSummary(history, start, coveredThrough, omitted, fileHint, ledger,
+                    summarizerError ?? "摘要模型不可用");
+                usedDeterministicFallback = true;
+            }
+            else
+            {
+                // The summarizer failed: keep the full history so a later attempt can retry,
+                // and surface the actual reason instead of falsely claiming compaction wasn't needed.
+                var reason = summarizerError ?? "摘要模型返回空内容";
+                return new(false, $"上下文压缩失败：{reason}（历史未修改；可改用 /compact force 按结构化台账强制压缩）。");
+            }
         }
 
         var ids = history.Skip(start).Take(omitted).Select(m => m.EntryId).ToHashSet();
@@ -320,10 +492,71 @@ public sealed partial class PureCSharpAgentEngine
                 history.Add(new PureAgentMessage(PureAgentRole.Assistant,
                     $"[压缩时保留的计划快照]\n{planSnapshot}"));
             history.AddRange(kept);
+            _lastPromptTokens = 0;
             ActivatePendingClient();
             NewGeneration("compact", history, _requestedFrame ?? Events.Frame);
         }
-        return true;
+        return new(true, UsedDeterministicFallback: usedDeterministicFallback);
+    }
+
+    private static string SummarizeException(Exception ex)
+    {
+        var msg = ex.GetBaseException().Message?.Replace('\r', ' ').Replace('\n', ' ').Trim();
+        if (string.IsNullOrWhiteSpace(msg)) return ex.GetType().Name;
+        return msg.Length <= 180 ? msg : msg[..180] + "…";
+    }
+
+    private static string BuildDeterministicSummary(
+        List<PureAgentMessage> history,
+        int start,
+        int coveredThrough,
+        int omitted,
+        string fileHint,
+        string ledger,
+        string fallbackReason)
+    {
+        var sb = new StringBuilder(2048);
+        sb.Append("[上下文摘要（结构化回退）：早先 ").Append(omitted)
+          .Append(" 条消息已压缩；原因：").Append(fallbackReason).AppendLine("]");
+        sb.AppendLine(fileHint);
+
+        var recentUserNotes = new List<string>(6);
+        var recentAssistantNotes = new List<string>(6);
+        for (var i = start; i < coveredThrough; i++)
+        {
+            var m = history[i];
+            if (string.IsNullOrWhiteSpace(m.Content)) continue;
+            var text = m.Content.Trim();
+            if (text.StartsWith("【", StringComparison.Ordinal) ||
+                text.StartsWith("[压缩时保留的", StringComparison.Ordinal) ||
+                text.StartsWith("[预算提示]", StringComparison.Ordinal))
+                continue;
+            if (m.Role == PureAgentRole.User)
+            {
+                if (recentUserNotes.Count == 6) recentUserNotes.RemoveAt(0);
+                recentUserNotes.Add(ClipForSummary(text.Replace('\r', ' ').Replace('\n', ' '), 320));
+            }
+            else if (m.Role == PureAgentRole.Assistant)
+            {
+                if (recentAssistantNotes.Count == 6) recentAssistantNotes.RemoveAt(0);
+                recentAssistantNotes.Add(ClipForSummary(text.Replace('\r', ' ').Replace('\n', ' '), 360));
+            }
+        }
+
+        if (recentUserNotes.Count > 0)
+        {
+            sb.AppendLine("## 早先用户指令摘录");
+            foreach (var note in recentUserNotes)
+                sb.Append("- ").AppendLine(note);
+        }
+        if (recentAssistantNotes.Count > 0)
+        {
+            sb.AppendLine("## 早先助手结论摘录");
+            foreach (var note in recentAssistantNotes)
+                sb.Append("- ").AppendLine(note);
+        }
+        sb.AppendLine(ledger);
+        return sb.ToString().TrimEnd();
     }
 
     /// <summary>

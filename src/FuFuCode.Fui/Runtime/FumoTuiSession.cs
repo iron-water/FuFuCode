@@ -743,6 +743,13 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
             _settled = settled;
             return;
         }
+        if (e is SessionEvent.ActivityChanged { Activity: SessionActivity.Idle } &&
+            _projection.Activity == SessionActivity.Compacting &&
+            _inflight == 0)
+        {
+            _workerPending = false;
+            _settledWhileInflight = false;
+        }
         _projection.OnEvent(e);
     }
 

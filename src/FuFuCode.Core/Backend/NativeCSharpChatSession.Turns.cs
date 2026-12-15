@@ -349,11 +349,16 @@ public sealed partial class NativeCSharpChatSession
             emittedCompacting = true;
             Emit(new SessionEvent.ActivityChanged(SessionActivity.Compacting));
             TrySyncFromDiskIfNewer(out _);
-            var res = await pureEngine.CompactNowAsync(_modelId, aggressive, cancellationToken).ConfigureAwait(false);
+            var res = await pureEngine.CompactNowDetailedAsync(_modelId, aggressive, cancellationToken).ConfigureAwait(false);
             if (!res.Compacted)
+            {
+                if (!string.IsNullOrWhiteSpace(res.FailureReason))
+                    throw new InvalidOperationException(res.FailureReason);
                 return $"当前上下文尚无需压缩（{res.BeforeMessages} 条消息 · {res.BeforeChars:N0} 字符）。";
+            }
             PersistHistory();
-            return $"上下文已压缩：{res.BeforeMessages} → {res.AfterMessages} 条消息（{res.BeforeChars:N0} → {res.AfterChars:N0} 字符）。";
+            var modeNote = res.UsedDeterministicFallback ? "（已启用结构化回退）" : "";
+            return $"上下文已压缩{modeNote}：{res.BeforeMessages} → {res.AfterMessages} 条消息（{res.BeforeChars:N0} → {res.AfterChars:N0} 字符）。";
         }
         finally
         {

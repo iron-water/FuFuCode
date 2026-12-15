@@ -50,6 +50,7 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
     public int ThinkingCount { get { lock (_gate) return _thinkingCount; } }
     public int ErrorCount { get { lock (_gate) return _errorCount; } }
     public int QueuedCount { get { lock (_gate) return _queue?.QueuedCount ?? 0; } }
+    public SessionActivity Activity { get { lock (_gate) return _activity; } }
 
     public void ExpectUserImages(IReadOnlyList<TuiImage>? images)
     {
@@ -368,7 +369,19 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
                     _messages.Remove(final.MessageId);
                     break;
                 case SessionEvent.ActivityChanged { Activity: SessionActivity.Idle }:
+                    var previousActivity = _activity;
                     _activity = SessionActivity.Idle;
+                    // Non-turn compaction returns directly to Idle without emitting TurnSettled;
+                    // clear FUI's busy state immediately. (Cancelling belongs to a running turn that
+                    // will immediately follow with TurnSettled(Interrupted).)
+                    if (previousActivity == SessionActivity.Compacting)
+                    {
+                        var idlePending = _queue;
+                        var idleQueued = idlePending?.QueuedCount ?? 0;
+                        writer.TryWrite(new TuiEvent.Status(
+                            idleQueued > 0 ? FormatQueueStatus(idlePending, idleQueued) : "就绪",
+                            idleQueued > 0));
+                    }
                     break;
                 case SessionEvent.ActivityChanged activity:
                     _activity = activity.Activity;
