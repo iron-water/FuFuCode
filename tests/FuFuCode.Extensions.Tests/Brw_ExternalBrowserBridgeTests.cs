@@ -122,6 +122,34 @@ internal static class ExternalBrowserBridgeTests
             check(cdpToolRes.Success && cdpToolRes.Content.Contains("nodes", StringComparison.Ordinal),
                 "external_browser_cdp 正常接收并回传结果");
 
+            var flatNavExec = tools.ExecuteAsync(new FuFuCode.Core.Backend.PureToolCall(
+                "ext-flat-nav",
+                FuFuCode.Extensions.BrowserUse.BrowserUseTools.ExternalActionTool,
+                "{\"action\":\"NAVIGATE\",\"url\":\"https://example.com/flat\"}"),
+                System.Threading.CancellationToken.None);
+            var flatCmd = GetJson(http, "/api/next", "test-token");
+            check(flatCmd.GetProperty("action").GetString() == "navigate" &&
+                  flatCmd.GetProperty("arguments").GetProperty("url").GetString() == "https://example.com/flat",
+                "external_browser_action 支持大小写 action 与顶层平铺参数自动打包为 arguments");
+            Send(http, HttpMethod.Post, "/api/result",
+                "{\"id\":" + JsonSerializer.Serialize(flatCmd.GetProperty("id").GetString()) + ",\"ok\":true,\"result\":{\"ok\":true}}",
+                "test-token");
+            check(flatNavExec.GetAwaiter().GetResult().Success, "平铺参数 external_browser_action 正确执行并返回");
+
+            var stringCdpExec = tools.ExecuteAsync(new FuFuCode.Core.Backend.PureToolCall(
+                "ext-str-cdp",
+                FuFuCode.Extensions.BrowserUse.BrowserUseTools.ExternalCdpTool,
+                "{\"method\":\"DOM.getDocument\",\"params\":\"{\\\"depth\\\":2}\",\"tab_id\":5}"),
+                System.Threading.CancellationToken.None);
+            var stringCdpCmd = GetJson(http, "/api/next", "test-token");
+            check(stringCdpCmd.GetProperty("arguments").GetProperty("params").GetProperty("depth").GetInt32() == 2 &&
+                  stringCdpCmd.GetProperty("arguments").GetProperty("tabId").GetInt32() == 5,
+                "external_browser_cdp 支持字符串化 params 与 tab_id 别名");
+            Send(http, HttpMethod.Post, "/api/result",
+                "{\"id\":" + JsonSerializer.Serialize(stringCdpCmd.GetProperty("id").GetString()) + ",\"ok\":true,\"result\":{\"ok\":true}}",
+                "test-token");
+            check(stringCdpExec.GetAwaiter().GetResult().Success, "字符串化 params external_browser_cdp 正确回传");
+
             var stopped = Send(http, HttpMethod.Get, "/api/status", null, null);
             check(stopped.Status == HttpStatusCode.OK, "停止前服务仍可查询");
         }

@@ -82,7 +82,7 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
         using var doc = JsonDocument.Parse(argumentsJson);
         var args = doc.RootElement;
         if (args.ValueKind != JsonValueKind.Object || !args.TryGetProperty("cwd", out var cwd) ||
-            cwd.ValueKind != JsonValueKind.String || cwd.GetString() is not { Length: > 0 } requested) return null;
+            cwd.ValueKind != JsonValueKind.String || cwd.GetString()?.Trim() is not { Length: > 0 } requested) return null;
         CommandDirectory directory;
         try { directory = CommandDirectoryGrants.Resolve(workspaceRoot, requested); }
         catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException or NotSupportedException)
@@ -103,7 +103,7 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
     private static string ShellName(JsonElement args)
     {
         var requested = args.TryGetProperty("shell", out var shell) && shell.ValueKind == JsonValueKind.String &&
-            shell.GetString() is { Length: > 0 } id ? id : null;
+            shell.GetString()?.Trim() is { Length: > 0 } id ? id : null;
         return CommandShells.Resolve(requested ?? FumoRuntimeSettings.Current.Shell, out _)?.Kind.DisplayName ?? requested ?? "默认 shell";
     }
     public Func<string, CapabilityDescriptor> Describe { get; set; } = ProductionToolDispatcher.Describe;
@@ -118,9 +118,11 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
         {
             if (descriptor.ChangesWorkspace && descriptor.PathArgument is { } writePathKey)
             {
-                var rawPath = args.TryGetProperty(writePathKey, out var wp) ? wp.GetString() ?? "." : ".";
-                if (FileAction(rawPath, "write", s) == SecurityAction.Deny)
-                    return new(SecurityAction.Deny, "kernel-data", DescribeFileDenial(rawPath, "write"));
+                foreach (var rawPath in ResolvePolicyPaths(args, writePathKey, descriptor.LineSelector, checkFilesArray: true))
+                {
+                    if (FileAction(rawPath, "write", s) == SecurityAction.Deny)
+                        return new(SecurityAction.Deny, "kernel-data", DescribeFileDenial(rawPath, "write"));
+                }
             }
             return new(SecurityAction.Allow, "policy", "安全中心已关闭。");
         }
@@ -128,17 +130,20 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
         bool builtin = descriptor.Trust != TrustTier.External;
         if (descriptor.PathArgument is { } pathKey)
         {
-            var path = args.TryGetProperty(pathKey, out var p) ? p.GetString() ?? "." : ".";
-            // read_file permits path:line selectors; protect the underlying path as well.
-            if (descriptor.LineSelector) path = Regex.Replace(path, @":-?\d+(?:[-+,\d]*)$", "");
             var operation = descriptor.ChangesWorkspace ? "write" : "read";
-            var action = FileAction(path, operation, s);
-            decisions.Add(new(action,
-                action == SecurityAction.Deny && IsPrivateDataPath(path) ? "kernel-data" : "file",
-                action == SecurityAction.Deny ? DescribeFileDenial(path, operation) : "文件访问规则"));
+            foreach (var path in ResolvePolicyPaths(args, pathKey, descriptor.LineSelector, checkFilesArray: descriptor.ChangesWorkspace))
+            {
+                var action = FileAction(path, operation, s);
+                decisions.Add(new(action,
+                    action == SecurityAction.Deny && IsPrivateDataPath(path) ? "kernel-data" : "file",
+                    action == SecurityAction.Deny ? DescribeFileDenial(path, operation) : "文件访问规则"));
+            }
         }
         if (!s.Enabled)
-            return decisions.FirstOrDefault() ?? new(SecurityAction.Allow, "policy", "安全中心已关闭。");
+            return decisions.FirstOrDefault(d => d.Action == SecurityAction.Deny)
+                ?? decisions.FirstOrDefault(d => d.Action == SecurityAction.Ask)
+                ?? decisions.FirstOrDefault()
+                ?? new(SecurityAction.Allow, "policy", "安全中心已关闭。");
         if (Describe(call.Name).Effects.HasFlag(ToolEffect.Execute))
         {
             var command = args.TryGetProperty("command", out var c) ? c.GetString() ?? "" : "";
@@ -147,7 +152,7 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
         if (!builtin)
         {
             var action = args.TryGetProperty("action", out var actionElem) && actionElem.ValueKind == JsonValueKind.String
-                ? actionElem.GetString()
+                ? actionElem.GetString()?.Trim().ToLowerInvariant()
                 : null;
             if (string.Equals(call.Name, McpGatewayDispatcher.ToolName, StringComparison.Ordinal) &&
                 action is "upsert_server" or "remove_server" or "toggle_server")
@@ -171,6 +176,51 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
             ?? decisions.FirstOrDefault(d => d.Action == SecurityAction.Ask)
             ?? new(SecurityAction.Allow, "tool", "安全检查通过。");
     }
+
+    private static List<string> ResolvePolicyPaths(JsonElement args, string pathKey, bool lineSelector, bool checkFilesArray)
+    {
+        var results = new List<string>();
+        var primary = TryReadSinglePolicyPath(args, pathKey);
+        if (primary is not null)
+            results.Add(StripLineSelectorIfNeeded(primary, lineSelector));
+
+        if (checkFilesArray && string.Equals(pathKey, "path", StringComparison.Ordinal) &&
+            args.TryGetProperty("files", out var filesElem) && filesElem.ValueKind == JsonValueKind.Array &&
+            filesElem.GetArrayLength() > 0)
+        {
+            foreach (var item in filesElem.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object) continue;
+                var itemPath = TryReadSinglePolicyPath(item, pathKey) ?? ".";
+                results.Add(StripLineSelectorIfNeeded(itemPath, lineSelector));
+            }
+        }
+
+        if (results.Count == 0)
+            results.Add(".");
+        return results;
+    }
+
+    private static string? TryReadSinglePolicyPath(JsonElement obj, string pathKey)
+    {
+        if (obj.TryGetProperty(pathKey, out var p) && p.ValueKind != JsonValueKind.Null)
+        {
+            if (p.ValueKind != JsonValueKind.String) throw new InvalidOperationException("path must be a string.");
+            var text = p.GetString()?.Trim();
+            if (!string.IsNullOrEmpty(text)) return text;
+        }
+        if (string.Equals(pathKey, "path", StringComparison.Ordinal) &&
+            obj.TryGetProperty("file_path", out var fp) && fp.ValueKind != JsonValueKind.Null)
+        {
+            if (fp.ValueKind != JsonValueKind.String) throw new InvalidOperationException("file_path must be a string.");
+            var text = fp.GetString()?.Trim();
+            if (!string.IsNullOrEmpty(text)) return text;
+        }
+        return null;
+    }
+
+    private static string StripLineSelectorIfNeeded(string path, bool lineSelector) =>
+        lineSelector ? Regex.Replace(path, @":-?\d+(?:[-+,\d]*)$", "") : path;
     private static IEnumerable<string> StringValues(JsonElement e)
     {
         if (e.ValueKind == JsonValueKind.String) yield return e.GetString()!;

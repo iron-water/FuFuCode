@@ -16,17 +16,17 @@ namespace FuFuCode.Core.Backend;
 public sealed partial class ProductionToolDispatcher
 {
     private static readonly Primitive GlobFiles = new(new(new("glob_files",
-            "递归按通配符找文件，遵守 .gitignore，返回相对路径。",
+            "按通配符递归查找文件，遵守 .gitignore，返回相对路径。",
             """
             {
                 "type": "object",
                 "properties": {
-                    "pattern": { "type": "string", "description": "如 **/*.cs、*.{ts,tsx}；可相对 path 书写" },
-                    "path": { "type": "string", "description": "起始目录，默认工作区根" },
-                    "max_results": { "type": "integer", "description": "默认 100" },
-                    "include_ignored": { "type": "boolean", "description": "也找 .gitignore 忽略的文件与 bin/obj/node_modules 等默认排除目录，默认 false" }
-                },
-                "required": ["pattern"]
+                    "pattern": { "type": ["string", "array"], "items": { "type": "string" }, "description": "通配符或数组（如 **/*.cs、[\"**/*.ts\",\"**/*.tsx\"]），默认 **/*" },
+                    "path": { "type": "string", "description": "起始目录（支持 file_path 别名），默认工作区根" },
+                    "offset": { "type": "integer", "description": "起始偏移（0 起），用于分页" },
+                    "max_results": { "type": "integer", "description": "最大条数（支持 limit 别名），默认 200，上限 5000" },
+                    "include_ignored": { "type": "boolean", "description": "true 含 .gitignore 与 bin/obj/node_modules，默认 false" }
+                }
             }
             """), ToolEffect.Read, PathArgument: "path"),
         static (d, c, t) => Task.Run(() => d.ExecuteGlobFiles(c, t), t));
@@ -35,20 +35,43 @@ public sealed partial class ProductionToolDispatcher
     {
         using var span = PerfTracer.Step("tool.glob", "tool", "glob_files");
         var relPath = ".";
-        var pattern = "*";
-        var maxResults = 100;
+        IReadOnlyList<string> patterns = ["**/*"];
+        var maxResults = 200;
+        var offset = 0;
         var includeIgnored = false;
 
         try
         {
             using var doc = JsonDocument.Parse(call.ArgumentsJson);
-            if (doc.RootElement.TryGetProperty("pattern", out var patElem) && patElem.GetString() is { } p && !string.IsNullOrWhiteSpace(p))
-                pattern = p;
-            if (doc.RootElement.TryGetProperty("path", out var pathElem) && pathElem.GetString() is { } path)
-                relPath = path;
-            if (doc.RootElement.TryGetProperty("max_results", out var mrElem) && mrElem.TryGetInt32(out var mr) && mr > 0)
-                maxResults = Math.Min(mr, 1000);
-            includeIgnored = doc.RootElement.TryGetProperty("include_ignored", out var iiElem) && iiElem.ValueKind == JsonValueKind.True;
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+                return new PureToolResult(call.Id, false, "工具参数必须是 JSON 对象。");
+            if (!ToolJsonArgs.TryGetStringOrArray(root, out var parsedPatterns, out var patErr, emptyAsOmitted: true, "pattern"))
+                return new PureToolResult(call.Id, false, patErr!);
+            if (parsedPatterns is { Count: > 0 })
+                patterns = parsedPatterns;
+
+            if (!ToolJsonArgs.TryGetOptionalString(root, out var parsedPath, out var pathErr, trim: true, "path", "file_path"))
+                return new PureToolResult(call.Id, false, pathErr!);
+            if (parsedPath is not null)
+                relPath = parsedPath;
+
+            if (!ToolJsonArgs.TryGetOptionalInt(root, out var mrRaw, out var mrErr, "max_results", "limit"))
+                return new PureToolResult(call.Id, false, mrErr!);
+            if (mrRaw is < 0)
+                return new PureToolResult(call.Id, false, "参数 'max_results' 必须是正整数。");
+            if (mrRaw is > 0)
+                maxResults = Math.Min(mrRaw.Value, 5000);
+
+            if (!ToolJsonArgs.TryGetOptionalInt(root, out var offsetRaw, out var offErr, "offset"))
+                return new PureToolResult(call.Id, false, offErr!);
+            if (offsetRaw is < 0)
+                return new PureToolResult(call.Id, false, "参数 'offset' 必须是非负整数。");
+            offset = offsetRaw ?? 0;
+
+            if (!ToolJsonArgs.TryGetOptionalBool(root, out var iiRaw, out var iiErr, "include_ignored"))
+                return new PureToolResult(call.Id, false, iiErr!);
+            includeIgnored = iiRaw ?? false;
         }
         catch (JsonException ex)
         {
@@ -57,29 +80,51 @@ public sealed partial class ProductionToolDispatcher
         }
 
         span.Tag("path", relPath);
-        span.Tag("pattern", pattern);
+        span.Tag("pattern", string.Join(" | ", patterns));
         var targetDir = ResolveReadablePath(relPath, _workspaceRoot, out var error);
         if (targetDir is null) { span.Fail("path_rejected"); return new PureToolResult(call.Id, false, error); }
 
         if (!Directory.Exists(targetDir))
             return new PureToolResult(call.Id, false, $"目录不存在：'{relPath}'。");
 
-        var globMatcher = BuildWildcardMatcher(pattern);
-        if (ReferenceEquals(globMatcher, NeverMatch))
-            return new PureToolResult(call.Id, false, $"无效的通配符模式：'{pattern}'。");
-        var filter = globMatcher is null
-            ? CandidateFilter.All
-            : new WildcardCandidateFilter(globMatcher, GlobPrefix.Literal(pattern));
+        CandidateFilter filter;
+        if (patterns.Count == 1)
+        {
+            var p = patterns[0];
+            var globMatcher = BuildWildcardMatcher(p);
+            if (ReferenceEquals(globMatcher, NeverMatch))
+                return new PureToolResult(call.Id, false, $"无效的通配符模式：'{p}'。");
+            filter = globMatcher is null
+                ? CandidateFilter.All
+                : new WildcardCandidateFilter(globMatcher, GlobPrefix.Literal(p));
+        }
+        else
+        {
+            var filters = new List<CandidateFilter>(patterns.Count);
+            var matchAll = false;
+            foreach (var p in patterns)
+            {
+                var globMatcher = BuildWildcardMatcher(p);
+                if (ReferenceEquals(globMatcher, NeverMatch))
+                    return new PureToolResult(call.Id, false, $"无效的通配符模式：'{p}'。");
+                if (globMatcher is null) { matchAll = true; break; }
+                filters.Add(new WildcardCandidateFilter(globMatcher, GlobPrefix.Literal(p)));
+            }
+            filter = matchAll ? CandidateFilter.All : new AnyCandidateFilter(filters.ToArray());
+        }
+
         // 与 grep_search 共用同一套检索上下文：起点自己的 .gitignore 与仓库祖先规则都要生效。
         var scope = CreateSearchScope(targetDir, includeIgnored);
         var notes = new TraversalNotes();
 
         var matched = new List<string>();
+        var skipped = 0;
         var truncated = false;
         {
             using var scanSpan = PerfTracer.Step("tool.glob.scan");
             foreach (var (_, display) in EnumerateDirectoryCandidates(scope, filter, includeIgnored, notes, ct))
             {
+                if (skipped < offset) { skipped++; continue; }
                 // 多看一条再截断：恰好 max_results 条时不误报"已截断"。
                 if (matched.Count == maxResults) { truncated = true; break; }
                 matched.Add(display);
@@ -91,16 +136,21 @@ public sealed partial class ProductionToolDispatcher
 
         if (matched.Count == 0)
         {
-            var miss = new StringBuilder("未找到匹配文件。");
+            var miss = new StringBuilder(skipped > 0 && offset > 0
+                ? $"offset {offset} 已超出总匹配文件数（共 {skipped} 个）。"
+                : "未找到匹配文件。");
             AppendTraversalNotes(miss, notes);
             return new PureToolResult(call.Id, true, miss.ToString());
         }
 
         var output = new StringBuilder(string.Join("\n", matched));
         if (truncated)
+        {
+            var nextOffset = offset + matched.Count;
             output.Append(
-                $"\n[已达到最大数量（{maxResults} 条），列表被截断。收窄方式：让 pattern 更具体（如 src/**/*.cs）、" +
-                "指定更小的 path，或提高 max_results 后重试]");
+                $"\n[已达到最大数量（{maxResults} 条{(offset > 0 ? $"，offset={offset}" : "")}），列表被截断（next offset: {nextOffset}）。" +
+                $"继续翻页可传 offset: {nextOffset}，或收窄 pattern/path、提高 max_results]");
+        }
         AppendTraversalNotes(output, notes);
 
         return new PureToolResult(call.Id, true, output.ToString());

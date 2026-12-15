@@ -36,51 +36,51 @@ public sealed class BrowserUseTools : ICapabilityProvider
     public const string ExternalCdpTool = "external_browser_cdp";
 
     private const string CdpSchema =
-        "{\"type\":\"object\",\"properties\":{\"method\":{\"type\":\"string\",\"description\":\"CDP 方法名，例如 Runtime.evaluate。\"}," +
-        "\"params\":{\"type\":\"object\",\"description\":\"CDP 方法参数对象。\"}},\"required\":[\"method\"]}";
+        "{\"type\":\"object\",\"properties\":{\"method\":{\"type\":\"string\",\"description\":\"CDP 方法名，如 Runtime.evaluate\"}," +
+        "\"params\":{\"type\":[\"object\",\"string\"],\"description\":\"参数对象或 JSON 字符串\"}},\"required\":[\"method\"]}";
 
     private const string EvaluateSchema =
-        "{\"type\":\"object\",\"properties\":{\"script\":{\"type\":\"string\"}},\"required\":[\"script\"]}";
+        "{\"type\":\"object\",\"properties\":{\"script\":{\"type\":\"string\",\"description\":\"要执行的 JavaScript 代码\"}},\"required\":[\"script\"]}";
 
     private const string NavigateSchema =
-        "{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"}},\"required\":[\"url\"]}";
+        "{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\",\"description\":\"目标 URL\"}},\"required\":[\"url\"]}";
 
     private const string ClickSchema =
-        "{\"type\":\"object\",\"properties\":{\"selector\":{\"type\":\"string\",\"description\":\"CSS 选择器，例如 #submit 或 .card > a。\"}},\"required\":[\"selector\"]}";
+        "{\"type\":\"object\",\"properties\":{\"selector\":{\"type\":\"string\",\"description\":\"CSS 选择器，如 #submit\"}},\"required\":[\"selector\"]}";
 
     private const string TypeSchema =
-        "{\"type\":\"object\",\"properties\":{\"selector\":{\"type\":\"string\",\"description\":\"目标输入元素的 CSS 选择器。\"}," +
-        "\"text\":{\"type\":\"string\",\"description\":\"要输入的文本。\"}," +
-        "\"clear\":{\"type\":\"boolean\",\"description\":\"是否先清空已有内容，默认 false。\"}}," +
+        "{\"type\":\"object\",\"properties\":{\"selector\":{\"type\":\"string\",\"description\":\"目标输入 CSS 选择器\"}," +
+        "\"text\":{\"type\":\"string\",\"description\":\"输入文本\"}," +
+        "\"clear\":{\"type\":\"boolean\",\"description\":\"先清空原内容，默认 false\"}}," +
         "\"required\":[\"selector\",\"text\"]}";
 
     private const string ScrollSchema =
-        "{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\",\"description\":\"水平滚动像素，默认 0。\"}," +
-        "\"y\":{\"type\":\"integer\",\"description\":\"垂直滚动像素，正数向下。\"}}}";
+        "{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\",\"description\":\"水平像素，默认 0\"}," +
+        "\"y\":{\"type\":\"integer\",\"description\":\"垂直像素，正数向下\"}}}";
 
     private const string HoverSchema =
-        "{\"type\":\"object\",\"properties\":{\"selector\":{\"type\":\"string\"}},\"required\":[\"selector\"]}";
+        "{\"type\":\"object\",\"properties\":{\"selector\":{\"type\":\"string\",\"description\":\"CSS 选择器\"}},\"required\":[\"selector\"]}";
 
     private const string KeySchema =
-        "{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\",\"description\":\"例如 Enter、Escape、ArrowDown。\"}," +
-        "\"selector\":{\"type\":\"string\",\"description\":\"可选目标元素；缺省为当前焦点。\"}," +
+        "{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\",\"description\":\"按键名（如 Enter/Escape/ArrowDown）\"}," +
+        "\"selector\":{\"type\":\"string\",\"description\":\"可选目标 CSS 选择器，默认当前焦点\"}," +
         "\"ctrl\":{\"type\":\"boolean\"},\"shift\":{\"type\":\"boolean\"},\"alt\":{\"type\":\"boolean\"},\"meta\":{\"type\":\"boolean\"}}," +
         "\"required\":[\"key\"]}";
 
     private const string SelectSchema =
-        "{\"type\":\"object\",\"properties\":{\"selector\":{\"type\":\"string\"},\"value\":{\"type\":\"string\"}}," +
+        "{\"type\":\"object\",\"properties\":{\"selector\":{\"type\":\"string\",\"description\":\"下拉框 CSS 选择器\"},\"value\":{\"type\":\"string\",\"description\":\"选项 value\"}}," +
         "\"required\":[\"selector\",\"value\"]}";
 
     private const string WaitSchema =
-        "{\"type\":\"object\",\"properties\":{\"selector\":{\"type\":\"string\"}," +
-        "\"timeoutMs\":{\"type\":\"integer\",\"description\":\"最长等待毫秒数，默认 5000。\"}},\"required\":[\"selector\"]}";
+        "{\"type\":\"object\",\"properties\":{\"selector\":{\"type\":\"string\",\"description\":\"CSS 选择器\"}," +
+        "\"timeoutMs\":{\"type\":\"integer\",\"description\":\"超时毫秒数，默认 5000\"}},\"required\":[\"selector\"]}";
 
     private const string GetDomSchema =
-        "{\"type\":\"object\",\"properties\":{\"selector\":{\"type\":\"string\",\"description\":\"可选根元素；缺省为 body。\"}," +
-        "\"maxText\":{\"type\":\"integer\"},\"maxHtml\":{\"type\":\"integer\"}}}";
+        "{\"type\":\"object\",\"properties\":{\"selector\":{\"type\":\"string\",\"description\":\"根节点 CSS 选择器，默认 body\"}," +
+        "\"maxText\":{\"type\":\"integer\",\"description\":\"最大文本长度，默认 8000\"},\"maxHtml\":{\"type\":\"integer\",\"description\":\"最大 HTML 长度，默认 20000\"}}}";
 
     private const string ScreenshotSchema =
-        "{\"type\":\"object\",\"properties\":{\"format\":{\"type\":\"string\",\"enum\":[\"png\",\"jpeg\"],\"description\":\"图片格式，默认 png。\"}}}";
+        "{\"type\":\"object\",\"properties\":{\"format\":{\"type\":\"string\",\"enum\":[\"png\",\"jpeg\"],\"description\":\"格式，默认 png\"}}}";
 
     private const string GetStateSchema =
         "{\"type\":\"object\",\"properties\":{}}";
@@ -91,17 +91,17 @@ public sealed class BrowserUseTools : ICapabilityProvider
     private const string ExternalActionSchema =
         "{\"type\":\"object\",\"properties\":{" +
         "\"action\":{\"type\":\"string\",\"enum\":[\"state\",\"aria_snapshot\",\"navigate\",\"back\",\"forward\",\"reload\",\"click\",\"dblclick\",\"rightclick\",\"drag\",\"hover\",\"type\",\"fill\",\"clear\",\"scroll\",\"key\",\"select\",\"wait\",\"upload\",\"dialog\",\"get_dom\",\"screenshot\",\"pdf\",\"console\",\"network\",\"downloads\",\"download\",\"cookies\",\"storage\",\"emulate\",\"evaluate\",\"cdp\",\"cdp_targets\",\"cdp_detach\",\"tabs\",\"activate_tab\",\"open_tab\",\"close_tab\",\"group_tabs\",\"ungroup_tabs\"]," +
-        "\"description\":\"要执行的设备浏览器动作。\"}," +
-        "\"arguments\":{\"type\":\"object\",\"description\":\"动作参数，例如 url、direction、waitUntil、selector、ref、x/y、fromSelector/toSelector、text、clear、submit、key、ctrl/shift/alt/meta、button、clickCount、value/values、files、accept、promptText、timeoutMs、waitForText、waitForUrl、loadState、fullPage、clip、format、maxDepth、op、kind、filter、errorsOnly、limit、cookies、viewport、userAgent、timezone、locale、geolocation、offline、colorScheme、network、filename、origin、allow、method、params、sessionId、tabId、tabIds、title、color、script。\"}}," +
+        "\"description\":\"动作类型\"}," +
+        "\"arguments\":{\"type\":[\"object\",\"string\"],\"description\":\"动作参数对象（也可直接平铺到顶层），含 url/selector/ref/x/y/text/key/value/timeoutMs/fullPage/tabId/script 等\"}}," +
         "\"required\":[\"action\"]}";
 
     private const string ExternalCdpSchema =
         "{\"type\":\"object\",\"properties\":{" +
-        "\"method\":{\"type\":\"string\",\"description\":\"CDP 方法名，例如 Page.navigate、DOM.getDocument、Accessibility.getFullAXTree、Input.dispatchMouseEvent。\"}," +
-        "\"params\":{\"type\":\"object\",\"description\":\"CDP 方法参数对象。\"}," +
-        "\"tabId\":{\"type\":\"integer\",\"description\":\"可选目标 Chrome 标签页 ID。\"}," +
-        "\"sessionId\":{\"type\":\"string\",\"description\":\"可选 OOPIF 子帧 flattened sessionId。\"}," +
-        "\"clearForeignFrames\":{\"type\":\"boolean\",\"description\":\"仅在明确授权时移除第三方冲突扩展 iframe。\"}}," +
+        "\"method\":{\"type\":\"string\",\"description\":\"CDP 方法名，如 Page.navigate / DOM.getDocument\"}," +
+        "\"params\":{\"type\":[\"object\",\"string\"],\"description\":\"参数对象或 JSON 字符串\"}," +
+        "\"tabId\":{\"type\":\"integer\",\"description\":\"可选标签页 ID（兼容 tab_id）\"}," +
+        "\"sessionId\":{\"type\":\"string\",\"description\":\"可选子帧 sessionId（兼容 session_id）\"}," +
+        "\"clearForeignFrames\":{\"type\":\"boolean\",\"description\":\"仅在明确授权时移除冲突第三方 iframe\"}}," +
         "\"required\":[\"method\"]}";
 
     /// <summary>只声明接上了桥的那一侧工具：没有内置浏览器就不声明内置浏览器工具。</summary>
@@ -131,11 +131,11 @@ public sealed class BrowserUseTools : ICapabilityProvider
         }
         if (externalBridge is not null)
         {
-            tools.Add(new(ExternalStateTool, "读取设备自带浏览器（Chrome/Edge）的当前页签、地址、标题、弹窗与交互元素状态。", ExternalStateSchema));
+            tools.Add(new(ExternalStateTool, "读取设备浏览器（Chrome/Edge）当前页签、URL、标题与可交互元素状态。", ExternalStateSchema));
             tools.Add(new(ExternalActionTool,
-                "在设备自带浏览器中执行全套 Chrome/CDP 控制（导航/前进后退刷新、isTrusted 点击/双击/右键/拖拽/输入/按键/选择、文件上传、JS 弹窗处理、ARIA 树快照、全页或元素截图、PDF 导出、控制台/网络日志、下载管理、Cookie/Storage、设备模拟、多页签分组管理等）。",
+                "控制设备浏览器（导航、点击/输入/按键/拖拽/上传/弹窗、ARIA 树/DOM/截图/PDF、控制台/网络/Cookie/存储/仿真与多页签管理）。",
                 ExternalActionSchema));
-            tools.Add(new(ExternalCdpTool, "通过 Chrome DevTools Protocol 在设备自带浏览器标签页或 OOPIF 子帧直接调用底层 CDP 方法。", ExternalCdpSchema));
+            tools.Add(new(ExternalCdpTool, "在设备浏览器页签或子帧直接调用底层 CDP 方法。", ExternalCdpSchema));
         }
         Definitions = tools;
         Capabilities = tools.Select(d => ExtensionToolScopeExtensions.Tool(d.Name, d.Description, d.ParametersJsonSchema, ExecuteAsync)).ToArray();
@@ -212,12 +212,12 @@ public sealed class BrowserUseTools : ICapabilityProvider
         if (root.ValueKind != JsonValueKind.Object ||
             !root.TryGetProperty("action", out var actionElement) ||
             actionElement.ValueKind != JsonValueKind.String ||
-            actionElement.GetString() is not { Length: > 0 } action)
+            actionElement.GetString()?.Trim() is not { Length: > 0 } rawAction)
             return new PureToolResult(call.Id, false, "参数错误：'external_browser_action' 需要 action。");
-        var args = root.TryGetProperty("arguments", out var argsElement) && argsElement.ValueKind == JsonValueKind.Object
-            ? argsElement.GetRawText()
-            : "{}";
-        var payload = await ExternalBridge.ExecuteAsync(action, args, cancellationToken).ConfigureAwait(false);
+        var action = rawAction.ToLowerInvariant();
+        if (!TryResolveExternalActionArguments(root, out var argsJson, out var argsError))
+            return new PureToolResult(call.Id, false, argsError!);
+        var payload = await ExternalBridge.ExecuteAsync(action, argsJson, cancellationToken).ConfigureAwait(false);
         return new PureToolResult(call.Id, !IsErrorPayload(payload), payload);
     }
 
@@ -230,28 +230,28 @@ public sealed class BrowserUseTools : ICapabilityProvider
         if (root.ValueKind != JsonValueKind.Object ||
             !root.TryGetProperty("method", out var methodElement) ||
             methodElement.ValueKind != JsonValueKind.String ||
-            methodElement.GetString() is not { Length: > 0 } method)
+            methodElement.GetString()?.Trim() is not { Length: > 0 } method)
             return new PureToolResult(call.Id, false, "参数错误：'external_browser_cdp' 需要 method。");
-        var payload = await ExternalBridge.ExecuteAsync(ExternalBrowserActions.Cdp, root.GetRawText(), cancellationToken).ConfigureAwait(false);
+        if (!TryNormalizeExternalCdpPayload(root, method, out var cdpJson, out var cdpError))
+            return new PureToolResult(call.Id, false, cdpError!);
+        var payload = await ExternalBridge.ExecuteAsync(ExternalBrowserActions.Cdp, cdpJson, cancellationToken).ConfigureAwait(false);
         return new PureToolResult(call.Id, !IsErrorPayload(payload), payload);
     }
 
     private async Task<PureToolResult> CallCdpAsync(PureToolCall call, string arguments, CancellationToken cancellationToken)
     {
-        using var doc = JsonDocument.Parse(arguments);
+        using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(arguments) ? "{}" : arguments);
         var root = doc.RootElement;
         if (root.ValueKind != JsonValueKind.Object ||
             !root.TryGetProperty("method", out var methodElement) ||
             methodElement.ValueKind != JsonValueKind.String ||
-            methodElement.GetString() is not { Length: > 0 } method)
+            methodElement.GetString()?.Trim() is not { Length: > 0 } method)
         {
             return new PureToolResult(call.Id, false, "参数错误：'browser_cdp' 需要 method。");
         }
 
-        var parameters = root.TryGetProperty("params", out var paramsElement) &&
-            paramsElement.ValueKind == JsonValueKind.Object
-            ? paramsElement.GetRawText()
-            : "{}";
+        if (!TryReadObjectJson(root, "params", out var parameters, out var paramError))
+            return new PureToolResult(call.Id, false, paramError!);
         var result = await Bridge!.CallCdpAsync(method, parameters, cancellationToken).ConfigureAwait(false);
         var payload = result ?? "null";
         return new PureToolResult(call.Id, !IsErrorPayload(payload), payload);
@@ -326,10 +326,10 @@ public sealed class BrowserUseTools : ICapabilityProvider
 
     private async Task<PureToolResult> ScrollAsync(PureToolCall call, string arguments, CancellationToken cancellationToken)
     {
-        using var doc = JsonDocument.Parse(arguments);
+        using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(arguments) ? "{}" : arguments);
         var root = doc.RootElement;
-        var x = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("x", out var xe) && xe.TryGetInt32(out var xi) ? xi : 0;
-        var y = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("y", out var ye) && ye.TryGetInt32(out var yi) ? yi : 0;
+        var x = TryInt(root, out var xi, "x") ? xi : 0;
+        var y = TryInt(root, out var yi, "y") ? yi : 0;
         var result = await Bridge!.ScrollAsync(x, y, cancellationToken).ConfigureAwait(false);
         return new PureToolResult(call.Id, !IsErrorPayload(result), result);
     }
@@ -371,23 +371,162 @@ public sealed class BrowserUseTools : ICapabilityProvider
         using var doc = JsonDocument.Parse(arguments);
         if (!TryString(doc.RootElement, "selector", out var selector))
             return new PureToolResult(call.Id, false, "参数错误：'browser_wait' 需要 selector。");
-        var timeout = doc.RootElement.ValueKind == JsonValueKind.Object &&
-                      doc.RootElement.TryGetProperty("timeoutMs", out var timeoutElement) &&
-                      timeoutElement.TryGetInt32(out var parsed) ? parsed : 5000;
+        var timeout = TryInt(doc.RootElement, out var parsed, "timeoutMs", "timeout_ms") ? parsed : 5000;
         var result = await Bridge!.WaitAsync(selector, timeout, cancellationToken).ConfigureAwait(false);
         return new PureToolResult(call.Id, !IsErrorPayload(result), result);
     }
 
     private async Task<PureToolResult> GetDomAsync(PureToolCall call, string arguments, CancellationToken cancellationToken)
     {
-        using var doc = JsonDocument.Parse(arguments);
+        using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(arguments) ? "{}" : arguments);
         var selector = TryString(doc.RootElement, "selector", out var value) ? value : null;
-        var maxText = doc.RootElement.ValueKind == JsonValueKind.Object &&
-                      doc.RootElement.TryGetProperty("maxText", out var textElement) && textElement.TryGetInt32(out var text) ? text : 8000;
-        var maxHtml = doc.RootElement.ValueKind == JsonValueKind.Object &&
-                      doc.RootElement.TryGetProperty("maxHtml", out var htmlElement) && htmlElement.TryGetInt32(out var html) ? html : 20000;
+        var maxText = TryInt(doc.RootElement, out var text, "maxText", "max_text") ? text : 8000;
+        var maxHtml = TryInt(doc.RootElement, out var html, "maxHtml", "max_html") ? html : 20000;
         var result = await Bridge!.GetDomAsync(selector, maxText, maxHtml, cancellationToken).ConfigureAwait(false);
         return new PureToolResult(call.Id, !IsErrorPayload(result), result);
+    }
+
+    private static bool TryResolveExternalActionArguments(JsonElement root, out string argsJson, out string? error)
+    {
+        error = null;
+        if (root.TryGetProperty("arguments", out var argsElement) && argsElement.ValueKind != JsonValueKind.Null)
+        {
+            if (argsElement.ValueKind == JsonValueKind.Object)
+            {
+                argsJson = argsElement.GetRawText();
+                return true;
+            }
+            if (argsElement.ValueKind == JsonValueKind.String)
+            {
+                var raw = argsElement.GetString();
+                if (!string.IsNullOrWhiteSpace(raw))
+                {
+                    try
+                    {
+                        using var parsed = JsonDocument.Parse(raw);
+                        if (parsed.RootElement.ValueKind != JsonValueKind.Object)
+                        {
+                            argsJson = "{}";
+                            error = "参数错误：arguments 必须是 JSON 对象。";
+                            return false;
+                        }
+                        argsJson = raw;
+                        return true;
+                    }
+                    catch (JsonException)
+                    {
+                        argsJson = "{}";
+                        error = "参数错误：arguments 不是合法 JSON 对象。";
+                        return false;
+                    }
+                }
+            }
+            else
+            {
+                argsJson = "{}";
+                error = "参数错误：arguments 必须是 JSON 对象。";
+                return false;
+            }
+        }
+
+        // 模型常直接把 url/selector/text 等参数平铺写在顶层而省略 arguments；将其提取为 arguments 对象。
+        var flat = new System.Text.Json.Nodes.JsonObject();
+        foreach (var prop in root.EnumerateObject())
+        {
+            if (string.Equals(prop.Name, "action", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(prop.Name, "arguments", StringComparison.OrdinalIgnoreCase))
+                continue;
+            flat[prop.Name] = System.Text.Json.Nodes.JsonNode.Parse(prop.Value.GetRawText());
+        }
+        argsJson = flat.Count == 0 ? "{}" : flat.ToJsonString();
+        return true;
+    }
+
+    private static bool TryNormalizeExternalCdpPayload(JsonElement root, string method, out string cdpJson, out string? error)
+    {
+        error = null;
+        var obj = System.Text.Json.Nodes.JsonObject.Create(root) ?? [];
+        obj["method"] = method;
+        if (!TryReadObjectJson(root, "params", out var paramsJson, out error))
+        {
+            cdpJson = "{}";
+            return false;
+        }
+        if (root.TryGetProperty("params", out _))
+            obj["params"] = System.Text.Json.Nodes.JsonNode.Parse(paramsJson);
+        if (!obj.ContainsKey("tabId") && obj.TryGetPropertyValue("tab_id", out var tabIdNode) && tabIdNode is not null)
+        {
+            obj["tabId"] = tabIdNode.DeepClone();
+            obj.Remove("tab_id");
+        }
+        if (!obj.ContainsKey("sessionId") && obj.TryGetPropertyValue("session_id", out var sessionIdNode) && sessionIdNode is not null)
+        {
+            obj["sessionId"] = sessionIdNode.DeepClone();
+            obj.Remove("session_id");
+        }
+        if (!obj.ContainsKey("clearForeignFrames") && obj.TryGetPropertyValue("clear_foreign_frames", out var clearNode) && clearNode is not null)
+        {
+            obj["clearForeignFrames"] = clearNode.DeepClone();
+            obj.Remove("clear_foreign_frames");
+        }
+        cdpJson = obj.ToJsonString();
+        return true;
+    }
+
+    private static bool TryReadObjectJson(JsonElement root, string name, out string objectJson, out string? error)
+    {
+        objectJson = "{}";
+        error = null;
+        if (!root.TryGetProperty(name, out var elem) || elem.ValueKind == JsonValueKind.Null)
+            return true;
+        if (elem.ValueKind == JsonValueKind.Object)
+        {
+            objectJson = elem.GetRawText();
+            return true;
+        }
+        if (elem.ValueKind == JsonValueKind.String)
+        {
+            var raw = elem.GetString();
+            if (string.IsNullOrWhiteSpace(raw))
+                return true;
+            try
+            {
+                using var parsed = JsonDocument.Parse(raw);
+                if (parsed.RootElement.ValueKind != JsonValueKind.Object)
+                {
+                    error = $"参数错误：'{name}' 必须是 JSON 对象。";
+                    return false;
+                }
+                objectJson = raw;
+                return true;
+            }
+            catch (JsonException)
+            {
+                error = $"参数错误：'{name}' 不是合法 JSON 对象。";
+                return false;
+            }
+        }
+        error = $"参数错误：'{name}' 必须是 JSON 对象。";
+        return false;
+    }
+
+    private static bool TryInt(JsonElement root, out int value, params string[] names)
+    {
+        value = 0;
+        if (root.ValueKind != JsonValueKind.Object) return false;
+        foreach (var name in names)
+        {
+            if (!root.TryGetProperty(name, out var elem) || elem.ValueKind != JsonValueKind.Number)
+                continue;
+            if (elem.TryGetInt32(out value))
+                return true;
+            if (elem.TryGetDouble(out var d) && double.IsFinite(d) && Math.Truncate(d) == d && d >= int.MinValue && d <= int.MaxValue)
+            {
+                value = (int)d;
+                return true;
+            }
+        }
+        return false;
     }
 
     private static bool TryString(JsonElement root, string name, out string value)
@@ -396,7 +535,7 @@ public sealed class BrowserUseTools : ICapabilityProvider
         if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty(name, out var element) ||
             element.ValueKind != JsonValueKind.String) return false;
         value = element.GetString() ?? string.Empty;
-        return value.Length > 0;
+        return !string.IsNullOrWhiteSpace(value);
     }
 
     private static bool TryBool(JsonElement root, string name) =>
@@ -411,8 +550,9 @@ public sealed class BrowserUseTools : ICapabilityProvider
             using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(arguments) ? "{}" : arguments);
             if (doc.RootElement.ValueKind == JsonValueKind.Object &&
                 doc.RootElement.TryGetProperty("format", out var formatElement) &&
-                formatElement.ValueKind == JsonValueKind.String)
-                format = formatElement.GetString();
+                formatElement.ValueKind == JsonValueKind.String &&
+                formatElement.GetString()?.Trim() is { Length: > 0 } rawFormat)
+                format = rawFormat.ToLowerInvariant();
         }
         catch (JsonException ex)
         {

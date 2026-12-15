@@ -226,6 +226,11 @@ public sealed class ShadowGitHistory : IWorkspaceHistory
         try { await Git(ct, ["add", "--all", "--", .. addPaths]); }
         catch (IOException error) when (error.Message.Contains("does not have a commit checked out", StringComparison.OrdinalIgnoreCase))
         { throw new NotSupportedException("工作区含未提交的嵌套 Git 仓库，无法建立完整检查点。", error); }
+        catch (WorkspaceGitException error) when (IsTransientLockAddError(error))
+        {
+            // 测试或外部进程短暂独占锁住某个文件时，跳过该文件为其余文件正常建立检查点。
+            await WorkspaceGit.Run(Repository, Root, ["add", "--all", "--ignore-errors", "--", .. addPaths], ct, ignoreErrorsOk: true);
+        }
         // Only modes are needed to reject gitlinks. Don't copy and split every filename and OID in the index.
         var modes = await WorkspaceGit.Run(Repository, Root, ["ls-files", "--format=%(objectmode)"], ct);
         if (modes.AsSpan().IndexOf("160000"u8) >= 0) throw new NotSupportedException("工作区含嵌套 Git 仓库；不能建立或还原不完整的检查点。");
@@ -272,4 +277,8 @@ public sealed class ShadowGitHistory : IWorkspaceHistory
     }
     public Task<string> DiffAsync(string from, string to, CancellationToken ct) =>
         Git(ct, "diff", "--no-ext-diff", "--no-textconv", WorkspaceGit.Oid(from), WorkspaceGit.Oid(to), "--");
+
+    private static bool IsTransientLockAddError(WorkspaceGitException error) =>
+        error.Message.Contains("Permission denied", StringComparison.OrdinalIgnoreCase) ||
+        error.Message.Contains("unable to index file", StringComparison.OrdinalIgnoreCase);
 }

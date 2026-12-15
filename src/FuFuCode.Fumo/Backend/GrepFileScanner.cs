@@ -109,8 +109,9 @@ internal static class GrepFileScanner
             }
             catch (DecoderFallbackException)
             {
-                // 非 UTF-8（例如 GBK）：按宽松解码重跑一次，ASCII 部分仍可命中，页尾如实说明。
-                var result = ScanCore(path, matcher, options, startAfter, stop, ct, strict: false);
+                // 非 UTF-8（例如 GBK / GB18030）：优先尝试兼容代码页无损解码（让中文等非 ASCII 字符也能命中），否则退回 LaxUtf8。
+                var detected = TryDetectCodePageForScan(path, ct);
+                var result = ScanCore(path, matcher, options, startAfter, stop, ct, strict: false, fallbackEncoding: detected);
                 result.NonUtf8 = true;
                 return result;
             }
@@ -119,15 +120,34 @@ internal static class GrepFileScanner
         catch (UnauthorizedAccessException) { return GrepFileResult.Skip(); }
     }
 
+    private static Encoding? TryDetectCodePageForScan(string path, CancellationToken ct)
+    {
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 64 * 1024);
+            var len = (int)Math.Min(stream.Length, 256 * 1024);
+            if (len <= 0) return null;
+            var buf = new byte[len];
+            var read = stream.ReadAtLeast(buf, len, throwOnEndOfStream: false);
+            var sample = buf.AsSpan(0, TextFileEncoding.TrimTrailingIncompleteDbcs(buf.AsSpan(0, read)));
+            return TextFileEncoding.TryDecodeFallbackCodePage(sample)?.Encoding;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     private static GrepFileResult ScanCore(string path, GrepMatcher matcher, in GrepScanOptions options, int startAfter,
-        Func<bool> stop, CancellationToken ct, bool strict)
+        Func<bool> stop, CancellationToken ct, bool strict, Encoding? fallbackEncoding = null)
     {
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 64 * 1024);
         var size = stream.Length;
         if (size > options.FileLimit) return GrepFileResult.OfOversize(size);
         if (GrepMatcher.IsBinary(stream)) return GrepFileResult.OfBinary(size);
         stream.Position = 0;
-        using var reader = new StreamReader(stream, strict ? GrepMatcher.StrictUtf8 : GrepMatcher.LaxUtf8,
+        var encoding = strict ? GrepMatcher.StrictUtf8 : (fallbackEncoding ?? GrepMatcher.LaxUtf8);
+        using var reader = new StreamReader(stream, encoding,
             detectEncodingFromByteOrderMarks: true, 64 * 1024, leaveOpen: true);
 
         if (options.Mode != GrepOutputMode.Content)

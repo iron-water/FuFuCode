@@ -26,23 +26,21 @@ public sealed partial class ComputerUseTools : ICapabilityProvider
         "{\"type\":\"object\",\"properties\":{" +
         "\"left\":{\"type\":\"integer\"},\"top\":{\"type\":\"integer\"}," +
         "\"width\":{\"type\":\"integer\"},\"height\":{\"type\":\"integer\"}," +
-        "\"returnBase64\":{\"type\":\"boolean\",\"description\":\"true 返回 PNG 数据；默认只返回文件信息。\"}," +
-        "\"deliveryMode\":{\"type\":\"string\",\"enum\":[\"background\",\"foreground\"],\"default\":\"background\"}," +
+        "\"returnBase64\":{\"type\":\"boolean\",\"description\":\"true 返回 PNG base64；默认仅返回文件信息（兼容 return_base64）\"}," +
+        "\"deliveryMode\":{\"type\":\"string\",\"enum\":[\"background\",\"foreground\"],\"default\":\"background\",\"description\":\"投递模式（兼容 delivery_mode）\"}," +
         "\"route\":{\"type\":\"string\",\"enum\":[\"auto\",\"sky\",\"cua\",\"win32\",\"visible\"],\"default\":\"auto\"}," +
-        "\"processId\":{\"type\":\"integer\"},\"windowId\":{\"type\":\"integer\"}," +
+        "\"processId\":{\"type\":\"integer\",\"description\":\"目标进程 PID\"},\"windowId\":{\"type\":\"integer\",\"description\":\"目标窗口句柄 ID\"}," +
         "\"agentId\":{\"type\":\"string\"},\"session\":{\"type\":\"string\"}},\"required\":[]}";
 
     private const string MouseSchema =
         "{\"type\":\"object\",\"properties\":{" +
         "\"action\":{\"type\":\"string\",\"enum\":[\"move\",\"click\",\"double_click\",\"right_click\",\"scroll\"]}," +
         "\"x\":{\"type\":\"integer\"},\"y\":{\"type\":\"integer\"}," +
-        "\"screenX\":{\"type\":\"integer\",\"description\":\"虚拟光标使用的全局屏幕物理像素 X；缺省时回退到 x。\"}," +
-        "\"screenY\":{\"type\":\"integer\",\"description\":\"虚拟光标使用的全局屏幕物理像素 Y；缺省时回退到 y。\"}," +
-        "\"delta\":{\"type\":\"integer\",\"description\":\"滚动增量，正数向上。\"}," +
+        "\"screenX\":{\"type\":\"integer\",\"description\":\"虚拟光标屏幕 X；省略取 x\"},\"screenY\":{\"type\":\"integer\",\"description\":\"虚拟光标屏幕 Y；省略取 y\"}," +
+        "\"delta\":{\"type\":\"integer\",\"description\":\"滚动增量，正数向上\"}," +
         "\"deliveryMode\":{\"type\":\"string\",\"enum\":[\"background\",\"foreground\"],\"default\":\"background\"}," +
         "\"route\":{\"type\":\"string\",\"enum\":[\"auto\",\"sky\",\"cua\",\"win32\",\"visible\"],\"default\":\"auto\"}," +
-        "\"processId\":{\"type\":\"integer\",\"description\":\"后台投递目标进程。\"}," +
-        "\"windowId\":{\"type\":\"integer\",\"description\":\"后台投递目标窗口。\"}," +
+        "\"processId\":{\"type\":\"integer\",\"description\":\"后台投递目标 PID\"},\"windowId\":{\"type\":\"integer\",\"description\":\"后台投递目标 windowId\"}," +
         "\"agentId\":{\"type\":\"string\"},\"elementToken\":{\"type\":\"string\"},\"session\":{\"type\":\"string\"}}," +
         "\"required\":[\"action\"]}";
 
@@ -50,11 +48,10 @@ public sealed partial class ComputerUseTools : ICapabilityProvider
         "{\"type\":\"object\",\"properties\":{" +
         "\"action\":{\"type\":\"string\",\"enum\":[\"type\",\"key\",\"hotkey\",\"set_value\"]}," +
         "\"text\":{\"type\":\"string\"},\"key\":{\"type\":\"string\"}," +
-        "\"keys\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}," +
+        "\"keys\":{\"type\":[\"array\",\"string\"],\"items\":{\"type\":\"string\"}}," +
         "\"deliveryMode\":{\"type\":\"string\",\"enum\":[\"background\",\"foreground\"],\"default\":\"background\"}," +
         "\"route\":{\"type\":\"string\",\"enum\":[\"auto\",\"sky\",\"cua\",\"win32\",\"visible\"],\"default\":\"auto\"}," +
-        "\"processId\":{\"type\":\"integer\",\"description\":\"后台投递目标进程。\"}," +
-        "\"windowId\":{\"type\":\"integer\",\"description\":\"后台投递目标窗口。\"}," +
+        "\"processId\":{\"type\":\"integer\",\"description\":\"后台投递目标 PID\"},\"windowId\":{\"type\":\"integer\",\"description\":\"后台投递目标 windowId\"}," +
         "\"agentId\":{\"type\":\"string\"},\"elementToken\":{\"type\":\"string\"},\"session\":{\"type\":\"string\"}}," +
         "\"required\":[\"action\"]}";
 
@@ -98,13 +95,13 @@ public sealed partial class ComputerUseTools : ICapabilityProvider
     public static IReadOnlyList<PureToolDefinition> Definitions { get; } =
     [
         new PureToolDefinition(ScreenshotTool,
-            "截取当前桌面或目标窗口；后台模式不改变用户前台窗口，必要时返回 PNG 数据。",
+            "截取桌面或目标窗口（background 不抢用户焦点），可选返回 PNG base64。",
             ScreenshotSchema),
         new PureToolDefinition(MouseTool,
-            "按目标窗口投递鼠标动作。点击可用 computer_observe 的 elementToken 或截图坐标，二选一；动作后重新观察窗口。",
+            "投递鼠标动作（可用 elementToken 或 x/y 坐标，不能混用）；动作后重新观察窗口。",
             MouseSchema),
         new PureToolDefinition(KeyboardTool,
-            "按目标窗口投递键盘动作。set_value 只凭 CUA 的 elementToken 直接替换字段值（text 可为空），不合成按键，不回退到粘贴。",
+            "投递键盘动作；set_value 仅凭 CUA elementToken 直接设值（空串清空）。",
             KeyboardSchema),
         new PureToolDefinition(ObserveTool,
             "只给 processId 列出候选窗口；再给 windowId 读控件树。复杂窗口先用 maxDepth 看浅层，或 interactiveOnly 只看有动作的控件，然后按 query 定位。引用只用于原窗口和 session；自绘区域用截图。",
@@ -171,7 +168,7 @@ public sealed partial class ComputerUseTools : ICapabilityProvider
 
         var request = new ComputerUseCaptureRequest(
             bounds,
-            ReadBool(root, "returnBase64"),
+            ReadBool(root, "returnBase64") || ReadBool(root, "return_base64"),
             context);
         var result = await ExecuteWithFallbackAsync(
             (backend, token) => backend.CaptureAsync(request, token),
@@ -214,13 +211,19 @@ public sealed partial class ComputerUseTools : ICapabilityProvider
 
         using var doc = JsonDocument.Parse(ArgumentsOrEmpty(call));
         var root = doc.RootElement;
-        var action = ReadString(root, "action") ?? string.Empty;
+        var rawAction = (ReadString(root, "action") ?? string.Empty).Trim().ToLowerInvariant();
+        var action = rawAction switch
+        {
+            "doubleclick" or "double-click" or "dblclick" => "double_click",
+            "rightclick" or "right-click" => "right_click",
+            _ => rawAction,
+        };
         var context = ReadContext(root);
         var x = ReadInt(root, "x");
         var y = ReadInt(root, "y");
         var delta = ReadInt(root, "delta") ?? 0;
         if (action is not ("move" or "click" or "double_click" or "right_click" or "scroll"))
-            return Missing(call.Id, $"不支持的鼠标动作 '{action}'。");
+            return Missing(call.Id, $"不支持的鼠标动作 '{rawAction}'。");
         bool byElement = context.Target?.ElementToken is not null;
         if (byElement && (action == "move" || root.TryGetProperty("x", out _) || root.TryGetProperty("y", out _)))
             return Missing(call.Id, "elementToken 与像素坐标不能混用；move 需要坐标。");
@@ -236,8 +239,8 @@ public sealed partial class ComputerUseTools : ICapabilityProvider
             : "input:foreground";
         await using var lease = await _operationGate.EnterAsync(inputLockKey, cancellationToken).ConfigureAwait(false);
 
-        var screenX = ReadInt(root, "screenX") ?? x;
-        var screenY = ReadInt(root, "screenY") ?? y;
+        var screenX = (ReadInt(root, "screenX") ?? ReadInt(root, "screen_x")) ?? x;
+        var screenY = (ReadInt(root, "screenY") ?? ReadInt(root, "screen_y")) ?? y;
         var isClick = action is "click" or "double_click" or "right_click";
         // Show the press before the backend call so the overlay reflects an
         // in-flight click; clear it afterwards whether the backend succeeded or not.
@@ -268,13 +271,18 @@ public sealed partial class ComputerUseTools : ICapabilityProvider
 
         using var doc = JsonDocument.Parse(ArgumentsOrEmpty(call));
         var root = doc.RootElement;
-        var action = ReadString(root, "action") ?? string.Empty;
+        var rawAction = (ReadString(root, "action") ?? string.Empty).Trim().ToLowerInvariant();
+        var action = rawAction switch
+        {
+            "setvalue" or "set-value" => "set_value",
+            _ => rawAction,
+        };
         var context = ReadContext(root);
         var text = ReadString(root, "text");
         var key = ReadString(root, "key");
         var keys = ReadStringList(root, "keys");
         if (action is not ("type" or "key" or "hotkey" or "set_value"))
-            return Missing(call.Id, $"不支持的键盘动作 '{action}'。");
+            return Missing(call.Id, $"不支持的键盘动作 '{rawAction}'。");
         if (action == "set_value" && (text is null || context.Target?.ElementToken is null ||
             context.Route != ComputerUseRouteMode.CuaDriver || context.DeliveryMode != ComputerUseDeliveryMode.Background))
             return Missing(call.Id, "set_value 需要后台 CUA 窗口、elementToken 和字符串 text（空字符串表示清空）。");
@@ -440,19 +448,21 @@ public sealed partial class ComputerUseTools : ICapabilityProvider
 
     private static ComputerUseActionContext ReadContext(JsonElement root)
     {
-        var mode = ReadString(root, "deliveryMode")?.ToLowerInvariant() switch
+        var rawMode = (ReadString(root, "deliveryMode") ?? ReadString(root, "delivery_mode"))?.Trim().ToLowerInvariant();
+        var mode = rawMode switch
         {
             "foreground" => ComputerUseDeliveryMode.Foreground,
-            null or "background" => ComputerUseDeliveryMode.Background,
+            null or "" or "background" => ComputerUseDeliveryMode.Background,
             _ => throw new ArgumentException("未知的 deliveryMode。"),
         };
-        var route = ReadString(root, "route")?.ToLowerInvariant() switch
+        var rawRoute = ReadString(root, "route")?.Trim().ToLowerInvariant();
+        var route = rawRoute switch
         {
             "sky" => ComputerUseRouteMode.Sky,
             "cua" or "cua-driver" => ComputerUseRouteMode.CuaDriver,
             "win32" => ComputerUseRouteMode.Win32,
             "visible" => ComputerUseRouteMode.Visible,
-            null or "auto" => ComputerUseRouteMode.Auto,
+            null or "" or "auto" => ComputerUseRouteMode.Auto,
             _ => throw new ArgumentException("未知的 route。"),
         };
         var processId = ReadInt(root, "processId") ?? ReadInt(root, "pid");
@@ -513,11 +523,17 @@ public sealed partial class ComputerUseTools : ICapabilityProvider
     private static IReadOnlyList<string> ReadStringList(JsonElement root, string name)
     {
         if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty(name, out var value) ||
-            value.ValueKind != JsonValueKind.Array) return Array.Empty<string>();
+            value.ValueKind == JsonValueKind.Null) return Array.Empty<string>();
+        if (value.ValueKind == JsonValueKind.String)
+        {
+            var single = value.GetString()?.Trim();
+            return string.IsNullOrEmpty(single) ? Array.Empty<string>() : [single];
+        }
+        if (value.ValueKind != JsonValueKind.Array) return Array.Empty<string>();
         var list = new List<string>();
         foreach (var item in value.EnumerateArray())
         {
-            if (item.ValueKind == JsonValueKind.String && item.GetString() is { Length: > 0 } text)
+            if (item.ValueKind == JsonValueKind.String && item.GetString()?.Trim() is { Length: > 0 } text)
                 list.Add(text);
         }
         return list;

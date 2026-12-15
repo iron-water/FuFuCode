@@ -304,6 +304,6 @@ internal sealed class GrepSearchPage
         if (_skippedBinaryFiles > 0)
             output.Append($"\n[另有 {_skippedBinaryFiles} 个二进制文件未参与检索；需要文本内容请用 read_file 确认]");
         if (_nonUtf8Files > 0)
-            output.Append($"\n[另有 {_nonUtf8Files} 个文件不是 UTF-8（可能是 GBK），其中的非 ASCII 文本无法匹配；需要时用 run_command 按原编码检索]");
+            output.Append($"\n[另有 {_nonUtf8Files} 个文件不是 UTF-8（已尝试按兼容编码如 GB18030/GBK 解码扫描）]");
     }
 }

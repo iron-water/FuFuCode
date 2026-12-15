@@ -68,6 +68,26 @@ internal sealed class WildcardCandidateFilter(GlobMatcher matcher, string prefix
         _prefix.Length == 0 || GlobPrefix.MayReach(_prefix, directory);
 }
 
+/// <summary>多模式组合过滤：任一子过滤器命中即接受。</summary>
+internal sealed class AnyCandidateFilter(CandidateFilter[] filters) : CandidateFilter
+{
+    public override bool Accept(string relative)
+    {
+        foreach (var filter in filters)
+            if (filter.Accept(relative))
+                return true;
+        return false;
+    }
+
+    public override bool MayContainAccepted(string directory)
+    {
+        foreach (var filter in filters)
+            if (filter.MayContainAccepted(directory))
+                return true;
+        return false;
+    }
+}
+
 /// <summary>
 /// grep_search 的文件过滤，语义对齐 ripgrep：<c>--glob</c> 按 gitignore 规则匹配相对检索起点的路径
 /// （不含 <c>/</c> 的模式在任意深度匹配文件名，含 <c>/</c> 的模式锚定在检索起点），<c>!</c> 前缀排除，

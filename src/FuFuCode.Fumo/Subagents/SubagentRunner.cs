@@ -116,8 +116,6 @@ public sealed record SubagentHostHooks
 /// </summary>
 public sealed class SubagentRunner : IDisposable
 {
-    private static readonly Regex ValidSlug = new("^[a-z0-9][a-z0-9_-]{0,31}$", RegexOptions.CultureInvariant | RegexOptions.Compiled);
-
     private AgentRegistry _agents;
     private IPureModelClient? _modelClient;
     private readonly IPureToolDispatcher _capabilities;
@@ -299,7 +297,7 @@ public sealed class SubagentRunner : IDisposable
         var runJobId = string.IsNullOrWhiteSpace(turnContext?.FixedJobId)
             ? Guid.NewGuid().ToString("N")[..16]
             : turnContext!.FixedJobId!;
-        var label = NormalizeSlug(spec.Name) ?? (string.IsNullOrWhiteSpace(spec.Agent) ? "adhoc" : spec.Agent.Trim());
+        var label = ResolveDisplayName(spec.Name, string.IsNullOrWhiteSpace(spec.Agent) ? "adhoc" : spec.Agent.Trim());
         var fallbackWs = ResolveInitialWorkspace(spec);
 
         if (Lifetime is { } generation)
@@ -446,7 +444,7 @@ public sealed class SubagentRunner : IDisposable
         SubagentTurnContext? turnContext,
         CancellationToken cancellationToken)
     {
-        var agentLabel = NormalizeSlug(spec.Name) ?? (string.IsNullOrWhiteSpace(spec.Agent) ? "adhoc" : spec.Agent.Trim());
+        var agentLabel = ResolveDisplayName(spec.Name, string.IsNullOrWhiteSpace(spec.Agent) ? "adhoc" : spec.Agent.Trim());
         var turn = turnContext?.Turn ?? 1;
         using var span = PerfTracer.Step("subagent", "agent", agentLabel);
         span.Tag("jobId", runJobId);
@@ -491,7 +489,7 @@ public sealed class SubagentRunner : IDisposable
         var policy = CurrentPolicy;
         var registry = Registry;
         var fallbackWs = ResolveInitialWorkspace(spec);
-        var label = NormalizeSlug(spec.Name) ?? (string.IsNullOrWhiteSpace(spec.Agent) ? "adhoc" : spec.Agent.Trim());
+        var label = ResolveDisplayName(spec.Name, string.IsNullOrWhiteSpace(spec.Agent) ? "adhoc" : spec.Agent.Trim());
 
         if (!policy.Enabled)
             return Failure(runJobId, label, fallbackWs, "子代理能力已被当前策略禁用。", spec.Description);
@@ -499,8 +497,6 @@ public sealed class SubagentRunner : IDisposable
             return Failure(runJobId, label, fallbackWs, "当前会话尚未配置模型客户端。", spec.Description);
         if (string.IsNullOrWhiteSpace(spec.Prompt))
             return Failure(runJobId, label, fallbackWs, "子代理任务 prompt 不能为空。", spec.Description);
-        if (!string.IsNullOrWhiteSpace(spec.Name) && NormalizeSlug(spec.Name) is null)
-            return Failure(runJobId, label, fallbackWs, "name 须为 1–32 位小写字母/数字/-/_，且以字母或数字开头。", spec.Description);
 
         AgentDefinition? preset = null;
         if (!string.IsNullOrWhiteSpace(spec.Agent))
@@ -601,9 +597,9 @@ public sealed class SubagentRunner : IDisposable
             if (!string.IsNullOrWhiteSpace(spec.Effort))
             {
                 normalizedSpecEffort = ThinkingLevels.Normalize(spec.Effort);
-                if (!SubagentPolicy.ValidEfforts.Contains(normalizedSpecEffort, StringComparer.OrdinalIgnoreCase))
+                if (!ThinkingLevels.IsValidToken(normalizedSpecEffort))
                     return Failure(runJobId, preset?.Name ?? label, workspace,
-                        $"无效的 effort '{spec.Effort}'；可选 {string.Join("/", SubagentPolicy.ValidEfforts)}。", spec.Description);
+                        $"无效的 effort '{spec.Effort}'；可用 {string.Join("/", SubagentPolicy.ValidEfforts)}（或端点支持的自定义档位）。", spec.Description);
             }
 
             resolvedModel = FirstNonEmpty(spec.Model, preset?.ModelId, policy.DefaultModel, parentFrame?.Model, defaultModel);
@@ -652,7 +648,7 @@ public sealed class SubagentRunner : IDisposable
                 SubagentWorkspace.SharedRo => "readonly",
                 _ => registry.Default.Name,
             });
-        var displayName = NormalizeSlug(spec.Name) ?? baseAgentName;
+        var displayName = ResolveDisplayName(spec.Name, baseAgentName);
         var rolePrompt = FirstNonEmpty(spec.SystemPrompt, preset?.SystemPrompt) ?? DefaultRolePrompt(workspace);
 
         var detail = string.IsNullOrWhiteSpace(spec.Description)
@@ -935,15 +931,23 @@ public sealed class SubagentRunner : IDisposable
         }
         else
         {
-            var userPrompt = BuildUserPrompt(spec, grant, useFork ? rolePrompt : null, useFork ? outputSchema : null, useFork ? workspace : null);
+            IReadOnlyList<string>? unavailableParentTools = null;
+            if (useFork && parentFrame is { Names.Count: > 0, Tools: not null })
+            {
+                requestToolNames = parentFrame.Names;
+                requestToolDefinitions = parentFrame.Tools;
+                var disabled = parentFrame.Names.Where(name => !allowedSet.Contains(name)).ToArray();
+                if (disabled.Length > 0) unavailableParentTools = disabled;
+            }
+            var userPrompt = BuildUserPrompt(
+                spec, grant,
+                useFork ? rolePrompt : null,
+                useFork ? outputSchema : null,
+                useFork ? workspace : null,
+                unavailableParentTools);
             if (useFork)
             {
                 messages.AddRange(BuildFullPrefixForkHistory());
-                if (parentFrame is { Names.Count: > 0, Tools: not null })
-                {
-                    requestToolNames = parentFrame.Names;
-                    requestToolDefinitions = parentFrame.Tools;
-                }
                 messages.Add(new PureAgentMessage(PureAgentRole.User, userPrompt));
             }
             else
@@ -1256,11 +1260,11 @@ public sealed class SubagentRunner : IDisposable
         {
             try
             {
-                using var doc = JsonDocument.Parse(call.ArgumentsJson);
+                using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(call.ArgumentsJson) ? "{}" : call.ArgumentsJson);
                 if (doc.RootElement.ValueKind == JsonValueKind.Object &&
                     doc.RootElement.TryGetProperty("action", out var a) &&
                     a.ValueKind == JsonValueKind.String &&
-                    a.GetString() is "upsert_server" or "remove_server" or "toggle_server")
+                    a.GetString()?.Trim().ToLowerInvariant() is "upsert_server" or "remove_server" or "toggle_server")
                 {
                     return Task.FromResult(new PureToolResult(call.Id, false, "shared_ro 子代理不能修改 MCP 服务器配置。"));
                 }
@@ -1355,12 +1359,15 @@ public sealed class SubagentRunner : IDisposable
         SubagentGrant? grant,
         string? forkRolePrompt,
         string? forkOutputSchema,
-        SubagentWorkspace? forkWorkspace)
+        SubagentWorkspace? forkWorkspace,
+        IReadOnlyList<string>? unavailableParentTools = null)
     {
         var sb = new StringBuilder();
         if (forkWorkspace is { } ws)
         {
             sb.AppendLine($"[子代理任务 · workspace={ws.ToWireName()}]");
+            if (unavailableParentTools is { Count: > 0 })
+                sb.AppendLine($"[不可用工具（仅为命中前缀缓存保留声明，禁止调用）：{string.Join(", ", unavailableParentTools)}]");
             if (!string.IsNullOrWhiteSpace(forkRolePrompt))
                 sb.AppendLine(forkRolePrompt).AppendLine();
         }
@@ -1508,11 +1515,13 @@ public sealed class SubagentRunner : IDisposable
             Description = description,
         };
 
-    private static string? NormalizeSlug(string? raw)
+    internal static string ResolveDisplayName(string? raw, string fallback)
     {
-        if (string.IsNullOrWhiteSpace(raw)) return null;
+        if (string.IsNullOrWhiteSpace(raw)) return fallback;
         var trimmed = raw.Trim();
-        return ValidSlug.IsMatch(trimmed) ? trimmed : null;
+        if (trimmed.Length <= 48) return trimmed;
+        var len = char.IsHighSurrogate(trimmed[47]) ? 47 : 48;
+        return trimmed[..len];
     }
 
     private static string? FirstNonEmpty(params string?[] values)

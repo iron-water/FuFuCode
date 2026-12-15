@@ -33,7 +33,7 @@ internal static class Program
             "shared", "kernel", "services", "scheduler", "scripts", "csharp",
             "sandbox", "read", "output", "sources", "microkernel",
             "security", "gitsnapshot", "contracts", "protocols", "sse",
-            "loop", "shell", "longhorizon", "context", "catalog", "streaming", "concurrency", "inbound-wake", "kernel-inbound",
+            "loop", "shell", "longhorizon", "context", "catalog", "streaming", "concurrency", "inbound-wake", "kernel-inbound", "overnight",
         ];
 
         var requested = new List<string>();
@@ -123,6 +123,7 @@ internal static class Program
         "concurrency" => ConcurrencyRegressionTests.RunAsync(checks),
         "kernel-inbound" => KernelInboundTests.RunAsync(checks),
         "inbound-wake" => InboundWakeTests.RunAsync(checks),
+        "overnight" => OvernightToolAlignmentTests.RunAsync(checks),
         _ => throw new InvalidOperationException("unknown case " + name),
     };
 

@@ -16,15 +16,17 @@ namespace FuFuCode.Core.Backend;
 public sealed partial class ProductionToolDispatcher
 {
     private static readonly Primitive ReadFile = new(new(new("read_file",
-            "读取任意已知路径，独立文件可同轮并行。文本按行分页（带行号）或在路径后选行（:N、:A-B、:A+C、:-N、:1-3,8），二选一；图片直接以图片返回；PDF/Word/Excel/PPT/Notebook/压缩包返回抽取文本；目录返回文件树；其它二进制返回元信息。",
+            "读取文件或目录。文本支持 path:A-B / -N 行选区或 start_line/end_line、offset/limit 分页（带行号）；自动兼容 UTF-8/UTF-16/GBK，支持图片、PDF pages 与目录树。",
             """
             {
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "相对或绝对文件路径" },
-                    "offset": { "type": "integer", "description": "起始行，1 起" },
+                    "path": { "type": "string", "description": "文件或目录路径（支持 file_path 别名；可附 :A-B、:N、:A+C、:-N 行选区）" },
+                    "start_line": { "type": "integer", "description": "起始行（1 起，含）" },
+                    "end_line": { "type": "integer", "description": "结束行（1 起，含）" },
+                    "offset": { "type": "integer", "description": "起始行（1 起，等效 start_line）" },
                     "limit": { "type": "integer", "description": "分页行数，默认 2000，上限 5000" },
-                    "pages": { "type": "string", "description": "仅 PDF：页码，如 3、1-5、2,7-9" }
+                    "pages": { "type": "string", "description": "仅 PDF：页码（如 \"1-5\"、\"2,7-9\"）" }
                 },
                 "required": ["path"]
             }
@@ -34,169 +36,260 @@ public sealed partial class ProductionToolDispatcher
     private async Task<PureToolResult> ExecuteReadFileAsync(PureToolCall call, CancellationToken ct)
     {
         using var doc = JsonDocument.Parse(call.ArgumentsJson);
-        if (!doc.RootElement.TryGetProperty("path", out var pathElem) || pathElem.ValueKind != JsonValueKind.String ||
-            pathElem.GetString() is not { Length: > 0 } rawPath)
+        var root = doc.RootElement;
+        if (root.ValueKind != JsonValueKind.Object)
+            return new PureToolResult(call.Id, false, "工具参数必须是 JSON 对象。");
+        if (!ToolJsonArgs.TryGetOptionalString(root, out var rawPath, out var pathErr, trim: true, "path", "file_path"))
+            return new PureToolResult(call.Id, false, pathErr!);
+        if (string.IsNullOrEmpty(rawPath))
             return new PureToolResult(call.Id, false, "缺少必需参数 'path'。");
 
-        // OMP 风格行选区：file:10-20、file:10+5（第 10 行再带 5 行）、file:-50、
-        // file:5-16,960-973。选区与 offset/limit 二选一，避免两种游标语义冲突。
         var (relPath, selector) = SplitReadSelector(rawPath);
-        var hasOffset = doc.RootElement.TryGetProperty("offset", out var offsetElem);
-        var hasLimit = doc.RootElement.TryGetProperty("limit", out var limitElem);
-        if (selector is not null && (hasOffset || hasLimit))
-            return new PureToolResult(call.Id, false, "行选区（path:N 或 path:A-B）不能与 offset/limit 同时使用。");
-
-        string? pages = null;
-        if (doc.RootElement.TryGetProperty("pages", out var pagesElem) && pagesElem.ValueKind != JsonValueKind.Null)
+        if (selector is not null &&
+            ResolveReadablePath(rawPath, _workspaceRoot, out _) is { } literalTarget &&
+            (File.Exists(literalTarget) || Directory.Exists(literalTarget)))
         {
-            if (pagesElem.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(pagesElem.GetString()))
-                return new PureToolResult(call.Id, false, "参数 'pages' 必须是页码字符串，如 \"1-5\"。");
-            pages = pagesElem.GetString()!.Trim();
+            relPath = rawPath;
+            selector = null;
         }
-        var paged = selector is not null || hasOffset || hasLimit;
+
+        if (!ToolJsonArgs.TryGetOptionalString(root, "pages", out var pages, out var pagesErr))
+            return new PureToolResult(call.Id, false, pagesErr!);
+
+        if (!ToolJsonArgs.TryGetOptionalInt(root, out var startLineRaw, out var startLineErr, "start_line"))
+            return new PureToolResult(call.Id, false, startLineErr!);
+        if (!ToolJsonArgs.TryGetOptionalInt(root, out var endLineRaw, out var endLineErr, "end_line"))
+            return new PureToolResult(call.Id, false, endLineErr!);
+        if (!ToolJsonArgs.TryGetOptionalInt(root, out var offsetRaw, out var offsetErr, "offset"))
+            return new PureToolResult(call.Id, false, offsetErr!);
+        if (!ToolJsonArgs.TryGetOptionalInt(root, out var limitRaw, out var limitErr, "limit"))
+            return new PureToolResult(call.Id, false, limitErr!);
+
+        if (startLineRaw is < 0) return new PureToolResult(call.Id, false, "参数 'start_line' 必须是大于 0 的整数。");
+        if (endLineRaw is < 0) return new PureToolResult(call.Id, false, "参数 'end_line' 必须是大于 0 的整数。");
+        if (offsetRaw is < 0) return new PureToolResult(call.Id, false, "参数 'offset' 必须是大于 0 的整数。");
+        if (limitRaw is < 0) return new PureToolResult(call.Id, false, "参数 'limit' 必须是大于 0 的整数。");
+
+        int? startLine = startLineRaw is > 0 ? startLineRaw : null;
+        int? endLine = endLineRaw is > 0 ? endLineRaw : null;
+        int? explicitOffset = offsetRaw is > 0 ? offsetRaw : null;
+        int? explicitLimit = limitRaw is > 0 ? limitRaw : null;
+
+        if (startLine.HasValue && endLine.HasValue && endLine.Value < startLine.Value)
+            return new PureToolResult(call.Id, false, $"end_line（{endLine.Value}）不能小于 start_line（{startLine.Value}）。");
+
+        var hasLineParams = startLine.HasValue || endLine.HasValue || explicitOffset.HasValue || explicitLimit.HasValue;
+        var hasExplicitWindow = startLine.HasValue || endLine.HasValue || explicitLimit.HasValue || explicitOffset is > 1;
+        // 兼容 path:A-B 与 offset/limit 并传（部分模型会同时填默认 offset=1 或重复选区）。
+        if (selector is not null && hasExplicitWindow &&
+            (startLine.HasValue || endLine.HasValue || explicitLimit.HasValue || !TryUseSelectorOverOffset(selector, explicitOffset)))
+        {
+            if (startLine is null && explicitOffset is { } off)
+                startLine = off;
+            selector = null;
+        }
+        else if (selector is not null)
+        {
+            hasLineParams = false;
+        }
+
+        var paged = selector is not null || hasLineParams;
 
         var target = ResolveReadablePath(relPath, _workspaceRoot, out var error);
         if (target is null) return new PureToolResult(call.Id, false, error);
 
         if (Directory.Exists(target))
-            return paged || pages is not null
+            return paged
                 ? new PureToolResult(call.Id, false, $"'{relPath}' 是目录；目录不支持行选区与分页。")
                 : ReadDirectory(call, target, ct);
         if (!File.Exists(target))
             return new PureToolResult(call.Id, false, $"文件不存在：'{relPath}'。");
 
-        var kind = ClassifyRead(target, await ReadHeadAsync(target, ct).ConfigureAwait(false));
-        if (pages is not null && !(kind == ReadKind.Document && Path.GetExtension(target).Equals(".pdf", StringComparison.OrdinalIgnoreCase)))
-            return new PureToolResult(call.Id, false, "参数 'pages' 只用于 PDF。");
+        var head = await ReadHeadAsync(target, ct).ConfigureAwait(false);
+        var kind = ClassifyRead(target, head);
+        var hasBom = TextFileEncoding.DetectBomEncoding(head) is not null;
+        var isPdf = kind == ReadKind.Document && Path.GetExtension(target).Equals(".pdf", StringComparison.OrdinalIgnoreCase);
+        var ignoredPagesNote = pages is not null && !isPdf
+            ? "\n[注：当前文件不是 PDF，已忽略 pages 参数]"
+            : null;
+        var effectivePdfPages = isPdf ? pages : null;
         switch (kind)
         {
             case ReadKind.Image when paged:
                 return new PureToolResult(call.Id, false, $"'{relPath}' 是图片，不支持行选区与分页。");
             case ReadKind.Image:
-                return await ReadImageAsync(call, target, relPath, ct).ConfigureAwait(false);
+                return AppendOptionalReadNote(await ReadImageAsync(call, target, relPath, ct).ConfigureAwait(false), ignoredPagesNote);
             // 文档抽取的是整体内容；带行选区时按原始文本读（如 .ipynb 的 JSON 源码）。
             case ReadKind.Document when !paged:
-                return await ReadDocumentAsync(call, target, relPath, pages, ct).ConfigureAwait(false);
+                return AppendOptionalReadNote(await ReadDocumentAsync(call, target, relPath, effectivePdfPages, ct).ConfigureAwait(false), ignoredPagesNote);
             case ReadKind.Binary:
                 return paged
                     ? new PureToolResult(call.Id, false, $"'{relPath}' 是二进制文件，不支持行选区与分页。")
-                    : await ReadBinaryAsync(call, target, relPath, ct).ConfigureAwait(false);
+                    : AppendOptionalReadNote(await ReadBinaryAsync(call, target, relPath, ct).ConfigureAwait(false), ignoredPagesNote);
         }
 
-        var offset = 1;
-        var limit = 2000;
-        if (hasOffset && (!offsetElem.TryGetInt32(out offset) || offset < 1))
-            return new PureToolResult(call.Id, false, "参数 'offset' 必须是大于 0 的整数。");
-        if (hasLimit && (!limitElem.TryGetInt32(out limit) || limit < 1))
-            return new PureToolResult(call.Id, false, "参数 'limit' 必须是大于 0 的整数。");
-        limit = Math.Min(limit, 5000);
-
         if (selector is not null)
-            return await ExecuteReadSelectionAsync(call, target, relPath, selector, ct).ConfigureAwait(false);
+            return AppendOptionalReadNote(await ExecuteReadSelectionAsync(call, target, relPath, selector, hasBom, ct).ConfigureAwait(false), ignoredPagesNote);
 
-        // 兼容未提供 offset/limit 时的纯文本返回契约：整文件读取按行有界返回。
-        // 以前这里会整篇返回，再由 Agent 循环从中间硬截断——既切断行边界，也不给续读指引。
-        // 现在在工具层按行边界截断并显式给出下一次 offset，模型可以直接续读。
-        if (!hasOffset && !hasLimit)
+        // 兼容未提供 offset/limit/start_line/end_line 时的整文件读取：小文件原样返回，大文件流式按行截断。
+        if (!hasLineParams)
         {
             var fileInfo = new FileInfo(target);
-            if (fileInfo.Length > 10 * 1024 * 1024)
-                return new PureToolResult(call.Id, false,
-                    $"文件大于 10MB，请使用 offset/limit 分页读取：'{relPath}'。");
-            try
+            PureToolResult? wholeResult = null;
+            if (!hasBom)
             {
-                // UTF-8 的字符数不会超过字节数：文件在上限内时必然不会截断，
-                // 直接读原文即可，既保留原始换行字节，也避免扫描两遍。
-                if (fileInfo.Length <= FullReadCharLimit)
+                try
                 {
-                    using var strictReader = OpenStrictText(target);
-                    var whole = await strictReader.ReadToEndAsync(ct).ConfigureAwait(false);
-                    return new PureToolResult(call.Id, true, whole.Length == 0 ? "（文件为空）" : whole);
-                }
-
-                var full = new StringBuilder();
-                var readLines = 0;
-                var truncated = false;
-                using (var reader = OpenStrictText(target))
-                {
-                    while (await reader.ReadLineAsync(ct).ConfigureAwait(false) is { } line)
+                    if (fileInfo.Length <= FullReadCharLimit)
                     {
-                        if (full.Length + line.Length > FullReadCharLimit)
-                        {
-                            // 单行本身就超过整读上限时，返回“前 0 行 + offset 1”会让模型无限重试；
-                            // 必须明确告知改用分页或命令处理。
-                            if (readLines == 0)
-                                return new PureToolResult(call.Id, false,
-                                    $"第 1 行长度超过整读上限（{line.Length} 字符）。" +
-                                    "请使用 offset/limit 分页读取，或用 run_command 处理该行。");
-                            truncated = true;
-                            break;
-                        }
-                        full.Append(line).Append('\n');
-                        readLines++;
+                        using var strictReader = OpenStrictText(target);
+                        var whole = await strictReader.ReadToEndAsync(ct).ConfigureAwait(false);
+                        wholeResult = new PureToolResult(call.Id, true, whole.Length == 0 ? "（文件为空）" : whole);
+                    }
+                    else
+                    {
+                        wholeResult = await ReadWholeBoundedFromStreamAsync(
+                            call, target, OpenStrictText(target), encodingNote: null, ct).ConfigureAwait(false);
                     }
                 }
+                catch (DecoderFallbackException)
+                {
+                }
+            }
 
-                if (!truncated)
-                    return new PureToolResult(call.Id, true, full.ToString());
+            if (wholeResult is null)
+            {
+                var opened = await TryOpenDecodedTextAsync(call.Id, target, relPath, ct).ConfigureAwait(false);
+                if (opened.Error is { } decErr) return decErr;
+                using var fallbackReader = opened.Reader!;
+                if (fileInfo.Length <= FullReadCharLimit)
+                {
+                    var whole = await fallbackReader.ReadToEndAsync(ct).ConfigureAwait(false);
+                    var text = whole.Length == 0
+                        ? "（文件为空）"
+                        : AppendEncodingNote(whole, opened.EncodingNote);
+                    wholeResult = new PureToolResult(call.Id, true, text);
+                }
+                else
+                {
+                    wholeResult = await ReadWholeBoundedFromStreamAsync(call, target, fallbackReader, opened.EncodingNote, ct).ConfigureAwait(false);
+                }
+            }
 
-                full.Append($"\n[文件较长，已按行截断到前 {readLines} 行。使用 offset: {readLines + 1} 继续读取]");
-                return new PureToolResult(call.Id, true, full.ToString());
+            return AppendOptionalReadNote(wholeResult, ignoredPagesNote);
+        }
+
+        var offset = startLine ?? explicitOffset ?? 1;
+        var limit = endLine.HasValue
+            ? Math.Clamp(endLine.Value - offset + 1, 1, 5000)
+            : Math.Clamp(explicitLimit ?? 2000, 1, 5000);
+
+        PureToolResult? pagedResult = null;
+        if (!hasBom)
+        {
+            try
+            {
+                using var reader = OpenStrictText(target);
+                pagedResult = await ReadPagedFromReaderAsync(call, reader, offset, limit, encodingNote: null, ct).ConfigureAwait(false);
             }
             catch (DecoderFallbackException)
             {
-                return NotUtf8(call, relPath);
             }
         }
 
+        if (pagedResult is null)
+        {
+            var opened = await TryOpenDecodedTextAsync(call.Id, target, relPath, ct).ConfigureAwait(false);
+            if (opened.Error is { } decErr) return decErr;
+            using var fallbackReader = opened.Reader!;
+            pagedResult = await ReadPagedFromReaderAsync(call, fallbackReader, offset, limit, opened.EncodingNote, ct).ConfigureAwait(false);
+        }
+
+        return AppendOptionalReadNote(pagedResult, ignoredPagesNote);
+    }
+
+    private static bool TryUseSelectorOverOffset(string selector, int? offset) =>
+        offset is null or <= 1 && !string.IsNullOrEmpty(selector);
+
+    private static PureToolResult AppendOptionalReadNote(PureToolResult result, string? note) =>
+        result.Success && !string.IsNullOrEmpty(note)
+            ? result with { Content = result.Content + note }
+            : result;
+
+    private static string AppendEncodingNote(string content, string? encodingNote) =>
+        string.IsNullOrEmpty(encodingNote) ? content : content.TrimEnd('\n') + "\n" + encodingNote;
+
+    private async Task<PureToolResult> ReadWholeBoundedFromStreamAsync(
+        PureToolCall call, string target, StreamReader reader, string? encodingNote, CancellationToken ct)
+    {
+        using (reader)
+        {
+            var full = new StringBuilder();
+            var readLines = 0;
+            var truncated = false;
+            while (await reader.ReadLineAsync(ct).ConfigureAwait(false) is { } line)
+            {
+                if (full.Length + line.Length > FullReadCharLimit)
+                {
+                    if (readLines == 0)
+                        return new PureToolResult(call.Id, false,
+                            $"第 1 行长度超过整读上限（{line.Length} 字符）。" +
+                            "请使用 start_line/end_line 或 offset/limit 分页读取，或用 run_command 处理该行。");
+                    truncated = true;
+                    break;
+                }
+                full.Append(line).Append('\n');
+                readLines++;
+            }
+
+            if (readLines == 0 && !truncated)
+                return new PureToolResult(call.Id, true, "（文件为空）");
+
+            if (!truncated)
+                return new PureToolResult(call.Id, true, AppendEncodingNote(full.ToString(), encodingNote));
+
+            full.Append($"\n[文件较长，已按行截断到前 {readLines} 行。使用 offset: {readLines + 1} 继续读取]");
+            return new PureToolResult(call.Id, true, AppendEncodingNote(full.ToString(), encodingNote));
+        }
+    }
+
+    private static async Task<PureToolResult> ReadPagedFromReaderAsync(
+        PureToolCall call, StreamReader reader, int offset, int limit, string? encodingNote, CancellationToken ct)
+    {
         var sb = new StringBuilder();
         var lineNo = 0;
         var emitted = 0;
         var hasMore = false;
         var budgetHit = false;
-        // 越界回退用：跳过 offset 之前的行时顺带保留最后 TailLines 行，不必再读第二遍。
         var tail = new Queue<(int Number, string Text)>();
-        try
+        while (await reader.ReadLineAsync(ct).ConfigureAwait(false) is { } line)
         {
-            using var reader = OpenStrictText(target);
-            while (await reader.ReadLineAsync(ct).ConfigureAwait(false) is { } line)
+            lineNo++;
+            if (lineNo < offset)
             {
-                lineNo++;
-                if (lineNo < offset)
-                {
-                    if (tail.Count == TailLines) tail.Dequeue();
-                    tail.Enqueue((lineNo, CapLine(line)));
-                    continue;
-                }
-                if (emitted >= limit)
-                {
-                    hasMore = true;
-                    break;
-                }
-                // 分页同样必须截断超长单行：整读分支会指引模型"改用 offset/limit 分页"，
-                // 若分页原样吐出 60K 字符的单行，等于把整读要防的上下文爆炸换了条路放行。
-                var row = CapLine(line);
-                // 页字符预算：超出就在行边界停下给续读 offset，而不是让循环层把中段折叠掉。
-                if (emitted > 0 && sb.Length + row.Length + 8 > FullReadCharLimit)
-                {
-                    hasMore = budgetHit = true;
-                    break;
-                }
-                emitted++;
-                sb.Append(lineNo).Append('\t').Append(row).Append('\n');
+                if (tail.Count == TailLines) tail.Dequeue();
+                tail.Enqueue((lineNo, CapLine(line)));
+                continue;
             }
-        }
-        catch (DecoderFallbackException)
-        {
-            return NotUtf8(call, relPath);
+            if (emitted >= limit)
+            {
+                hasMore = true;
+                break;
+            }
+            var row = CapLine(line);
+            if (emitted > 0 && sb.Length + row.Length + 8 > FullReadCharLimit)
+            {
+                hasMore = budgetHit = true;
+                break;
+            }
+            emitted++;
+            sb.Append(lineNo).Append('\t').Append(row).Append('\n');
         }
 
         if (lineNo == 0)
             return new PureToolResult(call.Id, true, "（文件为空）");
         if (emitted == 0)
         {
-            // 越界不再简单报错：模型多半是照着截断提示猜的行号。钳回文件末尾并给出
-            // 有效区间，让它当轮就能读到最后几行确认边界，省掉一次往返。同样受页预算约束。
             var rows = tail.ToArray();
             var first = rows.Length;
             var chars = 0;
@@ -205,9 +298,9 @@ public sealed partial class ProductionToolDispatcher
             var tailSb = new StringBuilder();
             for (var i = first; i < rows.Length; i++)
                 tailSb.Append(rows[i].Number).Append('\t').Append(rows[i].Text).Append('\n');
-            return new PureToolResult(call.Id, true,
-                $"[offset {offset} 超出文件总行数（共 {lineNo} 行），已自动返回最后 {rows.Length - first} 行：]\n" +
-                tailSb.ToString().TrimEnd('\n'));
+            var tailOut = $"[offset {offset} 超出文件总行数（共 {lineNo} 行），已自动返回最后 {rows.Length - first} 行：]\n" +
+                          tailSb.ToString().TrimEnd('\n');
+            return new PureToolResult(call.Id, true, AppendEncodingNote(tailOut, encodingNote));
         }
 
         var lastRead = offset + emitted - 1;
@@ -216,8 +309,41 @@ public sealed partial class ProductionToolDispatcher
                 ? $"\n[本页已达输出上限，读取至第 {lastRead} 行。使用 offset: {lastRead + 1} 继续查看]"
                 : $"\n[已读取至第 {lastRead} 行。使用 offset: {lastRead + 1} 继续查看]");
 
-        // 只去掉追加的末尾换行，保留每一行原有的尾部空白。
-        return new PureToolResult(call.Id, true, sb.ToString().TrimEnd('\n'));
+        return new PureToolResult(call.Id, true, AppendEncodingNote(sb.ToString().TrimEnd('\n'), encodingNote));
+    }
+
+    private static async Task<(StreamReader? Reader, string? EncodingNote, PureToolResult? Error)> TryOpenDecodedTextAsync(
+        string callId, string target, string relPath, CancellationToken ct)
+    {
+        var info = new FileInfo(target);
+        if (info.Length <= 16 * 1024 * 1024)
+        {
+            var (bytes, tooLarge) = await ReadFileBytesBoundedAsync(target, 16 * 1024 * 1024, ct).ConfigureAwait(false);
+            if (!tooLarge && bytes is not null && TextFileEncoding.TryDecode(bytes) is { } decoded)
+            {
+                var label = TextFileEncoding.DescribeEncodingName(decoded.Encoding);
+                var note = decoded.Encoding.CodePage == 65001 && decoded.Encoding.Preamble.Length == 0
+                    ? null
+                    : $"[编码：{label}]";
+                var ms = new MemoryStream(Encoding.UTF8.GetBytes(decoded.Text));
+                return (new StreamReader(ms, TextFileEncoding.Utf8NoBomStrict, detectEncodingFromByteOrderMarks: false), note, null);
+            }
+        }
+        else
+        {
+            var detected = await TextFileEncoding.DetectStreamingEncodingAsync(target, 256 * 1024, ct).ConfigureAwait(false);
+            if (detected is not null)
+            {
+                var label = TextFileEncoding.DescribeEncodingName(detected);
+                var note = detected.CodePage == 65001 && detected.Preamble.Length == 0 ? null : $"[编码：{label}]";
+                var stream = new FileStream(target, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 64 * 1024);
+                if (detected.Preamble.Length > 0)
+                    stream.Seek(detected.Preamble.Length, SeekOrigin.Begin);
+                return (new StreamReader(stream, detected, detectEncodingFromByteOrderMarks: false), note, null);
+            }
+        }
+
+        return (null, null, UnsupportedEncoding(callId, relPath));
     }
 
     // 越界 offset 时回退返回的末尾行数。
@@ -235,8 +361,8 @@ public sealed partial class ProductionToolDispatcher
         new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 64 * 1024),
         new UTF8Encoding(false, true), detectEncodingFromByteOrderMarks: true);
 
-    private static PureToolResult NotUtf8(PureToolCall call, string relPath) => new(call.Id, false,
-        $"'{relPath}' 不是 UTF-8/UTF-16 文本（可能是 GBK/ANSI 编码），请改用 run_command 处理。");
+    private static PureToolResult UnsupportedEncoding(string callId, string relPath) => new(callId, false,
+        $"'{relPath}' 无法作为 UTF-8/UTF-16/UTF-32 或兼容文本编码（如 GB18030/GBK/Windows-1252）解码，请改用 run_command 处理。");
 
     // 分页读取时单行最多返回的字符数；超出部分标注截断，保证行号游标仍能前进。
     private const int MaxPagedLineChars = 8 * 1024;
@@ -249,29 +375,100 @@ public sealed partial class ProductionToolDispatcher
     internal static (string Path, string? Selector) SplitReadSelector(string raw) =>
         KernelPathResolver.SplitReadSelector(raw);
 
+    private readonly record struct ReadSelectionSpec(bool IsTail, int StartOrTail, int End);
+
     private async Task<PureToolResult> ExecuteReadSelectionAsync(PureToolCall call, string target, string relPath,
-        string selector, CancellationToken ct)
+        string selector, bool hasBom, CancellationToken ct)
     {
-        var info = new FileInfo(target);
-        if (info.Length > 10 * 1024 * 1024)
-            return new PureToolResult(call.Id, false,
-                $"文件大于 10MB，请缩小选区：'{relPath}:{selector}'。");
+        if (!TryParseSelectionSpecs(selector, out var specs, out var maxTail, out var syntaxError))
+            return new PureToolResult(call.Id, false, syntaxError);
 
-        var lines = new List<string>();
-        try
+        var capturedExact = new Dictionary<int, string>();
+        var tailBufferCap = Math.Min(maxTail, 20_000);
+        var tailQueue = tailBufferCap > 0 ? new Queue<(int LineNo, string CappedText)>(Math.Min(tailBufferCap, 1024)) : null;
+        var totalLines = 0;
+        long totalChars = 0;
+        var bufferedExactChars = 0;
+        const int maxBufferedExactChars = FullReadCharLimit * 4;
+
+        async Task ScanReaderAsync(StreamReader reader)
         {
-            using var reader = OpenStrictText(target);
             while (await reader.ReadLineAsync(ct).ConfigureAwait(false) is { } line)
-                lines.Add(line);
-        }
-        catch (DecoderFallbackException)
-        {
-            return NotUtf8(call, relPath);
+            {
+                totalLines++;
+                totalChars += (long)line.Length + 1;
+                string? capped = null;
+
+                if (bufferedExactChars <= maxBufferedExactChars && MatchesExactSelection(specs, totalLines))
+                {
+                    capped = CapLine(line);
+                    capturedExact[totalLines] = capped;
+                    bufferedExactChars += capped.Length + 8;
+                }
+
+                if (tailQueue is not null)
+                {
+                    capped ??= CapLine(line);
+                    if (tailQueue.Count == tailBufferCap) tailQueue.Dequeue();
+                    tailQueue.Enqueue((totalLines, capped));
+                }
+            }
         }
 
-        if (lines.Count == 0) return new PureToolResult(call.Id, true, "（文件为空）");
-        if (!TryParseReadRanges(selector, lines.Count, out var ranges, out var rangeError))
-            return new PureToolResult(call.Id, false, rangeError);
+        string? encodingNote = null;
+        var decodedStrict = false;
+        if (!hasBom)
+        {
+            try
+            {
+                using var reader = OpenStrictText(target);
+                await ScanReaderAsync(reader).ConfigureAwait(false);
+                decodedStrict = true;
+            }
+            catch (DecoderFallbackException)
+            {
+                capturedExact.Clear();
+                tailQueue?.Clear();
+                totalLines = 0;
+                totalChars = 0;
+                bufferedExactChars = 0;
+            }
+        }
+
+        if (!decodedStrict)
+        {
+            var opened = await TryOpenDecodedTextAsync(call.Id, target, relPath, ct).ConfigureAwait(false);
+            if (opened.Error is { } decErr) return decErr;
+            encodingNote = opened.EncodingNote;
+            using var fallbackReader = opened.Reader!;
+            await ScanReaderAsync(fallbackReader).ConfigureAwait(false);
+        }
+
+        if (totalLines == 0) return new PureToolResult(call.Id, true, "（文件为空）");
+
+        var ranges = new List<(int Start, int End)>(specs.Count);
+        foreach (var spec in specs)
+        {
+            if (spec.IsTail)
+            {
+                var start = Math.Max(1, totalLines - spec.StartOrTail + 1);
+                ranges.Add((start, totalLines));
+            }
+            else
+            {
+                if (spec.StartOrTail > totalLines)
+                    return new PureToolResult(call.Id, false, $"选区 {spec.StartOrTail}-{spec.End} 超出文件总行数（共 {totalLines} 行）。");
+                ranges.Add((spec.StartOrTail, Math.Min(spec.End, totalLines)));
+            }
+        }
+
+        Dictionary<int, string>? tailMap = null;
+        if (tailQueue is { Count: > 0 })
+        {
+            tailMap = new Dictionary<int, string>(tailQueue.Count);
+            foreach (var (ln, txt) in tailQueue)
+                tailMap[ln] = txt;
+        }
 
         var sb = new StringBuilder();
         string? stopNote = null;
@@ -280,7 +477,12 @@ public sealed partial class ProductionToolDispatcher
             if (ranges.Count > 1) sb.Append($"--- 第 {start}-{end} 行 ---\n");
             for (var lineNo = start; lineNo <= end; lineNo++)
             {
-                var row = CapLine(lines[lineNo - 1]);
+                string? row;
+                if (!capturedExact.TryGetValue(lineNo, out row) && !(tailMap is not null && tailMap.TryGetValue(lineNo, out row)))
+                {
+                    stopNote = $"[选区输出已达上限，读取至第 {lineNo - 1} 行。继续请读 {relPath}:{lineNo}-{end}]\n";
+                    break;
+                }
                 // 选区同样受页预算约束：在行边界停下并给出剩余选区，避免循环层折叠中段。
                 if (sb.Length > 0 && sb.Length + row.Length + 8 > FullReadCharLimit)
                 {
@@ -292,61 +494,60 @@ public sealed partial class ProductionToolDispatcher
             if (stopNote is not null) break;
         }
         if (stopNote is not null) sb.Append(stopNote);
-        var totalChars = lines.Sum(line => (long)line.Length + 1);
-        sb.Append($"[文件共 {lines.Count} 行，{totalChars} 字符]");
-        return new PureToolResult(call.Id, true, sb.ToString());
+        sb.Append($"[文件共 {totalLines} 行，{totalChars} 字符]");
+        return new PureToolResult(call.Id, true, AppendEncodingNote(sb.ToString(), encodingNote));
     }
 
-    private static bool TryParseReadRanges(string selector, int totalLines,
-        out List<(int Start, int End)> ranges, out string error)
+    private static bool MatchesExactSelection(List<ReadSelectionSpec> specs, int lineNo)
     {
-        ranges = new List<(int, int)>();
+        foreach (var s in specs)
+            if (!s.IsTail && lineNo >= s.StartOrTail && lineNo <= s.End)
+                return true;
+        return false;
+    }
+
+    private static bool TryParseSelectionSpecs(string selector,
+        out List<ReadSelectionSpec> specs, out int maxTail, out string error)
+    {
+        specs = new List<ReadSelectionSpec>();
+        maxTail = 0;
         error = string.Empty;
         foreach (var token in selector.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
-            int start;
-            int end;
             if (token.StartsWith('-') && int.TryParse(token[1..], out var tail))
             {
                 if (tail <= 0) { error = $"选区 '{token}' 无效：行数必须大于 0。"; return false; }
-                start = Math.Max(1, totalLines - tail + 1);
-                end = totalLines;
+                maxTail = Math.Max(maxTail, tail);
+                specs.Add(new ReadSelectionSpec(true, tail, 0));
             }
             else if (token.Contains('+', StringComparison.Ordinal))
             {
                 var parts = token.Split('+');
-                if (parts.Length != 2 || !int.TryParse(parts[0], out start) ||
+                if (parts.Length != 2 || !int.TryParse(parts[0], out var start) ||
                     !int.TryParse(parts[1], out var extra) || start < 1 || extra < 0)
                 { error = $"选区 '{token}' 无效：格式应为 A+C。"; return false; }
-                end = start + extra;
+                specs.Add(new ReadSelectionSpec(false, start, start + extra));
             }
             else if (token.Contains('-', StringComparison.Ordinal))
             {
                 var parts = token.Split('-');
-                if (parts.Length != 2 || !int.TryParse(parts[0], out start) ||
-                    !int.TryParse(parts[1], out end) || start < 1 || end < start)
+                if (parts.Length != 2 || !int.TryParse(parts[0], out var start) ||
+                    !int.TryParse(parts[1], out var end) || start < 1 || end < start)
                 { error = $"选区 '{token}' 无效：格式应为 A-B 且 A<=B。"; return false; }
+                specs.Add(new ReadSelectionSpec(false, start, end));
             }
             else if (int.TryParse(token, out var single) && single >= 1)
             {
-                start = end = single;
+                specs.Add(new ReadSelectionSpec(false, single, single));
             }
             else
             {
                 error = $"选区 '{token}' 无效：支持 N、A-B、A+C、-N，可用逗号组合。";
                 return false;
             }
-
-            // 起点越界是真错误；终点越界（模型按估计行数写的 A-B / A+C）钳到末行。
-            if (start > totalLines)
-            {
-                error = $"选区 {start}-{end} 超出文件总行数（共 {totalLines} 行）。";
-                return false;
-            }
-            ranges.Add((start, Math.Min(end, totalLines)));
         }
 
-        if (ranges.Count == 0) { error = "至少需要一个行选区。"; return false; }
+        if (specs.Count == 0) { error = "至少需要一个行选区。"; return false; }
         return true;
     }
 

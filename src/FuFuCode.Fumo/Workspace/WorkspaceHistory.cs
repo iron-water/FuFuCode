@@ -57,7 +57,7 @@ internal static class WorkspaceGit
     }
 
     internal static async Task<byte[]> Run(string? gitDirectory, string worktree, IEnumerable<string> arguments, CancellationToken ct,
-        string? index = null, byte[]? input = null, bool userConfig = false, bool missingOk = false)
+        string? index = null, byte[]? input = null, bool userConfig = false, bool missingOk = false, bool ignoreErrorsOk = false)
     {
         var start = StartInfo(gitDirectory, worktree, arguments, input is not null, index, userConfig);
         using var process = Process.Start(start) ?? throw new IOException("无法启动本机 git。");
@@ -78,9 +78,17 @@ internal static class WorkspaceGit
         }
         await stdout.ConfigureAwait(false);
         var error = await stderr.ConfigureAwait(false);
-        if (process.ExitCode != 0 && !(missingOk && process.ExitCode == 1 && error.Length == 0)) throw new WorkspaceGitException(process.ExitCode, error.Trim());
+        var okIgnoreErrors = ignoreErrorsOk && process.ExitCode == 1 && IsBenignIgnoreErrorsAddStderr(error);
+        if (process.ExitCode != 0 && !okIgnoreErrors && !(missingOk && process.ExitCode == 1 && error.Length == 0))
+            throw new WorkspaceGitException(process.ExitCode, error.Trim());
         return output.ToArray();
     }
+
+    private static bool IsBenignIgnoreErrorsAddStderr(string stderr) =>
+        !string.IsNullOrWhiteSpace(stderr) &&
+        !stderr.Contains("fatal:", StringComparison.OrdinalIgnoreCase) &&
+        (stderr.Contains("unable to index file", StringComparison.OrdinalIgnoreCase) ||
+         stderr.Contains("Permission denied", StringComparison.OrdinalIgnoreCase));
     internal static async Task<string> Text(string? gitDirectory, string worktree, IEnumerable<string> args, CancellationToken ct) =>
         Encoding.UTF8.GetString(await Run(gitDirectory, worktree, args, ct).ConfigureAwait(false)).TrimEnd('\r', '\n');
 

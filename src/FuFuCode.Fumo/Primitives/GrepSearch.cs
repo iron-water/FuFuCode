@@ -13,28 +13,28 @@ namespace FuFuCode.Core.Backend;
 public sealed partial class ProductionToolDispatcher
 {
     private static readonly Primitive GrepSearch = new(new(new("grep_search",
-            "按 ripgrep 语义检索文件内容：默认大小写敏感，遵守 .gitignore（显式指定的被忽略路径照常检索）。path 可以是工作区外目录，此时按其所在仓库的 .gitignore 分层判定。output_mode 默认 content，按路径顺序返回文件、行号与上下文；files_with_matches 只列命中文件、count 只给每个文件的命中行数，两者最省 token，适合先扫范围再读具体位置。结果分页时用 next_cursor 续页。",
+            "按 ripgrep 语义检索内容（默认区分大小写并遵守 .gitignore；显式路径照常搜）。output_mode 可选 files_with_matches/count 省 token；分页用 cursor=next_cursor。",
             """
             {
                 "type": "object",
                 "properties": {
-                    "pattern": { "type": "string", "description": "正则；literal 为 true 时按原文匹配" },
-                    "literal": { "type": "boolean", "description": "rg -F：把 pattern 当原文，默认 false" },
-                    "multiline": { "type": "boolean", "description": "rg -U：整文件匹配，. 匹配换行，^/$ 按行；默认 false（逐行匹配，pattern 不能含换行）" },
-                    "path": { "type": "string", "description": "文件或目录，默认工作区根" },
-                    "glob": { "type": ["string", "array"], "items": { "type": "string" }, "description": "rg --glob：不含 / 的模式匹配任意深度的文件名，含 / 的模式相对检索起点锚定（前导 ./ 与 / 等价）；前缀 ! 排除；可给字符串数组" },
-                    "type": { "type": ["string", "array"], "items": { "type": "string" }, "description": "rg --type：预置类型名如 cs、ts、json、md、py，常见别名如 rust、python、csharp 同样可用；前缀 ! 排除；可给数组" },
-                    "ignore_case": { "type": "boolean", "description": "rg -i：默认 false（大小写敏感）" },
-                    "word": { "type": "boolean", "description": "rg -w：命中两侧必须是非单词字符" },
-                    "line": { "type": "boolean", "description": "rg -x：整行匹配" },
-                    "invert_match": { "type": "boolean", "description": "rg -v：反选，输出不匹配的行" },
-                    "only_matching": { "type": "boolean", "description": "rg -o：一行多处时逐处输出命中文本" },
-                    "output_mode": { "type": "string", "enum": ["content", "files_with_matches", "count"], "description": "content 返回命中行与上下文（默认）；files_with_matches 只列命中文件路径；count 列出每个文件的命中行数" },
-                    "context_lines": { "type": "integer", "description": "rg -C：前后各 0–20 行，默认 0；超过 20 按 20 执行并在页尾提示" },
-                    "max_matches": { "type": "integer", "description": "每页上限，默认 100（上限 1000）：content 为命中处数，另两种为文件数；也可能因输出预算提前分页" },
-                    "max_filesize": { "type": ["integer", "string"], "description": "rg --max-filesize：单文件上限，字节数或 5M/500K 写法，默认 5M" },
-                    "include_ignored": { "type": "boolean", "description": "rg --no-ignore：也检索 .gitignore 忽略的文件与 bin/obj/node_modules 等默认排除目录，默认 false" },
-                    "cursor": { "type": "string", "description": "上页返回的 next_cursor；保持搜索参数和文件不变" }
+                    "pattern": { "type": "string", "description": "正则表达式；literal=true 按原文" },
+                    "literal": { "type": "boolean", "description": "按固定串匹配（rg -F），默认 false" },
+                    "multiline": { "type": "boolean", "description": "跨行匹配（rg -U），默认 false" },
+                    "path": { "type": "string", "description": "文件或目录（支持 file_path 别名），默认工作区根" },
+                    "glob": { "type": ["string", "array"], "items": { "type": "string" }, "description": "路径过滤（rg --glob），支持数组与 ! 排除" },
+                    "type": { "type": ["string", "array"], "items": { "type": "string" }, "description": "类型过滤（rg --type，如 cs/ts/py），支持数组与 !" },
+                    "ignore_case": { "type": "boolean", "description": "忽略大小写（rg -i），默认 false" },
+                    "word": { "type": "boolean", "description": "全词匹配（rg -w）" },
+                    "line": { "type": "boolean", "description": "整行匹配（rg -x）" },
+                    "invert_match": { "type": "boolean", "description": "反选行（rg -v）" },
+                    "only_matching": { "type": "boolean", "description": "仅输出命中片段（rg -o）" },
+                    "output_mode": { "type": "string", "enum": ["content", "files_with_matches", "count"], "description": "输出：content（默认）/ files_with_matches / count" },
+                    "context_lines": { "type": "integer", "description": "上下文行数（rg -C，0–20）" },
+                    "max_matches": { "type": "integer", "description": "每页上限，默认 100（最大 1000）" },
+                    "max_filesize": { "type": ["integer", "string"], "description": "单文件上限（如 5M/500K），默认 5M" },
+                    "include_ignored": { "type": "boolean", "description": "包含 .gitignore 与默认忽略目录，默认 false" },
+                    "cursor": { "type": "string", "description": "续页游标（上页的 next_cursor）" }
                 },
                 "required": ["pattern"]
             }
@@ -43,7 +43,7 @@ public sealed partial class ProductionToolDispatcher
 
     /// <summary>接受的全部参数名；改名或移除的参数会命中 <see cref="GrepParameterHints"/> 的迁移提示而不是被静默忽略。</summary>
     private const string GrepParameters =
-        "pattern、literal、multiline、path、glob、type、ignore_case、word、line、invert_match、only_matching、" +
+        "pattern、literal、multiline、path/file_path、glob、type、ignore_case、word、line、invert_match、only_matching、" +
         "output_mode、context_lines、max_matches、max_filesize、include_ignored、cursor";
 
     private static string? GrepParameterHint(string name) => name switch
@@ -63,7 +63,8 @@ public sealed partial class ProductionToolDispatcher
         var args = doc.RootElement;
         if (args.ValueKind != JsonValueKind.Object)
             return new PureToolResult(call.Id, false, "工具参数必须是 JSON 对象。");
-        if (!args.TryGetProperty("pattern", out var patternElement) || patternElement.GetString() is not { Length: > 0 } pattern)
+        if (!args.TryGetProperty("pattern", out var patternElement) || patternElement.ValueKind != JsonValueKind.String ||
+            patternElement.GetString() is not { Length: > 0 } pattern)
             return new PureToolResult(call.Id, false, "缺少必需参数 'pattern'。");
 
         // 未知参数必须报错：改名后的旧参数被静默忽略会直接改变检索语义（例如 case_sensitive 失效）。
@@ -75,7 +76,9 @@ public sealed partial class ProductionToolDispatcher
                 $"未知参数 '{property.Name}'。" + (hint ?? $"支持：{GrepParameters}。"));
         }
 
-        var relPath = args.TryGetProperty("path", out var pathElement) && pathElement.GetString() is { } p ? p : ".";
+        if (!ToolJsonArgs.TryGetOptionalString(args, out var parsedRelPath, out var pathParseErr, trim: true, "path", "file_path"))
+            return new PureToolResult(call.Id, false, pathParseErr!);
+        var relPath = parsedRelPath ?? ".";
         var literal = ReadBool(args, "literal");
         var multiline = ReadBool(args, "multiline");
         var ignoreCase = ReadBool(args, "ignore_case");
@@ -113,7 +116,7 @@ public sealed partial class ProductionToolDispatcher
         var maxMatches = 100;
         if (args.TryGetProperty("max_matches", out var maxElement) && maxElement.ValueKind != JsonValueKind.Null)
         {
-            if (!maxElement.TryGetInt32(out var requestedMax) || requestedMax <= 0)
+            if (!maxElement.TryGetInt32(out var requestedMax) || requestedMax < 1)
                 return new PureToolResult(call.Id, false, $"max_matches 必须是正整数（上限 {GrepSearchPage.MaxMatchesLimit}）。");
             maxMatches = Math.Min(requestedMax, GrepSearchPage.MaxMatchesLimit);
             if (requestedMax > GrepSearchPage.MaxMatchesLimit)
@@ -121,7 +124,9 @@ public sealed partial class ProductionToolDispatcher
         }
 
         var maxFileSize = GrepSearchPage.DefaultFileLimit;
-        if (args.TryGetProperty("max_filesize", out var sizeElement))
+        if (args.TryGetProperty("max_filesize", out var sizeElement) && sizeElement.ValueKind != JsonValueKind.Null &&
+            !(sizeElement.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(sizeElement.GetString())) &&
+            !(sizeElement.ValueKind == JsonValueKind.Number && sizeElement.TryGetInt64(out var rawSz) && rawSz == 0))
         {
             if (TryReadSize(sizeElement, out var requestedSize)) maxFileSize = requestedSize;
             else return new PureToolResult(call.Id, false,
@@ -129,27 +134,38 @@ public sealed partial class ProductionToolDispatcher
         }
 
         var outputMode = GrepOutputMode.Content;
-        if (args.TryGetProperty("output_mode", out var modeElement) && modeElement.ValueKind == JsonValueKind.String)
+        if (args.TryGetProperty("output_mode", out var modeElement) && modeElement.ValueKind != JsonValueKind.Null)
         {
-            outputMode = modeElement.GetString() switch
-            {
-                "content" => GrepOutputMode.Content,
-                "files_with_matches" => GrepOutputMode.FilesWithMatches,
-                "count" => GrepOutputMode.Count,
-                _ => (GrepOutputMode)(-1)
-            };
-            if ((int)outputMode < 0)
+            if (modeElement.ValueKind != JsonValueKind.String)
                 return new PureToolResult(call.Id, false, "output_mode 只能是 content、files_with_matches 或 count。");
+            var modeText = modeElement.GetString()?.Trim();
+            if (!string.IsNullOrEmpty(modeText))
+            {
+                outputMode = modeText switch
+                {
+                    "content" => GrepOutputMode.Content,
+                    "files_with_matches" => GrepOutputMode.FilesWithMatches,
+                    "count" => GrepOutputMode.Count,
+                    _ => (GrepOutputMode)(-1)
+                };
+                if ((int)outputMode < 0)
+                    return new PureToolResult(call.Id, false, "output_mode 只能是 content、files_with_matches 或 count。");
+            }
         }
 
         GrepSearchPage.Cursor? cursor = null;
         if (args.TryGetProperty("cursor", out var cursorElement) && cursorElement.ValueKind != JsonValueKind.Null)
         {
-            if (cursorElement.ValueKind != JsonValueKind.String ||
-                !GrepSearchPage.Cursor.TryParse(cursorElement.GetString(), out var next) ||
-                (next.Line == 0) != (outputMode != GrepOutputMode.Content))
+            if (cursorElement.ValueKind != JsonValueKind.String)
                 return new PureToolResult(call.Id, false, "cursor 无效；请传入同一 output_mode 上页返回的 next_cursor 字符串。");
-            cursor = next;
+            var cursorText = cursorElement.GetString()?.Trim();
+            if (!string.IsNullOrEmpty(cursorText) && cursorText != "0")
+            {
+                if (!GrepSearchPage.Cursor.TryParse(cursorText, out var next) ||
+                    (next.Line == 0) != (outputMode != GrepOutputMode.Content))
+                    return new PureToolResult(call.Id, false, "cursor 无效；请传入同一 output_mode 上页返回的 next_cursor 字符串。");
+                cursor = next;
+            }
         }
 
         var targetDir = ResolveReadablePath(relPath, _workspaceRoot, out var pathError);
@@ -218,7 +234,7 @@ public sealed partial class ProductionToolDispatcher
     }
 
     private static bool IsGrepParameter(string name) => name is
-        "pattern" or "literal" or "multiline" or "path" or "glob" or "type" or "ignore_case" or "word" or "line" or
+        "pattern" or "literal" or "multiline" or "path" or "file_path" or "glob" or "type" or "ignore_case" or "word" or "line" or
         "invert_match" or "only_matching" or "output_mode" or "context_lines" or "max_matches" or "max_filesize" or
         "include_ignored" or "cursor";
 

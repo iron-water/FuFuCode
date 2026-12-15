@@ -55,14 +55,20 @@ internal static class ReadToolTests
             checks.Check(shortTail.Content.Contains("最后 200 行") && shortTail.Content.Contains("2801\trow 02801") &&
                          !shortTail.Content.Contains("2800\trow"), "short-line tail still returns the last 200 lines");
 
-            // 非 UTF-8 文本在每条读取路径上都给出明确错误，而不是工具异常。
+            // 非 UTF-8 兼容编码（GBK/GB18030 等）在每条读取路径上都能无损解码并标注编码；真正损坏的编码仍报错。
             var gbk = Path.Combine(root, "gbk.txt");
             await File.WriteAllBytesAsync(gbk, [(byte)'a', 0xC4, 0xE3, 0xBA, 0xC3, (byte)'\n']);
             foreach (var args in new object[] { new { path = "gbk.txt" }, new { path = "gbk.txt", offset = 1 }, new { path = "gbk.txt:1" } })
             {
                 var result = await Read(args);
-                checks.Check(!result.Success && result.Content.Contains("不是 UTF-8"), "non UTF-8 text is reported: " + JsonSerializer.Serialize(args));
+                checks.Check(result.Success && result.Content.Contains("a你好") && result.Content.Contains("[编码："),
+                    "non UTF-8 compatible text decodes cleanly: " + JsonSerializer.Serialize(args));
             }
+            var badUtf16 = Path.Combine(root, "bad-utf16.txt");
+            await File.WriteAllBytesAsync(badUtf16, [0xFF, 0xFE, 0x00, 0xD8]);
+            var badResult = await Read(new { path = "bad-utf16.txt" });
+            checks.Check(!badResult.Success && badResult.Content.Contains("无法作为"),
+                "genuinely undecodable UTF-16 sequence fails cleanly");
 
             // 正被其它进程写入（写句柄共享读写）的日志可以读取。
             var log = Path.Combine(root, "live.log");

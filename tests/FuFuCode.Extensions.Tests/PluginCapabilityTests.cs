@@ -300,6 +300,19 @@ internal static class PluginCapabilityTests
             "{\"action\":\"key\",\"key\":\"A\"}"), CancellationToken.None);
         checks.Check(!lockedKey.Success, "输入开关关闭时拒绝键盘模拟");
 
+        // 动作别名、snake_case 与单字符串 keys 兼容
+        var aliasBackend = new FakeComputerBackend(ComputerUseBackendKind.CuaDriver);
+        var aliasPlugin = new ComputerUseTools(backends: [aliasBackend]);
+        var dblClick = await aliasPlugin.ExecuteAsync(new PureToolCall("al1", ComputerUseTools.MouseTool,
+            "{\"action\":\"DoubleClick\",\"x\":10,\"y\":20,\"screen_x\":11,\"processId\":7,\"windowId\":8,\"delivery_mode\":\"background\"}"),
+            CancellationToken.None);
+        checks.Check(dblClick.Success && aliasBackend.LastMouse?.Action == "double_click",
+            "computer_mouse 支持 DoubleClick 别名与 snake_case 上下文参数");
+        var hotkeySingle = await aliasPlugin.ExecuteAsync(new PureToolCall("al2", ComputerUseTools.KeyboardTool,
+            "{\"action\":\"HOTKEY\",\"keys\":\"Escape\",\"processId\":7,\"windowId\":8}"),
+            CancellationToken.None);
+        checks.Check(hotkeySingle.Success, "computer_keyboard 支持大写 action 与单字符串 keys");
+
         var gate = new ComputerUseOperationGate();
         await using var first = await gate.EnterAsync("test-input");
         var waiting = gate.EnterAsync("test-input").AsTask();

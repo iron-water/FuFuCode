@@ -17,46 +17,27 @@ public sealed partial class ProductionToolDispatcher
     private const int WriteFileSampleBytes = 256 * 1024;
     private const int MaxWriteDiffPreviewChars = 24 * 1024;
     private const int MaxEditableFileBytes = int.MaxValue;
-    private static int _codePagesRegistered;
 
-    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
-    private static readonly UTF8Encoding Utf8NoBomStrict = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
-    private static readonly UTF8Encoding Utf8Bom = new(encoderShouldEmitUTF8Identifier: true);
-    private static readonly UTF8Encoding Utf8BomStrict = new(encoderShouldEmitUTF8Identifier: true, throwOnInvalidBytes: true);
-    private static readonly UnicodeEncoding Utf16LeBom = new(bigEndian: false, byteOrderMark: true);
-    private static readonly UnicodeEncoding Utf16LeBomStrict = new(bigEndian: false, byteOrderMark: true, throwOnInvalidBytes: true);
-    private static readonly UnicodeEncoding Utf16BeBom = new(bigEndian: true, byteOrderMark: true);
-    private static readonly UnicodeEncoding Utf16BeBomStrict = new(bigEndian: true, byteOrderMark: true, throwOnInvalidBytes: true);
-    private static readonly UTF32Encoding Utf32LeBom = new(bigEndian: false, byteOrderMark: true);
-    private static readonly UTF32Encoding Utf32LeBomStrict = new(bigEndian: false, byteOrderMark: true, throwOnInvalidCharacters: true);
-    private static readonly UTF32Encoding Utf32BeBom = new(bigEndian: true, byteOrderMark: true);
-    private static readonly UTF32Encoding Utf32BeBomStrict = new(bigEndian: true, byteOrderMark: true, throwOnInvalidCharacters: true);
-
-    private static readonly HashSet<string> WindowsReservedDeviceNames = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "CON", "PRN", "AUX", "NUL",
-        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
-        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
-    };
+    private static readonly UTF8Encoding Utf8NoBom = TextFileEncoding.Utf8NoBom;
 
     private static readonly Primitive WriteFile = new(new(new("write_file",
-            "新建、整篇覆盖或追加文件（默认无 BOM UTF-8；已有文件自动沿用原编码、BOM 与 CRLF/LF 行尾并保留符号链接与权限，覆盖时返回 diff）。支持单文件 path/content（可选 append: true）或批量 files（二选一），自动建父目录。已有文件的局部修改优先用 edit_file。",
+            "新建、覆盖或追加写入文件（自动建父目录，返回 diff；已有文件局部修改优先 edit_file）。支持单文件 path/content 或批量 files[]。",
             """
             {
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "[单文件模式必填] 要写入或追加的相对或绝对文件路径" },
-                    "content": { "type": "string", "description": "[单文件模式必填] 完整文件内容（append=true 时为追加正文）" },
-                    "append": { "type": "boolean", "description": "[单文件模式可选] true 表示追加到文件末尾而非整篇覆盖，默认 false" },
+                    "path": { "type": "string", "description": "[单文件] 目标路径（支持 file_path 别名）" },
+                    "content": { "type": "string", "description": "[单文件] 完整内容（或 append=true 时追加内容）" },
+                    "append": { "type": "boolean", "description": "[单文件] true 追加到末尾，默认 false 覆盖" },
                     "files": {
                         "type": "array",
-                        "description": "[批量模式] 一次写入多个文件（与顶层 path/content 二选一）",
+                        "description": "[批量] 多文件写入（与 path/content 二选一）",
                         "items": {
                             "type": "object",
                             "properties": {
-                                "path": { "type": "string", "description": "要写入或追加的文件路径" },
-                                "content": { "type": "string", "description": "文件内容（或 append=true 时的追加正文）" },
-                                "append": { "type": "boolean", "description": "可选：true 追加到末尾，默认 false 覆盖" }
+                                "path": { "type": "string", "description": "目标路径（支持 file_path）" },
+                                "content": { "type": "string", "description": "文件内容" },
+                                "append": { "type": "boolean", "description": "true 追加，默认 false 覆盖" }
                             },
                             "required": ["path", "content"]
                         }
@@ -73,6 +54,13 @@ public sealed partial class ProductionToolDispatcher
     private static IReadOnlyList<ResourceClaim> BuildWriteFileClaims(PureToolCall call, string root)
         => BuildMultiOrSingleWriteClaims(call, root, allowFilesArray: true);
 
+    private static readonly HashSet<string> WindowsReservedDeviceNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    };
+
     private static IReadOnlyList<ResourceClaim> BuildMultiOrSingleWriteClaims(PureToolCall call, string root, bool allowFilesArray)
     {
         try
@@ -84,14 +72,13 @@ public sealed partial class ProductionToolDispatcher
             var keys = new HashSet<string>(PathComparer);
             if (allowFilesArray &&
                 doc.RootElement.TryGetProperty("files", out var filesElem) &&
-                filesElem.ValueKind == JsonValueKind.Array)
+                filesElem.ValueKind == JsonValueKind.Array &&
+                filesElem.GetArrayLength() > 0)
             {
                 foreach (var item in filesElem.EnumerateArray())
                 {
                     if (item.ValueKind != JsonValueKind.Object ||
-                        !item.TryGetProperty("path", out var pElem) ||
-                        pElem.ValueKind != JsonValueKind.String ||
-                        pElem.GetString() is not { Length: > 0 } pStr)
+                        ToolJsonArgs.ReadOptionalString(item, "path", "file_path")?.Trim() is not { Length: > 0 } pStr)
                         return [new("*", ResourceAccess.Barrier)];
                     keys.Add(KernelPathResolver.ResolveRealPath(Path.GetFullPath(pStr, root)));
                 }
@@ -100,9 +87,7 @@ public sealed partial class ProductionToolDispatcher
                     : [new("*", ResourceAccess.Barrier)];
             }
 
-            if (doc.RootElement.TryGetProperty("path", out var singlePath) &&
-                singlePath.ValueKind == JsonValueKind.String &&
-                singlePath.GetString() is { Length: > 0 } sp)
+            if (ToolJsonArgs.ReadOptionalString(doc.RootElement, "path", "file_path")?.Trim() is { Length: > 0 } sp)
             {
                 return [new(KernelPathResolver.ResolveRealPath(Path.GetFullPath(sp, root)), ResourceAccess.Write)];
             }
@@ -116,112 +101,6 @@ public sealed partial class ProductionToolDispatcher
 
     private static StringComparer PathComparer =>
         OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-
-    private static bool HasWideBom(ReadOnlySpan<byte> bytes) =>
-        (bytes.Length >= 4 && bytes[0] == 0xFF && bytes[1] == 0xFE && bytes[2] == 0x00 && bytes[3] == 0x00) ||
-        (bytes.Length >= 4 && bytes[0] == 0x00 && bytes[1] == 0x00 && bytes[2] == 0xFE && bytes[3] == 0xFF) ||
-        (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE) ||
-        (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF);
-
-    private static Encoding? DetectBomEncoding(ReadOnlySpan<byte> bytes)
-    {
-        // 先检查 4 字节 UTF-32 BOM，避免 UTF-32 LE (FF FE 00 00) 被误判为 UTF-16 LE (FF FE)。
-        if (bytes.Length >= 4 && bytes[0] == 0xFF && bytes[1] == 0xFE && bytes[2] == 0x00 && bytes[3] == 0x00)
-            return Utf32LeBom;
-        if (bytes.Length >= 4 && bytes[0] == 0x00 && bytes[1] == 0x00 && bytes[2] == 0xFE && bytes[3] == 0xFF)
-            return Utf32BeBom;
-        if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
-            return Utf8Bom;
-        if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE)
-            return Utf16LeBom;
-        if (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF)
-            return Utf16BeBom;
-        return null;
-    }
-
-    private static (string Text, Encoding Encoding)? TryDecodeEditable(byte[] bytes)
-    {
-        try
-        {
-            if (bytes.Length >= 4 && bytes[0] == 0xFF && bytes[1] == 0xFE && bytes[2] == 0x00 && bytes[3] == 0x00)
-                return (Utf32LeBomStrict.GetString(bytes, 4, bytes.Length - 4), Utf32LeBom);
-            if (bytes.Length >= 4 && bytes[0] == 0x00 && bytes[1] == 0x00 && bytes[2] == 0xFE && bytes[3] == 0xFF)
-                return (Utf32BeBomStrict.GetString(bytes, 4, bytes.Length - 4), Utf32BeBom);
-            if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
-                return (Utf8BomStrict.GetString(bytes, 3, bytes.Length - 3), Utf8Bom);
-            if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE)
-                return (Utf16LeBomStrict.GetString(bytes, 2, bytes.Length - 2), Utf16LeBom);
-            if (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF)
-                return (Utf16BeBomStrict.GetString(bytes, 2, bytes.Length - 2), Utf16BeBom);
-            if (bytes.AsSpan().Contains((byte)0))
-                return null;
-            return (Utf8NoBomStrict.GetString(bytes), Utf8NoBom);
-        }
-        catch (DecoderFallbackException)
-        {
-            if (DetectBomEncoding(bytes) is not null || bytes.AsSpan().Contains((byte)0))
-                return null;
-            return TryDecodeFallbackCodePage(bytes);
-        }
-    }
-
-    private static (string Text, Encoding Encoding)? TryDecodeFallbackCodePage(ReadOnlySpan<byte> bytes)
-    {
-        if (Interlocked.Exchange(ref _codePagesRegistered, 1) == 0)
-            Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-
-        var ansiCp = CultureInfo.CurrentCulture.TextInfo.ANSICodePage;
-        var candidates = new List<int>(6);
-        if (ansiCp is 932 or 949 or 950) candidates.Add(ansiCp);
-        candidates.Add(54936); // GB18030（兼容 GBK 且无损覆盖全 Unicode）
-        candidates.Add(936);
-        if (ansiCp is > 0 and not (65001 or 1200 or 1201 or 12000 or 12001) && !candidates.Contains(ansiCp))
-            candidates.Add(ansiCp);
-        if (!candidates.Contains(1252))
-            candidates.Add(1252);
-
-        foreach (var cp in candidates)
-        {
-            Encoding strict;
-            try
-            {
-                strict = Encoding.GetEncoding(cp, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
-            }
-            catch (ArgumentException)
-            {
-                continue;
-            }
-            catch (NotSupportedException)
-            {
-                continue;
-            }
-
-            if (strict.IsSingleByte && ContainsSuspiciousControlByte(bytes))
-                continue;
-
-            try
-            {
-                var decoded = strict.GetString(bytes);
-                var roundtrip = strict.GetBytes(decoded);
-                if (bytes.SequenceEqual(roundtrip))
-                    return (decoded, strict);
-            }
-            catch (ArgumentException)
-            {
-            }
-        }
-        return null;
-    }
-
-    private static bool ContainsSuspiciousControlByte(ReadOnlySpan<byte> bytes)
-    {
-        foreach (var b in bytes)
-        {
-            if (b < 0x20 && b is not ((byte)'\t' or (byte)'\n' or (byte)'\r' or (byte)'\f' or (byte)'\v' or 0x1B))
-                return true;
-        }
-        return false;
-    }
 
     private static bool IsWindowsReservedDeviceName(string fullPath)
     {
@@ -342,31 +221,6 @@ public sealed partial class ProductionToolDispatcher
         }
     }
 
-    private static (byte[] Bytes, Encoding ActualEncoding, bool UpgradedToUtf8) EncodeWithPreamble(
-        string content, Encoding encoding, bool includePreamble = true)
-    {
-        var actualEncoding = encoding;
-        var text = content;
-        if (includePreamble && encoding.Preamble.Length > 0 && text.StartsWith('\uFEFF'))
-            text = text[1..];
-
-        byte[] preamble = includePreamble ? actualEncoding.Preamble.ToArray() : [];
-        try
-        {
-            var bodyCount = actualEncoding.GetByteCount(text);
-            var bytes = new byte[preamble.Length + bodyCount];
-            if (preamble.Length > 0) preamble.CopyTo(bytes, 0);
-            actualEncoding.GetBytes(text, bytes.AsSpan(preamble.Length));
-            return (bytes, actualEncoding, false);
-        }
-        catch (EncoderFallbackException) when (encoding.CodePage != Utf8NoBom.CodePage)
-        {
-            // 原窄编码无法无损表示新增字符时自动升级为无 BOM UTF-8，避免丢字或变成 '?'。
-            var body = content.StartsWith('\uFEFF') ? content[1..] : content;
-            return (Utf8NoBom.GetBytes(body), Utf8NoBom, true);
-        }
-    }
-
     private static string ResolveWriteTarget(string target)
     {
         var resolved = ResolveRealPath(target);
@@ -385,7 +239,7 @@ public sealed partial class ProductionToolDispatcher
     private async Task<WriteCommitOutcome> WriteTextAtomicWithTargetAsync(
         string target, string content, Encoding encoding, bool existedHint, CancellationToken ct)
     {
-        var (bytes, actualEncoding, upgradedToUtf8) = EncodeWithPreamble(content, encoding, includePreamble: true);
+        var (bytes, actualEncoding, upgradedToUtf8) = TextFileEncoding.EncodeWithPreamble(content, encoding, includePreamble: true);
         await WriteBytesAtomicAsync(target, bytes, existedHint, ct).ConfigureAwait(false);
         return new WriteCommitOutcome(bytes.Length, actualEncoding, upgradedToUtf8);
     }
@@ -482,25 +336,25 @@ public sealed partial class ProductionToolDispatcher
             var (existingBytes, tooLarge) = await ReadFileBytesBoundedAsync(writeTarget, WriteFileFullInspectBytes, ct).ConfigureAwait(false);
             if (!tooLarge && existingBytes is not null)
             {
-                if (TryDecodeEditable(existingBytes) is { } decoded)
+                if (TextFileEncoding.TryDecode(existingBytes) is { } decoded)
                 {
                     return new(true, existingBytes.Length, decoded.Encoding, DetectMajorityLineEnding(decoded.Text),
                         decoded.Text, CountTextLines(decoded.Text), false);
                 }
-                return new(true, existingBytes.Length, DetectBomEncoding(existingBytes) ?? Utf8NoBom, null, null, null, true);
+                return new(true, existingBytes.Length, TextFileEncoding.DetectBomEncoding(existingBytes) ?? Utf8NoBom, null, null, null, true);
             }
         }
 
         // 大文件：仅采样头部检测 BOM / UTF-8 / 兼容代码页 / CRLF 风格，避免读爆内存也不退化瞎猜。
         var (sampleBytes, _) = await ReadFileBytesBoundedAsync(writeTarget, WriteFileSampleBytes, ct).ConfigureAwait(false);
         sampleBytes ??= [];
-        var encoding = DetectBomEncoding(sampleBytes);
+        var encoding = TextFileEncoding.DetectBomEncoding(sampleBytes);
         string? eol = null;
         if (encoding is not null)
         {
             try
             {
-                var sampleLen = TrimTrailingIncompleteBomChars(sampleBytes, encoding);
+                var sampleLen = TextFileEncoding.TrimTrailingIncompleteBomChars(sampleBytes, encoding);
                 var sampleText = encoding.GetString(sampleBytes, encoding.Preamble.Length, Math.Max(0, sampleLen - encoding.Preamble.Length));
                 eol = DetectMajorityLineEnding(sampleText);
             }
@@ -510,18 +364,18 @@ public sealed partial class ProductionToolDispatcher
         }
         else if (!sampleBytes.AsSpan().Contains((byte)0))
         {
-            var utf8Len = TrimTrailingIncompleteUtf8(sampleBytes);
+            var utf8Len = TextFileEncoding.TrimTrailingIncompleteUtf8(sampleBytes);
             var sampleSlice = sampleBytes.AsSpan(0, utf8Len);
             try
             {
-                var utf8Sample = Utf8NoBomStrict.GetString(sampleSlice);
+                var utf8Sample = TextFileEncoding.Utf8NoBomStrict.GetString(sampleSlice);
                 encoding = Utf8NoBom;
                 eol = DetectMajorityLineEnding(utf8Sample);
             }
             catch (DecoderFallbackException)
             {
-                var fallbackSample = sampleBytes.AsSpan(0, TrimTrailingIncompleteDbcs(sampleBytes));
-                if (TryDecodeFallbackCodePage(fallbackSample) is { } fb)
+                var fallbackSample = sampleBytes.AsSpan(0, TextFileEncoding.TrimTrailingIncompleteDbcs(sampleBytes));
+                if (TextFileEncoding.TryDecodeFallbackCodePage(fallbackSample) is { } fb)
                 {
                     encoding = fb.Encoding;
                     eol = DetectMajorityLineEnding(fb.Text);
@@ -532,66 +386,15 @@ public sealed partial class ProductionToolDispatcher
         return new(true, info.Length, encoding ?? Utf8NoBom, eol, null, null, true);
     }
 
-    private static int TrimTrailingIncompleteUtf8(ReadOnlySpan<byte> bytes)
-    {
-        var end = bytes.Length;
-        if (end == 0) return 0;
-        var back = Math.Min(4, end);
-        for (var i = 1; i <= back; i++)
-        {
-            var b = bytes[end - i];
-            if (b < 0x80) return end;
-            if ((b & 0xC0) == 0xC0)
-            {
-                var expected = b >= 0xF0 ? 4 : b >= 0xE0 ? 3 : 2;
-                return i < expected ? end - i : end;
-            }
-        }
-        return end;
-    }
-
-    private static int TrimTrailingIncompleteDbcs(ReadOnlySpan<byte> bytes)
-    {
-        // 如果采样切片末尾停在高字节且它前面不是成对高字节，退掉最后 1 字节以免把截断双字节字符误判为乱码。
-        if (bytes.Length == 0) return 0;
-        var trailingHigh = 0;
-        for (var i = bytes.Length - 1; i >= 0 && bytes[i] >= 0x80; i--) trailingHigh++;
-        return (trailingHigh & 1) == 1 ? bytes.Length - 1 : bytes.Length;
-    }
-
-    private static int TrimTrailingIncompleteBomChars(ReadOnlySpan<byte> bytes, Encoding encoding)
-    {
-        if (encoding.CodePage == Utf8Bom.CodePage) return TrimTrailingIncompleteUtf8(bytes);
-        if (encoding.CodePage is 1200 or 1201) return bytes.Length & ~1;
-        if (encoding.CodePage is 12000 or 12001) return bytes.Length & ~3;
-        return bytes.Length;
-    }
-
     private static string ApplyLineEndingConvention(string text, string? targetEol)
     {
         if (targetEol is null || !text.Contains('\n')) return text;
         if (targetEol == "\r\n")
-        {
-            // 若新内容已是纯 CRLF 则直接保持；否则统一把独立 \n 转成 \r\n。
             return text.Contains('\r') ? text : text.Replace("\n", "\r\n");
-        }
-        // 原文件明确是 LF（如 .sh / POSIX 文件）且调用方传入 CRLF：规范回 LF 避免污染脚本。
         return text.Replace("\r\n", "\n");
     }
 
-    private static string DescribeEncodingName(Encoding encoding) => encoding.CodePage switch
-    {
-        65001 when encoding.Preamble.Length > 0 => "UTF-8 BOM",
-        65001 => "UTF-8",
-        1200 => "UTF-16 LE BOM",
-        1201 => "UTF-16 BE BOM",
-        12000 => "UTF-32 LE BOM",
-        12001 => "UTF-32 BE BOM",
-        54936 => "GB18030",
-        936 => "GBK",
-        1252 => "Windows-1252",
-        _ => string.IsNullOrEmpty(encoding.WebName) ? $"CP{encoding.CodePage}" : encoding.WebName,
-    };
+    private static string DescribeEncodingName(Encoding encoding) => TextFileEncoding.DescribeEncodingName(encoding);
 
     private static string FormatConventionsNote(ExistingFileInspect inspect, Encoding actualEncoding, bool upgradedToUtf8, string? appliedEol)
     {
@@ -641,11 +444,14 @@ public sealed partial class ProductionToolDispatcher
         if (doc.RootElement.ValueKind != JsonValueKind.Object)
             return new PureToolResult(call.Id, false, "工具参数必须是 JSON 对象。");
 
-        var hasFiles = doc.RootElement.TryGetProperty("files", out var filesElem) && filesElem.ValueKind != JsonValueKind.Null;
-        var hasPath = doc.RootElement.TryGetProperty("path", out var pathElem) && pathElem.ValueKind != JsonValueKind.Null;
-        var hasContent = doc.RootElement.TryGetProperty("content", out var contentElem) && contentElem.ValueKind != JsonValueKind.Null;
+        var root = doc.RootElement;
+        var hasFilesProp = root.TryGetProperty("files", out var filesElem) && filesElem.ValueKind != JsonValueKind.Null;
+        var hasEmptyFilesArray = hasFilesProp && filesElem.ValueKind == JsonValueKind.Array && filesElem.GetArrayLength() == 0;
+        var hasFiles = hasFilesProp && !hasEmptyFilesArray;
+        var hasPath = ToolJsonArgs.HasAnyMeaningfulString(root, "path", "file_path");
+        var hasMeaningfulContent = ToolJsonArgs.HasMeaningfulString(root, "content");
 
-        if (hasFiles && (hasPath || hasContent))
+        if (hasFiles && (hasPath || hasMeaningfulContent))
             return new PureToolResult(call.Id, false, "path/content 与 files 不能同时提供，请二选一。");
 
         var specs = new List<WriteSpec>();
@@ -658,8 +464,9 @@ public sealed partial class ProductionToolDispatcher
             {
                 if (item.ValueKind != JsonValueKind.Object)
                     return new PureToolResult(call.Id, false, $"files[{idx}] 必须是对象。");
-                if (!item.TryGetProperty("path", out var fpElem) || fpElem.ValueKind != JsonValueKind.String ||
-                    fpElem.GetString() is not { } fp || string.IsNullOrWhiteSpace(fp))
+                if (!ToolJsonArgs.TryGetOptionalString(item, out var fp, out var fpErr, trim: true, "path", "file_path"))
+                    return new PureToolResult(call.Id, false, $"files[{idx}] {fpErr}");
+                if (string.IsNullOrEmpty(fp))
                     return new PureToolResult(call.Id, false, $"files[{idx}] 缺少必需参数 'path'。");
                 if (!item.TryGetProperty("content", out var fcElem) || fcElem.ValueKind != JsonValueKind.String ||
                     fcElem.GetString() is not { } fc)
@@ -673,12 +480,16 @@ public sealed partial class ProductionToolDispatcher
         }
         else
         {
-            if (!hasPath || pathElem.ValueKind != JsonValueKind.String ||
-                pathElem.GetString() is not { } relPath || string.IsNullOrWhiteSpace(relPath))
+            var hasContentProp = root.TryGetProperty("content", out var contentElem) && contentElem.ValueKind != JsonValueKind.Null;
+            if (!ToolJsonArgs.TryGetOptionalString(root, out var relPath, out var pathErr, trim: true, "path", "file_path"))
+                return new PureToolResult(call.Id, false, pathErr!);
+            if (hasEmptyFilesArray && relPath is null && !hasContentProp)
+                return new PureToolResult(call.Id, false, "files 必须是非空数组。");
+            if (string.IsNullOrEmpty(relPath))
                 return new PureToolResult(call.Id, false, "缺少必需参数 'path'。");
-            if (!hasContent || contentElem.ValueKind != JsonValueKind.String || contentElem.GetString() is not { } content)
+            if (!hasContentProp || contentElem.ValueKind != JsonValueKind.String || contentElem.GetString() is not { } content)
                 return new PureToolResult(call.Id, false, "缺少必需参数 'content'（字符串）。");
-            var append = doc.RootElement.TryGetProperty("append", out var appElem) && appElem.ValueKind == JsonValueKind.True;
+            var append = root.TryGetProperty("append", out var appElem) && appElem.ValueKind == JsonValueKind.True;
             var target = ResolveWritablePath(relPath, out var error);
             if (target is null) return new PureToolResult(call.Id, false, error);
             specs.Add(new(relPath, content, append, target, ResolveWriteTarget(target)));
@@ -727,7 +538,7 @@ public sealed partial class ProductionToolDispatcher
             if (!includePreamble && preparedContent.StartsWith('\uFEFF'))
                 preparedContent = preparedContent[1..];
 
-            var (bytes, actualEncoding, upgradedToUtf8) = EncodeWithPreamble(preparedContent, inspect.Encoding, includePreamble);
+            var (bytes, actualEncoding, upgradedToUtf8) = TextFileEncoding.EncodeWithPreamble(preparedContent, inspect.Encoding, includePreamble);
             if (!includePreamble && upgradedToUtf8)
             {
                 // 若原非 UTF-8 文件内容已在内存可解码且新增内容超出窄编码，安全转码整文件为无 BOM UTF-8，避免混合编码损坏。

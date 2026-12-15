@@ -355,7 +355,11 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
         if (root.ValueKind != JsonValueKind.Object)
             return new(call.Id, false, "subagent 参数必须是对象。");
 
-        var action = ReadString(root, "action");
+        if (root.TryGetProperty("action", out var actionElem) &&
+            actionElem.ValueKind is not (JsonValueKind.Null or JsonValueKind.String))
+            return new(call.Id, false, "参数 'action' 必须是字符串（run / send / status / wait / stop / list / read_result）。");
+
+        var action = ReadString(root, "action")?.ToLowerInvariant();
         if (action is "read_result")
         {
             var id = SubagentResultStore.Id(root);
@@ -397,7 +401,10 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
         var sharedContext = ReadString(root, "context");
 
         // OMP 风格批量并发派发：共享顶层 context；background=true 时立即返回全部 jobId，否则保序汇总返回。
-        if (root.TryGetProperty("tasks", out var tasksElem) && tasksElem.ValueKind != JsonValueKind.Null)
+        // 若模型把可选字段 tasks 填成 [] 同时传了顶层 prompt，忽略空 tasks 回退到单任务。
+        if (root.TryGetProperty("tasks", out var tasksElem) && tasksElem.ValueKind != JsonValueKind.Null &&
+            !(tasksElem.ValueKind == JsonValueKind.Array && tasksElem.GetArrayLength() == 0 &&
+              !string.IsNullOrWhiteSpace(ReadString(root, "prompt"))))
         {
             if (tasksElem.ValueKind != JsonValueKind.Array)
                 return new(call.Id, false, "tasks 必须是对象数组。");
@@ -519,7 +526,7 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
         var prompt = ReadString(root, "prompt");
         if (string.IsNullOrWhiteSpace(prompt))
         {
-            if (root.TryGetProperty("contextRefs", out _) || root.TryGetProperty("baseRef", out _))
+            if (HasNonEmptyArray(root, "contextRefs", "context_refs") || ReadString(root, "baseRef", "base_ref") is not null)
                 return new(call.Id, false, "转交结果引用时需要任务 prompt。");
             if (string.Equals(action, "run", StringComparison.Ordinal))
                 return new(call.Id, false, "action='run' 缺少必需参数 'prompt' 或 'tasks'（查看可用预设请使用 action='list'）。");
@@ -591,11 +598,7 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
     private static SubagentThread PreRegisterSyncThread(SubagentRunner runner, SubagentTaskSpec spec)
     {
         var jobId = Guid.NewGuid().ToString("N")[..16];
-        var label = !string.IsNullOrWhiteSpace(spec.Name)
-            ? spec.Name.Trim()
-            : !string.IsNullOrWhiteSpace(spec.Agent)
-                ? spec.Agent.Trim()
-                : "adhoc";
+        var label = SubagentRunner.ResolveDisplayName(spec.Name, !string.IsNullOrWhiteSpace(spec.Agent) ? spec.Agent.Trim() : "adhoc");
         var ws = runner.ResolveInitialWorkspace(spec);
         var thread = new SubagentThread(jobId, label, ws, spec.Description, runner.ParentJobId, startsRunning: true);
         runner.Threads.Register(thread);
@@ -672,11 +675,7 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
         SubagentGrant? grant)
     {
         var jobId = Guid.NewGuid().ToString("N")[..16];
-        var label = !string.IsNullOrWhiteSpace(spec.Name)
-            ? spec.Name.Trim()
-            : !string.IsNullOrWhiteSpace(spec.Agent)
-                ? spec.Agent.Trim()
-                : "adhoc";
+        var label = SubagentRunner.ResolveDisplayName(spec.Name, !string.IsNullOrWhiteSpace(spec.Agent) ? spec.Agent.Trim() : "adhoc");
         var ws = runner.ResolveInitialWorkspace(spec);
 
         var thread = new SubagentThread(jobId, label, ws, spec.Description, runner.ParentJobId, startsRunning: true);
@@ -738,9 +737,9 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
         if (background == true && !runner.CurrentPolicy.AllowBackground)
             return new(call.Id, false, "当前策略禁止后台异步子代理（background=true）。");
 
-        var (maxTurns, turnsErr) = ReadOptionalInt(root, "maxTurns");
+        var (maxTurns, turnsErr) = ReadOptionalInt(root, "maxTurns", "max_turns", treatZeroAsNull: true);
         if (turnsErr is not null) return new(call.Id, false, turnsErr);
-        var (timeoutSeconds, timeErr) = ReadOptionalInt(root, "timeoutSeconds");
+        var (timeoutSeconds, timeErr) = ReadOptionalInt(root, "timeoutSeconds", "timeout_seconds", treatZeroAsNull: true);
         if (timeErr is not null) return new(call.Id, false, timeErr);
         var (apply, applyErr) = ReadOptionalBool(root, "apply");
         if (applyErr is not null) return new(call.Id, false, applyErr);
@@ -1090,11 +1089,11 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
     {
         var (ids, err) = ReadTargetJobIds(root);
         if (err is not null) return new(call.Id, false, err);
-        var (waitAny, anyErr) = ReadOptionalBool(root, "waitAny");
+        var (waitAny, anyErr) = ReadOptionalBool(root, "waitAny", "wait_any");
         if (anyErr is not null) return new(call.Id, false, anyErr);
-        var (waitTimeoutSeconds, wtErr) = ReadOptionalInt(root, "waitTimeoutSeconds");
+        var (waitTimeoutSeconds, wtErr) = ReadOptionalInt(root, "waitTimeoutSeconds", "wait_timeout_seconds", treatZeroAsNull: true);
         if (wtErr is not null) return new(call.Id, false, wtErr);
-        var (legacyTimeoutSeconds, timeErr) = ReadOptionalInt(root, "timeoutSeconds");
+        var (legacyTimeoutSeconds, timeErr) = ReadOptionalInt(root, "timeoutSeconds", "timeout_seconds", treatZeroAsNull: true);
         if (timeErr is not null) return new(call.Id, false, timeErr);
         if (waitTimeoutSeconds is not null && legacyTimeoutSeconds is not null)
             return new(call.Id, false, "wait 请使用 waitTimeoutSeconds，不要同时传 timeoutSeconds。");
@@ -1253,7 +1252,7 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
     private static (IReadOnlyList<string>? Ids, string? Error) ReadTargetJobIds(JsonElement root)
     {
         var single = SubagentResultStore.Id(root)?.Trim();
-        var (many, err) = ReadStringArray(root, "jobIds");
+        var (many, err) = ReadStringArray(root, "jobIds", "job_ids");
         if (err is not null) return (null, err);
         var list = new List<string>();
         if (!string.IsNullOrWhiteSpace(single)) list.Add(single);
@@ -1272,12 +1271,16 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
             return (null, null, "缺少非空字符串参数 'prompt'。");
 
         SubagentWorkspace? workspace = null;
-        if (elem.TryGetProperty("workspace", out var wsElem) && wsElem.ValueKind != JsonValueKind.Null)
+        if (ReadString(elem, "workspace") is { } wsRaw)
         {
-            if (wsElem.ValueKind != JsonValueKind.String ||
-                SubagentWorkspaceExtensions.TryParse(wsElem.GetString()) is not { } parsedWs)
+            if (SubagentWorkspaceExtensions.TryParse(wsRaw) is not { } parsedWs)
                 return (null, null, "workspace 必须是 none / shared_ro / shared_rw / worktree。");
             workspace = parsedWs;
+        }
+        else if (elem.TryGetProperty("workspace", out var wsElem) &&
+                 wsElem.ValueKind is not (JsonValueKind.Null or JsonValueKind.String))
+        {
+            return (null, null, "workspace 必须是 none / shared_ro / shared_rw / worktree。");
         }
 
         var (fork, forkErr) = ReadOptionalBool(elem, "fork");
@@ -1287,46 +1290,51 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
 
         var (tools, toolsErr) = ReadStringArray(elem, "tools");
         if (toolsErr is not null) return (null, null, toolsErr);
-        var (excludeTools, excludeErr) = ReadStringArray(elem, "excludeTools");
+        var (excludeTools, excludeErr) = ReadStringArray(elem, "excludeTools", "exclude_tools");
         if (excludeErr is not null) return (null, null, excludeErr);
 
-        var (maxTurns, turnsErr) = ReadOptionalInt(elem, "maxTurns");
+        var (maxTurns, turnsErr) = ReadOptionalInt(elem, "maxTurns", "max_turns", treatZeroAsNull: true);
         if (turnsErr is not null) return (null, null, turnsErr);
-        var (timeoutSeconds, timeErr) = ReadOptionalInt(elem, "timeoutSeconds");
+        var (timeoutSeconds, timeErr) = ReadOptionalInt(elem, "timeoutSeconds", "timeout_seconds", treatZeroAsNull: true);
         if (timeErr is not null) return (null, null, timeErr);
-        var (maxDepth, depthErr) = ReadOptionalInt(elem, "maxDepth");
+        var (maxDepth, depthErr) = ReadOptionalInt(elem, "maxDepth", "max_depth");
         if (depthErr is not null) return (null, null, depthErr);
 
         ApprovalLevel? approvalLevel = null;
-        if (elem.TryGetProperty("approvalLevel", out var apElem) && apElem.ValueKind != JsonValueKind.Null)
+        if (ReadString(elem, "approvalLevel", "approval_level") is { } apRaw)
         {
-            if (apElem.ValueKind != JsonValueKind.String ||
-                !Enum.TryParse<ApprovalLevel>(apElem.GetString(), ignoreCase: true, out var parsedLevel) ||
+            if (!Enum.TryParse<ApprovalLevel>(apRaw, ignoreCase: true, out var parsedLevel) ||
                 !Enum.IsDefined(parsedLevel) ||
                 parsedLevel == ApprovalLevel.Full)
                 return (null, null, "approvalLevel 必须是 Automatic / Rules / Human。");
             approvalLevel = parsedLevel;
         }
+        else if (TryGetAnyProperty(elem, "approvalLevel", "approval_level", out var apElem) &&
+                 apElem.ValueKind is not (JsonValueKind.Null or JsonValueKind.String))
+        {
+            return (null, null, "approvalLevel 必须是 Automatic / Rules / Human。");
+        }
 
         string? outputSchema = null;
-        if (elem.TryGetProperty("outputSchema", out var schemaElem) && schemaElem.ValueKind != JsonValueKind.Null)
+        if (TryGetAnyProperty(elem, "outputSchema", "output_schema", out var schemaElem) && schemaElem.ValueKind != JsonValueKind.Null)
         {
             outputSchema = schemaElem.ValueKind switch
             {
+                JsonValueKind.String when string.IsNullOrWhiteSpace(schemaElem.GetString()) => "",
                 JsonValueKind.String => schemaElem.GetString(),
                 JsonValueKind.Object => schemaElem.GetRawText(),
                 _ => null,
             };
             if (outputSchema is null)
                 return (null, null, "outputSchema 必须是 JSON 对象或 JSON 字符串。");
+            if (outputSchema.Length == 0)
+                outputSchema = null;
         }
 
         SubagentSchemaMode? schemaMode = null;
-        if (elem.TryGetProperty("schemaMode", out var smElem) && smElem.ValueKind != JsonValueKind.Null)
+        if (ReadString(elem, "schemaMode", "schema_mode") is { } smRaw)
         {
-            if (smElem.ValueKind != JsonValueKind.String)
-                return (null, null, "schemaMode 必须是 permissive 或 strict。");
-            schemaMode = smElem.GetString()?.Trim().ToLowerInvariant() switch
+            schemaMode = smRaw.ToLowerInvariant() switch
             {
                 "permissive" => SubagentSchemaMode.Permissive,
                 "strict" => SubagentSchemaMode.Strict,
@@ -1334,6 +1342,11 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
             };
             if (schemaMode is null)
                 return (null, null, "schemaMode 必须是 permissive 或 strict。");
+        }
+        else if (TryGetAnyProperty(elem, "schemaMode", "schema_mode", out var smElem) &&
+                 smElem.ValueKind is not (JsonValueKind.Null or JsonValueKind.String))
+        {
+            return (null, null, "schemaMode 必须是 permissive 或 strict。");
         }
 
         var localContext = ReadString(elem, "context");
@@ -1345,8 +1358,8 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
             (false, false) => $"{sharedContext!.TrimEnd()}\n\n{localContext!.TrimStart()}",
         };
 
-        if (elem.TryGetProperty("contextRefs", out var refsElem) &&
-            refsElem.ValueKind != JsonValueKind.Null &&
+        if ((!string.IsNullOrWhiteSpace(ReadString(elem, "contextRefs", "context_refs")) ||
+             HasNonEmptyArray(elem, "contextRefs", "context_refs")) &&
             !runner.CurrentPolicy.AllowContextRefs)
             return (null, null, "当前策略禁止通过 contextRefs 转交子代理结果引用。");
 
@@ -1368,7 +1381,7 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
             Context: mergedContext,
             Workspace: workspace,
             Fork: fork,
-            SystemPrompt: ReadString(elem, "systemPrompt"),
+            SystemPrompt: ReadString(elem, "systemPrompt", "system_prompt"),
             Tools: tools,
             ExcludeTools: excludeTools,
             Model: ReadString(elem, "model"),
@@ -1388,43 +1401,48 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
             string.Join("\n", runner.Agents.Select(a =>
                 $"- {a.Name} [{a.Workspace.ToWireName()}]{(a.Locked ? " (locked)" : "")}: {a.Description}")));
 
-    private static string? ReadString(JsonElement root, string name) =>
-        root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
-            ? value.GetString()
-            : null;
-
-    private static (bool? Value, string? Error) ReadOptionalBool(JsonElement root, string name)
+    private static bool TryGetAnyProperty(JsonElement root, string primary, string? alias, out JsonElement elem)
     {
-        if (!root.TryGetProperty(name, out var elem) || elem.ValueKind == JsonValueKind.Null)
+        if (root.TryGetProperty(primary, out elem) && elem.ValueKind != JsonValueKind.Null) return true;
+        if (alias is not null && root.TryGetProperty(alias, out elem) && elem.ValueKind != JsonValueKind.Null) return true;
+        elem = default;
+        return false;
+    }
+
+    private static bool HasNonEmptyArray(JsonElement root, string primary, string alias) =>
+        TryGetAnyProperty(root, primary, alias, out var elem) &&
+        !(elem.ValueKind == JsonValueKind.Array && elem.GetArrayLength() == 0);
+
+    private static string? ReadString(JsonElement root, string name, string? alias = null)
+    {
+        if (TryGetAnyProperty(root, name, alias, out var value) && value.ValueKind == JsonValueKind.String)
+        {
+            var text = value.GetString();
+            return string.IsNullOrWhiteSpace(text) ? null : text.Trim();
+        }
+        return null;
+    }
+
+    private static (bool? Value, string? Error) ReadOptionalBool(JsonElement root, string name, string? alias = null)
+    {
+        if (!TryGetAnyProperty(root, name, alias, out var elem))
             return (null, null);
         if (elem.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
             return (null, $"{name} 必须是布尔值。");
         return (elem.GetBoolean(), null);
     }
 
-    private static (IReadOnlyList<string>? Values, string? Error) ReadStringArray(JsonElement root, string name)
-    {
-        if (!root.TryGetProperty(name, out var elem) || elem.ValueKind == JsonValueKind.Null)
-            return (null, null);
-        if (elem.ValueKind != JsonValueKind.Array)
-            return (null, $"{name} 必须是字符串数组。");
-        var list = new List<string>();
-        foreach (var item in elem.EnumerateArray())
-        {
-            if (item.ValueKind != JsonValueKind.String)
-                return (null, $"{name} 的每一项都必须是字符串。");
-            var text = item.GetString()?.Trim();
-            if (!string.IsNullOrEmpty(text)) list.Add(text);
-        }
-        return (list.Distinct(StringComparer.Ordinal).ToArray(), null);
-    }
+    private static (IReadOnlyList<string>? Values, string? Error) ReadStringArray(JsonElement root, string name, string? alias = null) =>
+        alias is null
+            ? ToolJsonArgs.TryGetStringOrArray(root, out var v, out var err, emptyAsOmitted: true, name) ? (v, null) : (null, err)
+            : ToolJsonArgs.TryGetStringOrArray(root, out var v2, out var err2, emptyAsOmitted: true, name, alias) ? (v2, null) : (null, err2);
 
-    private static (int? Value, string? Error) ReadOptionalInt(JsonElement root, string name)
+    private static (int? Value, string? Error) ReadOptionalInt(JsonElement root, string name, string? alias = null, bool treatZeroAsNull = false)
     {
-        if (!root.TryGetProperty(name, out var elem) || elem.ValueKind == JsonValueKind.Null)
+        if (!TryGetAnyProperty(root, name, alias, out var elem))
             return (null, null);
         if (elem.ValueKind != JsonValueKind.Number || !elem.TryGetInt32(out var value))
             return (null, $"{name} 必须是整数。");
-        return (value, null);
+        return treatZeroAsNull && value == 0 ? (null, null) : (value, null);
     }
 }

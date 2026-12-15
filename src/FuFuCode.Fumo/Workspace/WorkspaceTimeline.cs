@@ -50,30 +50,31 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
 
     public static PureToolDefinition WorkspaceDefinition { get; } = new(
         ToolName,
-        "查看或还原工作区检查点：diff 比较 from/to 两个检查点；restore 按 id 还原。" + ShadowGitHistory.RestoreNotice,
-        """{"type":"object","required":["action"],"properties":{"action":{"type":"string","enum":["diff","restore"],"description":"要执行的操作：diff 比较两个检查点；restore 还原到指定检查点"},"from":{"type":"string","description":"[仅 diff] 起始检查点 ID"},"to":{"type":"string","description":"[仅 diff] 结束检查点 ID"},"id":{"type":"string","description":"[仅 restore] 要还原到的目标检查点 ID"}}}""");
+        "查看、对比或还原工作区检查点（默认 list）：list 列检查点；diff 对比 from/to（省略则首尾对比）；restore 按 id 还原。" + ShadowGitHistory.RestoreNotice,
+        """{"type":"object","properties":{"action":{"type":"string","enum":["list","diff","restore"],"description":"操作（默认 list）：list | diff | restore"},"from":{"type":"string","description":"[diff] 起始检查点 ID（省略取最早）"},"to":{"type":"string","description":"[diff] 结束检查点 ID（省略取最新）"},"id":{"type":"string","description":"[restore] 目标检查点 ID"}}}""");
 
     public static PureToolDefinition RecallDefinition { get; } = new(
         RecallToolName,
-        "按事件序号闭区间取回原文；长结果用 offset、limit 分页。",
-        """{"type":"object","required":["from","to"],"properties":{"from":{"type":"integer","description":"起始事件序号（1 起，闭区间）"},"to":{"type":"integer","description":"结束事件序号（闭区间）"},"offset":{"type":"integer","description":"可选字符偏移（用于超长区间的分页续读），默认 0"},"limit":{"type":"integer","description":"可选单页最大字符数（1–32000，默认 16000）"}}}""");
+        "取回历史事件原始输出：可指定 from..to 或用 last 取最近事件，支持 kind 筛选与 offset/limit 分页。",
+        """{"type":"object","properties":{"from":{"type":"integer","description":"起始事件序号（1 起）"},"to":{"type":"integer","description":"结束事件序号（含）"},"last":{"type":"integer","description":"最近事件条数（省略 from/to 时使用，默认 20）"},"kind":{"type":["string","array"],"items":{"type":"string"},"description":"按事件类型筛选（如 result/message/checkpoint）"},"offset":{"type":"integer","description":"起始字符偏移，默认 0"},"limit":{"type":"integer","description":"单页字符数（1–32000，默认 16000）"}}}""");
 
-    /// <summary>仅 <c>workspace(action="diff")</c> 只读；<c>restore</c> 或无效参数均视为变更。</summary>
-    public static bool IsReadOnlyWorkspaceCall(PureToolCall call) => HasWorkspaceAction(call, "diff");
+    /// <summary><c>workspace(action="list"|"diff")</c>（含省略/空 action）只读；<c>restore</c> 或无效参数均视为变更。</summary>
+    public static bool IsReadOnlyWorkspaceCall(PureToolCall call) =>
+        TryParseWorkspaceAction(call, out var action) && action is "list" or "diff";
 
     /// <summary>是否为工作区还原动作（供观察守卫清空已读摘要）。</summary>
-    public static bool IsRestoreCall(PureToolCall call) => HasWorkspaceAction(call, "restore");
+    public static bool IsRestoreCall(PureToolCall call) =>
+        TryParseWorkspaceAction(call, out var action) && action == "restore";
 
-    private static bool HasWorkspaceAction(PureToolCall call, string expected)
+    private static bool TryParseWorkspaceAction(PureToolCall call, out string action)
     {
+        action = string.Empty;
         if (!string.Equals(call.Name, ToolName, StringComparison.Ordinal)) return false;
         try
         {
-            using var doc = JsonDocument.Parse(call.ArgumentsJson);
-            return doc.RootElement.ValueKind == JsonValueKind.Object &&
-                   doc.RootElement.TryGetProperty("action", out var action) &&
-                   action.ValueKind == JsonValueKind.String &&
-                   string.Equals(action.GetString(), expected, StringComparison.Ordinal);
+            using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(call.ArgumentsJson) ? "{}" : call.ArgumentsJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return false;
+            return ToolJsonArgs.TryGetNormalizedAction(doc.RootElement, "list", out action, out _);
         }
         catch (JsonException)
         {
@@ -119,6 +120,10 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
             {
                 MarkUnavailable(ex.Message);
             }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _log.Append(new("checkpoint-skipped", Detail: ex.Message));
+            }
         }
         finally { _writes.Release(); }
     }
@@ -139,6 +144,10 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
             catch (NotSupportedException ex)
             {
                 MarkUnavailable(ex.Message);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _log.Append(new("checkpoint-skipped", Detail: ex.Message));
             }
         }
         finally { _writes.Release(); }
@@ -176,6 +185,11 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
                 {
                     MarkUnavailable(ex.Message);
                 }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // 检查点是安全辅助层，锁文件/暂态 I/O 错误绝不能阻断主编辑或命令执行。
+                    _log.Append(new("checkpoint-skipped", Call: markerCall, Detail: ex.Message));
+                }
             }
         }
         finally { _writes.Release(); }
@@ -200,6 +214,10 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
                         catch (NotSupportedException ex)
                         {
                             MarkUnavailable(ex.Message);
+                        }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                        {
+                            _log.Append(new("checkpoint-skipped", Call: markerCall, Detail: ex.Message));
                         }
                     }
                 }
@@ -252,31 +270,65 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
         },
             async (call, ct) =>
             {
-                using var doc = JsonDocument.Parse(call.ArgumentsJson);
+                using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(call.ArgumentsJson) ? "{}" : call.ArgumentsJson);
                 var args = doc.RootElement;
                 if (args.ValueKind != JsonValueKind.Object)
                     return new PureToolResult(call.Id, false, "工具参数必须是 JSON 对象。");
-                if (!args.TryGetProperty("action", out var actionElem) || actionElem.ValueKind != JsonValueKind.String)
-                    return new PureToolResult(call.Id, false, "缺少必需字符串参数 'action'（diff / restore）。");
+                if (!ToolJsonArgs.TryGetNormalizedAction(args, "list", out var action, out var actionErr))
+                    return new PureToolResult(call.Id, false, actionErr!);
 
-                switch (actionElem.GetString())
+                switch (action)
                 {
+                    case "list":
+                    {
+                        if (_history is null)
+                            return new PureToolResult(call.Id, false, $"当前工作区未启用检查点：{UnavailableReason ?? "不可用"}");
+                        var recorded = _log.Read()
+                            .Where(e => !string.IsNullOrWhiteSpace(e.Checkpoint))
+                            .ToArray();
+                        if (recorded.Length == 0)
+                            return new PureToolResult(call.Id, true, $"当前尚无工作区检查点（后端：{Backend}）。");
+                        var distinct = new List<KernelEvent>(recorded.Length);
+                        foreach (var entry in recorded)
+                        {
+                            if (distinct.Count == 0 || !string.Equals(distinct[^1].Checkpoint, entry.Checkpoint, StringComparison.Ordinal))
+                                distinct.Add(entry);
+                        }
+                        var lines = distinct.Select(e =>
+                        {
+                            var tag = e.Call?.Name is { Length: > 0 } toolName ? $"{e.Kind}:{toolName}" : e.Kind;
+                            return $"- {e.Checkpoint}  [{tag}, seq={e.Sequence}]";
+                        });
+                        return new PureToolResult(call.Id, true,
+                            $"工作区检查点（共 {distinct.Count} 个，后端：{Backend}，最早 {distinct[0].Checkpoint} -> 最新 {distinct[^1].Checkpoint}）：\n" +
+                            string.Join('\n', lines));
+                    }
                     case "diff":
                     {
                         if (_history is null)
                             return new PureToolResult(call.Id, false, $"当前工作区未启用检查点：{UnavailableReason ?? "不可用"}");
-                        if (!TryReadCheckpointId(doc, "from", out var fromId, out var fromErr))
+                        if (!TryReadOptionalCheckpointId(doc, "from", out var fromId, out var fromErr))
                             return new PureToolResult(call.Id, false, fromErr!);
-                        if (!TryReadCheckpointId(doc, "to", out var toId, out var toErr))
+                        if (!TryReadOptionalCheckpointId(doc, "to", out var toId, out var toErr))
                             return new PureToolResult(call.Id, false, toErr!);
-                        var diff = await _history.DiffAsync(fromId!, toId!, ct).ConfigureAwait(false);
+                        if (fromId is null || toId is null)
+                        {
+                            var recorded = _log.Read()
+                                .Where(e => !string.IsNullOrWhiteSpace(e.Checkpoint))
+                                .ToArray();
+                            if (recorded.Length == 0)
+                                return new PureToolResult(call.Id, false, "当前会话尚无可用检查点。");
+                            fromId ??= recorded[0].Checkpoint!;
+                            toId ??= recorded[^1].Checkpoint!;
+                        }
+                        var diff = await _history.DiffAsync(fromId, toId, ct).ConfigureAwait(false);
                         return new PureToolResult(call.Id, true, string.IsNullOrEmpty(diff) ? "（两个检查点之间无差异）" : diff);
                     }
                     case "restore":
                     {
                         if (_history is null)
                             return new PureToolResult(call.Id, false, $"当前工作区未启用检查点：{UnavailableReason ?? "不可用"}");
-                        if (!TryReadCheckpointId(doc, "id", out var id, out var err))
+                        if (!TryReadCheckpointId(doc, "id", "checkpoint", out var id, out var err))
                             return new PureToolResult(call.Id, false, err!);
                         try
                         {
@@ -291,23 +343,49 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
                     }
                     default:
                         return new PureToolResult(call.Id, false,
-                            $"未知 action '{actionElem.GetString()}'；支持 diff / restore。");
+                            $"未知 action '{action}'；支持 list / diff / restore。");
                 }
             });
         yield return new(CapabilityDescriptor.Meta(RecallDefinition, ToolEffect.Read) with { MaxResultChars = 48 * 1024 },
             (call, ct) =>
             {
                 ct.ThrowIfCancellationRequested();
-                using var doc = JsonDocument.Parse(call.ArgumentsJson);
+                using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(call.ArgumentsJson) ? "{}" : call.ArgumentsJson);
                 var args = doc.RootElement;
                 if (args.ValueKind != JsonValueKind.Object)
                     return Task.FromResult(new PureToolResult(call.Id, false, "工具参数必须是 JSON 对象。"));
-                if (!args.TryGetProperty("from", out var fromElem) || fromElem.ValueKind != JsonValueKind.Number || !fromElem.TryGetInt32(out var first) ||
-                    !args.TryGetProperty("to", out var toElem) || toElem.ValueKind != JsonValueKind.Number || !toElem.TryGetInt32(out var last))
-                    return Task.FromResult(new PureToolResult(call.Id, false, "缺少必需整数参数 'from' 或 'to'。"));
+
+                if (!ToolJsonArgs.TryGetOptionalInt(args, out var reqFrom, out var fromErr, "from"))
+                    return Task.FromResult(new PureToolResult(call.Id, false, fromErr!));
+                if (!ToolJsonArgs.TryGetOptionalInt(args, out var reqTo, out var toErr, "to"))
+                    return Task.FromResult(new PureToolResult(call.Id, false, toErr!));
+
+                var lastCount = 20;
+                var hasExplicitLast = false;
+                if (args.TryGetProperty("last", out var lastElem) && lastElem.ValueKind != JsonValueKind.Null &&
+                    !(lastElem.ValueKind == JsonValueKind.Number && lastElem.TryGetInt32(out var lz) && lz == 0))
+                {
+                    if (lastElem.ValueKind != JsonValueKind.Number || !lastElem.TryGetInt32(out var parsedLast) || parsedLast < 1)
+                        return Task.FromResult(new PureToolResult(call.Id, false, "参数 'last' 必须是大于 0 的整数。"));
+                    lastCount = Math.Clamp(parsedLast, 1, 500);
+                    hasExplicitLast = true;
+                }
+
+                if (!ToolJsonArgs.TryGetStringOrArray(args, out var kinds, out var kindErr, emptyAsOmitted: true, "kind", "kinds"))
+                    return Task.FromResult(new PureToolResult(call.Id, false, kindErr!));
+
                 var totalEvents = _log.Count;
                 if (totalEvents == 0)
                     return Task.FromResult(new PureToolResult(call.Id, false, "当前会话尚无事件记录。"));
+
+                var (first, last) = (reqFrom, reqTo) switch
+                {
+                    ({ } f, { } t) => (f, t),
+                    ({ } f, null) => (f, hasExplicitLast ? Math.Min(totalEvents, f + lastCount - 1) : totalEvents),
+                    (null, { } t) => (Math.Max(1, t - lastCount + 1), t),
+                    (null, null) => (Math.Max(1, totalEvents - lastCount + 1), totalEvents),
+                };
+
                 if (first < 1 || last < first || last > totalEvents)
                     return Task.FromResult(new PureToolResult(call.Id, false,
                         $"事件范围 {first}..{last} 无效；当前可用范围为 1..{totalEvents}。"));
@@ -318,6 +396,16 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
                     (e.Kind is "result" or "dispatched" or "executed" or "interrupted" or "before" or "checkpoint" &&
                      e.Call is not null && e.Call.ArgumentsJson.Length == 0)))
                     slice = _log.ReadFull(first - 1).Take(last - first + 1).ToArray();
+
+                if (kinds is { Count: > 0 })
+                {
+                    var kindSet = new HashSet<string>(kinds, StringComparer.OrdinalIgnoreCase);
+                    slice = slice.Where(e => kindSet.Contains(e.Kind)).ToArray();
+                    if (slice.Length == 0)
+                        return Task.FromResult(new PureToolResult(call.Id, true,
+                            $"事件范围 {first}..{last} 中没有 kind 匹配 [{string.Join(", ", kinds)}] 的事件。"));
+                }
+
                 var text = string.Join('\n', slice.Select(e => $"[{e.Sequence} {e.Kind}] " +
                     (e.Result?.Content ?? (e.Message is { } m ? JsonSerializer.Serialize(m) : JsonSerializer.Serialize(e)))));
                 var offset = 0;
@@ -327,7 +415,8 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
                         return Task.FromResult(new PureToolResult(call.Id, false, "参数 'offset' 必须是非负整数。"));
                 }
                 var limit = 16_000;
-                if (args.TryGetProperty("limit", out var l) && l.ValueKind != JsonValueKind.Null)
+                if (args.TryGetProperty("limit", out var l) && l.ValueKind != JsonValueKind.Null &&
+                    !(l.ValueKind == JsonValueKind.Number && l.TryGetInt32(out var limitZero) && limitZero == 0))
                 {
                     if (l.ValueKind != JsonValueKind.Number || !l.TryGetInt32(out var requestedLimit) || requestedLimit < 1)
                         return Task.FromResult(new PureToolResult(call.Id, false, "参数 'limit' 必须是大于 0 的整数。"));
@@ -345,11 +434,55 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
                     (offset + count < text.Length ? $"\n[recall {first}..{last}，共 {text.Length} 字符，next offset={offset + count}]" : "")));
             });
     }
-    private bool TryReadCheckpointId(JsonDocument doc, string key, out string? id, out string? error)
+    private bool TryReadOptionalCheckpointId(JsonDocument doc, string key, out string? id, out string? error)
     {
         id = null;
-        if (!doc.RootElement.TryGetProperty(key, out var elem) || elem.ValueKind != JsonValueKind.String ||
-            elem.GetString() is not { Length: > 0 } raw)
+        error = null;
+        if (!doc.RootElement.TryGetProperty(key, out var elem) || elem.ValueKind == JsonValueKind.Null)
+            return true;
+        if (elem.ValueKind != JsonValueKind.String)
+        {
+            error = $"参数 '{key}' 必须是字符串。";
+            return false;
+        }
+        var raw = elem.GetString();
+        if (string.IsNullOrWhiteSpace(raw))
+            return true;
+        try
+        {
+            id = OwnedCheckpoint(raw);
+            return true;
+        }
+        catch (ArgumentException ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+    }
+    private bool TryReadCheckpointId(JsonDocument doc, string key, string? alias, out string? id, out string? error)
+    {
+        id = null;
+        string? raw = null;
+        if (doc.RootElement.TryGetProperty(key, out var elem) && elem.ValueKind != JsonValueKind.Null)
+        {
+            if (elem.ValueKind != JsonValueKind.String)
+            {
+                error = $"参数 '{key}' 必须是字符串。";
+                return false;
+            }
+            raw = elem.GetString();
+        }
+        if (string.IsNullOrWhiteSpace(raw) && alias is not null &&
+            doc.RootElement.TryGetProperty(alias, out var aliasElem) && aliasElem.ValueKind != JsonValueKind.Null)
+        {
+            if (aliasElem.ValueKind != JsonValueKind.String)
+            {
+                error = $"参数 '{alias}' 必须是字符串。";
+                return false;
+            }
+            raw = aliasElem.GetString();
+        }
+        if (string.IsNullOrWhiteSpace(raw))
         {
             error = $"缺少必需参数 '{key}'。";
             return false;

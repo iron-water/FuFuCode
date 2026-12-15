@@ -459,11 +459,16 @@ internal static class PureCSharpContractTests
             checks.Check(planRes.Content.Contains("[>] 2. 重构模块 (in_progress)"), "计划卡片包含进行中标记");
             checks.Check(dispatcher.CurrentPlan is not null && dispatcher.CurrentPlan.Steps.Count == 3, "Dispatcher 记录当前结构化计划");
 
-            // 多于 1 个 in_progress 必须安全拒绝
-            var badPlanCall = new PureToolCall("p2", "update_plan",
+            // 支持并行多个 in_progress 步骤，同时仍安全拒绝无效状态
+            var multiInProgressCall = new PureToolCall("p2", "update_plan",
                 "{\"steps\":[{\"title\":\"任务1\",\"status\":\"in_progress\"},{\"title\":\"任务2\",\"status\":\"in_progress\"}]}");
-            var badPlanRes = await dispatcher.DispatchAsync(badPlanCall);
-            checks.Check(!badPlanRes.Success && badPlanRes.Content.Contains("最多只能有 1 个步骤"), "同时多个 in_progress 步骤被安全拒绝");
+            var multiInProgressRes = await dispatcher.DispatchAsync(multiInProgressCall);
+            checks.Check(multiInProgressRes.Success && multiInProgressRes.Content.Contains("[>] 2. 任务2 (in_progress)"),
+                "支持同时推进多个 in_progress 步骤");
+            var invalidStatusRes = await dispatcher.DispatchAsync(new PureToolCall("p2_bad", "update_plan",
+                "{\"steps\":[{\"title\":\"任务1\",\"status\":\"unknown_status\"}]}"));
+            checks.Check(!invalidStatusRes.Success && invalidStatusRes.Content.Contains("无效的状态"),
+                "无效的计划步骤状态仍被安全拒绝");
 
             // ════════════════ Plan 模式只读权限守卫测试 ════════════════
             dispatcher.Mode = PermissionMode.Plan;
@@ -590,10 +595,16 @@ internal static class PureCSharpContractTests
             checks.Check(withContext.Success && withContext.Content.Contains("3\tline3") &&
                          withContext.Content.Contains("5\tline5") && !withContext.Content.Contains("6\tline6"),
                 "read_file 支持 A+C 选区");
-            var ambiguous = await dispatcher.DispatchAsync(new PureToolCall("sel4", "read_file",
-                "{\"path\":\"Select.txt:10-12\",\"offset\":1}"));
-            checks.Check(!ambiguous.Success && ambiguous.Content.Contains("不能与 offset/limit"),
-                "行选区与 offset/limit 同时出现时明确拒绝");
+            var withOffsetAndSelector = await dispatcher.DispatchAsync(new PureToolCall("sel4", "read_file",
+                "{\"path\":\"Select.txt:10-12\",\"offset\":1,\"limit\":0}"));
+            checks.Check(withOffsetAndSelector.Success && withOffsetAndSelector.Content.Contains("10\tline10") &&
+                         withOffsetAndSelector.Content.Contains("12\tline12") && !withOffsetAndSelector.Content.Contains("13\tline13"),
+                "行选区与默认 offset/limit 同时出现时兼容执行");
+            var startEndLines = await dispatcher.DispatchAsync(new PureToolCall("sel5", "read_file",
+                "{\"path\":\"Select.txt\",\"start_line\":10,\"end_line\":12}"));
+            checks.Check(startEndLines.Success && startEndLines.Content.Contains("10\tline10") &&
+                         startEndLines.Content.Contains("12\tline12") && !startEndLines.Content.Contains("13\tline13"),
+                "read_file 支持 start_line/end_line 标准区间参数");
 
             var batchFile = Path.Combine(tempDir, "Batch.cs");
             await File.WriteAllTextAsync(batchFile, "alpha\nbeta\ngamma\n");

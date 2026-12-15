@@ -169,8 +169,8 @@ public sealed record SubagentPolicy
         if (defaultModel is { Length: > 200 })
             throw new ArgumentException("默认子代理模型 ID 过长。");
         var defaultEffort = string.IsNullOrWhiteSpace(DefaultEffort) ? null : Backend.ThinkingLevels.Normalize(DefaultEffort);
-        if (defaultEffort is not null && !ValidEfforts.Contains(defaultEffort, StringComparer.OrdinalIgnoreCase))
-            throw new ArgumentException($"默认子代理推理强度必须是 {string.Join(" / ", ValidEfforts)}。");
+        if (defaultEffort is not null && !Backend.ThinkingLevels.IsValidToken(defaultEffort))
+            throw new ArgumentException($"默认子代理推理强度 '{DefaultEffort}' 格式无效（支持 {string.Join(" / ", ValidEfforts)} 或自定义 ASCII 档位）。");
         return this with
         {
             DefaultModel = defaultModel,

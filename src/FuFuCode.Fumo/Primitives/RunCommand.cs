@@ -27,25 +27,25 @@ public sealed partial class ProductionToolDispatcher
     private static PureToolDefinition BuildRunCommandDefinition(bool allowTimeoutOverride)
     {
         var timeoutProperty = allowTimeoutOverride
-            ? ",\n                    \"timeout_seconds\": { \"type\": \"integer\", \"description\": \"单次命令超时秒数（1–3600）；普通命令请直接省略（使用设置默认值），仅在刻意做快速失败探测或超长构建/测试时显式覆写\" }"
+            ? ",\n                    \"timeout_seconds\": { \"type\": \"integer\", \"description\": \"单次超时秒数（1–3600）；普通命令请直接省略，非必要不改\" }"
             : "";
         return new PureToolDefinition("run_command",
-            "执行构建、测试等 shell 命令，返回退出码和输出头尾（优先保留尾部错误与摘要）。超时终止进程树并保留已捕获的部分输出。读写优先用文件工具。用 description 说明命令意图供人类审批与审计。",
+            "在工作区根执行命令并返回退出码与输出头尾，无需前缀 cd；读写检索优先用文件工具。建议提供简短 description。",
             $$"""
             {
                 "type": "object",
                 "properties": {
-                    "escalate": { "type": "boolean", "description": "明确请求在写入隔离之外执行，须经当前审批服务；仅在隔离阻断合理命令时才传" },
-                    "justification": { "type": "string", "description": "[配合 escalate] 说明为何必须在写入隔离之外执行" },
+                    "command": { "type": "string", "description": "要执行的命令" },
+                    "description": { "type": "string", "description": "简短意图说明" },
+                    "cwd": { "type": "string", "description": "起始目录（工作区外须授权）" },
+                    "shell": { "type": "string", "enum": ["pwsh", "powershell", "cmd", "git-bash", "sh", "bash"], "description": "解释器；省略用默认" },
+                    "escalate": { "type": "boolean", "description": "写入隔离阻断时请求放开" },
+                    "justification": { "type": "string", "description": "[escalate] 原因" },
                     "prefix_rule": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "[配合 escalate] 建议人类按本会话复用的简单命令词元前缀（如 [\"git\", \"pull\"]）；须与 command 开头一致，复合命令与嵌套解释器不会复用"
-                    },
-                    "command": { "type": "string", "description": "要执行的命令；默认已在当前工作区根目录运行，无需前缀 cd（仅在需更换目录时用 cwd）" },
-                    "description": { "type": "string", "description": "用自然语言说明这条命令做什么（例如“运行离线回归测试”），人类审批与审计时展示；不要重复命令原文" },
-                    "cwd": { "type": "string", "description": "起始目录，相对路径按工作区解析；工作区外的目录需用户授权" },
-                    "shell": { "type": "string", "enum": ["pwsh", "powershell", "cmd", "git-bash", "sh", "bash"], "description": "省略时用系统提示中的默认 shell；只在需要其他语法时指定" }{{timeoutProperty}}
+                        "description": "[escalate] 会话复用命令前缀（如 [\"git\",\"pull\"]）"
+                    }{{timeoutProperty}}
                 },
                 "required": ["command"]
             }
@@ -81,8 +81,7 @@ public sealed partial class ProductionToolDispatcher
         // 构建/测试命令经常超过 2 分钟；默认值来自 设置 → 高级（默认 300 秒）。
         timeoutSeconds = Math.Clamp(fumo.CommandTimeoutSeconds, 1, FumoSettings.MaxCommandTimeoutSeconds);
         error = null;
-        if (root.TryGetProperty("timeout_seconds", out var timeoutElem) &&
-            timeoutElem.ValueKind != JsonValueKind.Null)
+        if (root.TryGetProperty("timeout_seconds", out var timeoutElem) && timeoutElem.ValueKind != JsonValueKind.Null)
         {
             if (!fumo.AllowCommandTimeoutOverride)
             {
@@ -124,8 +123,9 @@ public sealed partial class ProductionToolDispatcher
             justification = justElem.GetString();
 
         var workingDirectory = _workspaceRoot;
-        if (doc.RootElement.TryGetProperty("cwd", out var cwdElem) && cwdElem.ValueKind == JsonValueKind.String &&
-            cwdElem.GetString() is { Length: > 0 } relativeCwd)
+        if (!ToolJsonArgs.TryGetOptionalString(doc.RootElement, "cwd", out var relativeCwd, out var cwdParseErr, trim: true))
+            return new PureToolResult(call.Id, false, cwdParseErr!);
+        if (relativeCwd is not null)
         {
             // 工作区外的起始目录须已授权到本会话或由审批绑定到这次调用；此处是启动前的最后复核。
             var resolved = Security.CommandDirectoryGrants.AuthorizeStart(SecurityEvaluator?.CommandDirectories, call,
@@ -140,10 +140,8 @@ public sealed partial class ProductionToolDispatcher
         InvocationDeadline.Active?.SetDefault(TimeSpan.FromSeconds(timeoutSeconds));
 
         // 模型可按次指定 shell；否则用设置中的默认解释器（未设置时 pwsh 7 → Windows PowerShell → cmd）。
-        string? requestedShell = null;
-        if (doc.RootElement.TryGetProperty("shell", out var shellElem) && shellElem.ValueKind == JsonValueKind.String &&
-            shellElem.GetString() is { Length: > 0 } shellId)
-            requestedShell = shellId;
+        if (!ToolJsonArgs.TryGetOptionalString(doc.RootElement, "shell", out var requestedShell, out var shellParseErr, trim: true))
+            return new PureToolResult(call.Id, false, shellParseErr!);
         var shell = CommandShells.Resolve(requestedShell ?? fumo.Shell, out var shellError);
         if (shell is null) return new PureToolResult(call.Id, false, $"无法启动命令解释器：{shellError}");
 

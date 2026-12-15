@@ -33,17 +33,17 @@ public sealed class SkillRegistry : IPureToolDispatcher
 
     public static PureToolDefinition Definition { get; } = new(
         ToolName,
-        "管理并按需加载技能（SKILL.md）：list 列出可用技能；get 读取完整说明（省略 action 且提供 name 时默认 get）；upsert/delete 运行时热增删改（默认 session，project/global 需保存授权）；reload 强制重扫磁盘。",
+        "管理并加载技能（SKILL.md）：list 列出；get 读全文（省略 action 且给 name 时默认 get）；upsert/delete 热增删改（默认 session）；reload 重扫。",
         """
         {
             "type": "object",
             "properties": {
-                "action": { "type": "string", "enum": ["list", "get", "upsert", "delete", "reload"], "description": "操作类型；省略且提供 name 时默认 get，均省略时默认 list" },
-                "name": { "type": "string", "description": "技能名称（get / upsert / delete 必填）" },
-                "description": { "type": "string", "description": "技能简述（upsert 必填）" },
-                "instructions": { "type": "string", "description": "技能正文 Markdown（upsert 必填）" },
-                "scope": { "type": "string", "enum": ["session", "project", "global"], "description": "upsert / delete 作用域，默认 session" },
-                "disable_model_invocation": { "type": "boolean", "description": "upsert 可选：为 true 时仅允许用户通过 /skill:name 显式调用" }
+                "action": { "type": "string", "enum": ["list", "get", "upsert", "delete", "reload"], "description": "操作（给 name 默认 get，否则 list）" },
+                "name": { "type": "string", "description": "技能名（get/upsert/delete 必填）" },
+                "description": { "type": "string", "description": "[upsert] 简述" },
+                "instructions": { "type": "string", "description": "[upsert] 正文 Markdown（兼容 content）" },
+                "scope": { "type": "string", "enum": ["session", "project", "global"], "description": "作用域，默认 session" },
+                "disable_model_invocation": { "type": "boolean", "description": "[upsert] true 时仅允许 /skill:name 调用" }
             }
         }
         """);
@@ -83,12 +83,14 @@ public sealed class SkillRegistry : IPureToolDispatcher
     {
         try
         {
-            using var doc = JsonDocument.Parse(call.ArgumentsJson);
+            using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(call.ArgumentsJson) ? "{}" : call.ArgumentsJson);
             if (doc.RootElement.ValueKind != JsonValueKind.Object) return false;
             if (!doc.RootElement.TryGetProperty("action", out var action) || action.ValueKind == JsonValueKind.Null)
                 return true;
-            return action.ValueKind == JsonValueKind.String &&
-                   action.GetString() is "list" or "get" or "reload";
+            if (action.ValueKind != JsonValueKind.String) return false;
+            var raw = action.GetString();
+            return string.IsNullOrWhiteSpace(raw) ||
+                   raw.Trim().ToLowerInvariant() is "list" or "get" or "reload";
         }
         catch (JsonException)
         {
@@ -514,7 +516,7 @@ public sealed class SkillRegistry : IPureToolDispatcher
 
         try
         {
-            using var document = JsonDocument.Parse(call.ArgumentsJson);
+            using var document = JsonDocument.Parse(string.IsNullOrWhiteSpace(call.ArgumentsJson) ? "{}" : call.ArgumentsJson);
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
                 return Task.FromResult(new PureToolResult(call.Id, false, "工具参数必须是 JSON 对象。"));
@@ -523,9 +525,12 @@ public sealed class SkillRegistry : IPureToolDispatcher
             string action;
             if (root.TryGetProperty("action", out var actionElem) && actionElem.ValueKind != JsonValueKind.Null)
             {
-                if (actionElem.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(actionElem.GetString()))
-                    return Task.FromResult(new PureToolResult(call.Id, false, "参数 'action' 必须是非空字符串。"));
-                action = actionElem.GetString()!.Trim();
+                if (actionElem.ValueKind != JsonValueKind.String)
+                    return Task.FromResult(new PureToolResult(call.Id, false, "参数 'action' 必须是字符串。"));
+                var rawAction = actionElem.GetString();
+                action = string.IsNullOrWhiteSpace(rawAction)
+                    ? (string.IsNullOrWhiteSpace(name) ? "list" : "get")
+                    : rawAction.Trim().ToLowerInvariant();
             }
             else
             {
@@ -596,7 +601,9 @@ public sealed class SkillRegistry : IPureToolDispatcher
 
         var instructions = ReadString(root, "instructions");
         if (string.IsNullOrWhiteSpace(instructions))
-            return new PureToolResult(callId, false, "upsert 需要非空字符串参数 'instructions'。");
+            instructions = ReadString(root, "content");
+        if (string.IsNullOrWhiteSpace(instructions))
+            return new PureToolResult(callId, false, "upsert 需要非空字符串参数 'instructions'（或 'content'）。");
         if (instructions.Length > MaxInstructionsChars)
             return new PureToolResult(callId, false, $"instructions 过长（上限 {MaxInstructionsChars} 字符）。");
 
@@ -604,7 +611,9 @@ public sealed class SkillRegistry : IPureToolDispatcher
             return new PureToolResult(callId, false, scopeError!);
 
         var disable = false;
-        if (root.TryGetProperty("disable_model_invocation", out var disableElem) && disableElem.ValueKind != JsonValueKind.Null)
+        if ((root.TryGetProperty("disable_model_invocation", out var disableElem) ||
+             root.TryGetProperty("disableModelInvocation", out disableElem)) &&
+            disableElem.ValueKind != JsonValueKind.Null)
         {
             if (disableElem.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
                 return new PureToolResult(callId, false, "参数 'disable_model_invocation' 必须是布尔值。");
@@ -790,9 +799,12 @@ public sealed class SkillRegistry : IPureToolDispatcher
             return false;
         }
         var raw = elem.GetString()?.Trim();
-        if (raw is "session" or "project" or "global")
+        if (string.IsNullOrEmpty(raw))
+            return true;
+        var normalized = raw.ToLowerInvariant();
+        if (normalized is "session" or "project" or "global")
         {
-            scope = raw;
+            scope = normalized;
             return true;
         }
         error = $"无效作用域 '{raw}'；仅支持 session / project / global（compat 与 builtin 为只读）。";

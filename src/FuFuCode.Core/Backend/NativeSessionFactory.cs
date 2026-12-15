@@ -92,13 +92,46 @@ public static class NativeSessionFactory
         var scripts = new ScriptCatalog(projectRoot, settings.DataRoot, authority, log, () => host.Permissions,
             projectTrusted: projectTrusted);
         PureCSharpAgentEngine? activeEngine = null;
+        NativeCSharpChatSession? activeChat = null;
         var kernelTool = KernelCapability.For(
             log,
             permissions: host.Permissions,
             authority: authority,
             engine: () => activeEngine ?? throw new InvalidOperationException("会话尚未启动。"),
             scripts: scripts,
-            compactionThreshold: () => activeEngine?.CompactionThreshold ?? parameters.CompactionThreshold);
+            compactionThreshold: () => activeEngine?.CompactionThreshold ?? parameters.CompactionThreshold,
+            models: () =>
+            {
+                var snapshot = settings.Current;
+                var ep = snapshot.Endpoint;
+                var subPolicy = evaluator.Store.Current.Subagents.Intersect(host.Subagents);
+                var currentModel = activeChat?.CurrentModel ?? modelId ?? snapshot.SelectedModel;
+                var currentLevel = activeChat?.ThinkingLevel ?? snapshot.ThinkingLevel;
+                var available = (ep?.AvailableModels is { Count: > 0 } epModels
+                        ? epModels
+                        : string.IsNullOrWhiteSpace(currentModel) ? Array.Empty<string>() : [currentModel])
+                    .Where(m => !string.IsNullOrWhiteSpace(m))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+                var levels = string.IsNullOrWhiteSpace(currentLevel) ||
+                             string.Equals(currentLevel, "off", StringComparison.OrdinalIgnoreCase)
+                    ? ThinkingLevels.KnownOrder
+                    : ThinkingLevels.KnownOrder
+                        .Append(ThinkingLevels.Normalize(currentLevel))
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToArray();
+                var apiName = ep is null ? null : ModelApi.Normalize(ep.Api);
+                return new KernelModelSnapshot(
+                    CurrentModel: currentModel,
+                    ThinkingLevel: currentLevel,
+                    AvailableModels: available,
+                    ThinkingLevels: levels,
+                    Provider: ep?.ProviderName,
+                    Api: apiName,
+                    SubagentDefaultModel: subPolicy.DefaultModel,
+                    SubagentDefaultEffort: subPolicy.DefaultEffort,
+                    SubagentAllowedModels: subPolicy.AllowedModels);
+            });
         var builtin = new ProductionToolDispatcher(workspaceRoot) { SecurityEvaluator = evaluator, CommandServices = host.ApplicationServices,
             ProcessEnvironment = host.ProcessEnvironment,
             WriteIsolation = call =>
@@ -269,7 +302,7 @@ public static class NativeSessionFactory
                     string.Equals(entry.Id, target, StringComparison.OrdinalIgnoreCase))?.ContextLength;
             };
         }
-        var chat = new NativeCSharpChatSession(
+        var chat = activeChat = new NativeCSharpChatSession(
             engine, sessionId, modelId,
             extensionPrompt: extensionPrompt,
             extensionTools: extensionTools,

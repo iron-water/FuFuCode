@@ -11,9 +11,21 @@ public interface IKernelInspector
     Task<string> InspectJsonAsync(CancellationToken cancellationToken = default);
 }
 
+/// <summary>会话当前模型、思考档位与可用模型目录快照（由宿主注入给 <c>kernel</c> 元工具）。</summary>
+public sealed record KernelModelSnapshot(
+    string? CurrentModel,
+    string? ThinkingLevel,
+    IReadOnlyList<string> AvailableModels,
+    IReadOnlyList<string>? ThinkingLevels = null,
+    string? Provider = null,
+    string? Api = null,
+    string? SubagentDefaultModel = null,
+    string? SubagentDefaultEffort = null,
+    IReadOnlyList<string>? SubagentAllowedModels = null);
+
 /// <summary>
-/// 统一内核元工具（<c>kernel</c>）：合并状态巡检、上下文预算、策略配置与审批收紧，
-/// 通过 <see cref="IsReadOnlyCall"/> 区分只读（<c>inspect</c>/<c>context</c>）与会话变更。
+/// 统一内核元工具（<c>kernel</c>）：合并状态巡检、可用模型查询、上下文预算、策略配置与审批收紧，
+/// 通过 <see cref="IsReadOnlyCall"/> 区分只读（<c>inspect</c>/<c>models</c>/<c>context</c>）与会话变更。
 /// </summary>
 public static class KernelCapability
 {
@@ -22,18 +34,21 @@ public static class KernelCapability
 
     public static PureToolDefinition Definition { get; } = new(
         ToolName,
-        "查看或调整内核状态：inspect 查代/前缀/缓存/授权/脚本；context 查窗口容量与剩余 token；configure 按授权改 timeout/skip_writes_after_failure/compaction_threshold/renderer（非必要保持默认）；tighten_approval 收紧审批（不可放宽）。",
-        """{"type":"object","required":["action"],"properties":{"action":{"type":"string","enum":["inspect","context","configure","tighten_approval"],"description":"要执行的操作：inspect 查状态；context 查上下文预算；configure 按策略修改设置；tighten_approval 收紧审批"},"setting":{"type":"string","enum":["timeout","skip_writes_after_failure","compaction_threshold","renderer"],"description":"[仅 configure] 要修改的设置项：timeout / skip_writes_after_failure / compaction_threshold / renderer（均需在安全策略的“模型授权”中开放）"},"id":{"type":"string","description":"[仅 configure 且 setting=timeout] 目标在途工具调用 ID"},"value":{"description":"[仅 configure] 目标配置值（timeout 为 1–3600 秒整数；skip_writes_after_failure 为布尔值；compaction_threshold 为 (0, 1] 小数；renderer 为 default/provided）"},"level":{"type":"string","enum":["Automatic","Rules","Human"],"description":"[仅 tighten_approval] 收紧后的目标审批档位（只能严于当前档位）"}}}""");
+        "查询或调整会话内核（默认 inspect）：inspect 查状态；models 查当前与可用模型/推理档位；context 查上下文预算；configure 按授权改参（非必要勿改）；tighten_approval 单向收紧审批。",
+        """{"type":"object","properties":{"action":{"type":"string","enum":["inspect","models","context","configure","tighten_approval"],"description":"操作（默认 inspect）：inspect | models | context | configure | tighten_approval"},"setting":{"type":"string","enum":["timeout","skip_writes_after_failure","compaction_threshold","renderer"],"description":"[configure] 目标项"},"id":{"type":"string","description":"[configure:timeout] 在途工具调用 ID"},"value":{"description":"[configure] timeout 为 1–3600 整数；skip_writes_after_failure 为布尔；compaction_threshold 为 (0,1]；renderer 为 default/provided"},"level":{"type":"string","enum":["Automatic","Rules","Human"],"description":"[tighten_approval] 更严格的审批档位"}}}""");
 
     public static bool IsReadOnlyCall(PureToolCall call)
     {
         try
         {
-            using var doc = JsonDocument.Parse(call.ArgumentsJson);
+            using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(call.ArgumentsJson) ? "{}" : call.ArgumentsJson);
             if (doc.RootElement.ValueKind != JsonValueKind.Object) return false;
-            return doc.RootElement.TryGetProperty("action", out var action) &&
-                   action.ValueKind == JsonValueKind.String &&
-                   action.GetString() is "inspect" or "context";
+            if (!doc.RootElement.TryGetProperty("action", out var action) || action.ValueKind == JsonValueKind.Null)
+                return true;
+            if (action.ValueKind != JsonValueKind.String) return false;
+            var raw = action.GetString();
+            if (string.IsNullOrWhiteSpace(raw)) return true;
+            return raw.Trim().ToLowerInvariant() is "inspect" or "models" or "context";
         }
         catch (JsonException)
         {
@@ -47,7 +62,8 @@ public static class KernelCapability
         ModelAuthority? authority = null,
         Func<PureCSharpAgentEngine>? engine = null,
         IKernelInspector? scripts = null,
-        Func<double>? compactionThreshold = null)
+        Func<double>? compactionThreshold = null,
+        Func<KernelModelSnapshot?>? models = null)
     {
         ArgumentNullException.ThrowIfNull(log);
         return new(
@@ -59,19 +75,36 @@ public static class KernelCapability
             async (call, ct) =>
             {
                 ct.ThrowIfCancellationRequested();
-                using var doc = JsonDocument.Parse(call.ArgumentsJson);
+                using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(call.ArgumentsJson) ? "{}" : call.ArgumentsJson);
                 var args = doc.RootElement;
                 if (args.ValueKind != JsonValueKind.Object)
                     return new PureToolResult(call.Id, false, "工具参数必须是 JSON 对象。");
-                if (!args.TryGetProperty("action", out var actionElem) || actionElem.ValueKind != JsonValueKind.String)
-                    return new PureToolResult(call.Id, false, "缺少必需字符串参数 'action'（inspect / context / configure / tighten_approval）。");
 
-                switch (actionElem.GetString())
+                string action;
+                if (args.TryGetProperty("action", out var actionElem) && actionElem.ValueKind != JsonValueKind.Null)
+                {
+                    if (actionElem.ValueKind != JsonValueKind.String)
+                        return new PureToolResult(call.Id, false, "参数 'action' 必须是字符串（inspect / models / context / configure / tighten_approval）。");
+                    var raw = actionElem.GetString();
+                    action = string.IsNullOrWhiteSpace(raw) ? "inspect" : raw.Trim().ToLowerInvariant();
+                }
+                else
+                {
+                    action = "inspect";
+                }
+
+                switch (action)
                 {
                     case "inspect":
                     {
+                        var modelSnapshot = models?.Invoke();
                         if (scripts is not null)
-                            return new PureToolResult(call.Id, true, await scripts.InspectJsonAsync(ct).ConfigureAwait(false));
+                        {
+                            var rawScriptsJson = await scripts.InspectJsonAsync(ct).ConfigureAwait(false);
+                            if (modelSnapshot is null)
+                                return new PureToolResult(call.Id, true, rawScriptsJson);
+                            return new PureToolResult(call.Id, true, MergeInspectModel(rawScriptsJson, modelSnapshot));
+                        }
                         var sample = log.InspectContext();
                         var payload = JsonSerializer.Serialize(new
                         {
@@ -95,7 +128,37 @@ public static class KernelCapability
                                 windowShare = sample.WindowShare,
                                 eventCount = log.Count
                             },
-                            grants = authority?.Effective.ToString()
+                            grants = authority?.Effective.ToString(),
+                            model = modelSnapshot is null ? null : new
+                            {
+                                currentModel = modelSnapshot.CurrentModel,
+                                thinkingLevel = modelSnapshot.ThinkingLevel,
+                                provider = modelSnapshot.Provider,
+                                api = modelSnapshot.Api,
+                                availableModels = modelSnapshot.AvailableModels
+                            }
+                        });
+                        return new PureToolResult(call.Id, true, payload);
+                    }
+                    case "models":
+                    {
+                        var snapshot = models?.Invoke();
+                        var payload = JsonSerializer.Serialize(new
+                        {
+                            currentModel = snapshot?.CurrentModel,
+                            thinkingLevel = snapshot?.ThinkingLevel ?? "off",
+                            thinkingLevels = snapshot?.ThinkingLevels is { Count: > 0 } lv
+                                ? lv
+                                : ThinkingLevels.KnownOrder,
+                            provider = snapshot?.Provider,
+                            api = snapshot?.Api,
+                            availableModels = snapshot?.AvailableModels ?? [],
+                            subagent = snapshot is null ? null : new
+                            {
+                                defaultModel = snapshot.SubagentDefaultModel,
+                                defaultEffort = snapshot.SubagentDefaultEffort,
+                                allowedModels = snapshot.SubagentAllowedModels ?? []
+                            }
                         });
                         return new PureToolResult(call.Id, true, payload);
                     }
@@ -147,15 +210,30 @@ public static class KernelCapability
                         if (permissions is null)
                             return new PureToolResult(call.Id, false, "当前会话未配置审批控制器。");
                         if (!args.TryGetProperty("level", out var value) || value.ValueKind != JsonValueKind.String ||
-                            !Enum.TryParse<ApprovalLevel>(value.GetString(), out var level) || !Enum.IsDefined(level))
+                            !Enum.TryParse<ApprovalLevel>(value.GetString()?.Trim(), ignoreCase: true, out var level) || !Enum.IsDefined(level))
                             return new PureToolResult(call.Id, false, "参数 'level' 必须是 Automatic、Rules 或 Human。");
                         var ok = permissions.Tighten(level);
                         return new PureToolResult(call.Id, ok, ok ? $"当前审批强度：{permissions.Level}" : "模型不能放宽审批。");
                     }
                     default:
                         return new PureToolResult(call.Id, false,
-                            $"未知 action '{actionElem.GetString()}'；支持 inspect / context / configure / tighten_approval。");
+                            $"未知 action '{action}'；支持 inspect / models / context / configure / tighten_approval。");
                 }
             });
+    }
+
+    private static string MergeInspectModel(string inspectJson, KernelModelSnapshot snapshot)
+    {
+        var node = System.Text.Json.Nodes.JsonNode.Parse(inspectJson)?.AsObject();
+        if (node is null) return inspectJson;
+        node["model"] = JsonSerializer.SerializeToNode(new
+        {
+            currentModel = snapshot.CurrentModel,
+            thinkingLevel = snapshot.ThinkingLevel,
+            provider = snapshot.Provider,
+            api = snapshot.Api,
+            availableModels = snapshot.AvailableModels
+        });
+        return node.ToJsonString();
     }
 }

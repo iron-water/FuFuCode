@@ -169,7 +169,10 @@ public sealed partial class ProductionToolDispatcher
     /// </summary>
     private static GlobMatcher? BuildWildcardMatcher(string pattern)
     {
-        if (pattern is "*" or "**/*" or "**") return null;
-        return GlobMatcher.TryParseWildcard(pattern.Replace('\\', '/'), ignoreCase: OperatingSystem.IsWindows()) ?? NeverMatch;
+        var normalized = pattern.Replace('\\', '/').Trim();
+        while (normalized.StartsWith("./", StringComparison.Ordinal)) normalized = normalized[2..];
+        normalized = normalized.TrimStart('/');
+        if (normalized.Length == 0 || normalized is "*" or "**/*" or "**") return null;
+        return GlobMatcher.TryParseWildcard(normalized, ignoreCase: OperatingSystem.IsWindows()) ?? NeverMatch;
     }
 }

@@ -43,8 +43,8 @@ public sealed record UserQuestionResponse(
 public sealed partial class ProductionToolDispatcher
 {
     public const string AskUserToolName = "ask_user";
-    private const int MaxAskUserQuestions = 4;
-    private const int MaxAskUserOptions = 8;
+    private const int MaxAskUserQuestions = 10;
+    private const int MaxAskUserOptions = 20;
     private static readonly JsonSerializerOptions AskUserJsonOptions = new()
     {
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
@@ -58,57 +58,39 @@ public sealed partial class ProductionToolDispatcher
     public Func<UserQuestionRequest, CancellationToken, Task<UserQuestionResponse>>? AskUserHandler { get; set; }
 
     private static readonly Primitive AskUser = new(new(new(AskUserToolName,
-            "向用户发起结构化交互式提问（支持 1-4 个问题、单选/多选选项、推荐标注与自由输入），用于澄清需求或确认关键设计决策；仅在存在真实歧义或高影响分叉时调用，不要用于简单是非确认。",
+            "发起结构化交互提问（单选/多选/自由输入，1–10 题），仅在存在真实歧义或高影响决策时调用。",
             """
             {
                 "type": "object",
                 "properties": {
-                    "title": {
-                        "type": "string",
-                        "description": "可选的简短问答标题（例如“确认实现方案”）。"
-                    },
+                    "title": { "type": "string", "description": "简短标题" },
                     "questions": {
                         "type": "array",
                         "minItems": 1,
-                        "maxItems": 4,
-                        "description": "要询问用户的问题列表（1 到 4 个）。",
+                        "maxItems": 10,
+                        "description": "问题列表（1–10 题）",
                         "items": {
                             "type": "object",
                             "properties": {
-                                "id": {
-                                    "type": "string",
-                                    "description": "可选问题标识，省略时自动分配 q1..q4。"
-                                },
-                                "header": {
-                                    "type": "string",
-                                    "description": "可选简短页签标签（最多 16 字符，例如“存储方式”）。"
-                                },
-                                "question": {
-                                    "type": "string",
-                                    "description": "清晰完整的问题正文。"
-                                },
+                                "id": { "type": "string", "description": "问题 ID（默认 q1..qN）" },
+                                "header": { "type": "string", "description": "短页签标签" },
+                                "question": { "type": "string", "description": "问题正文（支持 prompt/text）" },
                                 "options": {
                                     "type": "array",
-                                    "maxItems": 8,
-                                    "description": "候选项列表（留空则直接展示自由文本输入框）。",
+                                    "maxItems": 20,
+                                    "description": "候选项（对象或字符串，空则为自由输入）",
                                     "items": {
                                         "type": "object",
                                         "properties": {
-                                            "label": { "type": "string", "description": "简短选项名称。" },
-                                            "description": { "type": "string", "description": "可选的补充说明或权衡。" },
-                                            "recommended": { "type": "boolean", "description": "是否为推荐选项。" }
+                                            "label": { "type": "string", "description": "选项名（支持 title/name）" },
+                                            "description": { "type": "string", "description": "补充说明" },
+                                            "recommended": { "type": "boolean", "description": "是否推荐" }
                                         },
                                         "required": ["label"]
                                     }
                                 },
-                                "multi_select": {
-                                    "type": "boolean",
-                                    "description": "是否允许选择多个选项（默认 false 单选）。"
-                                },
-                                "allow_custom": {
-                                    "type": "boolean",
-                                    "description": "是否额外提供“其他（自定义输入）”自由填写项（默认 true）。"
-                                }
+                                "multi_select": { "type": "boolean", "description": "true 允许多选，默认 false" },
+                                "allow_custom": { "type": "boolean", "description": "true 允许自定义输入，默认 true" }
                             },
                             "required": ["question"]
                         }
@@ -208,9 +190,9 @@ public sealed partial class ProductionToolDispatcher
                 var trimmed = titleElem.GetString()?.Trim();
                 if (!string.IsNullOrEmpty(trimmed))
                 {
-                    if (trimmed.Length > 80)
+                    if (trimmed.Length > 200)
                     {
-                        error = "参数 'title' 过长，最多 80 字符。";
+                        error = "参数 'title' 过长，最多 200 字符。";
                         return false;
                     }
                     title = trimmed;
@@ -241,16 +223,19 @@ public sealed partial class ProductionToolDispatcher
                     return false;
                 }
 
-                if (!item.TryGetProperty("question", out var qElem) ||
-                    qElem.ValueKind != JsonValueKind.String ||
-                    qElem.GetString()?.Trim() is not { Length: > 0 } questionText)
+                if (!ToolJsonArgs.TryGetOptionalString(item, out var questionText, out var qErr, trim: true, "question", "prompt", "text"))
+                {
+                    error = $"questions[{index}] {qErr}";
+                    return false;
+                }
+                if (string.IsNullOrEmpty(questionText))
                 {
                     error = $"questions[{index}] 缺少非空 'question' 字符串。";
                     return false;
                 }
-                if (questionText.Length > 600)
+                if (questionText.Length > 2000)
                 {
-                    error = $"questions[{index}].question 过长，最多 600 字符。";
+                    error = $"questions[{index}].question 过长，最多 2000 字符。";
                     return false;
                 }
 
@@ -260,8 +245,8 @@ public sealed partial class ProductionToolDispatcher
                     id = $"{id}_{index + 1}";
 
                 var header = ReadOptionalString(item, "header")?.Trim();
-                if (!string.IsNullOrEmpty(header) && header.Length > 24)
-                    header = header[..24];
+                if (!string.IsNullOrEmpty(header) && header.Length > 40)
+                    header = header[..40];
 
                 var multiSelect = ReadOptionalBool(item, "multi_select")
                     ?? ReadOptionalBool(item, "multiSelect")
@@ -296,21 +281,24 @@ public sealed partial class ProductionToolDispatcher
                         }
                         else if (opt.ValueKind == JsonValueKind.Object)
                         {
-                            if (!opt.TryGetProperty("label", out var labelElem) ||
-                                labelElem.ValueKind != JsonValueKind.String ||
-                                labelElem.GetString()?.Trim() is not { Length: > 0 } label)
+                            if (!ToolJsonArgs.TryGetOptionalString(opt, out var label, out var labelErr, trim: true, "label", "title", "name"))
+                            {
+                                error = $"questions[{index}].options[{optIndex}] {labelErr}";
+                                return false;
+                            }
+                            if (string.IsNullOrEmpty(label))
                             {
                                 error = $"questions[{index}].options[{optIndex}] 缺少非空 'label'。";
                                 return false;
                             }
-                            if (label.Length > 140)
+                            if (label.Length > 300)
                             {
-                                error = $"questions[{index}].options[{optIndex}].label 过长，最多 140 字符。";
+                                error = $"questions[{index}].options[{optIndex}].label 过长，最多 300 字符。";
                                 return false;
                             }
                             var desc = ReadOptionalString(opt, "description")?.Trim();
-                            if (!string.IsNullOrEmpty(desc) && desc.Length > 300)
-                                desc = desc[..300];
+                            if (!string.IsNullOrEmpty(desc) && desc.Length > 600)
+                                desc = desc[..600];
                             var recommended = ReadOptionalBool(opt, "recommended") ?? false;
                             options.Add(new UserQuestionOption(label, string.IsNullOrEmpty(desc) ? null : desc, recommended));
                         }

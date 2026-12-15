@@ -16,78 +16,94 @@ namespace FuFuCode.Core.Backend;
 public sealed partial class ProductionToolDispatcher
 {
     private static readonly Primitive UpdatePlan = new(new(new("update_plan",
-            "更新多步任务计划；最多一项 in_progress，完成一步即更新。",
+            "维护多步任务计划，每调用一次整体覆盖。推进或完成步骤时同步更新。",
             """
             {
                 "type": "object",
                 "properties": {
                     "steps": {
                         "type": "array",
-                        "description": "完整的有序计划步骤列表；每调用一次即整体替换当前计划",
+                        "description": "有序步骤列表（支持 plan/todos 别名）；每项含 title 与 status",
                         "items": {
                             "type": "object",
                             "properties": {
-                                "title": { "type": "string", "description": "简短步骤描述" },
-                                "status": { "type": "string", "enum": ["pending", "in_progress", "completed"], "description": "步骤状态：pending 待办 / in_progress 进行中（最多一项）/ completed 已完成" }
+                                "title": { "type": "string", "description": "步骤描述（支持 step/content/task/description）" },
+                                "status": { "type": "string", "enum": ["pending", "in_progress", "completed"], "description": "pending 待办 | in_progress 进行中 | completed 已完成" }
                             },
                             "required": ["title", "status"]
                         }
                     },
-                    "notes": { "type": "string", "description": "可选补充备注或关键风险说明" }
+                    "notes": { "type": "string", "description": "可选补充备注或风险说明" }
                 },
                 "required": ["steps"]
             }
             """), ToolEffect.Session) { MaxResultChars = 8 * 1024 },
         static (d, c, t) => Task.FromResult(d.ExecuteUpdatePlan(c)));
 
-    private const int MaxPlanNotesChars = 2000;
+    private const int MaxPlanSteps = 200;
+    private const int MaxPlanStepTitleChars = 1000;
+    private const int MaxPlanNotesChars = 16_000;
 
     private PureToolResult ExecuteUpdatePlan(PureToolCall call)
     {
         try
         {
             using var doc = JsonDocument.Parse(call.ArgumentsJson);
-            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
                 return new PureToolResult(call.Id, false, "工具参数必须是 JSON 对象。");
-            if (!doc.RootElement.TryGetProperty("steps", out var stepsElem) || stepsElem.ValueKind != JsonValueKind.Array)
+            JsonElement stepsElem = default;
+            var hasSteps = false;
+            foreach (var stepsKey in new[] { "steps", "plan", "todos" })
+            {
+                if (root.TryGetProperty(stepsKey, out var candidate) && candidate.ValueKind != JsonValueKind.Null)
+                {
+                    stepsElem = candidate;
+                    hasSteps = true;
+                    break;
+                }
+            }
+            if (!hasSteps || stepsElem.ValueKind != JsonValueKind.Array)
                 return new PureToolResult(call.Id, false, "缺少必需参数 'steps' 数组。");
 
-            if (stepsElem.GetArrayLength() > 50)
-                return new PureToolResult(call.Id, false, "计划步骤过多，最多允许 50 个。");
+            if (stepsElem.GetArrayLength() > MaxPlanSteps)
+                return new PureToolResult(call.Id, false, $"计划步骤过多，最多允许 {MaxPlanSteps} 个。");
 
             var steps = new List<PlanStep>();
-            var inProgressCount = 0;
             var stepIndex = 0;
             foreach (var step in stepsElem.EnumerateArray())
             {
                 if (step.ValueKind != JsonValueKind.Object)
                     return new PureToolResult(call.Id, false, $"steps[{stepIndex}] 必须是对象。");
-                if (!step.TryGetProperty("title", out var titleElem) ||
-                    titleElem.ValueKind != JsonValueKind.String ||
-                    titleElem.GetString()?.Trim() is not { Length: > 0 } title)
+                if (!ToolJsonArgs.TryGetOptionalString(step, out var title, out var titleErr, trim: true,
+                        "title", "step", "content", "task", "description"))
+                    return new PureToolResult(call.Id, false, $"steps[{stepIndex}] {titleErr}");
+                if (string.IsNullOrEmpty(title))
                     return new PureToolResult(call.Id, false, "每个步骤必须包含非空 'title'。");
-                if (title.Length > 200)
-                    return new PureToolResult(call.Id, false, "步骤标题过长，最多 200 字符。");
+                if (title.Length > MaxPlanStepTitleChars)
+                    return new PureToolResult(call.Id, false, $"步骤标题过长，最多 {MaxPlanStepTitleChars} 字符。");
 
                 if (!step.TryGetProperty("status", out var statusElem) ||
                     statusElem.ValueKind != JsonValueKind.String ||
                     statusElem.GetString() is not { } rawStatus)
                     return new PureToolResult(call.Id, false, "每个步骤必须包含 'status'。");
-                var status = rawStatus.Trim().ToLowerInvariant();
+                var status = rawStatus.Trim().ToLowerInvariant() switch
+                {
+                    "done" or "finished" or "complete" or "completed" => "completed",
+                    "doing" or "active" or "wip" or "running" or "started" or "in-progress" or "inprogress" or "in_progress" => "in_progress",
+                    "todo" or "not_started" or "not-started" or "open" or "pending" => "pending",
+                    var s => s,
+                };
 
                 if (status is not ("pending" or "in_progress" or "completed"))
-                    return new PureToolResult(call.Id, false, $"无效的状态 '{status}'，仅支持 pending / in_progress / completed。");
+                    return new PureToolResult(call.Id, false, $"无效的状态 '{status}'，支持 pending / in_progress / completed。");
 
-                if (status == "in_progress") inProgressCount++;
                 steps.Add(new PlanStep(title, status));
                 stepIndex++;
             }
 
-            if (inProgressCount > 1)
-                return new PureToolResult(call.Id, false, "同时最多只能有 1 个步骤处于 'in_progress' 状态。");
-
             string? notes = null;
-            if (doc.RootElement.TryGetProperty("notes", out var notesElem) && notesElem.ValueKind != JsonValueKind.Null)
+            if (root.TryGetProperty("notes", out var notesElem) && notesElem.ValueKind != JsonValueKind.Null)
             {
                 if (notesElem.ValueKind != JsonValueKind.String)
                     return new PureToolResult(call.Id, false, "参数 'notes' 必须是字符串。");

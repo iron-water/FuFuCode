@@ -140,7 +140,7 @@ public sealed partial class ScriptCatalog(string project, string data, ModelAuth
     {
         if (tool.Name is null || !Regex.IsMatch(tool.Name, "^[a-z][a-z0-9_]{0,63}$") || CapabilityNames.IsMeta(tool.Name) ||
             tool.Parameters.ValueKind != JsonValueKind.Object || !tool.Parameters.TryGetProperty("type", out var type) || type.GetString() != "object" ||
-            string.IsNullOrWhiteSpace(tool.Description) || string.IsNullOrWhiteSpace(tool.Source) || tool.Source.Length > 32_768)
+            string.IsNullOrWhiteSpace(tool.Description) || string.IsNullOrWhiteSpace(tool.Source) || tool.Source.Length > 128_000)
             throw new InvalidDataException("无效的脚本描述符或受保护工具名。");
         return tool;
     }

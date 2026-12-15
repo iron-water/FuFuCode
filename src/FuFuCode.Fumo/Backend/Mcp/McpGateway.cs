@@ -40,21 +40,20 @@ public sealed class McpGatewayDispatcher(IPureToolDispatcher inner, McpManager m
 
     public static PureToolDefinition Definition { get; } = new(
         ToolName,
-        "访问并热管理 MCP 服务器（无需 /reload）：list_servers 查看状态；list_tools 查看工具 Schema（可省略 server 跨全部已启用服务器扫描，可用 filter 筛选）；call 调用工具；upsert_server / remove_server / toggle_server 按服务器增量变更（默认 session，project/global 需保存授权，且模型不能修改 trustProjectConfig）；reload 增量重载或重连单个服务器。",
+        "访问并热管理 MCP 服务器（默认 list_servers）：list_servers 查状态；list_tools 查工具（可省 server 并用 filter）；call 调用；upsert_server/remove_server/toggle_server 增量变更（默认 session）；reload 重载。",
         """
         {
             "type": "object",
             "properties": {
-                "action": { "type": "string", "enum": ["list_servers", "list_tools", "call", "upsert_server", "remove_server", "toggle_server", "reload"], "description": "要执行的操作" },
-                "server": { "type": "string", "description": "服务器名称（call / upsert_server / remove_server / toggle_server 必填；list_tools 与 reload 可选，list_tools 省略时扫描全部已启用服务器）" },
-                "filter": { "type": "string", "description": "list_tools 可选：按名称或描述子串筛选（大小写不敏感）" },
-                "tool": { "type": "string", "description": "工具名称（call 必填）" },
-                "arguments": { "type": "object", "description": "工具参数对象（call 使用）" },
-                "scope": { "type": "string", "enum": ["session", "project", "global"], "description": "upsert_server / remove_server / toggle_server 作用域，默认 session" },
-                "enabled": { "type": "boolean", "description": "toggle_server 必填：true 启用，false 停用" },
-                "config": { "type": "object", "description": "upsert_server 必填：服务器配置对象（transport/command/args/env/cwd/url/headers/auth/enabled/timeoutSeconds/protocolVersion）" }
-            },
-            "required": ["action"]
+                "action": { "type": "string", "enum": ["list_servers", "list_tools", "call", "upsert_server", "remove_server", "toggle_server", "reload"], "description": "操作类型（默认 list_servers）" },
+                "server": { "type": "string", "description": "服务器名（list_tools/reload 可省；兼容 name）" },
+                "filter": { "type": "string", "description": "[list_tools] 按名称/描述筛选" },
+                "tool": { "type": "string", "description": "[call] 工具名（兼容 toolName/tool_name）" },
+                "arguments": { "type": ["object", "string"], "description": "[call] 工具参数对象或 JSON 字符串" },
+                "scope": { "type": "string", "enum": ["session", "project", "global"], "description": "作用域，默认 session" },
+                "enabled": { "type": "boolean", "description": "[toggle_server] 启停开关" },
+                "config": { "type": ["object", "string"], "description": "[upsert_server] 服务器配置对象或 JSON 字符串" }
+            }
         }
         """);
 
@@ -63,12 +62,14 @@ public sealed class McpGatewayDispatcher(IPureToolDispatcher inner, McpManager m
     {
         try
         {
-            using var doc = JsonDocument.Parse(call.ArgumentsJson);
+            using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(call.ArgumentsJson) ? "{}" : call.ArgumentsJson);
             if (doc.RootElement.ValueKind != JsonValueKind.Object) return false;
             if (!doc.RootElement.TryGetProperty("action", out var action) || action.ValueKind == JsonValueKind.Null)
                 return true;
-            return action.ValueKind == JsonValueKind.String &&
-                   string.Equals(action.GetString(), "list_servers", StringComparison.Ordinal);
+            if (action.ValueKind != JsonValueKind.String) return false;
+            var raw = action.GetString();
+            return string.IsNullOrWhiteSpace(raw) ||
+                   string.Equals(raw.Trim(), "list_servers", StringComparison.OrdinalIgnoreCase);
         }
         catch (JsonException)
         {
@@ -87,7 +88,7 @@ public sealed class McpGatewayDispatcher(IPureToolDispatcher inner, McpManager m
     {
         try
         {
-            using var document = JsonDocument.Parse(call.ArgumentsJson);
+            using var document = JsonDocument.Parse(string.IsNullOrWhiteSpace(call.ArgumentsJson) ? "{}" : call.ArgumentsJson);
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
                 return new PureToolResult(call.Id, false, "工具参数必须是 JSON 对象。");
@@ -95,7 +96,8 @@ public sealed class McpGatewayDispatcher(IPureToolDispatcher inner, McpManager m
             if (ContainsTrustFlag(root))
                 return new PureToolResult(call.Id, false, TrustImmutableMessage);
 
-            var action = String(root, "action") ?? "list_servers";
+            if (!ToolJsonArgs.TryGetNormalizedAction(root, "list_servers", out var action, out var actionErr))
+                return new PureToolResult(call.Id, false, actionErr!);
 
             switch (action)
             {
@@ -138,7 +140,7 @@ public sealed class McpGatewayDispatcher(IPureToolDispatcher inner, McpManager m
                 }
                 case "list_tools":
                 {
-                    var server = String(root, "server")?.Trim();
+                    var server = ToolJsonArgs.ReadOptionalString(root, "server", "name")?.Trim();
                     var filter = String(root, "filter")?.Trim();
                     if (!string.IsNullOrWhiteSpace(server))
                     {
@@ -243,30 +245,15 @@ public sealed class McpGatewayDispatcher(IPureToolDispatcher inner, McpManager m
                 }
                 case "call":
                 {
-                    var server = String(root, "server");
-                    var tool = String(root, "tool");
+                    var server = ToolJsonArgs.ReadOptionalString(root, "server", "name")?.Trim();
+                    var tool = ToolJsonArgs.ReadOptionalString(root, "tool", "toolName", "tool_name")?.Trim();
                     if (string.IsNullOrWhiteSpace(server) || string.IsNullOrWhiteSpace(tool))
                         return new PureToolResult(call.Id, false, "call 需要参数 'server' 与 'tool'。");
 
-                    var arguments = root.TryGetProperty("arguments", out var argumentsElement)
-                        ? argumentsElement
-                        : default;
-                    if (arguments.ValueKind == JsonValueKind.String)
-                    {
-                        try
-                        {
-                            using var parsed = JsonDocument.Parse(arguments.GetString() ?? "{}");
-                            arguments = JsonSerializer.SerializeToElement(parsed.RootElement);
-                        }
-                        catch (JsonException)
-                        {
-                            return new PureToolResult(call.Id, false, "arguments 不是合法 JSON。");
-                        }
-                    }
-                    if (arguments.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null)
-                        arguments = JsonSerializer.SerializeToElement(new { });
-                    else if (arguments.ValueKind != JsonValueKind.Object)
-                        return new PureToolResult(call.Id, false, "arguments 必须是 JSON 对象。");
+                    if (!ToolJsonArgs.TryGetJsonObjectJson(root, "arguments", out var argsJson, out var argsErr))
+                        return new PureToolResult(call.Id, false, argsErr!);
+                    using var parsedArgs = JsonDocument.Parse(argsJson ?? "{}");
+                    var arguments = parsedArgs.RootElement;
 
                     McpCallResult result;
                     using (var mcpSpan = PerfTracer.Step("mcp.call", "server", server))
@@ -285,14 +272,16 @@ public sealed class McpGatewayDispatcher(IPureToolDispatcher inner, McpManager m
                 }
                 case "upsert_server":
                 {
-                    var server = String(root, "server")?.Trim();
+                    var server = ToolJsonArgs.ReadOptionalString(root, "server", "name")?.Trim();
                     if (!McpConfigLoader.IsValidServerName(server))
                         return new PureToolResult(call.Id, false,
                             "upsert_server 需要合法参数 'server'（^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$ 且不含 '..'）。");
                     if (!TryReadScope(root, out var scope, out var scopeError))
                         return new PureToolResult(call.Id, false, scopeError!);
-                    if (!root.TryGetProperty("config", out var configElem) || configElem.ValueKind != JsonValueKind.Object)
-                        return new PureToolResult(call.Id, false, "upsert_server 需要对象参数 'config'。");
+                    if (!ToolJsonArgs.TryGetJsonObjectJson(root, "config", out var configJson, out var configErr) || configJson is null)
+                        return new PureToolResult(call.Id, false, configErr ?? "upsert_server 需要对象参数 'config'。");
+                    using var configDoc = JsonDocument.Parse(configJson);
+                    var configElem = configDoc.RootElement;
                     if (scope != "session")
                         Authority?.Demand(scope == "project" ? ModelGrant.SaveProject : ModelGrant.SaveGlobal);
                     var parsed = McpConfigLoader.ParseServerElement(server!, configElem);
@@ -303,7 +292,7 @@ public sealed class McpGatewayDispatcher(IPureToolDispatcher inner, McpManager m
                 }
                 case "remove_server":
                 {
-                    var server = String(root, "server")?.Trim();
+                    var server = ToolJsonArgs.ReadOptionalString(root, "server", "name")?.Trim();
                     if (!McpConfigLoader.IsValidServerName(server))
                         return new PureToolResult(call.Id, false, "remove_server 需要合法参数 'server'。");
                     if (!TryReadScope(root, out var scope, out var scopeError))
@@ -317,7 +306,7 @@ public sealed class McpGatewayDispatcher(IPureToolDispatcher inner, McpManager m
                 }
                 case "toggle_server":
                 {
-                    var server = String(root, "server")?.Trim();
+                    var server = ToolJsonArgs.ReadOptionalString(root, "server", "name")?.Trim();
                     if (!McpConfigLoader.IsValidServerName(server))
                         return new PureToolResult(call.Id, false, "toggle_server 需要合法参数 'server'。");
                     if (!root.TryGetProperty("enabled", out var enabledElem) ||
@@ -335,7 +324,7 @@ public sealed class McpGatewayDispatcher(IPureToolDispatcher inner, McpManager m
                 }
                 case "reload":
                 {
-                    var server = String(root, "server")?.Trim();
+                    var server = ToolJsonArgs.ReadOptionalString(root, "server", "name")?.Trim();
                     var message = await manager.ReloadAsync(string.IsNullOrEmpty(server) ? null : server, cancellationToken)
                         .ConfigureAwait(false);
                     return new PureToolResult(call.Id, true, message);
@@ -363,8 +352,21 @@ public sealed class McpGatewayDispatcher(IPureToolDispatcher inner, McpManager m
     private static bool ContainsTrustFlag(JsonElement root)
     {
         if (HasTrustProperty(root)) return true;
-        if (root.TryGetProperty("config", out var cfg) && cfg.ValueKind == JsonValueKind.Object && HasTrustProperty(cfg))
-            return true;
+        if (root.TryGetProperty("config", out var cfg))
+        {
+            if (cfg.ValueKind == JsonValueKind.Object && HasTrustProperty(cfg))
+                return true;
+            if (cfg.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(cfg.GetString()))
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(cfg.GetString()!);
+                    if (doc.RootElement.ValueKind == JsonValueKind.Object && HasTrustProperty(doc.RootElement))
+                        return true;
+                }
+                catch (JsonException) { }
+            }
+        }
         return false;
     }
 
@@ -388,9 +390,12 @@ public sealed class McpGatewayDispatcher(IPureToolDispatcher inner, McpManager m
             return false;
         }
         var raw = elem.GetString()?.Trim();
-        if (raw is "session" or "project" or "global")
+        if (string.IsNullOrEmpty(raw))
+            return true;
+        var normalized = raw.ToLowerInvariant();
+        if (normalized is "session" or "project" or "global")
         {
-            scope = raw;
+            scope = normalized;
             return true;
         }
         error = $"无效作用域 '{raw}'；仅支持 session / project / global。";

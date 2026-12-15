@@ -21,59 +21,59 @@ public sealed partial class ProductionToolDispatcher
     private static readonly Regex ReadLinePrefixRegex = new(@"^[ ]*\d+\t", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private static readonly Primitive EditFile = new(new(new("edit_file",
-            "精准替换或批量修改（成功返回落盘 diff）。支持单处 old_string/new_string、单文件无限条 edits[]、按 start_line/end_line 行范围直接替换、regex: true 正则替换（支持 $1 捕获组）以及多文件 files[] 原子批改；字面匹配失败时自动容错行尾空白、Unicode 标点空格与全块统一缩进平移，支持非 UTF-8 编码与符号链接保留。不要包含 read_file 的 '行号\\t' 前缀；全文件多处一致替换可用 replace_all。",
+            "精准或批量修改文件（返回 diff）。支持 old_string/new_string、同文件 edits[]、start_line/end_line 行范围（可省 old_string）、regex 正则（$1/$2）与多文件 files[] 原子批改；自动兼容空白/编码差异。勿复制 read_file 的 '行号\\t' 前缀。",
             """
             {
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "[单文件模式必填] 要修改的文件路径" },
-                    "old_string": { "type": "string", "description": "待替换的精确文本（含唯一上下文）；省略时必须同时提供 start_line/end_line 按行范围替换" },
-                    "new_string": { "type": "string", "description": "替换后的新文本（可为空字符串以删除目标片段）" },
-                    "replace_all": { "type": "boolean", "description": "true 替换文件内（或指定行范围内）全部匹配；默认 false 要求唯一匹配" },
-                    "regex": { "type": "boolean", "description": "true 把 old_string 当作正则匹配并支持 new_string 中的 $1/$2 捕获组；默认 false 字面匹配" },
-                    "start_line": { "type": "integer", "description": "起始行（1 起，含）；配合 end_line 限定匹配作用域，或省略 old_string 时直接整段替换" },
+                    "path": { "type": "string", "description": "[单文件] 目标路径（支持 file_path 别名）" },
+                    "old_string": { "type": "string", "description": "待替换文本（含唯一上下文）；省略时须给出行范围（支持 old_text/oldString）" },
+                    "new_string": { "type": "string", "description": "新文本，可为 \"\" 删除（支持 new_text/newString）" },
+                    "replace_all": { "type": "boolean", "description": "true 替换全部匹配，默认 false（要求唯一）" },
+                    "regex": { "type": "boolean", "description": "true 按正则匹配并支持 $1/$2；默认 false" },
+                    "start_line": { "type": "integer", "description": "起始行（1 起，含）" },
                     "end_line": { "type": "integer", "description": "结束行（1 起，含）" },
                     "edits": {
                         "type": "array",
-                        "description": "[同文件多处批改] 对当前 path 按序执行的多条修改项",
+                        "description": "[同文件批改] 按序对当前 path 执行多条编辑",
                         "items": {
                             "type": "object",
                             "properties": {
-                                "old_string": { "type": "string", "description": "待替换文本或正则（省略时必须指定 start_line/end_line）" },
-                                "new_string": { "type": "string", "description": "替换后的新文本" },
-                                "replace_all": { "type": "boolean", "description": "可选：true 替换全部匹配，默认 false" },
-                                "regex": { "type": "boolean", "description": "可选：true 按正则匹配，默认 false" },
-                                "start_line": { "type": "integer", "description": "可选：起始行（1 起，含）" },
-                                "end_line": { "type": "integer", "description": "可选：结束行（1 起，含）" }
+                                "old_string": { "type": "string", "description": "待替换文本或正则（可省以按行范围）" },
+                                "new_string": { "type": "string", "description": "新文本" },
+                                "replace_all": { "type": "boolean", "description": "true 替换全部" },
+                                "regex": { "type": "boolean", "description": "true 正则" },
+                                "start_line": { "type": "integer", "description": "起始行（1 起）" },
+                                "end_line": { "type": "integer", "description": "结束行（1 起）" }
                             },
                             "required": ["new_string"]
                         }
                     },
                     "files": {
                         "type": "array",
-                        "description": "[跨文件原子批改] 一次修改多个文件（全部校验通过后再落盘，失败整批回滚）",
+                        "description": "[跨文件原子批改] 与顶层 path 二选一；任一条失败整体不落盘",
                         "items": {
                             "type": "object",
                             "properties": {
-                                "path": { "type": "string", "description": "目标文件路径" },
-                                "old_string": { "type": "string", "description": "待替换文本（使用 edits[] 或行范围替换时可省略）" },
-                                "new_string": { "type": "string", "description": "替换后的新文本（使用 edits[] 时可省略）" },
-                                "replace_all": { "type": "boolean", "description": "可选：true 替换全部匹配，默认 false" },
-                                "regex": { "type": "boolean", "description": "可选：true 按正则匹配，默认 false" },
-                                "start_line": { "type": "integer", "description": "可选：起始行（1 起，含）" },
-                                "end_line": { "type": "integer", "description": "可选：结束行（1 起，含）" },
+                                "path": { "type": "string", "description": "目标路径" },
+                                "old_string": { "type": "string", "description": "待替换文本" },
+                                "new_string": { "type": "string", "description": "新文本" },
+                                "replace_all": { "type": "boolean", "description": "true 替换全部" },
+                                "regex": { "type": "boolean", "description": "true 正则" },
+                                "start_line": { "type": "integer", "description": "起始行" },
+                                "end_line": { "type": "integer", "description": "结束行" },
                                 "edits": {
                                     "type": "array",
-                                    "description": "该文件内的多条修改项（与单条 old_string/new_string 二选一）",
+                                    "description": "文件内多条编辑",
                                     "items": {
                                         "type": "object",
                                         "properties": {
                                             "old_string": { "type": "string", "description": "待替换文本或正则" },
-                                            "new_string": { "type": "string", "description": "替换后的新文本" },
-                                            "replace_all": { "type": "boolean", "description": "可选：true 替换全部匹配，默认 false" },
-                                            "regex": { "type": "boolean", "description": "可选：true 按正则匹配，默认 false" },
-                                            "start_line": { "type": "integer", "description": "可选：起始行（1 起，含）" },
-                                            "end_line": { "type": "integer", "description": "可选：结束行（1 起，含）" }
+                                            "new_string": { "type": "string", "description": "新文本" },
+                                            "replace_all": { "type": "boolean", "description": "true 替换全部" },
+                                            "regex": { "type": "boolean", "description": "true 正则" },
+                                            "start_line": { "type": "integer", "description": "起始行" },
+                                            "end_line": { "type": "integer", "description": "结束行" }
                                         },
                                         "required": ["new_string"]
                                     }
@@ -139,12 +139,14 @@ public sealed partial class ProductionToolDispatcher
         if (root.ValueKind != JsonValueKind.Object)
             return new PureToolResult(call.Id, false, "工具参数必须是 JSON 对象。");
 
-        var hasFiles = root.TryGetProperty("files", out var filesElem) && filesElem.ValueKind != JsonValueKind.Null;
+        var hasFilesProp = root.TryGetProperty("files", out var filesElem) && filesElem.ValueKind != JsonValueKind.Null;
+        var hasEmptyFilesArray = hasFilesProp && filesElem.ValueKind == JsonValueKind.Array && filesElem.GetArrayLength() == 0;
+        var hasFiles = hasFilesProp && !hasEmptyFilesArray;
         var requests = new List<FileEditRequest>();
 
         if (hasFiles)
         {
-            if (HasAnyNonNullProperty(root, "path", "old_string", "new_string", "edits", "replace_all", "regex", "start_line", "end_line"))
+            if (HasActiveSingleEditProperty(root))
                 return new PureToolResult(call.Id, false, "files 与 path/old_string/new_string/edits 不能同时提供，请二选一。");
             if (filesElem.ValueKind != JsonValueKind.Array || filesElem.GetArrayLength() == 0)
                 return new PureToolResult(call.Id, false, "files 必须是非空数组。");
@@ -162,6 +164,9 @@ public sealed partial class ProductionToolDispatcher
         }
         else
         {
+            if (hasEmptyFilesArray && !HasActiveSingleEditProperty(root) &&
+                !root.TryGetProperty("path", out _) && !root.TryGetProperty("file_path", out _))
+                return new PureToolResult(call.Id, false, "files 必须是非空数组。");
             if (!TryParseFileEditRequest(call.Id, root, string.Empty, out var singleReq, out var parseErr))
                 return parseErr!;
             requests.Add(singleReq!);
@@ -170,13 +175,16 @@ public sealed partial class ProductionToolDispatcher
         return await ExecuteEditRequestsAsync(call.Id, requests, ct).ConfigureAwait(false);
     }
 
-    private static bool HasAnyNonNullProperty(JsonElement obj, params string[] names)
+    private static bool HasActiveSingleEditProperty(JsonElement obj)
     {
-        foreach (var name in names)
-        {
-            if (obj.TryGetProperty(name, out var prop) && prop.ValueKind != JsonValueKind.Null)
-                return true;
-        }
+        if (ToolJsonArgs.HasAnyMeaningfulString(obj, "path", "file_path")) return true;
+        if (ToolJsonArgs.HasNonEmptyArray(obj, "edits")) return true;
+        if (ToolJsonArgs.HasAnyMeaningfulString(obj, "old_string", "old_text", "oldString")) return true;
+        if (ToolJsonArgs.HasAnyMeaningfulString(obj, "new_string", "new_text", "newString")) return true;
+        if (obj.TryGetProperty("replace_all", out var repElem) && repElem.ValueKind == JsonValueKind.True) return true;
+        if (obj.TryGetProperty("regex", out var regElem) && regElem.ValueKind == JsonValueKind.True) return true;
+        if (obj.TryGetProperty("start_line", out var sElem) && sElem.ValueKind == JsonValueKind.Number && sElem.TryGetInt32(out var sv) && sv > 0) return true;
+        if (obj.TryGetProperty("end_line", out var eElem) && eElem.ValueKind == JsonValueKind.Number && eElem.TryGetInt32(out var ev) && ev > 0) return true;
         return false;
     }
 
@@ -187,29 +195,33 @@ public sealed partial class ProductionToolDispatcher
         request = null;
         error = null;
 
-        if (!obj.TryGetProperty("path", out var pathElem) ||
-            pathElem.ValueKind != JsonValueKind.String ||
-            pathElem.GetString() is not { } relPath ||
-            string.IsNullOrWhiteSpace(relPath))
+        if (!ToolJsonArgs.TryGetOptionalString(obj, out var relPath, out var pathParseErr, trim: true, "path", "file_path"))
+        {
+            error = new PureToolResult(callId, false, $"{prefix}{pathParseErr}");
+            return false;
+        }
+        if (string.IsNullOrEmpty(relPath))
         {
             error = new PureToolResult(callId, false, $"{prefix}缺少必需参数 'path'。");
             return false;
         }
 
-        if (!TryParseLineScope(obj, default, prefix, out var defaultScope, out var scopeErr))
+        var hasEditsProp = obj.TryGetProperty("edits", out var editsElem) && editsElem.ValueKind != JsonValueKind.Null;
+        var hasEmptyEditsArray = hasEditsProp && editsElem.ValueKind == JsonValueKind.Array && editsElem.GetArrayLength() == 0;
+        var hasEdits = hasEditsProp && !hasEmptyEditsArray;
+        var hasOldNonEmpty = ToolJsonArgs.HasAnyMeaningfulString(obj, "old_string", "old_text", "oldString");
+        var hasNewNonEmpty = ToolJsonArgs.HasAnyMeaningfulString(obj, "new_string", "new_text", "newString");
+        var hasTopRegexTrue = obj.TryGetProperty("regex", out var topRegexElem) && topRegexElem.ValueKind == JsonValueKind.True;
+
+        if (hasEdits && (hasOldNonEmpty || hasNewNonEmpty || hasTopRegexTrue))
         {
-            error = new PureToolResult(callId, false, scopeErr!);
+            error = new PureToolResult(callId, false, $"{prefix}old_string/new_string 与 edits 不能同时提供，请二选一。");
             return false;
         }
 
-        var hasEdits = obj.TryGetProperty("edits", out var editsElem) && editsElem.ValueKind != JsonValueKind.Null;
-        var hasOld = obj.TryGetProperty("old_string", out var oldElem) && oldElem.ValueKind != JsonValueKind.Null;
-        var hasNew = obj.TryGetProperty("new_string", out var newElem) && newElem.ValueKind != JsonValueKind.Null;
-        var hasTopRegex = obj.TryGetProperty("regex", out var topRegexElem) && topRegexElem.ValueKind != JsonValueKind.Null;
-
-        if (hasEdits && (hasOld || hasNew || hasTopRegex))
+        if (!TryParseLineScope(obj, default, prefix, hasOldString: hasOldNonEmpty, out var defaultScope, out var scopeErr))
         {
-            error = new PureToolResult(callId, false, $"{prefix}old_string/new_string 与 edits 不能同时提供，请二选一。");
+            error = new PureToolResult(callId, false, scopeErr!);
             return false;
         }
 
@@ -238,6 +250,13 @@ public sealed partial class ProductionToolDispatcher
         }
         else
         {
+            var hasOldRaw = TryFindFirstNonNullProperty(obj, ["old_string", "old_text", "oldString"], out _);
+            var hasNewRaw = TryFindFirstNonNullProperty(obj, ["new_string", "new_text", "newString"], out _);
+            if (hasEmptyEditsArray && !hasOldRaw && !hasNewRaw && !defaultScope.HasBounds)
+            {
+                error = new PureToolResult(callId, false, $"{prefix}edits 必须是非空数组。");
+                return false;
+            }
             if (!TryParseSingleOp(callId, obj, defaultScope, prefix, 0, isFromBatch: false, out var singleOp, out error))
                 return false;
             ops.Add(singleOp!);
@@ -254,6 +273,17 @@ public sealed partial class ProductionToolDispatcher
         return true;
     }
 
+    private static bool TryFindFirstNonNullProperty(JsonElement obj, ReadOnlySpan<string> names, out JsonElement elem)
+    {
+        foreach (var name in names)
+        {
+            if (obj.TryGetProperty(name, out elem) && elem.ValueKind != JsonValueKind.Null)
+                return true;
+        }
+        elem = default;
+        return false;
+    }
+
     private static bool TryParseSingleOp(
         string callId, JsonElement obj, EditLineScope fallbackScope, string prefix, int index, bool isFromBatch,
         out EditOpSpec? op, out PureToolResult? error)
@@ -261,15 +291,8 @@ public sealed partial class ProductionToolDispatcher
         op = null;
         error = null;
 
-        if (!TryParseLineScope(obj, fallbackScope, prefix, out var scope, out var scopeErr))
-        {
-            error = new PureToolResult(callId, false, scopeErr!);
-            return false;
-        }
-
-        var hasOld = obj.TryGetProperty("old_string", out var oldElem) && oldElem.ValueKind != JsonValueKind.Null;
         string? oldStr = null;
-        if (hasOld)
+        if (TryFindFirstNonNullProperty(obj, ["old_string", "old_text", "oldString"], out var oldElem))
         {
             if (oldElem.ValueKind != JsonValueKind.String || oldElem.GetString() is not { } os)
             {
@@ -278,13 +301,20 @@ public sealed partial class ProductionToolDispatcher
             }
             oldStr = os;
         }
-        else if (!scope.HasBounds)
+
+        if (!TryParseLineScope(obj, fallbackScope, prefix, hasOldString: oldStr is { Length: > 0 }, out var scope, out var scopeErr))
+        {
+            error = new PureToolResult(callId, false, scopeErr!);
+            return false;
+        }
+
+        if (oldStr is null && !scope.HasBounds)
         {
             error = new PureToolResult(callId, false, $"{prefix}缺少必需参数 'old_string'（或指定 start_line/end_line 按行范围替换）。");
             return false;
         }
 
-        if (!obj.TryGetProperty("new_string", out var newElem) ||
+        if (!TryFindFirstNonNullProperty(obj, ["new_string", "new_text", "newString"], out var newElem) ||
             newElem.ValueKind != JsonValueKind.String ||
             newElem.GetString() is not { } newStr)
         {
@@ -332,7 +362,7 @@ public sealed partial class ProductionToolDispatcher
 
         var allErrors = new List<string>();
         var totalSuppressedErrors = 0;
-        var fileSummaries = new List<(string RelPath, int ReplacedCount, List<string> Previews, int OmittedPreviews, bool FilledEmpty)>(requests.Count);
+        var fileSummaries = new List<(string RelPath, int ReplacedCount, int SkippedNoOps, List<string> Previews, int OmittedPreviews, bool FilledEmpty)>(requests.Count);
 
         void AddError(string message)
         {
@@ -357,7 +387,7 @@ public sealed partial class ProductionToolDispatcher
                     buf.RawContent = fillOp.NewString;
                     buf.RefreshDerived();
                     buf.Dirty = true;
-                    fileSummaries.Add((req.RelPath, 1, [], 0, true));
+                    fileSummaries.Add((req.RelPath, 1, 0, [], 0, true));
                 }
                 else
                 {
@@ -369,6 +399,7 @@ public sealed partial class ProductionToolDispatcher
             var ranges = new List<(int Start, int Length, string Replacement, int OpIndex, int LineNumber)>();
             var appliedPreviews = new List<(int Start, int Length, string Replacement, List<int>? AllLines)>();
             var failedThisReq = false;
+            var skippedNoOps = 0;
 
             foreach (var op in req.Operations)
             {
@@ -384,8 +415,7 @@ public sealed partial class ProductionToolDispatcher
                     }
                     if (string.Equals(raw.Substring(rm.Start, rm.Length), rm.Replacement, StringComparison.Ordinal))
                     {
-                        AddError($"{op.Prefix}替换内容与原范围完全相同，无需替换。");
-                        failedThisReq = true;
+                        skippedNoOps++;
                         continue;
                     }
                     ranges.Add((rm.Start, rm.Length, rm.Replacement, op.Index, rm.LineNumber));
@@ -446,8 +476,7 @@ public sealed partial class ProductionToolDispatcher
                 }
                 if (!hasAnyChange)
                 {
-                    AddError($"{op.Prefix}old_string 与 new_string 完全相同，无需替换。");
-                    failedThisReq = true;
+                    skippedNoOps++;
                     continue;
                 }
 
@@ -462,6 +491,11 @@ public sealed partial class ProductionToolDispatcher
             }
 
             if (failedThisReq) continue;
+            if (ranges.Count == 0)
+            {
+                fileSummaries.Add((req.RelPath, 0, skippedNoOps, [], 0, false));
+                continue;
+            }
 
             var ordered = ranges.OrderBy(r => r.Start).ThenBy(r => r.Length).ToArray();
             var overlapFound = false;
@@ -519,7 +553,7 @@ public sealed partial class ProductionToolDispatcher
             buf.RawContent = sb.ToString();
             buf.RefreshDerived();
             buf.Dirty = true;
-            fileSummaries.Add((req.RelPath, ranges.Count, previews, omitted, false));
+            fileSummaries.Add((req.RelPath, ranges.Count, skippedNoOps, previews, omitted, false));
         }
 
         if (allErrors.Count > 0)
@@ -546,8 +580,10 @@ public sealed partial class ProductionToolDispatcher
             string header;
             if (fs.FilledEmpty)
                 header = $"已成功写入空文件 '{fs.RelPath}'（{CountTextLines(buffers[req.WriteTarget].RawContent)} 行）。";
+            else if (fs.ReplacedCount == 0 && fs.SkippedNoOps > 0)
+                header = $"'{fs.RelPath}' 中匹配内容已与目标文本一致，无需修改（跳过了 {fs.SkippedNoOps} 条无变更项）。";
             else if (req.IsBatchArray)
-                header = $"已成功更新 '{fs.RelPath}'（{req.Operations.Count} 条编辑，共替换 {fs.ReplacedCount} 处）。";
+                header = $"已成功更新 '{fs.RelPath}'（{req.Operations.Count} 条编辑，共替换 {fs.ReplacedCount} 处{(fs.SkippedNoOps > 0 ? $"，跳过 {fs.SkippedNoOps} 条无变更项" : "")}）。";
             else
                 header = $"已成功更新 '{fs.RelPath}'（替换了 {fs.ReplacedCount} 处）。";
 
@@ -566,7 +602,8 @@ public sealed partial class ProductionToolDispatcher
         }
 
         var totalReplaced = fileSummaries.Sum(s => s.ReplacedCount);
-        var multiOut = new StringBuilder($"已成功编辑 {requests.Count} 项请求（共 {buffers.Values.Count(b => b.Dirty)} 个文件，替换 {totalReplaced} 处）：");
+        var totalSkipped = fileSummaries.Sum(s => s.SkippedNoOps);
+        var multiOut = new StringBuilder($"已成功编辑 {requests.Count} 项请求（共 {buffers.Values.Count(b => b.Dirty)} 个文件，替换 {totalReplaced} 处{(totalSkipped > 0 ? $"，跳过 {totalSkipped} 条无变更项" : "")}）：");
         if (encodingNotes.Count > 0)
         {
             foreach (var note in encodingNotes)
@@ -574,7 +611,12 @@ public sealed partial class ProductionToolDispatcher
         }
         foreach (var fs in fileSummaries)
         {
-            multiOut.AppendLine().Append($"- {fs.RelPath}: {(fs.FilledEmpty ? "写入空文件" : $"替换 {fs.ReplacedCount} 处")}");
+            var desc = fs.FilledEmpty
+                ? "写入空文件"
+                : fs.ReplacedCount == 0 && fs.SkippedNoOps > 0
+                    ? $"无变更（跳过 {fs.SkippedNoOps} 条相同项）"
+                    : $"替换 {fs.ReplacedCount} 处{(fs.SkippedNoOps > 0 ? $"（跳过 {fs.SkippedNoOps} 条无变更项）" : "")}";
+            multiOut.AppendLine().Append($"- {fs.RelPath}: {desc}");
             foreach (var p in fs.Previews)
                 multiOut.AppendLine().Append(p);
             if (fs.OmittedPreviews > 0)
@@ -591,10 +633,10 @@ public sealed partial class ProductionToolDispatcher
             return (null, null, new PureToolResult(callId, false,
                 $"文件 '{relPath}' 超过单次内存数组上限（约 2 GiB），请改用 run_command 处理。"));
 
-        var decoded = TryDecodeEditable(bytes);
+        var decoded = TextFileEncoding.TryDecode(bytes);
         if (decoded is null)
         {
-            var reason = !HasWideBom(bytes) && bytes.AsSpan().Contains((byte)0)
+            var reason = !TextFileEncoding.HasWideBom(bytes) && bytes.AsSpan().Contains((byte)0)
                 ? $"'{relPath}' 包含 NUL 字节，疑似二进制文件，已拒绝编辑。"
                 : $"'{relPath}' 无法作为 UTF-8/UTF-16/UTF-32 或兼容文本编码（如 GB18030/GBK/Windows-1252）无损解码，已拒绝编辑。";
             return (null, null, new PureToolResult(callId, false, reason));

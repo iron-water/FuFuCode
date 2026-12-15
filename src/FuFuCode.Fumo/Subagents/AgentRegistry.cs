@@ -328,9 +328,9 @@ public sealed class AgentRegistry
 
         var builder = new StringBuilder();
         builder.AppendLine("# 可用子代理（subagent）");
-        builder.AppendLine("适用于互不阻塞的多路调研、不重叠文件分片修改或后台长任务：多任务用 `tasks[]` 搭配顶层共享 `context` 一次派发；紧耦合的单文件小操作直接由当前会话处理即可，无需委派。");
-        builder.AppendLine("默认即用 `default` 预设（`shared_rw` 共享工作区 + 全工具含 `run_command`）；并行写入时须分配互不重叠的文件；仅需只读或零文件隔离时显式传 `workspace: \"shared_ro\"` 或 `\"none\"`。");
-        builder.AppendLine("高级参数（`maxTurns`、`timeoutSeconds`、`maxDepth`、`systemPrompt`、`tools`、`model`、`effort` 等）优先使用预设默认值：尤其是 `maxTurns`/`timeoutSeconds`/`maxDepth` 极难准确估算，非任务必要请直接省略，避免过早截断或中止；子任务只做秒级定向校验，全仓构建/测试由主代理汇合后统一执行。");
+        builder.AppendLine("适用于互不阻塞的多路调研、不重叠文件分片修改或后台长任务：多任务用 `tasks[]` 配顶层 `context` 一次派发；紧耦合小改动直接当前会话完成。");
+        builder.AppendLine("默认即用 `default`（`shared_rw` + 全工具含 `run_command`，并行修改须分配不重叠文件）；仅需只读或零文件隔离时显式传 `workspace: \"shared_ro\"` 或 `\"none\"`。");
+        builder.AppendLine("高级参数保持预设默认（尤其 `maxTurns`/`timeoutSeconds`/`maxDepth` 极难准确估算，非必要省略）；子代理只做秒级定向校验，全仓构建/测试由主代理统一运行。");
         if (policy.AllowModelOverride && (!string.IsNullOrWhiteSpace(policy.DefaultModel) || !string.IsNullOrWhiteSpace(policy.DefaultEffort) || policy.AllowedModels.Count > 0))
         {
             var parts = new List<string>(3);

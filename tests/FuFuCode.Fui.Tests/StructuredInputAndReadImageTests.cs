@@ -640,7 +640,8 @@ internal static class StructuredInputAndReadImageTests
             var nbRaw = await dispatcher.DispatchAsync(new("c10", "read_file", """{"path":"n.ipynb:1"}"""));
             Require(nbRaw.Success && nbRaw.Content.StartsWith("1\t{", StringComparison.Ordinal), "a line selector reads a notebook as raw JSON");
             var pagesOnText = await dispatcher.DispatchAsync(new("c11", "read_file", """{"path":"sub/a.txt","pages":"1"}"""));
-            Require(!pagesOnText.Success && pagesOnText.Content.Contains("PDF", StringComparison.Ordinal), "pages is PDF-only");
+            Require(pagesOnText.Success && pagesOnText.Content.Contains("已忽略 pages", StringComparison.Ordinal) &&
+                    pagesOnText.Content.Contains("x", StringComparison.Ordinal), "pages on non-PDF is gracefully ignored with note");
 
             // 7. KernelEventLog auto-externalizes inline tool image attachments to .assets/
             var logPath = Path.Combine(root.FullName, "session.jsonl");

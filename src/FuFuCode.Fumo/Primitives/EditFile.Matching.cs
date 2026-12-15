@@ -26,7 +26,7 @@ public sealed partial class ProductionToolDispatcher
 
     private readonly record struct ResolvedEditMatch(int Start, int Length, string Replacement, int LineNumber);
 
-    private static bool TryParseLineScope(JsonElement obj, EditLineScope fallback, string prefix,
+    private static bool TryParseLineScope(JsonElement obj, EditLineScope fallback, string prefix, bool hasOldString,
         out EditLineScope scope, out string? error)
     {
         scope = fallback;
@@ -38,23 +38,45 @@ public sealed partial class ProductionToolDispatcher
 
         if (obj.TryGetProperty("start_line", out var startElem) && startElem.ValueKind != JsonValueKind.Null)
         {
-            if (startElem.ValueKind != JsonValueKind.Number || !startElem.TryGetInt32(out var s) || s < 1)
+            if (startElem.ValueKind != JsonValueKind.Number || !startElem.TryGetInt32(out var s) || s < 0)
             {
                 error = $"{prefix}start_line 必须是 >= 1 的整数。";
                 return false;
             }
-            start = s;
-            hasOwnStart = true;
+            if (s == 0)
+            {
+                if (!hasOldString)
+                {
+                    error = $"{prefix}start_line 必须是 >= 1 的整数。";
+                    return false;
+                }
+            }
+            else
+            {
+                start = s;
+                hasOwnStart = true;
+            }
         }
         if (obj.TryGetProperty("end_line", out var endElem) && endElem.ValueKind != JsonValueKind.Null)
         {
-            if (endElem.ValueKind != JsonValueKind.Number || !endElem.TryGetInt32(out var e) || e < 1)
+            if (endElem.ValueKind != JsonValueKind.Number || !endElem.TryGetInt32(out var e) || e < 0)
             {
                 error = $"{prefix}end_line 必须是 >= 1 的整数。";
                 return false;
             }
-            end = e;
-            hasOwnEnd = true;
+            if (e == 0)
+            {
+                if (!hasOldString)
+                {
+                    error = $"{prefix}end_line 必须是 >= 1 的整数。";
+                    return false;
+                }
+            }
+            else
+            {
+                end = e;
+                hasOwnEnd = true;
+            }
         }
 
         if (!hasOwnStart && !hasOwnEnd)

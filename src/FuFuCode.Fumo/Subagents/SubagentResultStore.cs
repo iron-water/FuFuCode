@@ -223,10 +223,16 @@ internal sealed class SubagentRecord
 
     public PureToolResult Page(string callId, JsonElement args)
     {
-        var section = args.TryGetProperty("section", out var s)
-            ? (s.ValueKind == JsonValueKind.String ? s.GetString() : null)
-            : "report";
-        if (section is null || !_sections.TryGetValue(section, out var body))
+        var section = "report";
+        if (args.TryGetProperty("section", out var s) && s.ValueKind != JsonValueKind.Null)
+        {
+            if (s.ValueKind != JsonValueKind.String)
+                return new(callId, false, "该任务没有所请求的证据段。");
+            var raw = s.GetString()?.Trim();
+            if (!string.IsNullOrEmpty(raw))
+                section = raw.ToLowerInvariant();
+        }
+        if (!_sections.TryGetValue(section, out var body))
             return new(callId, false, "该任务没有所请求的证据段。");
         var safe = Filter(callId, body);
         if (!safe.Success) return safe;
@@ -380,16 +386,29 @@ internal sealed class SubagentResultStore : IDisposable
         lock (_recent) return _recent.GetValueOrDefault(id);
     }
 
-    public static string? Id(JsonElement args) =>
-        args.TryGetProperty("jobId", out var id) && id.ValueKind == JsonValueKind.String ? id.GetString() : null;
+    public static string? Id(JsonElement args)
+    {
+        foreach (var name in new[] { "jobId", "job_id", "id" })
+        {
+            if (args.TryGetProperty(name, out var id) && id.ValueKind == JsonValueKind.String &&
+                !string.IsNullOrWhiteSpace(id.GetString()))
+                return id.GetString()!.Trim();
+        }
+        return null;
+    }
 
     public SubagentGrant? Bind(JsonElement args, IReadOnlyDictionary<string, SubagentRecord>? inherited)
     {
-        var hasRefs = args.TryGetProperty("contextRefs", out var refs) && refs.ValueKind != JsonValueKind.Null;
-        var hasBase = args.TryGetProperty("baseRef", out var basis) && basis.ValueKind != JsonValueKind.Null;
+        var hasRefs = TryGetProperty(args, "contextRefs", "context_refs", out var refs) &&
+                      refs.ValueKind != JsonValueKind.Null &&
+                      !(refs.ValueKind == JsonValueKind.Array && refs.GetArrayLength() == 0) &&
+                      !(refs.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(refs.GetString()));
+        var hasBase = TryGetProperty(args, "baseRef", "base_ref", out var basis) &&
+                      basis.ValueKind != JsonValueKind.Null &&
+                      !(basis.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(basis.GetString()));
         if (!hasRefs && !hasBase) return null;
-        if (hasRefs && refs.ValueKind != JsonValueKind.Array)
-            throw new ArgumentException("contextRefs 必须是 jobId 数组。");
+        if (hasRefs && refs.ValueKind is not (JsonValueKind.Array or JsonValueKind.String))
+            throw new ArgumentException("contextRefs 必须是 jobId 字符串或数组。");
 
         var grant = new Dictionary<string, SubagentRecord>(StringComparer.Ordinal);
         SubagentRecord? candidate = null;
@@ -397,16 +416,28 @@ internal sealed class SubagentResultStore : IDisposable
         {
             SubagentRecord Add(JsonElement value)
             {
-                if (value.ValueKind != JsonValueKind.String || value.GetString() is not { } id ||
+                if (value.ValueKind != JsonValueKind.String || value.GetString()?.Trim() is not { Length: > 0 } id ||
                     (inherited?.GetValueOrDefault(id) ?? _recent.GetValueOrDefault(id)) is not { } item)
                     throw new ArgumentException(Unavailable);
                 return grant[id] = item;
             }
-            if (hasRefs) foreach (var value in refs.EnumerateArray()) Add(value);
+            if (hasRefs)
+            {
+                if (refs.ValueKind == JsonValueKind.String)
+                    Add(refs);
+                else
+                    foreach (var value in refs.EnumerateArray()) Add(value);
+            }
             if (hasBase && (candidate = Add(basis)).CandidateBase is null)
                 throw new ArgumentException("baseRef 必须指向含候选补丁的任务。");
         }
         return grant.Count == 0 ? null : new(grant, candidate);
+    }
+
+    private static bool TryGetProperty(JsonElement obj, string primary, string alias, out JsonElement value)
+    {
+        if (obj.TryGetProperty(primary, out value) && value.ValueKind != JsonValueKind.Null) return true;
+        return obj.TryGetProperty(alias, out value) && value.ValueKind != JsonValueKind.Null;
     }
 
     public void Dispose()

@@ -69,6 +69,10 @@ internal static class MemoryTests
             Check(!(await Call("memory_save", "{}")).Success, "缺少 text 时失败");
             var forgot = await Call("memory_forget", "{\"text\":\"定向测试\"}");
             Check(forgot.Success && forgot.Content.Contains("提交前跑定向测试"), "memory_forget 删除");
+            var savedAlias = await Call("memory_save", "{\"content\":\"  使用 content 别名保存  \"}");
+            Check(savedAlias.Success && savedAlias.Content.Contains("使用 content 别名保存"), "memory_save 支持 content 别名与空白裁剪");
+            var forgotAlias = await Call("memory_forget", "{\"content\":\"content 别名\"}");
+            Check(forgotAlias.Success && forgotAlias.Content.Contains("使用 content 别名保存"), "memory_forget 支持 content 别名");
 
             // ── 3. 扩展门禁：只有已启用时注入与提供工具 ──
             var appRoot = Path.Combine(root, "app");

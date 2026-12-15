@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace FuFuCode.Core.Backend;
 
@@ -10,19 +11,22 @@ public sealed partial class ScriptCatalog
 
     public static PureToolDefinition Definition { get; } = new(
         ToolName,
-        "管理并调用动态脚本工具（JSON/JS/Lua/C#）：scaffold 生成模板与类型注解；test 沙箱试跑；mount 验证并挂载（默认 session，落盘需授权）；unmount 撤回覆盖；call 在本代直接按名执行。",
-        """{"type":"object","required":["action"],"properties":{"action":{"type":"string","enum":["scaffold","test","mount","unmount","call"],"description":"要执行的操作：scaffold 生成模板；test 试跑；mount 挂载；unmount 卸载；call 直接调用"},"language":{"type": "string","enum":["json","js","lua","csharp"],"description":"[仅 scaffold] 脚本语言，默认 js"},"tool":{"type":"object","description":"[test / mount] 脚本工具定义对象（含 name/description/parameters/language/source 等字段）"},"sample":{"type":"object","description":"[test / scaffold] 试跑样例输入参数对象"},"scope":{"type":"string","enum":["session","project","global"],"description":"[mount / unmount] 挂载作用域，默认 session（project/global 需对应保存授权）"},"name":{"type":"string","description":"[unmount / call] 目标脚本工具名称"},"arguments":{"type":"object","description":"[call] 传递给脚本工具的参数对象"}}}""");
+        "管理并调用动态脚本（JSON/JS/Lua/C#，默认 list）：list 列已挂载；scaffold 模板；test 试跑；mount 挂载；unmount 卸载；call 执行。JS/Lua 注入 args 对象与 input。",
+        """{"type":"object","properties":{"action":{"type":"string","enum":["list","scaffold","test","mount","unmount","call"],"description":"操作（默认 list）：list | scaffold | test | mount | unmount | call"},"language":{"type":"string","enum":["json","js","lua","csharp"],"description":"[scaffold] 语言，默认 js"},"tool":{"type":["object","string"],"description":"[test/mount] 工具定义（含 name/description/source 等，language/parameters 可省）"},"sample":{"type":["object","string"],"description":"[test/scaffold] 样例参数对象或 JSON 字符串"},"scope":{"type":"string","enum":["session","project","global"],"description":"[mount/unmount] 作用域，默认 session"},"name":{"type":"string","description":"[unmount/call] 目标脚本名"},"arguments":{"type":["object","string"],"description":"[call] 参数对象或 JSON 字符串"}}}""");
 
-    /// <summary>仅 <c>scaffold</c> 严格只读，可在 Plan 模式执行且不触发检查点。</summary>
+    /// <summary><c>list</c> 与 <c>scaffold</c>（含省略/空 action）严格只读，可在 Plan 模式执行且不触发检查点。</summary>
     public static bool IsReadOnlyCall(PureToolCall call)
     {
         try
         {
-            using var doc = JsonDocument.Parse(call.ArgumentsJson);
+            using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(call.ArgumentsJson) ? "{}" : call.ArgumentsJson);
             if (doc.RootElement.ValueKind != JsonValueKind.Object) return false;
-            return doc.RootElement.TryGetProperty("action", out var action) &&
-                   action.ValueKind == JsonValueKind.String &&
-                   string.Equals(action.GetString(), "scaffold", StringComparison.Ordinal);
+            if (!doc.RootElement.TryGetProperty("action", out var action) || action.ValueKind == JsonValueKind.Null)
+                return true;
+            if (action.ValueKind != JsonValueKind.String) return false;
+            var raw = action.GetString();
+            return string.IsNullOrWhiteSpace(raw) ||
+                   raw.Trim().ToLowerInvariant() is "list" or "scaffold";
         }
         catch (JsonException)
         {
@@ -38,26 +42,37 @@ public sealed partial class ScriptCatalog
         },
         async (call, ct) =>
         {
-            using var doc = JsonDocument.Parse(call.ArgumentsJson);
+            using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(call.ArgumentsJson) ? "{}" : call.ArgumentsJson);
             var args = doc.RootElement;
             if (args.ValueKind != JsonValueKind.Object)
                 return new PureToolResult(call.Id, false, "工具参数必须是 JSON 对象。");
-            if (!args.TryGetProperty("action", out var actionElem) || actionElem.ValueKind != JsonValueKind.String)
-                return new PureToolResult(call.Id, false, "缺少必需字符串参数 'action'（scaffold / test / mount / unmount / call）。");
+
+            string action;
+            if (args.TryGetProperty("action", out var actionElem) && actionElem.ValueKind != JsonValueKind.Null)
+            {
+                if (actionElem.ValueKind != JsonValueKind.String)
+                    return new PureToolResult(call.Id, false, "参数 'action' 必须是字符串（list / scaffold / test / mount / unmount / call）。");
+                var raw = actionElem.GetString();
+                action = string.IsNullOrWhiteSpace(raw) ? "list" : raw.Trim().ToLowerInvariant();
+            }
+            else
+            {
+                action = "list";
+            }
 
             try
             {
-                var action = actionElem.GetString();
                 if (action == "call")
                     return await CallResult(call.Id, args, ct).ConfigureAwait(false);
 
                 var output = action switch
                 {
+                    "list" => await ListScriptsAsync(ct).ConfigureAwait(false),
                     "scaffold" => await Scaffold(args, ct).ConfigureAwait(false),
                     "test" => await Test(args, ct).ConfigureAwait(false),
                     "mount" => await Mount(args, ct).ConfigureAwait(false),
                     "unmount" => await Unmount(args, ct).ConfigureAwait(false),
-                    var unknown => throw new ArgumentException($"未知 action '{unknown}'；支持 scaffold / test / mount / unmount / call。")
+                    var unknown => throw new ArgumentException($"未知 action '{unknown}'；支持 list / scaffold / test / mount / unmount / call。")
                 };
                 return new PureToolResult(call.Id, true, output);
             }
@@ -120,7 +135,11 @@ public sealed partial class ScriptCatalog
 
     private static Task<string> Scaffold(JsonElement args, CancellationToken ct)
     {
-        var language = args.GetProperty("language").GetString();
+        ct.ThrowIfCancellationRequested();
+        var language = args.TryGetProperty("language", out var langElem) && langElem.ValueKind == JsonValueKind.String &&
+                       !string.IsNullOrWhiteSpace(langElem.GetString())
+            ? langElem.GetString()!.Trim().ToLowerInvariant()
+            : "js";
         string code = language switch { "lua" => "return input", "js" or "csharp" => "return input;", "json" => "{\"constant\":true}", _ => throw new NotSupportedException(language) };
         return Task.FromResult(JsonSerializer.Serialize(new
         {
@@ -130,8 +149,127 @@ public sealed partial class ScriptCatalog
         }));
     }
 
-    private static ScriptTool From(JsonElement args) => Validate(args.GetProperty("tool").Deserialize<ScriptTool>(Json) ?? throw new InvalidDataException("缺少工具描述符"));
-    private static string Sample(JsonElement args) => args.TryGetProperty("sample", out var s) ? s.GetRawText() : "{}";
+    private async Task<string> ListScriptsAsync(CancellationToken ct)
+    {
+        var entries = await ListDynamicAsync(ct).ConfigureAwait(false);
+        if (entries.Count == 0)
+            return "当前没有已挂载的动态脚本工具。";
+
+        await _change.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine($"动态脚本工具（共 {entries.Count} 个）：");
+            foreach (var entry in entries)
+            {
+                sb.Append("- ").Append(entry.Name).Append(" [").Append(entry.Scope);
+                if (_sources.TryGetValue((entry.Scope, entry.Name), out var source))
+                    sb.Append(", ").Append(source.Tool.Language);
+                sb.Append(", ").Append(entry.Status).Append(']');
+                if (_sources.TryGetValue((entry.Scope, entry.Name), out source))
+                    sb.Append("：").Append(source.Tool.Description);
+                else if (!string.IsNullOrWhiteSpace(entry.Detail))
+                    sb.Append("：").Append(entry.Detail);
+                sb.AppendLine();
+            }
+            return sb.ToString().TrimEnd();
+        }
+        finally
+        {
+            _change.Release();
+        }
+    }
+
+    private static ScriptTool From(JsonElement args)
+    {
+        if (!args.TryGetProperty("tool", out var toolElem) || toolElem.ValueKind == JsonValueKind.Null)
+            throw new InvalidDataException("缺少工具描述符 'tool'。");
+
+        JsonElement rawTool = toolElem;
+        JsonDocument? parsedDoc = null;
+        if (toolElem.ValueKind == JsonValueKind.String)
+        {
+            var raw = toolElem.GetString();
+            if (string.IsNullOrWhiteSpace(raw))
+                throw new InvalidDataException("缺少工具描述符 'tool'。");
+            parsedDoc = JsonDocument.Parse(raw);
+            rawTool = parsedDoc.RootElement;
+        }
+        try
+        {
+            if (rawTool.ValueKind != JsonValueKind.Object)
+                throw new InvalidDataException("参数 'tool' 必须是 JSON 对象。");
+            var normalized = NormalizeToolElement(rawTool);
+            var tool = normalized.Deserialize<ScriptTool>(Json) ?? throw new InvalidDataException("缺少工具描述符");
+            return Validate(tool);
+        }
+        finally
+        {
+            parsedDoc?.Dispose();
+        }
+    }
+
+    private static JsonElement NormalizeToolElement(JsonElement rawTool)
+    {
+        var obj = JsonObject.Create(rawTool) ?? [];
+        if (obj["name"] is JsonValue nameVal && nameVal.TryGetValue<string>(out var rawName))
+            obj["name"] = rawName.Trim();
+
+        if (!obj.TryGetPropertyValue("language", out var langNode) || langNode is null ||
+            (langNode is JsonValue lv && lv.TryGetValue<string>(out var ls) && string.IsNullOrWhiteSpace(ls)))
+        {
+            obj["language"] = "js";
+        }
+        else if (langNode is JsonValue lvv && lvv.TryGetValue<string>(out var lstr))
+        {
+            obj["language"] = lstr.Trim().ToLowerInvariant();
+        }
+
+        if (!obj.TryGetPropertyValue("parameters", out var paramNode) || paramNode is null ||
+            (paramNode is JsonValue pv && pv.TryGetValue<string>(out var ps) && string.IsNullOrWhiteSpace(ps)))
+        {
+            obj["parameters"] = JsonNode.Parse("""{"type":"object","properties":{}}""");
+        }
+        else if (paramNode is JsonValue psv && psv.TryGetValue<string>(out var pstr))
+        {
+            JsonNode? parsedParam;
+            try { parsedParam = JsonNode.Parse(pstr); }
+            catch (JsonException) { throw new InvalidDataException("tool.parameters 不是合法的 JSON Schema。"); }
+            if (parsedParam is not JsonObject paramObj)
+                throw new InvalidDataException("tool.parameters 必须是 JSON 对象。");
+            if (!paramObj.ContainsKey("type"))
+                paramObj["type"] = "object";
+            obj["parameters"] = paramObj;
+        }
+        else if (paramNode is JsonObject existingParam && !existingParam.ContainsKey("type"))
+        {
+            existingParam["type"] = "object";
+        }
+
+        return JsonSerializer.SerializeToElement(obj, Json);
+    }
+
+    private static string Sample(JsonElement args) =>
+        ReadObjectJson(args, "sample");
+
+    private static string ReadObjectJson(JsonElement args, string key)
+    {
+        if (!args.TryGetProperty(key, out var elem) || elem.ValueKind == JsonValueKind.Null)
+            return "{}";
+        if (elem.ValueKind == JsonValueKind.Object)
+            return elem.GetRawText();
+        if (elem.ValueKind == JsonValueKind.String)
+        {
+            var raw = elem.GetString();
+            if (string.IsNullOrWhiteSpace(raw))
+                return "{}";
+            using var parsed = JsonDocument.Parse(raw);
+            if (parsed.RootElement.ValueKind != JsonValueKind.Object)
+                throw new ArgumentException($"参数 '{key}' 必须是 JSON 对象。");
+            return raw;
+        }
+        throw new ArgumentException($"参数 '{key}' 必须是 JSON 对象。");
+    }
     private async Task<string> Test(JsonElement args, CancellationToken ct)
     { var tool = From(args); authority.Demand(Grant(tool)); return await _runtime.RunAsync(tool, Sample(args), new Bindings(tool, new Snapshot(log, permissions()), new Notifications(new())), ct, log.CurrentGeneration); }
 
@@ -159,7 +297,10 @@ public sealed partial class ScriptCatalog
 
     private async Task<string> Unmount(JsonElement args, CancellationToken ct)
     {
-        var name = args.GetProperty("name").GetString()!; var scope = Scope(args);
+        if (!args.TryGetProperty("name", out var nameElem) || nameElem.ValueKind != JsonValueKind.String ||
+            nameElem.GetString()?.Trim() is not { Length: > 0 } name)
+            throw new ArgumentException("缺少必需字符串参数 'name'。");
+        var scope = Scope(args);
         await _change.WaitAsync(ct);
         try
         {
@@ -277,7 +418,8 @@ public sealed partial class ScriptCatalog
 
     private async Task<PureToolResult> CallResult(string callId, JsonElement args, CancellationToken ct)
     {
-        if (!args.TryGetProperty("name", out var nameElem) || nameElem.ValueKind != JsonValueKind.String || nameElem.GetString() is not { Length: > 0 } name)
+        if (!args.TryGetProperty("name", out var nameElem) || nameElem.ValueKind != JsonValueKind.String ||
+            nameElem.GetString()?.Trim() is not { Length: > 0 } name)
             return new PureToolResult(callId, false, "缺少必需参数 'name'。");
         var c = Capabilities.FirstOrDefault(c => c.Descriptor.Name == name);
         if (c is null)
@@ -286,22 +428,26 @@ public sealed partial class ScriptCatalog
             var hint = available.Length == 0 ? "当前没有已挂载的动态脚本工具。" : $"可用：{string.Join("、", available)}。";
             return new PureToolResult(callId, false, $"未找到已挂载脚本工具 '{name}'；{hint}");
         }
-        var argumentsJson = args.TryGetProperty("arguments", out var argElem) && argElem.ValueKind != JsonValueKind.Null
-            ? (argElem.ValueKind == JsonValueKind.Object ? argElem.GetRawText() : throw new ArgumentException("参数 'arguments' 必须是 JSON 对象。"))
-            : "{}";
+        var argumentsJson = ReadObjectJson(args, "arguments");
         var r = await c.Execute(new(Guid.NewGuid().ToString("N"), name, argumentsJson), ct).ConfigureAwait(false);
         return new PureToolResult(callId, r.Success, r.Content) { Images = r.Images };
     }
 
-    private static string Scope(JsonElement args) => !args.TryGetProperty("scope", out var s) ? "session" : s.GetString() switch
-        { "global" => "global", "project" => "project", "session" => "session", _ => throw new ArgumentException("作用域无效。") };
+    private static string Scope(JsonElement args) =>
+        !args.TryGetProperty("scope", out var s) || s.ValueKind == JsonValueKind.Null ||
+        (s.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(s.GetString()))
+            ? "session"
+            : s.GetString()?.Trim().ToLowerInvariant() switch
+            { "global" => "global", "project" => "project", "session" => "session", _ => throw new ArgumentException("作用域无效。") };
 }
 
 internal static class ScriptTypes
 {
     internal static string Generate(bool lua)
     {
-        var text = new StringBuilder(lua ? "---@type string\ninput = ''\n" : "declare const input: string;\n");
+        var text = new StringBuilder(lua
+            ? "---@type string\ninput = ''\n---@type table\nargs = {}\n"
+            : "declare const input: string;\ndeclare const args: Record<string, any>;\n");
         foreach (var method in typeof(IScriptServices).GetMethods().OrderBy(m => m.Name, StringComparer.Ordinal))
         {
             var name = method.Name == nameof(IScriptServices.Read) ? "service" : "emit";

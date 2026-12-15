@@ -66,13 +66,12 @@ public sealed class MemoryTools(MemoryNotebook notebook)
         return
         [
             ExtensionToolScopeExtensions.Tool(SaveTool,
-            "记住一条跨会话、跨项目都成立的信息：用户明确要你记住的事、用户陈述的偏好或规则、用户对你的更正。" +
-            "只记用户的原意，不泛化成更宽的规则；不要记代码、文件或环境里能直接查到的事实，不要记任务进度或密钥。一条只写一件事。",
-            "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\",\"description\":\"一条自成一体的记忆，最多 500 字\"}},\"required\":[\"text\"]}",
+            "记住跨会话偏好、约定或用户明确要求记住的信息；只记原意且一条一事，不记代码事实、任务进度或密钥。",
+            "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\",\"description\":\"自包含记忆正文（≤500 字，兼容 content）\"}},\"required\":[\"text\"]}",
                 tools.ExecuteAsync),
             ExtensionToolScopeExtensions.Tool(ForgetTool,
-            "删除一条记忆：用户说它错了、过时了或不再需要时使用。text 为原文或能唯一定位它的片段；匹配多条时不删除并列出候选。",
-            "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\",\"description\":\"记忆原文或唯一片段\"}},\"required\":[\"text\"]}",
+            "删除一条记忆（错误、过时或不再需要时使用）；匹配多条时不删并列出候选。",
+            "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\",\"description\":\"记忆原文或唯一片段（兼容 content）\"}},\"required\":[\"text\"]}",
                 tools.ExecuteAsync),
         ];
     }
@@ -86,9 +85,10 @@ public sealed class MemoryTools(MemoryNotebook notebook)
         try
         {
             using var document = JsonDocument.Parse(string.IsNullOrWhiteSpace(call.ArgumentsJson) ? "{}" : call.ArgumentsJson);
-            text = document.RootElement.TryGetProperty("text", out var value) && value.ValueKind == JsonValueKind.String
-                ? value.GetString() ?? string.Empty
-                : string.Empty;
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+                return Fail(call, "参数必须是 JSON 对象。");
+            text = ReadNonEmptyString(root, "text") ?? ReadNonEmptyString(root, "content") ?? string.Empty;
         }
         catch (JsonException error)
         {
@@ -131,6 +131,12 @@ public sealed class MemoryTools(MemoryNotebook notebook)
         foreach (var candidate in result.Candidates) builder.AppendLine().Append("- ").Append(candidate.Text);
         return Fail(call, builder.ToString());
     }
+
+    private static string? ReadNonEmptyString(JsonElement root, string name) =>
+        root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String &&
+        value.GetString()?.Trim() is { Length: > 0 } trimmed
+            ? trimmed
+            : null;
 
     private static PureToolResult Fail(PureToolCall call, string message) => new(call.Id, false, message);
 }

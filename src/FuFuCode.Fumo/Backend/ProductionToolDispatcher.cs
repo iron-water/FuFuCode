@@ -172,9 +172,13 @@ public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICap
                 if (call.Name is "read_file" or "list_dir" or "glob_files" or "grep_search")
                 {
                     using var args = JsonDocument.Parse(call.ArgumentsJson);
-                    if (args.RootElement.TryGetProperty("path", out var path) && path.ValueKind == JsonValueKind.String &&
-                        path.GetString() is { Length: > 0 } raw)
-                        target = call.Name == "read_file" ? SplitReadSelector(raw).Item1 : raw;
+                    if (ToolJsonArgs.ReadOptionalString(args.RootElement, "path", "file_path")?.Trim() is { Length: > 0 } raw)
+                    {
+                        target = call.Name == "read_file" &&
+                                 !File.Exists(Path.IsPathRooted(raw) ? raw : Path.Combine(_workspaceRoot, raw))
+                            ? SplitReadSelector(raw).Item1
+                            : raw;
+                    }
                 }
                 await DeferredRefsFork.BeforeAccess(_workspaceRoot, target, cancellationToken).ConfigureAwait(false);
             }

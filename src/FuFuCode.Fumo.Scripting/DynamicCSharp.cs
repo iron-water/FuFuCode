@@ -31,7 +31,7 @@ public sealed class DynamicCSharp
 
     public CompiledTool Compile(ScriptTool tool, long generation)
     {
-        if (tool.Source.Length > 32_768 || tool.Name.Length > 64 || tool.Name.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '_')) throw new InvalidDataException("C# 工具过大或名称无效。");
+        if (tool.Source.Length > 128_000 || tool.Name.Length > 64 || tool.Name.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '_')) throw new InvalidDataException("C# 工具过大或名称无效。");
         var key = $"{generation}:{tool.Name}:{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(tool.Source)))}";
         return Cache.GetOrAdd(key, _ => new(() => Build(tool, generation), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
     }

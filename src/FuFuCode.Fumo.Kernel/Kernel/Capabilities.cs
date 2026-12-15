@@ -89,13 +89,31 @@ public sealed record CapabilityDescriptor(PureToolDefinition Definition, ToolEff
         try
         {
             using var args = JsonDocument.Parse(call.ArgumentsJson);
-            var path = args.RootElement.TryGetProperty(PathArgument, out var value) ? value.GetString() ?? "." : ".";
+            var path = ResolveClaimPath(args.RootElement, PathArgument);
             if (LineSelector) path = KernelPathResolver.SplitReadSelector(path).Path;
             return new(KernelPathResolver.ResolveRealPath(Path.GetFullPath(path, root)),
                 ChangesWorkspace ? ResourceAccess.Write : ResourceAccess.Read);
         }
         catch (Exception e) when (e is IOException or ArgumentException or JsonException or InvalidOperationException or UnauthorizedAccessException or NotSupportedException)
         { return new("*", ResourceAccess.Barrier); }
+    }
+
+    private static string ResolveClaimPath(JsonElement obj, string pathKey)
+    {
+        if (obj.TryGetProperty(pathKey, out var value) && value.ValueKind != JsonValueKind.Null)
+        {
+            if (value.ValueKind != JsonValueKind.String) throw new InvalidOperationException();
+            var raw = value.GetString();
+            if (!string.IsNullOrWhiteSpace(raw)) return raw;
+        }
+        if (string.Equals(pathKey, "path", StringComparison.Ordinal) &&
+            obj.TryGetProperty("file_path", out var alias) && alias.ValueKind != JsonValueKind.Null)
+        {
+            if (alias.ValueKind != JsonValueKind.String) throw new InvalidOperationException();
+            var raw = alias.GetString();
+            if (!string.IsNullOrWhiteSpace(raw)) return raw;
+        }
+        return ".";
     }
 }
 

@@ -98,11 +98,11 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
                 span.Fail("Timeout");
                 throw AttemptTimeout(error);
             }
-            catch (ModelClientException error) when (request.NativeWebSearch &&
-                                                     error.Kind == ModelClientErrorKind.InvalidRequest &&
-                                                     TryDowngradeWebSearch(error, span, attemptState))
+            catch (ModelClientException error) when (error.Kind == ModelClientErrorKind.InvalidRequest &&
+                                                     ((request.NativeWebSearch && TryDowngradeWebSearch(error, span, attemptState)) ||
+                                                      TryDowngradeReasoningEffort(error, span, attemptState)))
             {
-                // 端点不支持当前服务端搜索工具（如 deepseek-v4-pro 拒绝 deepseek_web_search，或网关拒绝 web_search）：
+                // 端点不支持当前服务端搜索工具或特定 reasoning_effort（如 persistent/ultra/xhigh）：
                 // 降级后立即重试，不消耗重试预算。
                 attempt--;
                 continue;
@@ -276,11 +276,12 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
                 http.Cancel();
                 throw;
             }
-            catch (ModelClientException error) when (!delivered && request.NativeWebSearch &&
+            catch (ModelClientException error) when (!delivered &&
                                                      error.Kind == ModelClientErrorKind.InvalidRequest &&
-                                                     TryDowngradeWebSearch(error, http, attemptState))
+                                                     ((request.NativeWebSearch && TryDowngradeWebSearch(error, http, attemptState)) ||
+                                                      TryDowngradeReasoningEffort(error, http, attemptState)))
             {
-                // 端点不支持当前服务端搜索工具：降级后立即重试，不消耗重试预算。
+                // 端点不支持当前服务端搜索工具或特定 reasoning_effort：降级后立即重试，不消耗重试预算。
                 attempt--;
                 continue;
             }
@@ -510,15 +511,21 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
                 "未配置模型：请在设置中填写端点模型或选择可用模型。");
         bool streamUsageSupported;
         NativeSearchMode webSearchMode;
+        bool effortDowngraded;
+        bool noReasoningEffort;
         lock (_stateGate)
         {
             streamUsageSupported = _streamUsageSupported;
             webSearchMode = _webSearchMode;
+            effortDowngraded = _effortDowngraded;
+            noReasoningEffort = _noReasoningEffort;
         }
         var searchToolType = ResolveNativeWebSearchToolType(request, model, webSearchMode);
-        var attemptState = new AttemptState(streamUsageSupported, webSearchMode, searchToolType);
+        var sentEffort = ResolveReasoningEffort(request.ReasoningEffort, effortDowngraded, noReasoningEffort);
+        var attemptState = new AttemptState(streamUsageSupported, webSearchMode, searchToolType, sentEffort, effortDowngraded, noReasoningEffort);
         var requestBody = BuildRequestBody(request, model, streaming, streamUsageSupported,
-            includeNativeWebSearch: searchToolType is not null, nativeWebSearchToolType: searchToolType);
+            includeNativeWebSearch: searchToolType is not null, nativeWebSearchToolType: searchToolType,
+            effortDowngraded: effortDowngraded, includeReasoningEffort: !noReasoningEffort);
 
         var json = JsonSerializer.Serialize(requestBody);
         var httpRequest = new HttpRequestMessage(HttpMethod.Post, Endpoint)
@@ -554,13 +561,59 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
 
     /// <summary>网关明确拒绝 stream_options 后降级，后续请求不再索取流式 usage。</summary>
     private bool _streamUsageSupported = true;
+    private bool _effortDowngraded;
+    private bool _noReasoningEffort;
 
     private enum NativeSearchMode { Auto, StandardOnly, Disabled }
 
-    private sealed record AttemptState(bool StreamUsageSupported, NativeSearchMode WebSearchMode, string? SearchToolType);
+    private sealed record AttemptState(
+        bool StreamUsageSupported,
+        NativeSearchMode WebSearchMode,
+        string? SearchToolType,
+        string? SentEffort,
+        bool EffortDowngraded,
+        bool NoReasoningEffort);
 
     /// <summary>服务端搜索工具降级状态：官方 DeepSeek 优先 deepseek_web_search，被拒则退回 web_search，再被拒则关闭。</summary>
     private NativeSearchMode _webSearchMode = NativeSearchMode.Auto;
+
+    private static string? ResolveReasoningEffort(string? rawEffort, bool effortDowngraded, bool noReasoningEffort)
+    {
+        if (noReasoningEffort) return null;
+        var effort = ThinkingLevels.Normalize(rawEffort);
+        if (effort.Length == 0 || string.Equals(effort, "off", StringComparison.OrdinalIgnoreCase))
+            return null;
+        if (effortDowngraded && effort is "max" or "xhigh" or "ultra" or "persistent")
+            return "high";
+        return effort;
+    }
+
+    private bool TryDowngradeReasoningEffort(ModelClientException error, PerfSpan span, AttemptState attempt)
+    {
+        if (string.IsNullOrEmpty(attempt.SentEffort) || attempt.NoReasoningEffort) return false;
+        var text = (error.ErrorBody ?? "") + " " + (error.Message ?? "");
+        var mentionsEffort = text.Contains("reasoning_effort", StringComparison.OrdinalIgnoreCase) ||
+                             text.Contains("reasoning", StringComparison.OrdinalIgnoreCase) ||
+                             text.Contains(attempt.SentEffort, StringComparison.OrdinalIgnoreCase);
+        if (!mentionsEffort) return false;
+
+        lock (_stateGate)
+        {
+            if (!attempt.EffortDowngraded && attempt.SentEffort is "max" or "xhigh" or "ultra" or "persistent")
+            {
+                _effortDowngraded = true;
+                span.Tag("reasoningEffort", "downgraded-to-high");
+                return true;
+            }
+            if (!attempt.NoReasoningEffort)
+            {
+                _noReasoningEffort = true;
+                span.Tag("reasoningEffort", "unsupported");
+                return true;
+            }
+            return false;
+        }
+    }
 
     private string? ResolveNativeWebSearchToolType(PureModelRequest request, string model, NativeSearchMode mode)
     {
@@ -696,7 +749,8 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
             : body[..ModelClientErrorMapper.MaxErrorBodyLength] + "…";
 
     public static Dictionary<string, object> BuildRequestBody(PureModelRequest request, string model, bool streaming,
-        bool includeStreamUsage = true, bool includeNativeWebSearch = true, string? nativeWebSearchToolType = null)
+        bool includeStreamUsage = true, bool includeNativeWebSearch = true, string? nativeWebSearchToolType = null,
+        bool effortDowngraded = false, bool includeReasoningEffort = true)
     {
         var messagesList = new List<object>();
         List<(string CallId, PureImageAttachment Image)>? pendingToolImages = null;
@@ -857,10 +911,9 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
         if (request.Temperature is { } temperature)
             requestBody["temperature"] = temperature;
 
-        var effort = ThinkingLevels.Normalize(request.ReasoningEffort);
-        if (effort.Length > 0 && !string.Equals(effort, "off", StringComparison.OrdinalIgnoreCase))
+        if (ResolveReasoningEffort(request.ReasoningEffort, effortDowngraded, !includeReasoningEffort) is { } effort)
         {
-            // OpenAI 兼容网关的通用推理强度字段；不支持的网关通常会忽略未知字段。
+            // OpenAI 兼容网关的通用推理强度字段；不支持特定档位或字段的网关自动降级或省略。
             requestBody["reasoning_effort"] = effort;
         }
 
