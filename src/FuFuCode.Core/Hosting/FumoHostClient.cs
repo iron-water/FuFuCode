@@ -414,12 +414,34 @@ public static class HostLauncher
         }
     }
 
-    /// <summary>启动宿主进程：不重定向输出、不建窗口，环境变量随本进程继承。</summary>
+    /// <summary>启动宿主进程：脱离当前终端会话/前景进程组，不重定向管道、不建窗口，环境变量随本进程继承。</summary>
     public static Process Start(string executable, AppDataLayout layout)
     {
-        var info = new ProcessStartInfo(executable) { UseShellExecute = false, CreateNoWindow = true };
+        ProcessStartInfo info;
+        if (!OperatingSystem.IsWindows() && TryFindSetsid() is { } setsid)
+        {
+            // setsid（不加 --fork）在子进程中调用 setsid() 后直接 execve FumoHost：
+            // 既脱离 FUI 的控制终端和前景进程组（防止 Ctrl+C / SIGHUP / 终端退出误杀常驻宿主），
+            // 又保持进程 PID 不变，供 ConnectOrStartAsync 准确探测启动失败。
+            info = new ProcessStartInfo(setsid) { UseShellExecute = false, CreateNoWindow = true };
+            info.ArgumentList.Add(executable);
+        }
+        else
+        {
+            info = new ProcessStartInfo(executable) { UseShellExecute = false, CreateNoWindow = true };
+        }
         info.ArgumentList.Add("--app-data");
         info.ArgumentList.Add(layout.Root);
+        info.ArgumentList.Add("--background");
         return Process.Start(info) ?? throw new HostUnavailableException("无法启动 FumoHost。");
+    }
+
+    private static string? TryFindSetsid()
+    {
+        foreach (var candidate in new[] { "/usr/bin/setsid", "/bin/setsid" })
+        {
+            if (File.Exists(candidate)) return candidate;
+        }
+        return null;
     }
 }

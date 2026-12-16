@@ -20,10 +20,39 @@ public static class HostEndpointFile
 
     public static void Write(AppDataLayout layout, HostEndpointInfo info)
     {
-        var directory = Directory.CreateDirectory(DirectoryOf(layout)).FullName;
+        var directory = EnsureHostDirectory(layout);
         var temp = Path.Combine(directory, $".endpoint.{Guid.NewGuid():N}.tmp");
-        File.WriteAllBytes(temp, JsonSerializer.SerializeToUtf8Bytes(info, HostProtocol.Json));
+        var payload = JsonSerializer.SerializeToUtf8Bytes(info, HostProtocol.Json);
+        if (!OperatingSystem.IsWindows())
+        {
+            using var stream = new FileStream(temp, new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+                UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite
+            });
+            stream.Write(payload);
+        }
+        else
+        {
+            File.WriteAllBytes(temp, payload);
+        }
         File.Move(temp, PathOf(layout), overwrite: true);
+    }
+
+    internal static string EnsureHostDirectory(AppDataLayout layout)
+    {
+        var directory = Directory.CreateDirectory(DirectoryOf(layout)).FullName;
+        if (!OperatingSystem.IsWindows())
+        {
+            try
+            {
+                File.SetUnixFileMode(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or PlatformNotSupportedException) { }
+        }
+        return directory;
     }
 
     /// <summary>读取活着的宿主；文件缺失、损坏或进程已退出时返回 null。</summary>
@@ -68,7 +97,7 @@ public sealed class HostInstanceLock : IDisposable
 
     public static HostInstanceLock? TryAcquire(AppDataLayout layout)
     {
-        Directory.CreateDirectory(HostEndpointFile.DirectoryOf(layout));
+        HostEndpointFile.EnsureHostDirectory(layout);
         try
         {
             return new(new FileStream(HostEndpointFile.LockPathOf(layout), FileMode.OpenOrCreate, FileAccess.ReadWrite,

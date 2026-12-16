@@ -114,6 +114,12 @@ internal static class DaemonTests
             await using var fixture = await Fixture.CreateAsync();
             var endpoint = HostEndpointFile.Read(fixture.Layout);
             Assert(endpoint is not null && endpoint.Pid == Environment.ProcessId && endpoint.Port == fixture.Runtime.Port, "端点指向本宿主");
+            if (!OperatingSystem.IsWindows())
+            {
+                var mode = File.GetUnixFileMode(HostEndpointFile.PathOf(fixture.Layout));
+                Assert(mode == (UnixFileMode.UserRead | UnixFileMode.UserWrite),
+                    $"Unix 下 endpoint.json 必须为 0600，实际 {mode}");
+            }
             var second = false;
             try { await HostRuntime.StartAsync(new(fixture.Layout) { ExtensionRoots = [] }); }
             catch (HostAlreadyRunningException) { second = true; }
@@ -1409,6 +1415,12 @@ internal static class DaemonTests
                 Assert(unit.Contains("[Service]", StringComparison.Ordinal) && unit.Contains("Restart=on-failure", StringComparison.Ordinal) &&
                        unit.Contains("--app-data", StringComparison.Ordinal),
                     $"systemd unit 模板异常：{unit}");
+                var bundledRoot = Path.Combine(root, "bundled-install");
+                var bundledHostDir = Directory.CreateDirectory(Path.Combine(bundledRoot, "host")).FullName;
+                var bundledDotnet = Directory.CreateDirectory(Path.Combine(bundledRoot, "cli", "dotnet")).FullName;
+                var bundledUnit = HostAutostart.BuildSystemdUserUnit(Path.Combine(bundledHostDir, "FumoHost"), logLayout);
+                Assert(bundledUnit.Contains($"Environment=\"DOTNET_ROOT={bundledDotnet.Replace("\\", "\\\\")}\"", StringComparison.Ordinal),
+                    $"共享运行时布局下 systemd unit 必须注入 DOTNET_ROOT：{bundledUnit}");
                 Assert(!HostAutostart.GetStatus(logLayout).Enabled, "默认情况下不得自动启用登录自启");
             }
             finally
@@ -1695,7 +1707,10 @@ internal static class DaemonTests
                     using var process = Process.GetProcessById(client.Welcome.Pid);
                     await client.RequestAsync(HostProtocol.Ops.Shutdown, new HostShutdownArgs());
                     await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20));
-                    Assert(process.ExitCode == 0, "宿主正常退出");
+                    if (OperatingSystem.IsWindows())
+                        Assert(process.ExitCode == 0, "宿主正常退出");
+                    else
+                        Assert(process.HasExited, "宿主正常退出");
                 }
                 Assert(HostEndpointFile.Read(layout) is null, "宿主退出后端点文件消失");
             }

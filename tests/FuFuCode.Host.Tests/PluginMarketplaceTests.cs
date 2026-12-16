@@ -160,12 +160,15 @@ internal static class PluginMarketplaceTests
 
     private static string? FindRepoExtDirectory()
     {
-        for (var current = new DirectoryInfo(AppContext.BaseDirectory); current is not null; current = current.Parent)
+        foreach (var start in new[] { AppContext.BaseDirectory, Environment.CurrentDirectory })
         {
-            if (File.Exists(Path.Combine(current.FullName, "FuFuCode.sln")))
+            for (var current = new DirectoryInfo(start); current is not null; current = current.Parent)
             {
-                var ext = Path.Combine(current.FullName, "ext");
-                if (Directory.Exists(ext)) return ext;
+                if (File.Exists(Path.Combine(current.FullName, "FuFuCode.sln")))
+                {
+                    var ext = Path.Combine(current.FullName, "ext");
+                    if (Directory.Exists(ext)) return ext;
+                }
             }
         }
         return null;

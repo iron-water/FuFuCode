@@ -44,46 +44,56 @@ internal static class SelfUpdateFuiTests
 
     private static async Task CheckStagedRelaunchAndAsyncApplyAsync()
     {
-        // 1. 磁盘已就绪新版时，/update 立即触发原地热重附着，并保持 StopOnExit=false（不中断后台回合）
-        var session1 = new FakeUpdateSession();
-        var ui1 = new TuiController(session1, CancellationToken.None, dataRoot: "C:/isolated-data", checkpointsMode: "off");
-        ui1.PendingRelaunchDetectorForTests = () => new PendingFuiUpdateInfo(
-            "C:/install", "C:/install/fui/versions/2.0.0", "C:/install/fui/versions/2.1.0",
-            "2.0.0", "2.1.0", "C:/install/fui/fui.exe");
-        Submit(ui1, "/update");
-        ui1.Update();
-        Check(ui1.Exiting && !ui1.StopOnExit, "检测到已就绪新版后立即退出以便重附着且不停止后台任务");
-        Check(ui1.PendingRelaunch is { ExecutablePath: "C:/install/fui/fui.exe", TargetVersion: "2.1.0" },
-            "PendingRelaunch 指向正确启动器与目标版本");
-        var args1 = ui1.PendingRelaunch!.Arguments;
-        Check(HasPair(args1, "--project", session1.Project) &&
-              HasPair(args1, "--session", session1.Id) &&
-              HasPair(args1, "--app-data", "C:/isolated-data") &&
-              HasPair(args1, "--checkpoints", "off"),
-            "原地重附着保留 --project、--session、--app-data 与 --checkpoints");
+        var tempRoot = Directory.CreateTempSubdirectory("fui-self-update-").FullName;
+        var isolatedData = Path.Combine(tempRoot, "isolated-data");
+        var data3 = Path.Combine(tempRoot, "data3");
+        try
+        {
+            // 1. 磁盘已就绪新版时，/update 立即触发原地热重附着，并保持 StopOnExit=false（不中断后台回合）
+            var session1 = new FakeUpdateSession();
+            var ui1 = new TuiController(session1, CancellationToken.None, dataRoot: isolatedData, checkpointsMode: "off");
+            ui1.PendingRelaunchDetectorForTests = () => new PendingFuiUpdateInfo(
+                "C:/install", "C:/install/fui/versions/2.0.0", "C:/install/fui/versions/2.1.0",
+                "2.0.0", "2.1.0", "C:/install/fui/fui.exe");
+            Submit(ui1, "/update");
+            ui1.Update();
+            Check(ui1.Exiting && !ui1.StopOnExit, "检测到已就绪新版后立即退出以便重附着且不停止后台任务");
+            Check(ui1.PendingRelaunch is { ExecutablePath: "C:/install/fui/fui.exe", TargetVersion: "2.1.0" },
+                "PendingRelaunch 指向正确启动器与目标版本");
+            var args1 = ui1.PendingRelaunch!.Arguments;
+            Check(HasPair(args1, "--project", session1.Project) &&
+                  HasPair(args1, "--session", session1.Id) &&
+                  HasPair(args1, "--app-data", isolatedData) &&
+                  HasPair(args1, "--checkpoints", "off"),
+                "原地重附着保留 --project、--session、--app-data 与 --checkpoints");
 
-        // 2. /update check 异步执行并写入提示消息，不触发退出
-        var session2 = new FakeUpdateSession();
-        var ui2 = new TuiController(session2, CancellationToken.None);
-        ui2.PendingRelaunchDetectorForTests = () => null;
-        ui2.UpdateExecutorForTests = (req, _) => Task.FromResult(new FuiUpdateOutcome(
-            Notice: $"checked:{req.Action}:up-to-date"));
-        Submit(ui2, "/update check");
-        await WaitUntilAsync(ui2, () => ui2.View().Lines.Any(l => l.Text.Contains("checked:check:up-to-date", StringComparison.Ordinal)));
-        Check(!ui2.Exiting && ui2.PendingRelaunch is null, "/update check 仅输出检查结果不退出");
+            // 2. /update check 异步执行并写入提示消息，不触发退出
+            var session2 = new FakeUpdateSession();
+            var ui2 = new TuiController(session2, CancellationToken.None);
+            ui2.PendingRelaunchDetectorForTests = () => null;
+            ui2.UpdateExecutorForTests = (req, _) => Task.FromResult(new FuiUpdateOutcome(
+                Notice: $"checked:{req.Action}:up-to-date"));
+            Submit(ui2, "/update check");
+            await WaitUntilAsync(ui2, () => ui2.View().Lines.Any(l => l.Text.Contains("checked:check:up-to-date", StringComparison.Ordinal)));
+            Check(!ui2.Exiting && ui2.PendingRelaunch is null, "/update check 仅输出检查结果不退出");
 
-        // 3. /update apply 完成后若返回 RelaunchExecutable，触发无缝重附着
-        var session3 = new FakeUpdateSession();
-        var ui3 = new TuiController(session3, CancellationToken.None, dataRoot: "C:/data3");
-        ui3.PendingRelaunchDetectorForTests = () => null;
-        ui3.UpdateExecutorForTests = (_, _) => Task.FromResult(new FuiUpdateOutcome(
-            Notice: "已更新至 v2.2.0",
-            RelaunchExecutable: "C:/install/fui/fui.exe",
-            TargetVersion: "2.2.0"));
-        Submit(ui3, "/update");
-        await WaitUntilAsync(ui3, () => ui3.Exiting);
-        Check(ui3.PendingRelaunch is { ExecutablePath: "C:/install/fui/fui.exe", TargetVersion: "2.2.0" } && !ui3.StopOnExit,
-            "/update 异步更新完成后自动触发原地无缝重附着");
+            // 3. /update apply 完成后若返回 RelaunchExecutable，触发无缝重附着
+            var session3 = new FakeUpdateSession();
+            var ui3 = new TuiController(session3, CancellationToken.None, dataRoot: data3);
+            ui3.PendingRelaunchDetectorForTests = () => null;
+            ui3.UpdateExecutorForTests = (_, _) => Task.FromResult(new FuiUpdateOutcome(
+                Notice: "已更新至 v2.2.0",
+                RelaunchExecutable: "C:/install/fui/fui.exe",
+                TargetVersion: "2.2.0"));
+            Submit(ui3, "/update");
+            await WaitUntilAsync(ui3, () => ui3.Exiting);
+            Check(ui3.PendingRelaunch is { ExecutablePath: "C:/install/fui/fui.exe", TargetVersion: "2.2.0" } && !ui3.StopOnExit,
+                "/update 异步更新完成后自动触发原地无缝重附着");
+        }
+        finally
+        {
+            try { Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
     }
 
     private static void Submit(TuiController ui, string text)

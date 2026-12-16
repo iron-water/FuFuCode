@@ -15,7 +15,7 @@ export const agent = {
   config: "$LOCALAPPDATA/FuFuCode/settings.json",
   format: "json",
   ua: ["fufucode", "fui", "fumo"],
-  notice: "FuFuCode App and FUI share this settings file. Pick models inside FuFuCode; restart running instances if the gateway changed.",
+  notice: "FuFuCode App, FUI, and Chrix Linux guests share this Magpie gateway config. Pick models inside FuFuCode; restart running instances if the gateway changed.",
   settings: [
     {
       key: "thinking",

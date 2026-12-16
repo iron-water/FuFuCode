@@ -22,8 +22,14 @@ internal static class SettingsCatalogTests
         check(items.All(item => SettingsNavCatalog.TierOrder.Contains(item.Tier)),
             "每个设置条目属于有效层级");
 
-        var root = new DirectoryInfo(AppContext.BaseDirectory);
-        while (root is not null && !File.Exists(Path.Combine(root.FullName, "FuFuCode.sln"))) root = root.Parent;
+        static DirectoryInfo? FindRepoRoot(string start)
+        {
+            var dir = new DirectoryInfo(start);
+            while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "FuFuCode.sln"))) dir = dir.Parent;
+            return dir;
+        }
+
+        var root = FindRepoRoot(AppContext.BaseDirectory) ?? FindRepoRoot(Environment.CurrentDirectory);
         var icons = Path.Combine(root?.FullName ?? throw new InvalidOperationException("找不到仓库根"),
             "src", "FuFuCode.App", "Styles", "Icons.axaml");
         XNamespace xaml = "http://schemas.microsoft.com/winfx/2006/xaml";

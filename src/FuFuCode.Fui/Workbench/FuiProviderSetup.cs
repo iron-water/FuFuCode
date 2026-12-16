@@ -1,3 +1,4 @@
+using FuFuCode.Core;
 using FuFuCode.Core.Backend;
 
 namespace FuFuCode.Fui;
@@ -22,7 +23,7 @@ internal sealed record FuiProviderPreset(
     internal static readonly FuiProviderPreset Custom = new(
         "custom", "自定义端点", "", "", "", "粘贴 Base URL 或完整 /chat/completions、/responses、/messages、/v1beta 地址");
 
-    internal static readonly FuiProviderPreset[] Manual =
+    private static readonly FuiProviderPreset[] ManualBase =
     [
         new("magpie", "Magpie 网关", ModelApi.OpenAiCompletions,
             "http://127.0.0.1:3425/v1", "MAGPIE_API_KEY", "由 Magpie 路由、账户、配额和实时模型目录接管"),
@@ -36,6 +37,20 @@ internal sealed record FuiProviderPreset(
             "https://generativelanguage.googleapis.com/v1beta", "GEMINI_API_KEY", "POST /v1beta/models/{model}:streamGenerateContent"),
         Custom
     ];
+
+    internal static FuiProviderPreset[] Manual =>
+        IsChrixGuest()
+            ? [ManualBase[0] with { BaseUrl = DefaultMagpieBaseUrl() }, .. ManualBase[1..]]
+            : ManualBase;
+
+    internal static bool IsChrixGuest() =>
+        OperatingSystem.IsLinux() &&
+        string.Equals(Environment.GetEnvironmentVariable("CHRIX_GUEST"), "1", StringComparison.Ordinal);
+
+    internal static string DefaultMagpieBaseUrl() =>
+        IsChrixGuest()
+            ? $"http://{LocalMagpieCredentialResolver.ChrixHostGateway}:3425/v1"
+            : "http://127.0.0.1:3425/v1";
 
     internal static FuiProviderPreset? Find(string id)
     {
@@ -194,7 +209,11 @@ internal static class FuiProviderSetup
     internal static string ProviderNameFor(Uri uri)
     {
         var host = uri.Host.ToLowerInvariant();
-        if (uri.IsLoopback && uri.Port == 3425) return "magpie";
+        if ((uri.IsLoopback ||
+             (OperatingSystem.IsLinux() &&
+              string.Equals(host, LocalMagpieCredentialResolver.ChrixHostGateway, StringComparison.Ordinal))) &&
+            uri.Port == 3425)
+            return "magpie";
         return host switch
         {
             "api.openai.com" => "openai",
@@ -207,6 +226,8 @@ internal static class FuiProviderSetup
 
     internal static string EnvironmentNameFor(string providerName)
     {
+        if (string.Equals(providerName, "magpie", StringComparison.OrdinalIgnoreCase))
+            return LocalMagpieCredentialResolver.MagpieEnvironmentVariable;
         if (string.Equals(providerName, "openai", StringComparison.OrdinalIgnoreCase))
             return "OPENAI_API_KEY";
         if (string.Equals(providerName, "anthropic", StringComparison.OrdinalIgnoreCase))

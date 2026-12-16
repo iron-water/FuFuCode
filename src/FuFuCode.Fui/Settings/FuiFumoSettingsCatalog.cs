@@ -145,7 +145,8 @@ internal static class FuiFumoSettingsCatalog
 
     private static IReadOnlyList<FuiFumoSettingDefinition> Build()
     {
-        var shellOptions = new List<FuiSettingOption> { new("auto", "默认 (PowerShell 7)") };
+        var defaultShellName = CommandShells.Find(CommandShells.DefaultId)?.DisplayName ?? CommandShells.DefaultId;
+        var shellOptions = new List<FuiSettingOption> { new("auto", $"默认 ({defaultShellName})") };
         shellOptions.AddRange(CommandShells.All.Select(kind => new FuiSettingOption(kind.Id, kind.DisplayName)));
 
         return

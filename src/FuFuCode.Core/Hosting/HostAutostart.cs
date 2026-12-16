@@ -47,13 +47,16 @@ public static class HostAutostart
         var exe = Path.GetFullPath(executablePath);
         var root = Path.GetFullPath(layout.Root);
         static string Escape(string s) => s.Replace("\\", "\\\\").Replace("\"", "\\\"");
+        var envLine = ResolveBundledDotnetRoot(exe) is { } bundledDotnet
+            ? $"\nEnvironment=\"DOTNET_ROOT={Escape(bundledDotnet)}\""
+            : string.Empty;
         return $"""
             [Unit]
             Description=FuFuCode FumoHost session daemon ({root})
             After=network.target
 
             [Service]
-            Type=simple
+            Type=simple{envLine}
             ExecStart="{Escape(exe)}" --app-data "{Escape(root)}"
             Restart=on-failure
             RestartSec=2
@@ -61,6 +64,14 @@ public static class HostAutostart
             [Install]
             WantedBy=default.target
             """;
+    }
+
+    private static string? ResolveBundledDotnetRoot(string executablePath)
+    {
+        var dir = Path.GetDirectoryName(executablePath);
+        if (string.IsNullOrWhiteSpace(dir)) return null;
+        var candidate = Path.GetFullPath(Path.Combine(dir, "..", "cli", "dotnet"));
+        return Directory.Exists(candidate) ? candidate : null;
     }
 
     public static string SystemdUnitPath(AppDataLayout layout)

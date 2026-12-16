@@ -33,7 +33,7 @@ public sealed record AttachmentPresentation(string Body, IReadOnlyList<AttachedF
                 if (!text.AsSpan(cursor).StartsWith(itemEnd, StringComparison.Ordinal)) return new(text, Array.Empty<AttachedFile>());
                 cursor += itemEnd.Length;
                 var path = System.Net.WebUtility.HtmlDecode(match.Groups[2].Value);
-                if (!Path.IsPathFullyQualified(path)) return new(text, Array.Empty<AttachedFile>());
+                if (!IsAbsoluteAttachmentPath(path)) return new(text, Array.Empty<AttachedFile>());
                 files.Add(new(path, context) { ReferenceNumber = int.TryParse(match.Groups[1].Value, out var number) ? number : files.Count + 1 });
                 if (text.AsSpan(cursor).StartsWith(end, StringComparison.Ordinal))
                     return new(text.Remove(opening, cursor + end.Length - opening), files);
@@ -47,9 +47,13 @@ public sealed record AttachmentPresentation(string Body, IReadOnlyList<AttachedF
         {
             var path = match.Groups[1].Value.TrimEnd('\r');
             // Legacy envelopes have no length framing. Require an absolute emitted path header.
-            if (Path.IsPathFullyQualified(path)) files.Add(new(path, match.Value));
+            if (IsAbsoluteAttachmentPath(path)) files.Add(new(path, match.Value));
         }
         if (files.Count == 0) return new(text, Array.Empty<AttachedFile>());
         return new(text.Remove(opening, closing + end.Length - opening), files);
     }
+
+    private static bool IsAbsoluteAttachmentPath(string path) =>
+        Path.IsPathFullyQualified(path) ||
+        (path.Length >= 3 && char.IsAsciiLetter(path[0]) && path[1] == ':' && path[2] is '\\' or '/');
 }

@@ -27,13 +27,13 @@ internal static class FuiContextWorkbench
         AddGroup("round", "本轮上下文");
         if (round?.PromptTokens is { } prompt)
         {
-            var window = round.WindowShare is { } share ? $"{share:P1} · {Counter(prompt)} / {Counter(round.Request?.CapacityTokens)}" : $"{Counter(prompt)} tokens · 容量未知";
+            var window = round.WindowShare is { } share ? $"{FormatPercent(share)} · {Counter(prompt)} / {Counter(round.Request?.CapacityTokens)}" : $"{Counter(prompt)} tokens · 容量未知";
             Add("round-window", "占窗口", window, "本轮实测输入");
             if (round.RemainingTokens is { } remaining) Add("round-remaining", "窗口剩余", Counter(remaining), "容量 − 本轮输入");
         }
         if (round?.State == FuFuCode.Core.Backend.ContextUsageState.Measured)
         {
-            Add("round-cache", "缓存命中", round.HitRate is { } rate ? $"{rate:P1} · {Counter(round.CachedTokens)} 命中 / {Counter(round.UncachedTokens)} 未命中" : round.CacheUnknownReason!, "缓存读取 / 含缓存的输入总量");
+            Add("round-cache", "缓存命中", round.HitRate is { } rate ? $"{FormatPercent(rate)} · {Counter(round.CachedTokens)} 命中 / {Counter(round.UncachedTokens)} 未命中" : round.CacheUnknownReason!, "缓存读取 / 含缓存的输入总量");
             Add("round-output", "输出", Counter(round.Usage?.OutputTokens), "本轮实测输出");
         }
         Add("round-state", "状态", round?.Reason ?? (round is not null ? "实测" : factsAvailable ? "运行一个回合后自动采集" : "未提供本轮上下文"),
@@ -324,6 +324,9 @@ internal static class FuiContextWorkbench
 
     private static string FormatCount(long value) =>
         value.ToString("N0", CultureInfo.InvariantCulture);
+
+    private static string FormatPercent(double ratio) =>
+        (ratio * 100.0).ToString("0.0", CultureInfo.InvariantCulture) + "%";
 
     private static string Summary(string text)
     {

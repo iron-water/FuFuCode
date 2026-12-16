@@ -44,10 +44,10 @@ internal static partial class FuiFileLinks
 
     private static readonly Lazy<string?> CachedVsCodeCli = new(FindVsCodeCli);
 
-    // Matches bare file:///..., Windows drive paths (C:\... or C:/...), or relative paths containing
-    // a path separator (dir/file.ext) or a clear filename.ext, with optional :line[:col] or #Lline[-Lend].
+    // Matches bare file:///..., Windows drive paths (C:\... or C:/...), Unix absolute paths (/dir/file),
+    // or relative paths containing a path separator (dir/file.ext) or a clear filename.ext, with optional :line[:col] or #Lline[-Lend].
     [GeneratedRegex(
-        @"(?<![A-Za-z0-9_@:/\\])(?:file:///[A-Za-z]:/[^\s<>""'`()（）【】《》」]+|[A-Za-z]:[\\/][^\s<>""'`()（）【】《》」]+|(?:[A-Za-z0-9_.-]+[\\/])+[A-Za-z0-9_.\-]+(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)?|[A-Za-z0-9_][A-Za-z0-9_.\-]*\.[A-Za-z][A-Za-z0-9]{0,9}(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)?)",
+        @"(?<![A-Za-z0-9_@:/\\])(?:file:///[^\s<>""'`()（）【】《》」]+|[A-Za-z]:[\\/][^\s<>""'`()（）【】《》」]+|(?:/[^/\s<>""'`()（）【】《》」:]+){2,}(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)?|(?:[A-Za-z0-9_.-]+[\\/])+[A-Za-z0-9_.\-]+(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)?|[A-Za-z0-9_][A-Za-z0-9_.\-]*\.[A-Za-z][A-Za-z0-9]{0,9}(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)?)",
         RegexOptions.CultureInvariant)]
     private static partial Regex BarePathCandidateRegex();
 
@@ -74,6 +74,8 @@ internal static partial class FuiFileLinks
         if (text.Contains("file://", StringComparison.OrdinalIgnoreCase) ||
             text.Contains(":\\", StringComparison.Ordinal) ||
             text.Contains(":/", StringComparison.Ordinal))
+            return true;
+        if (!OperatingSystem.IsWindows() && text.Contains('/'))
             return true;
         if (string.IsNullOrWhiteSpace(projectRoot)) return false;
         return text.IndexOfAny(['/', '\\', '.']) >= 0;
@@ -507,6 +509,8 @@ internal static partial class FuiFileLinks
     {
         if (candidate.StartsWith("file://", StringComparison.OrdinalIgnoreCase)) return true;
         if (candidate.Length >= 3 && char.IsAsciiLetter(candidate[0]) && candidate[1] == ':' && candidate[2] is '\\' or '/')
+            return true;
+        if (!OperatingSystem.IsWindows() && candidate.Length >= 3 && candidate[0] == '/' && candidate.IndexOf('/', 1) > 0)
             return true;
         if (string.IsNullOrWhiteSpace(projectRoot)) return false;
         if (candidate.IndexOfAny(['/', '\\']) >= 0) return true;

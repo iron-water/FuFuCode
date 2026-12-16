@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using FuFuCode.Core;
 using FuFuCode.Core.Runtimes;
 using FuFuCode.Daemon;
@@ -5,9 +6,9 @@ using FuFuCode.Daemon;
 // FumoHost：按数据根常驻的会话宿主。
 // 用法：FumoHost [--app-data <dir>] [--port <n>] [--idle-minutes <n>] [--max-turns <n>] [--token-budget <n>]
 //                [--browser-relay-port <n>] [--browser-relay-bind <ip>] [--no-browser-relay] [--browser-relay-auto-approve]
-//                [--version] [--help]
+//                [--background] [--version] [--help]
 // 退出码：0 正常退出；2 参数错误；3 该数据根已有宿主在运行；1 启动失败（详见 <数据根>/host/host.log）。
-const string usage = "用法：FumoHost [--app-data <dir>] [--port <n>] [--idle-minutes <n>] [--max-turns <n>] [--token-budget <n>] [--browser-relay-port <n>] [--browser-relay-bind <ip>] [--no-browser-relay] [--browser-relay-auto-approve] [--version] [--help]";
+const string usage = "用法：FumoHost [--app-data <dir>] [--port <n>] [--idle-minutes <n>] [--max-turns <n>] [--token-budget <n>] [--browser-relay-port <n>] [--browser-relay-bind <ip>] [--no-browser-relay] [--browser-relay-auto-approve] [--background] [--version] [--help]";
 string? dataRoot = null;
 var port = 0;
 var idle = TimeSpan.FromMinutes(5);
@@ -17,6 +18,7 @@ var browserRelayEnabled = true;
 int? browserRelayPort = null;
 string? browserRelayBind = null;
 var browserRelayAutoApprove = false;
+var background = false;
 for (var i = 0; i < args.Length; i++)
 {
     var value = i + 1 < args.Length ? args[i + 1] : null;
@@ -65,10 +67,24 @@ for (var i = 0; i < args.Length; i++)
         case "--browser-relay-auto-approve":
             browserRelayAutoApprove = true;
             break;
+        case "--background":
+            background = true;
+            break;
         default:
             Console.Error.WriteLine(usage);
             return 2;
     }
+}
+
+using var sighupRegistration = background && !OperatingSystem.IsWindows()
+    ? PosixSignalRegistration.Create(PosixSignal.SIGHUP, ctx => ctx.Cancel = true)
+    : null;
+if (background)
+{
+    Console.SetOut(TextWriter.Null);
+    Console.SetError(TextWriter.Null);
+    if (!OperatingSystem.IsWindows())
+        UnixBackgroundStdio.RedirectToDevNull();
 }
 
 var layout = new AppDataLayout(dataRoot);
@@ -92,12 +108,12 @@ try
 }
 catch (HostAlreadyRunningException e)
 {
-    Console.Error.WriteLine(e.Message);
+    if (!background) Console.Error.WriteLine(e.Message);
     return 3;
 }
 catch (Exception e)
 {
-    Console.Error.WriteLine("FumoHost 启动失败：" + e.Message);
+    if (!background) Console.Error.WriteLine("FumoHost 启动失败：" + e.Message);
     return 1;
 }
 
@@ -116,8 +132,16 @@ Console.CancelKeyPress += (_, e) =>
     e.Cancel = true;
     runtime.RequestShutdown(force: true);
 };
+using var sigtermRegistration = !OperatingSystem.IsWindows()
+    ? PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx =>
+    {
+        ctx.Cancel = true;
+        runtime.RequestShutdown(force: true);
+    })
+    : null;
 AppDomain.CurrentDomain.ProcessExit += (_, _) => runtime.RequestShutdown(force: true);
-Console.WriteLine($"FumoHost {runtime.Epoch} listening on 127.0.0.1:{runtime.Port} ({layout.Root})");
+if (!background)
+    Console.WriteLine($"FumoHost {runtime.Epoch} listening on 127.0.0.1:{runtime.Port} ({layout.Root})");
 
 // 常驻宿主顺带做历史版本清理：启动一次，之后每 30 分钟一次。
 // FUI/App 退出后它们占用的版本目录会随之解锁，这里就能收掉，不必等下一次部署。
@@ -150,3 +174,26 @@ _ = Task.Run(async () =>
 await runtime.StopRequested;
 await runtime.DisposeAsync();
 return 0;
+
+file static class UnixBackgroundStdio
+{
+    [DllImport("libc", EntryPoint = "dup2", SetLastError = true)]
+    private static extern int Dup2(int oldfd, int newfd);
+
+    public static void RedirectToDevNull()
+    {
+        try
+        {
+            using var nullHandle = File.OpenHandle("/dev/null", FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+            var fd = (int)nullHandle.DangerousGetHandle();
+            if (fd < 0) return;
+            Dup2(fd, 0);
+            Dup2(fd, 1);
+            Dup2(fd, 2);
+        }
+        catch
+        {
+            // Best-effort detachment from parent PTY/pipes; Console.SetOut/SetError already silenced.
+        }
+    }
+}

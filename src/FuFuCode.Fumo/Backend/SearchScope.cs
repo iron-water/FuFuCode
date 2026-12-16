@@ -55,9 +55,12 @@ internal sealed class SearchScope
     {
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(targetDirectory));
         var rootPath = DirectoryPath(root);
+        var normalizedWorkspace = Path.TrimEndingDirectorySeparator(Path.GetFullPath(workspaceRoot));
         var repository = FindRepositoryRoot(root);
-        var displayBase = IsWithin(workspaceRoot, root) ? workspaceRoot : repository ?? root;
-        var ignore = includeIgnored ? IgnoreStack.None : LoadIgnore(root, repository, loadRules);
+        var withinWorkspace = IsWithin(normalizedWorkspace, root);
+        var displayBase = withinWorkspace ? normalizedWorkspace : repository ?? root;
+        var ignoreStop = repository ?? (withinWorkspace ? normalizedWorkspace : null);
+        var ignore = includeIgnored ? IgnoreStack.None : LoadIgnore(root, repository, ignoreStop, loadRules);
         return new SearchScope(root, rootPath, displayBase, DirectoryPath(displayBase), ignore);
     }
 
@@ -104,19 +107,19 @@ internal sealed class SearchScope
     }
 
     /// <summary>
-    /// 仓库根 → 检索根沿途每一层 .gitignore（仓库根的 .git/info/exclude 先入栈，同层 .gitignore 覆盖它）。
-    /// 没有仓库根时只读检索根自己的 .gitignore：git 语义下不存在"无仓库却继承祖先规则"这回事，
-    /// 但起点自己的规则无论如何都必须生效。
+    /// 仓库根（或非 Git 工作区内的工作区根）→ 检索根沿途每一层 .gitignore（仓库根的 .git/info/exclude 先入栈，同层 .gitignore 覆盖它）。
+    /// 工作区外且没有仓库根时只读检索根自己的 .gitignore：git 语义下不存在"无仓库却继承外部祖先规则"这回事，
+    /// 但起点自己的规则以及同一工作区根的 .gitignore 无论如何都必须生效。
     /// </summary>
-    private static IgnoreStack LoadIgnore(string root, string? repository, Func<string, GitIgnoreRules> loadRules)
+    private static IgnoreStack LoadIgnore(string root, string? repository, string? stopRoot, Func<string, GitIgnoreRules> loadRules)
     {
         var chain = new List<string>();
         var current = root;
         while (chain.Count < MaxAncestorDepth)
         {
             chain.Add(current);
-            if (repository is not null && string.Equals(current, repository, PathComparison)) break;
-            if (repository is null) break;
+            if (stopRoot is not null && string.Equals(current, stopRoot, PathComparison)) break;
+            if (stopRoot is null) break;
             var parent = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(current));
             if (parent is null || string.Equals(parent, current, PathComparison)) break;
             current = parent;

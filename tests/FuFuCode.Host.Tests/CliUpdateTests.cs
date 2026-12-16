@@ -42,6 +42,10 @@ internal static class CliUpdateTests
 
             // 3. 发布构建通过 UpdateService 检查更新（离线 stub）
             var zipSha = new string('a', 64);
+            var rid = UpdateService.DefaultRuntimeIdentifier();
+            var linuxAsset = rid.StartsWith("win-", StringComparison.OrdinalIgnoreCase)
+                ? "FuFuCode-2.1.0-linux-x64.tar.gz"
+                : $"FuFuCode-2.1.0-{rid}.tar.gz";
             var releaseJson = $$"""
             {
               "tag_name": "v2.1.0",
@@ -50,7 +54,8 @@ internal static class CliUpdateTests
               "body": "Minor update",
               "published_at": "2026-12-08T10:00:00Z",
               "assets": [
-                {"name": "FuFuCodeNative.zip", "browser_download_url": "https://example.invalid/FuFuCodeNative.zip", "size": 2048, "digest": "sha256:{{zipSha}}"}
+                {"name": "FuFuCodeNative.zip", "browser_download_url": "https://example.invalid/FuFuCodeNative.zip", "size": 2048, "digest": "sha256:{{zipSha}}"},
+                {"name": "{{linuxAsset}}", "browser_download_url": "https://example.invalid/{{linuxAsset}}", "size": 2048, "digest": "sha256:{{zipSha}}"}
               ]
             }
             """;
@@ -181,10 +186,15 @@ internal static class CliUpdateTests
 
     private sealed class StubHandler(string json) : HttpMessageHandler
     {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var body = request.RequestUri?.AbsolutePath.EndsWith("/releases", StringComparison.Ordinal) == true
+                ? $"[{json}]"
+                : json;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new StringContent(json, Encoding.UTF8, "application/json"),
+                Content = new StringContent(body, Encoding.UTF8, "application/json"),
             });
+        }
     }
 }

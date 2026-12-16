@@ -39,6 +39,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     private SessionEvent.TurnSettled? _settled;
     // 本端已提交、宿主还没宣布空闲的回合（其他窗口发起的回合也算）。
     private bool _workerPending;
+    private bool _sawHostBusy;
     private bool _settledWhileInflight;
     private int _inflight;
     private bool _closing;
@@ -408,6 +409,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
             {
                 _inflight++;
                 _workerPending = true;
+                _sawHostBusy = false;
                 _settledWhileInflight = false;
             }
             if (immediate) _projection.ExpectUserImages(display);
@@ -424,6 +426,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
                 {
                     _projection.ExpectUserImages(null);
                     _workerPending = _remote.State.Busy;
+                    _sawHostBusy = _workerPending;
                 }
             }
             throw;
@@ -438,6 +441,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
                     {
                         _settledWhileInflight = false;
                         _workerPending = false;
+                        _sawHostBusy = false;
                     }
                 }
         }
@@ -723,6 +727,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         if (e is SessionEvent.ActivityChanged { Activity: SessionActivity.Running } or SessionEvent.QueueChanged { QueuedCount: > 0 })
         {
             _workerPending = true;
+            _sawHostBusy = true;
             _settledWhileInflight = false;
         }
         if (e is SessionEvent.TurnSettled or SessionEvent.ActivityChanged { Activity: SessionActivity.Cancelling })
@@ -737,6 +742,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
             _inflight == 0)
         {
             _workerPending = false;
+            _sawHostBusy = false;
             _settledWhileInflight = false;
         }
         _projection.OnEvent(e);
@@ -744,15 +750,21 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
 
     private void OnStateLocked(HostSessionState state)
     {
-        if (!state.Busy)
+        if (state.Busy)
+        {
+            _sawHostBusy = true;
+        }
+        else
         {
             var hadSettled = _settled is not null;
             FlushSettledLocked();
-            if (_workerPending)
+            // 避免回合尚未被宿主确认 Busy 时，前序操作残留的 Busy=false 状态帧误发“已完成”。
+            if (_workerPending && (hadSettled || _sawHostBusy))
             {
                 if (_inflight == 0)
                 {
                     _workerPending = false;
+                    _sawHostBusy = false;
                     _settledWhileInflight = false;
                 }
                 else
@@ -783,6 +795,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         if (_inflight == 0)
         {
             _workerPending = false;
+            _sawHostBusy = false;
             _settledWhileInflight = false;
         }
         else
@@ -812,6 +825,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         }
         _projection.Seed(state, snapshot.Timeline);
         _workerPending = state.Busy || _inflight > 0;
+        _sawHostBusy = state.Busy;
         if (announceHistory || state.Queue.Count > 0)
             _events.Writer.TryWrite(new TuiEvent.QueueUpdated(state.Queue.Select(q => new FuiQueueEntry(q.Text, q.Steering)).ToArray()));
         if (state.Busy) _events.Writer.TryWrite(new TuiEvent.Status(BusyText(state), true));

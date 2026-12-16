@@ -14,6 +14,7 @@ namespace FuFuCode.Core;
 public sealed class LocalMagpieCredentialResolver : ICredentialResolver
 {
     public const string MagpieEnvironmentVariable = "MAGPIE_API_KEY";
+    public const string ChrixHostGateway = "host.chrix.internal";
     public static readonly string LocalMagpieKey = string.Concat("magpie", "-", "fufucode");
 
     private readonly string _settingsPath;
@@ -66,7 +67,12 @@ public sealed class LocalMagpieCredentialResolver : ICredentialResolver
             return false;
         if (!Uri.TryCreate(baseUrl?.Trim(), UriKind.Absolute, out var uri))
             return false;
-        return uri.IsLoopback && uri.Scheme is "http" or "https";
+        if (uri.Scheme is not ("http" or "https"))
+            return false;
+        if (uri.IsLoopback)
+            return true;
+        return OperatingSystem.IsLinux() &&
+               string.Equals(uri.Host, ChrixHostGateway, StringComparison.OrdinalIgnoreCase);
     }
 
     public static bool IsLocalMagpieEndpoint(string settingsPath)

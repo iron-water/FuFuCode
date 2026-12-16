@@ -185,7 +185,9 @@ internal static class FuiDoctor
         Section("终端与图形");
         Row("终端", $"{detection.Profile.Family} · {detection.Transport}");
         Row("尺寸", FormatGeometry(runtime));
-        Row("UTF-8", $"code page {runtime.CurrentCodePage}（启动前 {runtime.OriginalCodePage}）· {runtime.EncodingName}");
+        Row("UTF-8", detection.WindowsConsole
+            ? $"code page {runtime.CurrentCodePage}（启动前 {runtime.OriginalCodePage}）· {runtime.EncodingName}"
+            : runtime.EncodingName);
         Row("keyboard", FormatKeyboardProtocol(settings, runtime));
         Row("bracketed paste", runtime.BracketedPasteEnabled ? "已发送启用；终端应答未探测" : "关闭");
         Row("mouse", runtime.MouseEnabled ? "SGR 1006 + 滚轮" : "关闭");
@@ -329,7 +331,10 @@ internal static class FuiDoctor
         {
             new("family", "终端", $"{detection.Profile.Family} · {detection.Transport}"),
             new("geometry", "尺寸", FormatGeometry(runtime)),
-            new("utf8", "UTF-8 / code page", $"{runtime.EncodingName} · 当前 {runtime.CurrentCodePage} · 启动前 {runtime.OriginalCodePage}"),
+            new("utf8", detection.WindowsConsole ? "UTF-8 / code page" : "UTF-8",
+                detection.WindowsConsole
+                    ? $"{runtime.EncodingName} · 当前 {runtime.CurrentCodePage} · 启动前 {runtime.OriginalCodePage}"
+                    : runtime.EncodingName),
             new("keyboard", "键盘协议", FormatKeyboardProtocol(settings, runtime)),
             new("paste", "bracketed paste", runtime.BracketedPasteEnabled ? "已发送启用；终端应答未探测" : "关闭"),
             new("mouse", "mouse", runtime.MouseEnabled ? "SGR 1006；滚轮由设置控制" : "关闭"),

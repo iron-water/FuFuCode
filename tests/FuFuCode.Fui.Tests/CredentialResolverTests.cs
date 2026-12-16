@@ -37,6 +37,24 @@ internal static class CredentialResolverTests
                     new StaticResolver(null)) is null,
                 "draft remote Magpie endpoint incorrectly received the local key");
 
+            var chrixResolved = await LocalMagpieCredentialResolver.ResolveForEndpointAsync(
+                "Magpie", "http://host.chrix.internal:3425/v1", LocalMagpieCredentialResolver.MagpieEnvironmentVariable,
+                new StaticResolver(null));
+            if (OperatingSystem.IsLinux())
+            {
+                Check(chrixResolved == LocalMagpieCredentialResolver.LocalMagpieKey,
+                    "Linux Chrix host gateway Magpie endpoint did not resolve the local gateway key");
+            }
+            else
+            {
+                Check(chrixResolved is null,
+                    "non-Linux host must not treat host.chrix.internal as local Magpie");
+            }
+            Check(await LocalMagpieCredentialResolver.ResolveForEndpointAsync(
+                    "Magpie", "http://host.chrix.internal.evil.invalid:3425/v1", LocalMagpieCredentialResolver.MagpieEnvironmentVariable,
+                    new StaticResolver(null)) is null,
+                "spoofed host.chrix.internal subdomain incorrectly received the local key");
+
             // External settings update (e.g. Magpie changing selectedModel) must survive an unrelated in-process Update.
             var store = new AppSettingsStore(layout);
             Check(store.Current.SelectedModel == "auto/deepseek-v4.1-flash", "initial model loaded");

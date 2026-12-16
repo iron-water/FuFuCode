@@ -1,11 +1,14 @@
 {
   "name": "fufu-magpie",
-  "version": "0.3.2",
-  "description": "Magpie connect-only agent plugin for FuFuCode (Desktop App & FUI): sync the shared Magpie gateway endpoint, model catalog, and default thinking level",
+  "version": "0.4.0",
+  "description": "Magpie connect-only agent plugin for FuFuCode (Desktop App, FUI, and FUI on Chrix): sync the shared Magpie gateway endpoint, model catalog, and default thinking level",
   "author": "iron-water",
   "type": "module",
+  "main": "./index.mjs",
   "files": [
     "fufucode.agent.js",
+    "index.mjs",
+    "chrix-sync.mjs",
     "README.md",
     "LICENSE"
   ],
@@ -18,6 +21,7 @@
     "fui",
     "fumo",
     "fumocode",
+    "chrix",
     "llm-gateway",
     "windows"
   ],

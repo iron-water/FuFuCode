@@ -49,9 +49,9 @@ public sealed class SidebarContextExtension : IExtension
             var ratio = Math.Clamp(usedTokens.Value / (double)window.Value, 0.0, 1.0);
             var barTone = compactionPoint is > 0 && usedTokens.Value >= compactionPoint.Value ? SidebarPanelTone.Error
                 : ratio >= 0.70 ? SidebarPanelTone.Warning : SidebarPanelTone.Success;
-            Line($"{RenderBar(ratio)} {ratio:P1}", barTone, "context");
+            Line($"{RenderBar(ratio)} {FmtPct(ratio)}", barTone, "context");
             Line($"已用 {FmtTok(usedTokens.Value)} / {FmtTok(window.Value)}", SidebarPanelTone.Plain, "context");
-            metrics.Add(new("已用 / 容量", $"{FmtTok(usedTokens.Value)} / {FmtTok(window.Value)} ({ratio:P1})"));
+            metrics.Add(new("已用 / 容量", $"{FmtTok(usedTokens.Value)} / {FmtTok(window.Value)} ({FmtPct(ratio)})"));
             if (compactionPoint is > 0)
                 Line($"压缩点 {FmtTok(compactionPoint.Value)} ({Math.Round(threshold * 100):0}%)", SidebarPanelTone.Quiet, "context");
             var remain = Math.Max(0, window.Value - usedTokens.Value);
@@ -96,8 +96,8 @@ public sealed class SidebarContextExtension : IExtension
                 if (round.HitRate is { } hitRate)
                 {
                     var hitTone = hitRate >= 0.50 ? SidebarPanelTone.Success : SidebarPanelTone.Info;
-                    Line($"缓存命中：{hitRate:P1} ({FmtOptTok(round.CachedTokens)}/{FmtOptTok(round.PromptTokens)})", hitTone, "context");
-                    metrics.Add(new("缓存命中", $"{hitRate:P1}"));
+                    Line($"缓存命中：{FmtPct(hitRate)} ({FmtOptTok(round.CachedTokens)}/{FmtOptTok(round.PromptTokens)})", hitTone, "context");
+                    metrics.Add(new("缓存命中", FmtPct(hitRate)));
                 }
                 else if (round.State == ContextUsageState.Measured && !string.IsNullOrWhiteSpace(round.CacheUnknownReason))
                 {
@@ -242,6 +242,9 @@ public sealed class SidebarContextExtension : IExtension
     };
 
     private static string FmtOptTok(long? value) => value is { } v ? FmtTok(v) : "未知";
+
+    private static string FmtPct(double ratio) =>
+        (ratio * 100.0).ToString("0.0", CultureInfo.InvariantCulture) + "%";
 
     private static string? FmtSpeed(double? tps) =>
         tps is > 0.05 ? $"{tps.Value:0.0} tok/s" : null;

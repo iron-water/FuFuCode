@@ -51,6 +51,14 @@ internal static class ProviderSetupTests
         Check(FuiProviderSetup.TryNormalizeEndpoint(
             "http://127.0.0.1:3425/v1", out var magpie, out var magpieError), magpieError);
         Eq("magpie", magpie.ProviderName, "the default loopback gateway is identified as Magpie");
+        Eq("MAGPIE_API_KEY", FuiProviderSetup.EnvironmentNameFor("magpie"),
+            "the Magpie provider keeps its stable environment name");
+        if (OperatingSystem.IsLinux())
+        {
+            Check(FuiProviderSetup.TryNormalizeEndpoint(
+                "http://host.chrix.internal:3425/v1", out var chrixMagpie, out var chrixMagpieError), chrixMagpieError);
+            Eq("magpie", chrixMagpie.ProviderName, "the Chrix host gateway on port 3425 is identified as Magpie on Linux");
+        }
         Check(FuiProviderSetup.IsEnvironmentReference("env:FUI_TEST_KEY", out var environment) &&
               environment == "FUI_TEST_KEY", "env references are parsed without a secret value");
         Check(!FuiProviderSetup.IsEnvironmentReference("env:BAD-NAME", out _), "invalid environment names are rejected");
@@ -206,6 +214,23 @@ internal static class ProviderSetupTests
                 "the Magpie preset keeps its stable credential slot");
         }
         finally { await ui.FinishAsync(); }
+
+        if (OperatingSystem.IsLinux())
+        {
+            var prev = Environment.GetEnvironmentVariable("CHRIX_GUEST");
+            try
+            {
+                Environment.SetEnvironmentVariable("CHRIX_GUEST", "1");
+                var chrixPreset = FuiProviderPreset.Find("magpie") ??
+                                  throw new InvalidOperationException("Magpie preset missing");
+                Eq("http://host.chrix.internal:3425/v1", chrixPreset.BaseUrl,
+                    "Magpie preset defaults to host.chrix.internal inside Chrix guest");
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("CHRIX_GUEST", prev);
+            }
+        }
     }
 
     private static void Replace(TuiController ui, string text)

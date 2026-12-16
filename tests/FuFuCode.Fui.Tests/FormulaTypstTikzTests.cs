@@ -329,8 +329,15 @@ internal static class FormulaTypstTikzTests
         TypstRaster.ClearCache();
 
         var typstBin = TypstRaster.DetectBinary(forceRefresh: true);
-        Check(typstBin is not null && File.Exists(typstBin),
-            $"live typst binary detected (expected typst binary in PATH or ~/.cargo/bin, got: {typstBin ?? "<null>"})");
+        if (typstBin is null || !File.Exists(typstBin))
+        {
+            var missing = TypstRaster.RenderDocument("= Missing", 64, DarkCell, new FormulaRenderOptions(IsDark: true), out var missingDiag);
+            Check(missing is null && !string.IsNullOrWhiteSpace(missingDiag),
+                $"Typst reports clean diagnostic when typst binary is absent ({missingDiag})");
+            Console.WriteLine("  SKIP: live typst binary not installed in PATH or ~/.cargo/bin; skipping live Typst render checks");
+            return;
+        }
+        Check(File.Exists(typstBin), $"live typst binary detected ({typstBin})");
 
         // 1. Live full ```typst document (heading + table + colored box + equation)
         var typstDoc = """
