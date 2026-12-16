@@ -107,7 +107,7 @@ internal sealed partial class TuiController
             return;
         }
         // DEC 1002 reports motion while dragging. A preview never changes the target of an action or the hook.
-        if (view.Inbox || view.Pending != null || view.BillOpen) return;
+        if (view.Inbox || view.Pending != null || view.LifetimeIndex != null || view.BillOpen) return;
         if (mouse.IsLeftRelease) _labmen = view with { PreviewId = null };
         else if (mouse.Motion || mouse.IsRightClick)
         {
@@ -127,6 +127,13 @@ internal sealed partial class TuiController
         var team = v.Team;
         var member = v.Member;
         var clear = v.ClearConfirmation();
+        // A deliberate refresh or team switch cancels the policy review before handling the key.
+        if (v.EditingLifetime && key is ConsoleKey.R or ConsoleKey.LeftArrow or ConsoleKey.RightArrow) v = clear;
+        if (v.LifetimeIndex != null)
+        {
+            _labmen = v.PickLifetime(key);
+            return;
+        }
         if (v.Pending != null)
         {
             if (key == ConsoleKey.Escape) _labmen = clear;
@@ -186,6 +193,7 @@ internal sealed partial class TuiController
         switch (key)
         {
             case ConsoleKey.R: RequestLabmen(new("list")); break;
+            case ConsoleKey.L when team != null:
             case ConsoleKey.A or ConsoleKey.D when !v.Inbox && team != null:
                 _labmen = key == ConsoleKey.A && (_busy || _send != null)
                     ? clear with { Message = "请等待当前会话空闲后再接入。" }

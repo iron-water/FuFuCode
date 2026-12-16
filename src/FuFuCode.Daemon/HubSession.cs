@@ -244,6 +244,7 @@ internal sealed partial class HubSession : IAsyncDisposable
         {
             if (_closed) return;
             _timeline.Apply(e);
+            if (!delta) TrackActivityLocked(e);
             switch (e)
             {
                 case SessionEvent.ActivityChanged changed:

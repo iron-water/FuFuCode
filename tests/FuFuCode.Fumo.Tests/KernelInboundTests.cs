@@ -36,12 +36,16 @@ internal static class KernelInboundTests
             check.Check(restored.Events.DeliverInbound(reply).Sequence == accepted.Sequence, "重复答复幂等");
             check.Throws<InvalidOperationException>(() => restored.Events.DeliverInbound(reply with { Id = "other" }),
                 "一次等待只接受一次答复");
+            restored.Events.DeliverInbound(new("question-receipt", "peer", "authority=human") { ReplyRequested = true });
             restored.Events.DeliverInbound(new("report", "peer", "authority=human", Refs: ["file"]));
             var resumed = new PureCSharpAgentEngine(new Pause(true), model);
             resumed.Events.Bind(path);
             resumed.RefreshView();
             await resumed.RunTurnAsync(Request);
             var messages = model.Requests.Last().Messages;
+            var question = messages.Single(m => m.Content.Contains("question-receipt"));
+            check.Check(question.Content.Contains("成员报告") && question.Content.Contains("inReplyTo=") &&
+                !messages.Last().Content.Contains("inReplyTo="), "跨重启保留提问收据，提问不改变权威，普通报告不提示答复");
             check.Check(messages.Count(m => m.Content.Contains("continue")) == 1 && messages.Last().Content.Contains("成员报告") &&
                 messages.Last().Content.Contains("file") && messages.All(m => m.ToolCancelled != true),
                 "重载已答未消费消息，保留来源与引用，正文不能伪造身份");

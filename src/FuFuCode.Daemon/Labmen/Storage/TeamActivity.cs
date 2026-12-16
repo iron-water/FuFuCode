@@ -34,6 +34,17 @@ internal sealed class TeamActivity
                     _paths[member.Id] = member.OperatorId is { } issuer ? _paths.GetValueOrDefault(issuer) : 0;
                     continue;
                 }
+                // Reusing an idle member starts another branch of work. Its previous history and
+                // the delegating member's path are prerequisites, not two additive intervals.
+                // Never infer causality from an operator ID alone (e.g. human input or passive reports).
+                if (before.State == "idle" && member.State == "running")
+                {
+                    var dispatch = change.Kind == "intent" ? change.Notice :
+                        change.Intents?.FirstOrDefault(n => n.To == member.Id);
+                    if (dispatch is { Delivery: not "passive" } && dispatch.To == member.Id &&
+                        _paths.TryGetValue(dispatch.From, out var senderPath))
+                        _paths[member.Id] = Math.Max(senderPath, _paths.GetValueOrDefault(member.Id));
+                }
                 if (before.WaitCall == null || member.WaitCall != null || member.State != "running") continue;
                 var dependency = before.WaitingFor is { } target
                     ? _paths.GetValueOrDefault(target)

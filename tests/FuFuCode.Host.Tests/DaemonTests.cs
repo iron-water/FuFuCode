@@ -90,6 +90,11 @@ internal static class DaemonTests
         await Case("labmen: explicit wait deadlines across restart", LabmenWaitDeadlineTests.RunAsync);
         await Case("labmen: scheduling script", TeamRoutingTests.SchedulingAsync);
         await Case("labmen: recovery at the durable settlement boundary", LabmenRecoveryTests.ReconcileAsync);
+        await Case("labmen: blocked receiver handoff and window replay", LabmenHandoffTests.BlockedReplayAsync);
+        await Case("labmen: nonblocking ask settles independently", LabmenHandoffTests.AsyncQuestionAsync);
+        await Case("labmen: reply path expiry", LabmenHandoffTests.ReplyExpiryAsync);
+        await Case("labmen: transient activity projection", LabmenHandoffTests.ActivityAsync);
+        await Case("labmen: opt-in scheduled teams", LabmenCronTests.RunAsync);
         await Case("labmen: recovery excludes live background commands", LabmenRecoveryTests.ReplyDuringCommandAsync);
         await Case("labmen: CLI and MCP", LabmenCliTests.RunAsync);
         await Case("labmen: workspace", LabmenWorkspaceTests.RunAsync);
@@ -98,6 +103,8 @@ internal static class DaemonTests
         await Case("labmen: conflict watch and revocation", LabmenConflictTests.RunAsync);
         await Case("labmen: opt-in board scribe", LabmenScribeTests.RunAsync);
         await Case("labmen: workspace lifecycle", LabmenWorkspaceLifecycleTests.RunAsync);
+        await Case("labmen: interrupted export (default)", () => LabmenWorkspaceLifecycleTests.InterruptedExportAsync(true));
+        await Case("labmen: interrupted export (shadow)", () => LabmenWorkspaceLifecycleTests.InterruptedExportAsync(false));
         await Case("labmen: deferred workspace", DeferredWorkspaceTests.RunAsync);
         await Case("labmen: headless human interactions", HumanInteractionTests.RunAsync);
         await Case("labmen: team frame wire and hook migration", TeamFrameTests.WireAndMigrationAsync);

@@ -209,7 +209,7 @@ internal sealed partial class HostConnection(HostRuntime runtime, WebSocket sock
                 return hub.Manager.SetProjectTrustDecision(trust.ProjectPath, trust.Decision);
             }
             case HostProtocol.Ops.Team:
-                return await hub.Teams.ExecuteAsync(Args<TeamCommand>(request), null, token).ConfigureAwait(false);
+                return hub.Teams.WithActivity(await hub.Teams.ExecuteAsync(Args<TeamCommand>(request), null, token).ConfigureAwait(false));
             case HostProtocol.Ops.TeamExternal:
             {
                 var command = Args<TeamCommand>(request);

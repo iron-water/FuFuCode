@@ -78,11 +78,11 @@ internal sealed partial class LabmenView
         _points = Positions(graph);
         _map.Width = _points.Values.Select(p => p.X + 218).DefaultIfEmpty().Max();
         _map.Height = _points.Values.Select(p => p.Y + 68).DefaultIfEmpty().Max();
-        _status.Text = $"{team.Goal}   ·   {team.Members.Length} 位成员   ·   显示 {graph.Nodes.Length} 个节点   ·   {graph.Edges.Length} 条连接";
-        ToolTip.SetTip(_status, $"团队 {team.Id}\n{team.Goal}");
+        _status.Text = $"{TeamPresentation.State(team)} · {LifetimeSummary(team)} · {team.Members.Length} 位成员 · 显示 {graph.Nodes.Length} 个节点 · {graph.Edges.Length} 条连接 · {Short(team.Goal)}";
+        ToolTip.SetTip(_status, $"团队 {team.Id}\n{team.Goal}\n{LifetimeSummary(team)}");
 
         string Name(string id) => id == "human" ? "人工答复" : members.GetValueOrDefault(id)?.Name ?? id;
-        var human = team.Inbox.Where(i => i.To == "human" && i.Delivery is ("ask" or "approval")).ToLookup(i => i.From, i => i.Delivery);
+        var human = team.Inbox.Where(i => TeamPresentation.NeedsAction(i) && i.Delivery is ("ask" or "approval")).ToLookup(i => i.From, i => i.Delivery);
         var waits = graph.Edges.Where(e => e.Kind == "wait").ToLookup(e => e.From, e => e.To);
         foreach (var edge in graph.Edges.OrderBy(e => e.Kind is "wait" or "conflict"))
         {
@@ -116,16 +116,27 @@ internal sealed partial class LabmenView
             node.Width = 164;
             node.Height = 40;
             node.Margin = default;
-            node.Content = new TextBlock { Text = caption, TextTrimming = TextTrimming.CharacterEllipsis };
+            var activity = TeamPresentation.Activity(m);
+            node.Padding = new Thickness(7, 0);
+            node.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+            node.Content = new StackPanel
+            {
+                Children =
+                {
+                    new TextBlock { Text = caption, TextTrimming = TextTrimming.CharacterEllipsis },
+                    new TextBlock { Text = activity, FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis },
+                },
+            };
             if (_attention.Contains(m.Id)) node.Bind(Button.ForegroundProperty, new DynamicResourceExtension("AppCriticalForeground"));
             var tip = new StackPanel { MaxWidth = 350, Spacing = 5 };
             tip.Children.Add(new TextBlock { Text = $"{m.Name} · {m.State}", FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+            tip.Children.Add(Label("活动：" + activity));
             tip.Children.Add(Label(goal));
             if (wait is not null) tip.Children.Add(Label(wait));
             if (summary.Length > 0) tip.Children.Add(Label(summary));
             ToolTip.SetTip(node, tip);
             AutomationProperties.SetAutomationId(node, "labmen-node-" + m.Id);
-            AutomationProperties.SetName(node, $"{caption} · {m.State} · {summary}");
+            AutomationProperties.SetName(node, $"{caption} · {m.State} · 活动：{activity} · {summary}");
             var point = _points[m.Id];
             Place(node, point.X, point.Y);
             if (n.Column == 0 || n.Descendants == 0) continue;
@@ -181,7 +192,7 @@ internal sealed partial class LabmenView
         Canvas.SetLeft(_highlight, point.X - 3);
         Canvas.SetTop(_highlight, point.Y - 3);
         _overview.Update();
-        _detail.Text = $"{member.Name}   ·   {member.State}   ·   {member.Workspace}   ·   {member.TokenDisplay} tokens   {_descriptions[member.Id]}" +
+        _detail.Text = $"{member.Name}   ·   活动：{TeamPresentation.Activity(member)}   ·   {member.State}   ·   {member.Workspace}   ·   {member.TokenDisplay} tokens\n{_descriptions[member.Id]}" +
             (member.Result is { } result ? $"\n{result}" : "");
         ToolTip.SetTip(_detail, _detail.Text);
     }

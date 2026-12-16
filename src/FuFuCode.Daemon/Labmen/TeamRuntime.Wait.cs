@@ -195,27 +195,43 @@ internal sealed partial class TeamRuntime
     private TeamSnapshot WakeWaitersLocked(TeamSnapshot team, List<TeamNotice> notices, string? sourceId = null,
         bool deferAdmission = false)
     {
-        var nextState = deferAdmission ? "suspended" : "running";
-        foreach (var waiter in team.Members.ToArray())
+        deferAdmission |= _pausedWaitTeams.Contains(team.Id);
+        team = SettleQuestionsLocked(team, notices, deferAdmission);
+        foreach (var waiter in team.Members)
         {
-            var latestWaiter = team.Members.FirstOrDefault(m => m.Id == waiter.Id);
-            if (latestWaiter is not { State: "suspended", WaitCall: { } call }) continue;
-            if (team.Inbox.FirstOrDefault(n => n.From == latestWaiter.Id && n.Delivery == "ask" && n.Id == call) is { } question)
+            if (waiter is not { State: "suspended", WaitCall: { } call } ||
+                team.Inbox.Any(n => n.From == waiter.Id && n.Delivery == "ask" && n.Id == call)) continue;
+            team = CompleteWaitLocked(team, waiter, sourceId, deferAdmission, out var notice);
+            if (notice != null) notices.Add(notice);
+        }
+        return team;
+    }
+
+    private TeamSnapshot SettleQuestionsLocked(TeamSnapshot team, List<TeamNotice> notices, bool deferAdmission)
+    {
+        // The inbox, not WaitCall, owns questions: a non-blocking ask can outlive its turn
+        // and even coexist with a different blocking wait. Never clear that other wait.
+        foreach (var question in team.Inbox.Where(n => n.Delivery == "ask" && n.To != "human"))
+        {
+            var target = team.Members.FirstOrDefault(m => m.Id == question.To);
+            var asker = Member(team, question.From);
+            var active = target != null && target.State is not ("failed" or "canceled" or "ended");
+            if (active && !CannotAct(asker) && CanRoute(team, target!, asker)) continue;
+            team = team with { Inbox = team.Inbox.Where(n => n.DeliveryId != question.DeliveryId).ToArray() };
+            if (CannotAct(asker))
             {
-                if (question.To == "human") continue;
-                var target = team.Members.FirstOrDefault(m => m.Id == question.To);
-                if (target != null && target.State is not ("failed" or "canceled" or "ended")) continue;
-                var reason = target == null
-                    ? $"提问目标 {question.To} 已不在团队内。"
-                    : $"提问目标 {target.Name} ({target.Id}) 已进入 {target.State} 状态（{(string.IsNullOrWhiteSpace(target.Result) ? "未返回结果" : target.Result)}），无法继续答复。";
-                var reply = new TeamNotice(Key(), "host", latestWaiter.Id, reason, "reply", DateTimeOffset.UtcNow, call);
-                team = Save(Replace(team with { Inbox = team.Inbox.Where(n => n.DeliveryId != question.DeliveryId).ToArray() },
-                    latestWaiter with { State = nextState, WaitingFor = null, WaitCall = null, WaitDeadline = null }), "intent", reply);
-                notices.Add(reply);
+                team = Save(team, "interaction-closed");
                 continue;
             }
-            team = CompleteWaitLocked(team, latestWaiter, sourceId, deferAdmission, out var notice);
-            if (notice != null) notices.Add(notice);
+            var reason = target == null ? $"提问目标 {question.To} 已不在团队内。"
+                : active ? $"提问目标 {target.Id} 的答复连接已失效，无法继续答复。"
+                : $"提问目标 {target.Id} 已进入 {target.State} 状态，无法继续答复。";
+            var reply = new TeamNotice(Key(), "host", asker.Id, reason, "reply", DateTimeOffset.UtcNow, question.Id);
+            if (asker.WaitCall == question.Id)
+                asker = asker with { WaitingFor = null, WaitCall = null, WaitDeadline = null };
+            if (asker.WaitCall == null) asker = asker with { State = deferAdmission ? "suspended" : "running" };
+            team = Save(Replace(team, asker), "intent", reply);
+            if (!deferAdmission) notices.Add(reply);
         }
         return team;
     }

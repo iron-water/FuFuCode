@@ -42,6 +42,7 @@ internal sealed partial class TeamRuntime
                 if (action == "suspend")
                 {
                     _pausedWaitTeams.Add(teamId);
+                    DisarmRoutesLocked(teamId);
                     foreach (var member in team.Members) DisarmWaitLocked(member.Id);
                 }
                 else
@@ -50,6 +51,7 @@ internal sealed partial class TeamRuntime
                     // Recover missed completions and expired deadlines as durable intents first.
                     // An unanswered wait retains its original UTC deadline, never a fresh budget.
                     team = WakeWaitersLocked(team, [], deferAdmission: true);
+                    ArmRoutesLocked(team);
                     foreach (var member in team.Members) ArmWaitLocked(teamId, member);
                 }
             }
@@ -65,6 +67,19 @@ internal sealed partial class TeamRuntime
                 var unowned = action == "resume" && HasUnownedEffects(session, native);
                 if (action == "resume" && !unowned &&
                     await TryReconcileSettlementAsync(teamId, candidate, session, log).ConfigureAwait(false)) continue;
+                if (action == "resume" && !unowned && log.IsBlocked)
+                {
+                    // A blocked receiver still owns a durable inbox. A crash could have left an
+                    // intent before its kernel append, or just before the team's receipt. Drain
+                    // those IDs *before* the unblocking reply. ReceiveInbound queues without a
+                    // slot while blocked. Keep the actual wake for the lifetime handoff below.
+                    var blocked = log.PendingSuspensions.Where(e => e.Result?.Suspension?.Blocking == true)
+                        .Select(e => e.Call?.Id).ToHashSet(StringComparer.Ordinal);
+                    if (!log.PendingSuspensions.Any(e => e.Call?.Name == LifetimeWait))
+                        foreach (var input in _store.Pending(teamId).Where(n => n.To == candidate.Id &&
+                            (n.Delivery != "reply" || !blocked.Contains(n.InReplyTo))))
+                            await DeliverAsync(teamId, input, token).ConfigureAwait(false);
+                }
                 TeamNotice? wake = null;
                 var wakeups = new List<TeamNotice>();
                 lock (_gate)
@@ -79,9 +94,7 @@ internal sealed partial class TeamRuntime
                         {
                             // The reply intent may have changed the member to running just before
                             // the window closed. Its existing K1 is the barrier until resume.
-                            if (log.PendingSuspensions.Any(e => e.Call?.Name == CapabilityNames.Team &&
-                                e.Result?.Suspension?.Blocking == true))
-                                Save(Replace(current, member with { State = "suspended" }), "suspended");
+                            Save(Replace(current, member with { State = "suspended" }), "suspended");
                             continue;
                         }
                         // The loop checks IsBlocked only after the complete tool batch and checkpoint. No cancellation
@@ -123,7 +136,7 @@ internal sealed partial class TeamRuntime
                             log.IsBlocked && pending?.Delivery != "reply") continue;
 
                         // A quick reopen merely disarms the barrier. The current turn will keep its original slot.
-                        if (session.State.Busy && marker != null && pending?.Delivery != "reply")
+                        if (session.State.Busy && marker != null && pending == null)
                         {
                             Save(Replace(current, member with { State = "running" }), "resumed");
                             continue;

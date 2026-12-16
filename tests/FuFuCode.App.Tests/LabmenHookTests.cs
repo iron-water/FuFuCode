@@ -18,6 +18,7 @@ internal static class LabmenHookTests
         CheckWindowTransitions(checks);
         CheckHostFacts(checks);
         CheckPending(checks);
+        CheckPublicationPrompts(checks);
     }
 
     private static void CheckWindowTransitions(Checks checks)
@@ -51,6 +52,16 @@ internal static class LabmenHookTests
         checks.Check(moves is [Root, Child], "Following another member moves the window directly without an intermediate close");
         Sync(AppPage.Chat, Child, visible: false);
         checks.Check(moves is [Root, Child, null], "Hiding the window explicitly can still release the hook");
+
+        var pending = new TaskCompletionSource();
+        checks.Check(MainWindow.InteractiveOrigin(Root, default) is null &&
+            MainWindow.InteractiveOrigin(Root, (Root, pending.Task)) is null &&
+            MainWindow.InteractiveOrigin(Root, (Child, Task.CompletedTask)) is null &&
+            MainWindow.InteractiveOrigin(Root, (null, Task.CompletedTask)) is null,
+            "A preloaded, pending, replaced or detached conversation cannot be a summon origin");
+        pending.SetResult();
+        checks.Equal(Root, MainWindow.InteractiveOrigin(Root, (Root, pending.Task)),
+            "An acknowledged visible chat remains the summon origin when opening topology");
     }
 
     private static TeamSnapshot Snapshot(params TeamNotice[] inbox) => new(Team, "Review", Now,
@@ -96,6 +107,25 @@ internal static class LabmenHookTests
         reopened.SyncTeamInbox([update]);
         checks.Check(reopened.TotalCount == 4 && reopened.LatestPrompt is null && reopened.Items.All(i => !i.IsProactive),
             "Reopening a window rehydrates history silently even under the Always notification policy");
+    }
+
+    private static void CheckPublicationPrompts(Checks checks)
+    {
+        using var center = new NotificationCenterViewModel(new NotificationPreferencesViewModel());
+        center.SetWindowFocused(false);
+        var request = new TeamNotice("check", "host", "human", "review generation", "publish_check", Now,
+            Refs: ["team", "old", "sealed", Child]);
+        var invalid = request with { Id = "invalid", Refs = ["team", "old", "sealed", Root] };
+        var other = request with { Id = "internal", To = Child };
+        var review = new TeamNotice("review", "host", "human", "complete", "review", Now);
+        var history = Snapshot(request, invalid, other, review);
+        center.SyncTeamInbox([history]);
+        checks.Check(center.TotalCount == 4 && center.PendingActionCount == 1 && center.Items.Count(i => i.IsProactive) == 1 &&
+            center.LatestPrompt is { SessionId: Child, RequiresAction: true, IsToolApproval: false },
+            "Only a valid human-directed host publication check prompts on hydration, not historical facts or malformed checks");
+        center.SyncTeamInbox([Snapshot(invalid, other, review)]);
+        checks.Check(center.PendingActionCount == 0 && center.LatestPrompt is null,
+            "When the publication check is resolved its pending human prompt clears");
     }
 
     private static void CheckPending(Checks checks)

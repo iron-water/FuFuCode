@@ -104,11 +104,14 @@ internal sealed class TeamProjection
                 throw new InvalidOperationException("A pending message ID cannot be reassigned.");
         }
         var before = Current;
+        // Never import transient phase labels back into a journal through a client snapshot.
+        var members = next.Members;
+        if (members.Any(m => m.Activity != null)) members = members.Select(m => m with { Activity = null }).ToArray();
         var at = next.Updated == default ? DateTimeOffset.UtcNow : next.Updated;
         if (before != null && at < before.Updated) at = before.Updated;
         return new(1, Sequence + 1, next.Id, kind, at, before?.Goal == next.Goal ? null : next.Goal,
             before?.DoneWhen == next.DoneWhen ? null : next.DoneWhen, before?.DoneWhen != next.DoneWhen,
-            TeamChanges<TeamMember>.Diff(before?.Members ?? [], next.Members, SameMember),
+            TeamChanges<TeamMember>.Diff(before?.Members ?? [], members, SameMember),
             TeamChanges<TeamEdge>.Diff(before?.Edges ?? [], next.Edges),
             TeamChanges<TeamNotice>.Diff(before?.Inbox ?? [], next.Inbox, SameNotice),
             TeamChanges<BoardEntry>.Diff(before?.Board ?? [], next.Board, SameEntry),
@@ -165,6 +168,14 @@ internal sealed class TeamProjection
         var bill = new TeamBill(wall, active, wall == 0 ? 0 : active / wall, members.Sum(m => m.Tokens),
             messages, questions, b.Failures + Entered("failed"), b.Cancellations + Entered("canceled"), waiting);
         var inbox = e.Inbox?.Apply(old?.Inbox ?? []) ?? old?.Inbox ?? [];
+        // If the host closed a question before the original handoff (e.g. the sole response
+        // route expired), replay must not dispatch the stale ask or manufacture a receipt.
+        if (e.Inbox != null && old != null && _pending.Values.Any(item => item.Delivery == "ask"))
+        {
+            var open = inbox.Where(item => item.Delivery == "ask").Select(item => item.DeliveryId).ToHashSet(StringComparer.Ordinal);
+            foreach (var question in old.Inbox.Where(item => item.Delivery == "ask" && !open.Contains(item.DeliveryId)))
+                _pending.Remove(question.DeliveryId);
+        }
         bill = _activity.Advance(b, bill, old, members, inbox, e, e.AfterRestart ? 0 : elapsed, messages != b.Messages);
         Current = new(e.TeamId, e.Goal ?? old?.Goal ?? throw new InvalidDataException("Missing team goal."), e.Time,
             members, e.Edges?.Apply(old?.Edges ?? []) ?? old?.Edges ?? [],

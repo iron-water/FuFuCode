@@ -18,17 +18,22 @@ internal sealed partial class LabmenView : Grid
     private readonly Func<string?> _origin;
     private readonly Func<string?, Task> _open;
     private readonly ComboBox _teams = new() { MinWidth = 160, MaxWidth = 340, PlaceholderText = "最近的团队" };
-    private readonly TextBox _goal = new() { PlaceholderText = "从当前对话调集成员，输入目标" };
+    private readonly TextBox _goal = new() { PlaceholderText = "输入调集目标" };
+    private readonly TextBlock _originLabel = Label("");
+    private readonly Button _summonButton;
+    private (string? Id, string? Team) _shownOrigin;
     private readonly TextBox _text = new() { PlaceholderText = "给选中的成员发消息" };
     private readonly TextBlock _condition = Label("");
     private readonly StackPanel _inbox = new() { Spacing = 10 };
     private readonly TextBlock _status = Label("");
     private readonly TextBlock _detail = Label("");
-    private readonly TextBlock _bill = Label("");
+    private readonly TextBlock _bill = new() { TextWrapping = TextWrapping.Wrap };
+    private readonly Expander _billPane = new() { HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch };
     private readonly Grid _actions = new();
     private readonly Button _publishButton;
     private readonly Dictionary<(string Team, string Id), TextBox> _replies = [];
     private TeamSnapshot[] _snapshots = [];
+    private bool _hasSnapshot;
     private TeamSnapshot? _team;
     private TeamMember? _member;
     private CancellationTokenSource? _visible;
@@ -61,13 +66,17 @@ internal sealed partial class LabmenView : Grid
         header.Children.Add(ButtonFor("返回对话", back));
         header.Children.Add(ButtonFor("新对话", () => open(null)));
         _attachButton = ButtonFor("接入当前对话", PrepareAttach);
+        _lifetimeButton = ButtonFor("存活策略", PrepareLifetime);
         _deleteButton = ButtonFor("删除整队", PrepareDelete);
         _attachButton.Margin = new(14, 0, 3, 0);
-        _attachButton.IsEnabled = _deleteButton.IsEnabled = false;
+        _attachButton.IsEnabled = _lifetimeButton.IsEnabled = _deleteButton.IsEnabled = false;
         header.Children.Add(_attachButton);
+        header.Children.Add(_lifetimeButton);
         header.Children.Add(_deleteButton);
         AddAt(this, header, 0);
-        AddAt(this, Editor(_goal, ButtonFor("调集", SummonAsync)), 1);
+        _summonButton = ButtonFor("调集", SummonAsync);
+        _summonButton.IsEnabled = false;
+        AddAt(this, new StackPanel { Spacing = 4, Children = { _originLabel, Editor(_goal, _summonButton) } }, 1);
         _condition.MaxLines = 2;
         _condition.IsVisible = false;
         AddAt(this, new StackPanel { Spacing = 4, Children = { _status, _condition, _confirmation } }, 2);
@@ -89,7 +98,8 @@ internal sealed partial class LabmenView : Grid
         ToolTip.SetTip(follow, "只打开所选成员的对话，不改变团队成员关系。");
         AddAt(_actions, Editor(_text, ButtonFor("发送", () => ActAsync("send")), ButtonFor("插话", () => ActAsync("steer")),
             _publishButton, follow, ButtonFor("停止", () => ActAsync("stop"))), 1);
-        AddAt(_actions, _bill, 2);
+        _billPane.Content = new ScrollViewer { MaxHeight = 150, Content = _bill };
+        AddAt(_actions, _billPane, 2);
         AddAt(this, _actions, 4);
         _teams.SelectionChanged += (_, _) =>
         {
@@ -101,6 +111,7 @@ internal sealed partial class LabmenView : Grid
         AttachedToVisualTree += async (_, _) =>
         {
             _visible = new();
+            RefreshTeamActions();
             if (_deferred is not null) ApplyDeferred();
             else await RefreshAsync();
         };
@@ -169,11 +180,13 @@ internal sealed partial class LabmenView : Grid
     private void ApplySnapshot(TeamSnapshot[] teams)
     {
         _deferred = null;
+        _hasSnapshot = true;
         var id = _requestedTeam ?? _team?.Id;
         _snapshots = teams.OrderByDescending(t => t.Updated).ThenBy(t => t.Id, StringComparer.Ordinal).ToArray();
         var teamIds = _snapshots.Select(t => t.Id).ToHashSet(StringComparer.Ordinal);
         foreach (var key in _branches.Keys.Where(k => !teamIds.Contains(k)).ToArray()) _branches.Remove(key);
-        var questions = _snapshots.SelectMany(t => t.Inbox.Where(n => n.Delivery == "ask").Select(n => (t.Id, n.DeliveryId))).ToHashSet();
+        var questions = _snapshots.SelectMany(t => t.Inbox.Where(n => n.Delivery == "ask" && TeamPresentation.NeedsAction(n))
+            .Select(n => (t.Id, n.DeliveryId))).ToHashSet();
         foreach (var key in _replies.Keys.Where(k => !questions.Contains(k)).ToArray()) _replies.Remove(key);
         _refreshing = true;
         try
@@ -242,9 +255,15 @@ internal sealed partial class LabmenView : Grid
 
     private Task SummonAsync()
     {
-        if (_origin() is not { } id || string.IsNullOrWhiteSpace(_goal.Text)) { _status.Text = "请打开对话并填写目标。"; return Task.CompletedTask; }
+        var id = _origin();
+        if (!_hasSnapshot || string.IsNullOrWhiteSpace(id) || _shownOrigin != (id, OriginTeam(_deferred ?? _snapshots, id)?.Id))
+        {
+            _status.Text = "调集起源不可用或已变化，请先打开对话并核对起源。";
+            return Task.CompletedTask;
+        }
+        if (string.IsNullOrWhiteSpace(_goal.Text)) { _status.Text = "请填写调集目标。"; return Task.CompletedTask; }
         var goal = _goal.Text.Trim();
-        return ExecuteAsync(new("summon", MemberId: id, Goal: goal, Tasks: [new(goal)]), () => { if (_goal.Text?.Trim() == goal) _goal.Text = ""; });
+        return ExecuteAsync(new("summon", _shownOrigin.Team, MemberId: id, Goal: goal, Tasks: [new(goal)]), () => { if (_goal.Text?.Trim() == goal) _goal.Text = ""; });
     }
     private Task ActAsync(string action)
     {
@@ -261,22 +280,24 @@ internal sealed partial class LabmenView : Grid
     }
 
     private static TeamOption TeamCaption(TeamSnapshot team) => new(team.Id,
-        $"{team.Updated.ToLocalTime():MM-dd HH:mm}  {Short(team.Goal)}  ·  运行 {team.ActiveSlots}/{team.Members.Length}  ·  {team.Bill.TokenDisplay} tokens");
+        $"{TeamPresentation.State(team)}  ·  {team.Updated.ToLocalTime():MM-dd HH:mm}  {Short(team.Goal)}  ·  运行 {team.ActiveSlots}/{team.Members.Length}  ·  {team.Bill.TokenDisplay} tokens");
 
     private static string BillText(TeamSnapshot team)
     {
         var bill = team.Bill;
-        return $"运行槽 {team.ActiveSlots}   ·   耗时 {bill.WallSeconds:F1}s   ·   并行度 {bill.EffectiveParallelism:F2}   ·   {bill.TokenDisplay} tokens   ·   等待 {bill.WaitSeconds:F1}s   ·   消息 {bill.Messages}   ·   提问 {bill.Questions}   ·   失败 {bill.Failures}   ·   取消 {bill.Cancellations}"
-            + $"\n发布核验 {bill.PublishChecks}   ·   已核验发布 {bill.VerifiedPublications}   ·   发布 {bill.Publications}   ·   导出 {bill.Exports}   ·   发布失败 {bill.PublicationFailures}   ·   冲突 {bill.Conflicts}   ·   死锁 {bill.Deadlocks}"
-            + $"\n关键路径 {bill.CriticalSeconds:F1}s   ·   墙钟差 {bill.LossSeconds:F1}s   ·   等人 {bill.HumanWaitSeconds:F1}s   ·   人工消息 {bill.HumanMessages}   ·   收件 {bill.InboxItems}"
-            + (bill.TokensPerPublication is { } cost ? $"   ·   每次发布 {cost:N0} tokens" : "");
+        return $"结果  ·  发布 {bill.Publications}  ·  导出 {bill.Exports}  ·  发布失败 {bill.PublicationFailures}  ·  发布核验 {bill.PublishChecks}  ·  已核验发布 {bill.VerifiedPublications}"
+            + $"\n速度  ·  墙钟 {bill.WallSeconds:F1}s  ·  活跃 {bill.ActiveSeconds:F1}s  ·  有效并行 {bill.EffectiveParallelism:F2}×  ·  关键路径 {bill.CriticalSeconds:F1}s  ·  墙钟差 {bill.LossSeconds:F1}s  ·  等待 {bill.WaitSeconds:F1}s"
+            + $"\n成本  ·  {bill.TokenDisplay} tokens  ·  未报告 {bill.UnknownTokenMessages} 条  ·  消息 {bill.Messages}"
+            + (bill.TokensPerPublication is { } cost ? $"  ·  每次发布 {cost:N0} tokens" : "")
+            + $"\n摩擦  ·  失败 {bill.Failures}  ·  取消 {bill.Cancellations}  ·  冲突 {bill.Conflicts}  ·  死锁 {bill.Deadlocks}"
+            + $"\n人工  ·  等人 {bill.HumanWaitSeconds:F1}s  ·  提问 {bill.Questions}  ·  人工消息 {bill.HumanMessages}  ·  收件 {bill.InboxItems}";
     }
 
     private void Show(TeamSnapshot? team)
     {
         var changed = _team?.Id != team?.Id;
         _team = team;
-        ToolTip.SetTip(_teams, team is null ? null : $"{team.Id} · {team.Goal}\n运行槽 {team.ActiveSlots}/{team.Members.Length} · {team.Bill.TokenDisplay} tokens");
+        ToolTip.SetTip(_teams, team is null ? null : $"{team.Id} · {team.Goal}\n{TeamPresentation.State(team)} · {LifetimeSummary(team)}\n运行槽 {team.ActiveSlots}/{team.Members.Length} · {team.Bill.TokenDisplay} tokens");
         _actions.IsVisible = team?.Members.Length > 0;
         _condition.IsVisible = !string.IsNullOrWhiteSpace(team?.DoneWhen);
         var assessment = team?.Bill.CompletionMet switch { true => " · 评估参考：满足", false => " · 评估参考：未满足", _ => "" };
@@ -288,27 +309,37 @@ internal sealed partial class LabmenView : Grid
         if (team is null)
         {
             ToolTip.SetTip(_status, null);
-            _status.Text = "暂无团队。输入目标后点击调集。";
+            _status.Text = "暂无团队。";
             ClearGraph();
             Select(null);
             return;
         }
         _bill.Text = BillText(team);
-        ToolTip.SetTip(_bill, _bill.Text);
+        _billPane.Header = $"团队账单  ·  {TeamPresentation.State(team)}  ·  运行槽 {team.ActiveSlots}  ·  {team.Bill.TokenDisplay} tokens";
         ShowGraph(team, _requestedMember, changed || _requestedTeam is not null);
-        if (team.Inbox.Length == 0) _inbox.Children.Add(Label("暂无消息"));
-        foreach (var item in team.Inbox.OrderByDescending(m => m.Time))
+        var notices = team.Inbox.Where(TeamPresentation.InInbox).OrderByDescending(m => m.Time).ToArray();
+        if (notices.Length == 0) _inbox.Children.Add(Label("暂无消息"));
+        foreach (var item in notices)
         {
             var from = team.Members.FirstOrDefault(m => m.Id == item.From)?.Name ?? item.From;
             _inbox.Children.Add(Label($"{from}   ·   {item.Time.ToLocalTime():MM-dd HH:mm}   ·   {item.Delivery}"));
             _inbox.Children.Add(new SelectableTextBlock { Text = item.Body, TextWrapping = TextWrapping.Wrap });
-            if (item.To != "human") continue;
+            // 冲突是可解除的宿主事实，不是要求人回答的请求。
+            if (team.ConflictResolution(item) is { } resolution)
+            {
+                var resolve = ButtonFor("解除冲突提示", () => ExecuteAsync(resolution));
+                ToolTip.SetTip(resolve, "仅确认解除这条提示，不会合并文件或更改工作区。");
+                _inbox.Children.Add(resolve);
+                continue;
+            }
+            if (!TeamPresentation.NeedsAction(item)) continue;
             if (team.PublicationConfirmation(item) is { } publish)
             {
                 _inbox.Children.Add(ButtonFor("核对封存版本", () => Review(new(publish, team, _member?.Id, _origin()),
                     "确认核验并发布", $"{item.Body}\n仅授权此版本发布到团队分支，不会导出或推送。")));
                 continue;
             }
+            if (item.From == "host") continue;
             if (item.Delivery == "approval" && _approve is not null)
             {
                 var decisions = new StackPanel { Orientation = Orientation.Horizontal };
@@ -316,13 +347,6 @@ internal sealed partial class LabmenView : Grid
                 decisions.Children.Add(ButtonFor("允许一次", () => Decide(true)));
                 decisions.Children.Add(ButtonFor("拒绝", () => Decide(false)));
                 _inbox.Children.Add(decisions);
-                continue;
-            }
-            if (team.ConflictResolution(item) is { } resolution)
-            {
-                var resolve = ButtonFor("解除冲突提示", () => ExecuteAsync(resolution));
-                ToolTip.SetTip(resolve, "仅确认解除这条提示，不会合并文件或更改工作区。");
-                _inbox.Children.Add(resolve);
                 continue;
             }
             if (item.Delivery != "ask") continue;

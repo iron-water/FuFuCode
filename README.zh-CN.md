@@ -329,7 +329,10 @@ fufucode team summon --wait "检查项目的测试覆盖"
 - **跟进任务**：不带 `--wait` 立即返回快照；带上后按任务顺序只返回本批新成员的结果。加 `--timeout 60` 表示最多等 60 秒，到期不取消成员。用 `fufucode team list`、`fufucode team status <teamId>`、`fufucode team bill <teamId>` 查看团队、进度与账单。用量 `?` 表示未知，`≥` 表示仅有部分数据。
 - **管理团队**：`fufucode team connect <teamId> <memberId> <otherId>` 引介两名成员；`fufucode team policy <teamId> <memberId>` 从标准输入读取 JSON 权限补丁，如 `{"requirePublishCheck":true}`。完整命令见 `fufucode team help`。
 - **查看拓扑**：在桌面端打开 Labmen，或在 FUI 输入 `/team`。终端按 `Space` 展开子树、`Tab` 切到收件箱、`B` 看账单；`A` 接入当前对话、`D` 删除整队，均需再次确认。查看拓扑不会关闭原对话。启用发布核验后，请在收件箱核对封存版本与验收条件再确认。
-- **隔离工作**：指定 `workspace: "fork"` 的成员在独立分支上工作。`fufucode team publish <teamId> <memberId>` 将已封存的检查点发布到团队分支，不写入项目工作树。人类可另行执行 `fufucode team export <teamId>`，将已发布的改动写为本地 Git 提交，不会推送。实现见 [Labmen 宿主](src/FuFuCode.Daemon/Labmen/)。
+- **整队存活策略**：在 App 的 Labmen 中选中团队，点击「存活策略」，核对影响后确认。FUI 输入 `/team`，按 `L` 后用 `1`–`4` 选择，`Y` 确认、`Esc` 放弃。`1` 自动，`2` 后台运行至完成，`3` 在最后一个交互窗口关闭时挂起，`4` 在此时取消根对话的下属任务。仅查看拓扑不算交互窗口。
+- **定时新建团队**：启用 [cron](ext/cron/) 后，在 `scheduled-tasks.json` 的任务中设置 `AutoRun: true`。`SessionId` 指向已有、空闲、未入队且无交互订阅的会话，`Prompt` 为团队目标，`Tasks` 为非空数组（如 `[{"Prompt":"检查测试覆盖率","Workspace":"shared_ro"}]`），可选填 `DoneWhen`。项目必须事先明确受信任。定时调集只能新建无窗团队。`accepted` 时写入的 `TeamId` 和 `CreatedMemberIds` 仅为受理回执，不代表执行完成，也不授权复用团队。省略 `Tasks` 仍按普通单会话任务投递；空数组或调集失败不会回退为普通消息。
+- **隔离工作**：指定 `workspace: "fork"` 的成员在独立分支上工作。`fufucode team publish <teamId> <memberId>` 将已封存的检查点发布到团队分支，不写入项目工作树。实现见 [Labmen 宿主](src/FuFuCode.Daemon/Labmen/)。
+- **导出与重试**：由人类执行 `fufucode team export <teamId>`，将绑定的本地 Git 分支快进到新提交，不会推送。中断后须显式重跑同一命令。若 HEAD 仍在原基线，则重新生成导出；若已指向经核验的导出提交，则补记该提交，不会重复提交。工作树或暂存区不干净、仓库或分支不符、HEAD 指向其他提交时均拒绝恢复。
 - **工作区后端**：Labmen 优先用 [FuFuReFS](vendor/FuFuReFS/)，不可用时回退到影子 Git。隔离分叉不会静默改为直接写共享项目。要测试指定卷，可单独运行 [ReFS 回归脚本](scripts/test-refs-workspace.ps1) 并传入 `-DevDrive`。
 
 ---

@@ -42,6 +42,39 @@ internal static class LabmenProjectionTests
         checks.Equal(depth - 1, TeamTopology.Project(chain, focusId: (depth - 1).ToString()).Nodes.Last().Column,
             "a deep team can be followed without recursive layout");
 
+        var peer = new TeamNotice("peer", "a", "root", "ask operator", "ask", now);
+        TeamNotice[] history = [
+            new("report", "a", "root", "done", "result", now),
+            new("cycle", "host", "a", "rejected", "deadlock", now),
+            new("collision", "host", "human", "same path", "conflict", now),
+            new("interrupted", "host", "human", "watch ended", "conflict_interrupted", now),
+            new("review", "host", "human", "summary", "review", now),
+            new("message", "a", "human", "progress", "send", now)];
+        TeamNotice[] requests = [
+            new("question", "a", "human", "choose", "ask", now),
+            new("approval", "b", "human", "approve", "approval", now),
+            new("check", "host", "human", "verify", "publish_check", now, Refs: ["branch", "base", "draft", "a"])];
+        checks.Check(!TeamPresentation.InInbox(peer) && history.All(TeamPresentation.InInbox) && requests.All(TeamPresentation.InInbox),
+            "include operator reports and host alerts, not member-to-member questions");
+        checks.Check(!TeamPresentation.NeedsAction(peer) && !history.Any(TeamPresentation.NeedsAction) && requests.All(TeamPresentation.NeedsAction),
+            "only open human requests prompt on the first snapshot");
+        checks.Equal("待人工处理", TeamPresentation.State(team with { Inbox = requests }), "human requests remain visible alongside running members");
+        checks.Equal("运行中", TeamPresentation.State(team with { Inbox = history }), "historical alerts are not pending questions");
+        checks.Equal("已挂起", TeamPresentation.State(team with { Members = [root, other] }), "a wait-all suspends the team");
+        checks.Equal("有成员失败", TeamPresentation.State(team with { Members = [deep, other] }), "a failed member is not idle");
+        checks.Equal("空闲", TeamPresentation.State(team with { Members = [other] }), "idle members can receive new work");
+        checks.Equal("已结束", TeamPresentation.State(team with { Members = [other with { State = "ended" }] }), "all members ended");
+
+        var legacy = branch with { Goal = "original task", Result = "old answer" };
+        checks.Equal("运行中", TeamPresentation.Activity(legacy), "do not invent current work from an old goal or result");
+        checks.Equal("执行工具", TeamPresentation.Activity(legacy with { Activity = "执行工具" }), "prefer the live display label");
+        checks.Equal("等待下属", TeamPresentation.Activity(root), "wait-all without live activity");
+        checks.Equal("等待人工答复", TeamPresentation.Activity(root with { WaitingFor = "human" }), "human wait without live activity");
+        checks.Equal("等待成员", TeamPresentation.Activity(root with { WaitingFor = "a" }), "a member wait is not a human request");
+        checks.Equal("空闲", TeamPresentation.Activity(other with { Result = "old answer" }), "old results are not current activity");
+        checks.Check(new[] { "auto", "finish", "suspend", "cancel" }.Select(TeamPresentation.Lifetime)
+            .SequenceEqual(["自动", "后台运行至完成", "挂起", "取消"]), "human-readable last-window policies");
+
         var policy = new AgentPermissions { Dispatch = new() { AllowedModels = ["local-*"], DefaultEffort = "high" } };
         var selection = TeamRuntime.SelectMemberModel(policy, new("review", Model: "local-fast", Effort: "highest"), null, null, "local-default", "low");
         checks.Check(selection is ("local-fast", "max"), "task-specific model and normalized effort");

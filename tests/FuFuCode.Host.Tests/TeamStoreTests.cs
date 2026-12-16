@@ -103,12 +103,40 @@ internal static class TeamStoreTests
             }
             using (var store = new TeamStore(root))
                 check.Check(store.List().All(t => t.Id != "team9"), "Labmen deleted team stays deleted after restart");
+            CheckDelegation(check, Path.Combine(root, "delegation"), initial);
             CheckRootStoppedPurgesPendingIntents(check, Path.Combine(root, "root-stopped"), initial);
             CheckIndex(check, Path.Combine(root, "projection"), initial);
             File.AppendAllText(log, "broken\n");
             check.Throws<InvalidDataException>(() => new TeamStore(root).Dispose(), "Labmen refuses to skip malformed committed events");
         }
         finally { Directory.Delete(root, true); }
+    }
+
+    private static void CheckDelegation(Checks check, string root, TeamSnapshot initial)
+    {
+        var start = initial.Updated;
+        var owner = initial.Members[0];
+        var child = initial.Members[1];
+        var idle = child with { State = "idle" };
+        var request = new TeamNotice("delegate", owner.Id, child.Id, "part two", "send", start.AddSeconds(4));
+        var question = new TeamNotice("provider-id", owner.Id, child.Id, "question", "ask", start.AddSeconds(7), ReceiptId: "ask-id");
+        using (var store = new TeamStore(root))
+        {
+            store.Append("t", "created", initial with { Members = [owner, idle] });
+            var active = store.Append("t", "intent", initial with { Updated = request.Time,
+                Members = [owner with { State = "idle" }, child with { Activity = "display only" }] }, request);
+            check.Check(active.Members.All(m => m.Activity == null), "activity is never a durable member attribute");
+            store.Append("t", "delivered", active, request);
+            var done = store.Append("t", "settled", active with { Updated = question.Time, Members = [active.Members[0], idle] });
+            check.Check(done.Bill is { CriticalSeconds: 7, WallSeconds: 7, ActiveSeconds: 7, LossSeconds: 0 },
+                "an existing idle worker inherits four seconds of operator work before its own three seconds");
+            var waiting = store.Append("t", "intent", done with { Inbox = [question] }, question);
+            var reply = new TeamNotice("response", "host", owner.Id, "reply path gone", "reply", question.Time, question.Id);
+            store.Append("t", "intent", waiting with { Inbox = [] }, reply);
+        }
+        using var reopened = new TeamStore(root);
+        check.Check(reopened.Pending("t") is [{ Id: "response" }] && reopened.Get("t")!.Bill is
+            { CriticalSeconds: 7, Messages: 1, Questions: 0 }, "closed undelivered ask stays closed on replay, without a false receipt");
     }
 
     private static void CheckRootStoppedPurgesPendingIntents(Checks check, string root, TeamSnapshot initial)

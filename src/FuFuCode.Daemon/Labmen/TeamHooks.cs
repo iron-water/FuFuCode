@@ -51,6 +51,12 @@ internal sealed class TeamHooks(Func<TeamSnapshot[]> list, Func<string, string, 
         return connection;
     }
 
+    // An idle member may still be waiting for a nonblocking reply. Revocation or expiry of
+    // its route can wake the asker without any client input, so last-window rules still apply.
+    internal static bool HasPendingWork(TeamSnapshot team) =>
+        team.Members.Any(m => m.State is "running" or "suspended") ||
+        team.Inbox.Any(n => n.Delivery == "ask" && n.To != "human");
+
     internal bool HasInteractiveSubscriber(string sessionId)
     {
         lock (_winLock) return _windows.Values.Any(w => w.Session == sessionId);
@@ -142,7 +148,7 @@ internal sealed class TeamHooks(Func<TeamSnapshot[]> list, Func<string, string, 
                 if (left is { RunsWithoutWindow: false })
                 {
                     _closed[(left.Id, window)] = now;
-                    if (!OtherWindow(left) && left.Members.Any(m => m.State is "running" or "suspended"))
+                    if (!OtherWindow(left) && HasPendingWork(left))
                     {
                         var multiple = _closed.Keys.Any(k => k.Team == left.Id && k.Window != window);
                         var decision = left.KeepAlive switch

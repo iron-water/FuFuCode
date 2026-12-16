@@ -8,6 +8,7 @@ internal static class Program
         var checks = new Checks();
         var backendResult = Task.Run(async () =>
         {
+            ScheduleStoreTests.Run(checks);
             await SidebarPluginsTests.RunAsync(checks);
             await PluginCapabilityTests.RunAsync(checks);
             await PluginDistributionInstallTests.RunAsync(checks);

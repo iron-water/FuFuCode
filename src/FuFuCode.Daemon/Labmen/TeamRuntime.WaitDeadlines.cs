@@ -9,13 +9,69 @@ internal sealed partial class TeamRuntime
     private readonly Dictionary<string, Timer> _waitTimers = new(StringComparer.Ordinal);
     private readonly HashSet<string> _pausedWaitTeams = new(StringComparer.Ordinal);
 
+    // One hint per team, only while an outstanding question relies on an expiring edge.
+    // A policy change or a revoked conflict edge can require immediate re-evaluation as well.
+    private readonly Dictionary<string, Timer> _replyRouteTimers = new(StringComparer.Ordinal);
+    private bool _routesReady; // Recovery installs window barriers before checking old grants.
+
     private void StopWaitTimers()
     {
         lock (_gate)
         {
             foreach (var timer in _waitTimers.Values) timer.Dispose();
             _waitTimers.Clear();
+            foreach (var timer in _replyRouteTimers.Values) timer.Dispose();
+            _replyRouteTimers.Clear();
         }
+    }
+
+    private void DisarmRoutesLocked(string teamId)
+    {
+        if (_replyRouteTimers.Remove(teamId, out var timer)) timer.Dispose();
+    }
+
+    private void ArmRoutesLocked(TeamSnapshot team)
+    {
+        var id = team.Id;
+        if (!_routesReady || _shutdown.IsCancellationRequested || _pausedWaitTeams.Contains(id)) return;
+        var now = DateTimeOffset.UtcNow;
+        var next = DateTimeOffset.MaxValue;
+        foreach (var question in team.Inbox)
+        {
+            if (question.Delivery != "ask" || question.To == "human") continue;
+            var recipient = team.Members.FirstOrDefault(m => m.Id == question.To);
+            var until = recipient == null ? DateTimeOffset.MinValue : ReplyRouteUntil(team, recipient, question.From, now);
+            if (until < next) next = until;
+        }
+        if (next == DateTimeOffset.MaxValue)
+        {
+            DisarmRoutesLocked(id);
+            return;
+        }
+        if (!_replyRouteTimers.TryGetValue(id, out var timer))
+        {
+            using var flow = ExecutionContext.SuppressFlow();
+            _replyRouteTimers[id] = timer = new Timer(_ => CheckReplyRoutes(id), null, Timeout.Infinite, Timeout.Infinite);
+        }
+        timer.Change((int)Math.Clamp(Math.Ceiling((next - now).TotalMilliseconds), 0, int.MaxValue), Timeout.Infinite);
+    }
+
+    private void CheckReplyRoutes(string teamId)
+    {
+        try
+        {
+            var replies = new List<TeamNotice>();
+            lock (_gate)
+            {
+                // Renewal, a second path, a real reply or a window closing can all win the race.
+                if (_shutdown.IsCancellationRequested || !_replyRouteTimers.ContainsKey(teamId)) return;
+                var team = SettleQuestionsLocked(Get(teamId), replies, deferAdmission: false);
+                ArmRoutesLocked(team);
+            }
+            foreach (var reply in replies) Dispatch(teamId, reply);
+        }
+        catch (OperationCanceledException) when (_shutdown.IsCancellationRequested) { }
+        catch (Exception ex) { _services.Log.Write($"Labmen reply route {teamId}: {ex.Message}"); }
     }
 
     private void DisarmWaitLocked(string memberId)

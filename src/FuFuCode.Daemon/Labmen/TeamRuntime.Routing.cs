@@ -42,8 +42,16 @@ internal sealed partial class TeamRuntime
             if (sender != null && !CanRoute(team, sender, target))
                 throw new UnauthorizedAccessException("没有有效的通讯连接。");
 
+            if (ask && sender != null && target != null && !CanRoute(team, target, sender))
+                throw new UnauthorizedAccessException("对方没有可用的答复连接。");
+            if (external && (command.Action is not ("send" or "steer") || sender is not { OperatorId: null } ||
+                target?.OperatorId != sender.Id || sender.Identity?.Permissions.Dispatch is not { Enabled: true, AllowAttach: true }))
+                throw new UnauthorizedAccessException("外部操作者未获当前团队或目标的授权。");
             var id = ask ? Require(command.Id) : Key();
-            notice = new(id, from, to, body, command.Action, DateTimeOffset.UtcNow, question?.Id, command.Refs, ReceiptId: ask ? Key() : null);
+            notice = new(id, from, to, body, command.Action, DateTimeOffset.UtcNow, question?.Id, command.Refs, ReceiptId: ask ? Key() : null)
+            {
+                ExternalOperatorRoot = external ? sender!.Id : null
+            };
             if (ask)
             {
                 if (sender == null) throw new ArgumentException("ask 需要成员的内核调用。");
@@ -65,7 +73,7 @@ internal sealed partial class TeamRuntime
             }
             if (ask || target == null) team = team with { Inbox = [.. team.Inbox, notice] };
             if (target != null && target.WaitCall == null)
-                team = Replace(team, target with { State = "running" });
+                team = Replace(team, target with { State = _pausedWaitTeams.Contains(teamId) ? "suspended" : "running" });
 
             var route = (teamId, from, to);
             if (!_routeTimes.TryGetValue(route, out var times)) _routeTimes[route] = times = new();
@@ -86,12 +94,26 @@ internal sealed partial class TeamRuntime
     {
         var edges = sender.Identity?.Permissions.Edges ?? AgentEdges.None;
         if (target == null) return edges.HasFlag(AgentEdges.Host);
-        var now = DateTimeOffset.UtcNow;
-        return team.Edges.Any(e => Joins(e, sender.Id, target.Id, now) && edges.HasFlag(e.Kind switch
+        return ReplyRouteUntil(team, sender, target.Id, DateTimeOffset.UtcNow) != DateTimeOffset.MinValue;
+    }
+
+    // A permanent route wins over temporary grants. On overlap the last usable edge determines
+    // when the host must check again. Never invent a time limit for the question itself.
+    private static DateTimeOffset ReplyRouteUntil(TeamSnapshot team, TeamMember sender, string target, DateTimeOffset now)
+    {
+        var edges = sender.Identity?.Permissions.Edges ?? AgentEdges.None;
+        var until = DateTimeOffset.MinValue;
+        foreach (var edge in team.Edges)
         {
-            "operator" => AgentEdges.Operator,
-            "peer" => AgentEdges.Peer,
-            _ => AgentEdges.Introduction
-        }));
+            if (!Joins(edge, sender.Id, target, now) || !edges.HasFlag(edge.Kind switch
+            {
+                "operator" => AgentEdges.Operator,
+                "peer" => AgentEdges.Peer,
+                _ => AgentEdges.Introduction
+            })) continue;
+            if (edge.Expires == null) return DateTimeOffset.MaxValue;
+            if (edge.Expires > until) until = edge.Expires.Value;
+        }
+        return until;
     }
 }
