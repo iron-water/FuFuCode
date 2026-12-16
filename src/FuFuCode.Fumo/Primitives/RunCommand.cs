@@ -237,7 +237,11 @@ public sealed partial class ProductionToolDispatcher
             return new PureToolResult(call.Id, false, $"进程启动失败：{ex.Message}");
         }
         using var owned = process;
-        try { HostExecutionAudit?.Invoke(call, "process-started", process.Id); }
+        try
+        {
+            HostExecutionAudit?.Invoke(call, "process-started", process.Id);
+            WorkspacePowerShellBatch.OnProcessStarted(call, process, workingDirectory, linkedCts.Token);
+        }
         catch
         {
             if (!process.HasExited) process.Kill();
