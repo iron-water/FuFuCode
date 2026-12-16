@@ -11,6 +11,7 @@ internal static class Program
             await SidebarPluginsTests.RunAsync(checks);
             await PluginCapabilityTests.RunAsync(checks);
             await PluginDistributionInstallTests.RunAsync(checks);
+            await BrowserUseExtensionTests.RunAsync(checks);
             if (await MemoryTests.RunAsync() != 0) return 1;
             return await ExtensionRuntimeTests.RunAsync();
         }).GetAwaiter().GetResult();

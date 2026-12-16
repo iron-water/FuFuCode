@@ -116,7 +116,6 @@ internal sealed class HostRuntime : IAsyncDisposable
             var manager = new PersistentSessionManager(layout) { ClientName = "host" };
             SessionHub? hubRef = null;
             HostExtensionService? extServiceRef = null;
-            HostBrowserRelayService? browserRelayRef = null;
             extensions = new ExtensionRuntime(new()
             {
                 DataRoot = layout.Root,
@@ -160,17 +159,6 @@ internal sealed class HostRuntime : IAsyncDisposable
                 WorkspaceIdentity? wi = exec?.Workspace is { TaskId.Length: > 0 } ws
                     ? new WorkspaceIdentity(project.Path, project.Id, ws.BaseCommit, ws.TaskId, ws.WorkingDirectory)
                     : null;
-                Func<IEnumerable<ICapabilityProvider>>? hostProviders = exec?.BlockAllTools == true
-                    ? null
-                    : () =>
-                    {
-                        var list = new List<ICapabilityProvider>(2);
-                        if (exec?.DelegatedTools is { Count: > 0 } specs)
-                            list.Add(services.Bridges.CreateDelegatedProvider(session.Id, specs));
-                        if (browserRelayRef is { } relay)
-                            list.Add(relay.CreateToolsForSession(session.Id));
-                        return list;
-                    };
                 var kernelHost = new KernelHost(exec?.Identity ?? "host", workingDir, allowedEffects)
                 {
                     Agent = baseIdentity,
@@ -191,7 +179,9 @@ internal sealed class HostRuntime : IAsyncDisposable
                     RoundCheckpoint = exec?.Workspace?.CheckpointPerRound == true
                         ? id => services.Bridges.NotifyCheckpoint(session.Id, workingDir, id)
                         : null,
-                    CapabilityProviders = hostProviders,
+                    CapabilityProviders = exec?.DelegatedTools is { Count: > 0 } specs && exec.BlockAllTools != true
+                        ? () => [services.Bridges.CreateDelegatedProvider(session.Id, specs)]
+                        : null,
                     Authorize = member is null ? authorize : d => (authorize?.Invoke(d) ?? true) && TeamRuntime.Permitted(member, d),
                 };
                 if (exec?.BlockAllTools == true)
@@ -201,11 +191,8 @@ internal sealed class HostRuntime : IAsyncDisposable
                         LogicalLeaseFactory = memberWorkspace.LogicalLease,
                     };
                 }
-                var bound = extensions.Bind(kernelHost);
-                var basePrompt = bound.Prompt;
-                return bound with
+                return extensions.Bind(kernelHost) with
                 {
-                    Prompt = () => CombinePrompts(basePrompt?.Invoke(), browserRelayRef?.BuildPromptSection()),
                     // 只有持久绑定为逻辑视图的成员才有取租约工厂（每次调用重新 Resume）；
                     // 会话本身不持有租约，物理/影子 Git 成员为 null。
                     LogicalLeaseFactory = memberWorkspace.LogicalLease,
@@ -224,7 +211,6 @@ internal sealed class HostRuntime : IAsyncDisposable
             {
                 runtime._browserRelay = await HostBrowserRelayService.StartAsync(layout, hub, extensions, log, options, cancellationToken)
                     .ConfigureAwait(false);
-                browserRelayRef = runtime._browserRelay;
             }
             var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
             runtime._server = new HostServer(runtime, token, options.Port);
@@ -257,15 +243,6 @@ internal sealed class HostRuntime : IAsyncDisposable
         Log.Write(force ? "shutdown requested (force)" : "shutdown requested");
         _stopRequested.TrySetResult();
         return true;
-    }
-
-    private static string? CombinePrompts(string? first, string? second)
-    {
-        var hasFirst = !string.IsNullOrWhiteSpace(first);
-        var hasSecond = !string.IsNullOrWhiteSpace(second);
-        if (!hasFirst) return hasSecond ? second : null;
-        if (!hasSecond) return first;
-        return first + "\n\n" + second;
     }
 
     public async ValueTask DisposeAsync()

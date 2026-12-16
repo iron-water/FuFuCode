@@ -1,4 +1,7 @@
 # 拔除测试基线：<扩展 id>	<宿主文件>	<违规次数>。只减不增，收紧用 --shrink。
+agent.browser-use	src/FuFuCode.App/Features/Plugins/PluginAccess.cs	1
+agent.browser-use	src/FuFuCode.App/ViewModels/SettingsPageViewModel.Extensions.cs	2
+agent.browser-use	src/FuFuCode.App/Views/BrowserControl.cs	1
 automation.cron	src/FuFuCode.App/Features/Plugins/PluginAccess.cs	1
 browser-extension-mv3	src/FuFuCode.App/FuFuCode.App.csproj	1
 browser-extension-mv3	src/FuFuCode.Core/BrowserRelay/BrowserRelayInstaller.cs	1

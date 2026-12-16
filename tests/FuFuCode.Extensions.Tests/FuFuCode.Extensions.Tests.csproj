@@ -13,6 +13,7 @@
     <ProjectReference Include="../../src/FuFuCode.Daemon/FuFuCode.Daemon.csproj" />
     <ProjectReference Include="../../src/FuFuCode.App.ExtensionUi/FuFuCode.App.ExtensionUi.csproj" />
     <ProjectReference Include="../../src/FuFuCode.App/FuFuCode.App.csproj" />
+    <ProjectReference Include="../../ext/browser-use/FuFuCode.Extensions.BrowserUse.csproj" />
     <ProjectReference Include="../../ext/diagram-plantuml/FuFuCode.Extensions.DiagramPlantUml.csproj" />
     <ProjectReference Include="../../ext/diagram-drawio/FuFuCode.Extensions.DiagramDrawio.csproj" />
     <ProjectReference Include="../../ext/memory/FuFuCode.Extensions.Memory.csproj" />

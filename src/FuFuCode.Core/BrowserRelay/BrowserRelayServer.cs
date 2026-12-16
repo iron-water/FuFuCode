@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
 using FuFuCode.App.Abstractions;
+using FuFuCode.Core.Backend;
 using FuFuCode.Core.Extensions;
 
 namespace FuFuCode.Core.BrowserRelay;
@@ -376,8 +377,8 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
         ExecuteAsync(action, argumentsJson, browserId: null, agentId: null, cancellationToken);
 
     /// <summary>向指定浏览器（或指定 agent 已认领浏览器）派发命令；不同浏览器并发执行，同浏览器串行。</summary>
-    public async Task<string> ExecuteAsync(string action, string argumentsJson,
-        string? browserId, string? agentId, CancellationToken cancellationToken = default)
+    public override async Task<string> ExecuteAsync(string action, string argumentsJson,
+        string? browserId, string? agentId = null, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (IsExternalBrowserEnabled is { } enabled && !enabled())
@@ -389,7 +390,8 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
 
         BrowserClientState? target = null;
         var now = DateTimeOffset.UtcNow;
-        var normalizedAgent = string.IsNullOrWhiteSpace(agentId) ? null : agentId.Trim();
+        var effectiveAgent = string.IsNullOrWhiteSpace(agentId) ? CapabilityBus.CurrentAgentId : agentId;
+        var normalizedAgent = string.IsNullOrWhiteSpace(effectiveAgent) ? null : effectiveAgent.Trim();
         if (!string.IsNullOrWhiteSpace(browserId))
         {
             var desired = browserId.Trim();

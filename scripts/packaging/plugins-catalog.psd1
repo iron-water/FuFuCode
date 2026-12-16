@@ -23,6 +23,15 @@
     )
     Plugins = @(
         @{
+            Id = 'agent.browser-use'
+            Project = 'ext/browser-use/FuFuCode.Extensions.BrowserUse.csproj'
+            Dll = 'FuFuCode.Extensions.BrowserUse.dll'
+            StageSubdir = 'ext/agent.browser-use'
+            BundledInNativeSetup = $false
+            AlsoDistZip = $true
+            Keep = @()
+        }
+        @{
             Id = 'automation.cron'
             Project = 'ext/cron/FuFuCode.Extensions.CronSchedules.csproj'
             Dll = 'FuFuCode.Extensions.CronSchedules.dll'

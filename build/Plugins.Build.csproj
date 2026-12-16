@@ -19,6 +19,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\ext\browser-use\FuFuCode.Extensions.BrowserUse.csproj" ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="..\ext\cron\FuFuCode.Extensions.CronSchedules.csproj" ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="..\ext\memory\FuFuCode.Extensions.Memory.csproj" ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="..\ext\diagram-plantuml\FuFuCode.Extensions.DiagramPlantUml.csproj" ReferenceOutputAssembly="false" Private="false" />

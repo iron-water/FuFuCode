@@ -4,7 +4,7 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $catalog = Import-PowerShellDataFile (Join-Path $PSScriptRoot 'plugins-catalog.psd1')
 $public = @($catalog.Plugins | Where-Object { !$_.LocalOnly })
 $bundled = @('diagram.drawio', 'diagram.plantuml', 'sidebar.info', 'sidebar.context', 'sidebar.jobs', 'sidebar.plan', 'workspace.notifications')
-$optional = @('automation.cron', 'tool.headless-ui', 'tool.memory', 'workspace.sidechat')
+$optional = @('agent.browser-use', 'automation.cron', 'tool.headless-ui', 'tool.memory', 'workspace.sidechat')
 $stage = Join-Path $PSScriptRoot 'stage-plugins.ps1'
 $verify = Join-Path $PSScriptRoot 'assert-native-plugins.ps1'
 

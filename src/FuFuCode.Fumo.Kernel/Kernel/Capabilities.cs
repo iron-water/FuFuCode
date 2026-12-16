@@ -125,6 +125,11 @@ public interface ICapabilityBus : IPureToolDispatcher { IReadOnlyList<Capability
 /// <summary>实际执行时重新取路由，已撤回的工具不能靠旧 schema 继续使用。</summary>
 public sealed class CapabilityBus(Func<IEnumerable<Capability>> routes, KernelHost host) : ICapabilityBus
 {
+    private static readonly AsyncLocal<string?> CurrentAgentIdSlot = new();
+
+    /// <summary>当前正在派发工具调用的会话/成员标识（异步局部上下文，供进程级共享宿主服务按调用方路由）。</summary>
+    public static string? CurrentAgentId => CurrentAgentIdSlot.Value;
+
     private IEnumerable<Capability> Available() => routes().Where(c => host.Allows(c.Descriptor)).DistinctBy(c => c.Descriptor.Name, StringComparer.Ordinal);
     public IReadOnlyList<CapabilityDescriptor> Catalog() => Available().Select(c => c.Descriptor).OrderBy(d => d.Name, StringComparer.Ordinal).ToArray();
     public CapabilityDescriptor? Find(string name) => Available().FirstOrDefault(c => c.Descriptor.Name == name)?.Descriptor;
@@ -137,6 +142,8 @@ public sealed class CapabilityBus(Func<IEnumerable<Capability>> routes, KernelHo
         var markerCall = SlimCall(call);
         Observe?.Invoke(new("dispatched", Call: markerCall, ExternalEffects: capability.Descriptor.ExternalEffects) { Effects=capability.Descriptor.Effects });
         KernelScheduler.MarkDispatched(call);
+        var previousAgentId = CurrentAgentIdSlot.Value;
+        CurrentAgentIdSlot.Value = host.Agent?.MemberId ?? host.Identity;
         try
         {
             var result = await capability.Execute(call, cancellationToken).ConfigureAwait(false);
@@ -150,6 +157,10 @@ public sealed class CapabilityBus(Func<IEnumerable<Capability>> routes, KernelHo
             if (KernelScheduler.TryFinishDispatch(call))
                 Observe?.Invoke(new("interrupted", Call: markerCall, ExternalEffects: capability.Descriptor.ExternalEffects));
             throw;
+        }
+        finally
+        {
+            CurrentAgentIdSlot.Value = previousAgentId;
         }
     }
 

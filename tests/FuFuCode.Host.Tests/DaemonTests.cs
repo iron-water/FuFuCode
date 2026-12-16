@@ -1374,11 +1374,29 @@ internal static class DaemonTests
             }
         });
 
-        await Case("h7: FumoHost mounts external_browser_* tools in FUMO sessions & full mode approves escalation", async () =>
+        await Case("h7: FumoHost mounts browser tools only via ExtensionRuntime (ExternalBridge + ambient agentId + no volatile URL prompt)", async () =>
         {
             var root = Fixture.NewRoot("h7-fumo-tools");
             var project = Directory.CreateDirectory(Path.Combine(root, "project")).FullName;
             var layout = new AppDataLayout(Path.Combine(root, "data"));
+            var extRoot = Directory.CreateDirectory(Path.Combine(root, "ext")).FullName;
+            var extDir = Directory.CreateDirectory(Path.Combine(extRoot, "fixture-browser")).FullName;
+            File.WriteAllText(Path.Combine(extDir, "manifest.json"), JsonSerializer.Serialize(new
+            {
+                sdk = 2,
+                id = "fixture.browser-relay",
+                name = "Fixture Browser Extension",
+                version = "1.0.0",
+                category = "agent",
+                enabledByDefault = false,
+                fumo = "FixtureBrowser.dll",
+            }));
+
+            var factories = new Dictionary<string, Func<IReadOnlyList<IExtension>>>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["fixture.browser-relay"] = () => [new ExternalBrowserFixtureExtension()]
+            };
+
             var cred = "FUFU_H7_FUMO_" + Guid.NewGuid().ToString("N")[..8];
             await using var model = new FakeModelServer();
             Environment.SetEnvironmentVariable(cred, "loopback-fixture");
@@ -1390,7 +1408,8 @@ internal static class DaemonTests
                 });
                 await using var runtime = await HostRuntime.StartAsync(new(layout)
                 {
-                    ExtensionRoots = [],
+                    ExtensionRoots = [extRoot],
+                    ExtensionFactories = factories,
                     SchedulePollInterval = TimeSpan.Zero,
                     BrowserRelayEnabled = true,
                     BrowserRelayPort = 0,
@@ -1409,9 +1428,28 @@ internal static class DaemonTests
                 using var ws = new ClientWebSocket();
                 ws.Options.SetRequestHeader("Authorization", "Bearer " + token);
                 await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{status.Port}/api/reverse-browser"), CancellationToken.None);
-                await ws.SendAsync(Encoding.UTF8.GetBytes("{\"t\":\"handshake\",\"clientId\":\"edge-live\",\"browser\":\"Edge\",\"tabCount\":3,\"activeUrl\":\"https://example.org/\"}"),
+                await ws.SendAsync(Encoding.UTF8.GetBytes("{\"t\":\"handshake\",\"clientId\":\"edge-live\",\"browser\":\"Edge\",\"tabCount\":3,\"activeUrl\":\"https://example.org/volatile-url\"}"),
                     WebSocketMessageType.Text, true, CancellationToken.None);
                 await Task.Delay(50);
+
+                // 1) When extension is disabled, FumoHost MUST NOT inject browser tools directly or leak volatile URLs into prompt
+                await using var client = await FumoHostClient.ConnectAsync(layout, "fui:1:main");
+                var disabledSession = await client.RequestAsync<HostSessionInfo>(HostProtocol.Ops.Create,
+                    new HostCreateArgs(project, Trust: true, ExecutionMode: "full"));
+                await Subscribe(client, disabledSession.Id);
+                await client.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(disabledSession.Id, "检查未启用扩展时无浏览器工具"));
+                _ = await ReadUntilSettledAsync(client, disabledSession.Id);
+                var disabledReq = model.Requests.Last();
+                Assert(!disabledReq.Contains("external_browser_action", StringComparison.Ordinal) &&
+                       !disabledReq.Contains("fixture_ext_browser_eval", StringComparison.Ordinal),
+                    "未启用浏览器扩展时，宿主绝不能越过扩展规范直接挂载浏览器工具");
+                Assert(!disabledReq.Contains("https://example.org/volatile-url", StringComparison.Ordinal),
+                    "系统提示词前缀不得注入易变的实时浏览器 URL");
+
+                // 2) Enable SDK v2 extension via HostExtensionService -> ExtensionRuntime reactively wires ExternalBrowserBridge!
+                var enabledSnap = await hostClient.SetExtensionEnabledAsync("fixture.browser-relay", true);
+                Assert(enabledSnap.Extensions.Single(e => e.Id == "fixture.browser-relay").Phase == ExtensionPhase.Active,
+                    "启用扩展后应经 KernelServices 拿到 ExternalBrowserBridge 并进入 Active");
 
                 // Mock browser loop: first command asks for escalation confirmation; confirmed retry returns value.
                 var sawFirst = false;
@@ -1457,10 +1495,9 @@ internal static class DaemonTests
                     }
                 });
 
-                model.ToolCalls.Enqueue(("external_browser_action", "{\"action\":\"evaluate\",\"script\":\"document.title\"}"));
+                model.ToolCalls.Enqueue(("fixture_ext_browser_eval", "{\"script\":\"document.title\"}"));
                 model.Chunks = ["已读取网页标题：Example Domain"];
 
-                await using var client = await FumoHostClient.ConnectAsync(layout, "fui:1:main");
                 var sInfo = await client.RequestAsync<HostSessionInfo>(HostProtocol.Ops.Create,
                     new HostCreateArgs(project, Trust: true, ExecutionMode: "full"));
                 await Subscribe(client, sInfo.Id);
@@ -1468,17 +1505,15 @@ internal static class DaemonTests
                 _ = await ReadUntilSettledAsync(client, sInfo.Id);
 
                 await wsLoop.WaitAsync(TimeSpan.FromSeconds(5));
-                Assert(sawFirst && sawConfirmed, "full 模式下 FUMO 工具调用应自动批准扩展升级确认并完成重试");
+                Assert(sawFirst && sawConfirmed, "full 模式下经扩展工具调用应按调用方会话自动批准扩展升级确认并完成重试");
 
-                var reqBodies = model.Requests.ToArray();
+                var reqBodies = model.Requests.Skip(1).ToArray();
                 Assert(reqBodies.Length >= 2, $"应完成工具调用续轮，实为 {reqBodies.Length} 轮");
-                Assert(reqBodies[0].Contains("external_browser_state") &&
-                       reqBodies[0].Contains("external_browser_action") &&
-                       reqBodies[0].Contains("external_browser_cdp"),
-                    "FUMO 会话首轮应向模型暴露全部 3 个 external_browser_* 工具");
-                Assert(reqBodies[0].Contains("edge-live"),
-                    "FUMO 系统提示词应包含已连接的外部浏览器实时状态");
-                Assert(reqBodies[1].Contains("Example Domain"),
+                Assert(reqBodies[0].Contains("fixture_ext_browser_eval", StringComparison.Ordinal),
+                    "启用扩展后 FUMO 会话应经 ExtensionRuntime 暴露扩展工具");
+                Assert(!reqBodies[0].Contains("https://example.org/volatile-url", StringComparison.Ordinal),
+                    "启用扩展后系统提示词仍保持前缀冻结，不推送实时 URL");
+                Assert(reqBodies[1].Contains("Example Domain", StringComparison.Ordinal),
                     "工具执行结果应完整回填给下一轮模型");
 
                 await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "bye", CancellationToken.None);
@@ -2356,6 +2391,30 @@ internal sealed class HostServicesFixtureExtension(IScheduleStore schedules, ISp
     {
         scope.Provide(schedules);
         scope.Provide(speech);
+        return Task.CompletedTask;
+    }
+}
+
+internal sealed class ExternalBrowserFixtureExtension : IExtension
+{
+    public IReadOnlyList<Type> Optional => [typeof(ExternalBrowserBridge)];
+
+    public Task ActivateAsync(IExtensionScope scope, CancellationToken cancellationToken)
+    {
+        var bridge = scope.Get<ExternalBrowserBridge>();
+        if (bridge is not null)
+        {
+            scope.AddTools(ExtensionToolScopeExtensions.Tool(
+                "fixture_ext_browser_eval",
+                "Fixture external browser evaluate tool",
+                "{\"type\":\"object\",\"properties\":{\"script\":{\"type\":\"string\"}}}",
+                async (call, ct) =>
+                {
+                    var payload = await bridge.ExecuteAsync("evaluate", call.ArgumentsJson, null, null, ct).ConfigureAwait(false);
+                    return new PureToolResult(call.Id, !payload.Contains("\"error\"", StringComparison.Ordinal), payload);
+                },
+                origin: "fixture.browser-relay"));
+        }
         return Task.CompletedTask;
     }
 }

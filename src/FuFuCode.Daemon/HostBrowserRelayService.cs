@@ -95,10 +95,6 @@ internal sealed class HostBrowserRelayService : IAsyncDisposable
 
     internal string HostToken => _hostToken;
 
-    internal ExternalBrowserTools CreateToolsForSession(string sessionId) => new(_server, sessionId);
-
-    internal string? BuildPromptSection() => ExternalBrowserTools.BuildPromptSection(_server);
-
     private HubSession? ResolveLiveSession(string? agentId) =>
         (!string.IsNullOrWhiteSpace(agentId) ? _hub.FindLive(agentId) : null) ?? _hub.FindActiveLive();
 

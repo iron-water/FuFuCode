@@ -21,6 +21,13 @@ public abstract class ExternalBrowserBridge
     /// </summary>
     public abstract Task<string> ExecuteAsync(string action, string argumentsJson,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// 按可选目标浏览器与调用方代理标识执行外部浏览器动作；默认忽略路由参数并回退三参数实现。
+    /// </summary>
+    public virtual Task<string> ExecuteAsync(string action, string argumentsJson,
+        string? browserId, string? agentId = null, CancellationToken cancellationToken = default) =>
+        ExecuteAsync(action, argumentsJson, cancellationToken);
 }
 
 /// <summary>外部浏览器扩展支持的动作名（与 service-worker 中的 dispatcher 保持一致）。</summary>

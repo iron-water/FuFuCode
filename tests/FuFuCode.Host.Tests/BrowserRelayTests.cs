@@ -517,7 +517,7 @@ internal static class BrowserRelayTests
             finally { CleanupTempDir(temp); }
         });
 
-        await RunCaseAsync("10. ExternalBrowserTools aliases, multimodal screenshot extraction & SPA drift tolerance", async () =>
+        await RunCaseAsync("10. Ambient CapabilityBus.CurrentAgentId routing, ExternalBrowserBridge overload & SPA drift tolerance", async () =>
         {
             var temp = CreateTempDir();
             try
@@ -527,13 +527,19 @@ internal static class BrowserRelayTests
                 var (code, _) = devices.GeneratePairingCode();
                 var paired = devices.TryPair(code, "ToolsExt", null);
 
+                string? seenApprovalAgent = null;
+                var relayEnabled = true;
                 await using var server = new BrowserRelayServer(layout, devices)
                 {
-                    IsExternalBrowserEnabled = () => true,
+                    IsExternalBrowserEnabled = () => relayEnabled,
                     AllowEvaluate = () => true,
                     ScreenshotPolicy = () => "allow",
                     SitePermissionEvaluator = _ => "allow",
-                    ApprovalHandler = (_, _) => Task.FromResult(true),
+                    ApprovalHandler = (req, _) =>
+                    {
+                        seenApprovalAgent = req.AgentId;
+                        return Task.FromResult(true);
+                    },
                 };
                 Assert(await server.StartAsync(0, IPAddress.Loopback), "relay started");
 
@@ -545,67 +551,55 @@ internal static class BrowserRelayTests
                     WebSocketMessageType.Text, true, CancellationToken.None);
                 await Task.Delay(50);
 
-                var tools = new ExternalBrowserTools(server, agentId: "session-a");
-                Assert(tools.Definitions.Count == 3, "exposes state/action/cdp tools");
-                Assert(ExternalBrowserTools.IsReadOnlyActionCall(new("c1", ExternalBrowserTools.ActionTool, "{\"action\":\"tabs\"}")), "tabs is read-only");
-                Assert(!ExternalBrowserTools.IsReadOnlyActionCall(new("c2", ExternalBrowserTools.ActionTool, "{\"action\":\"click\",\"selector\":\"#go\"}")), "click is not read-only");
-                Assert(ExternalBrowserTools.BuildPromptSection(server)?.Contains("edge-tools") == true, "prompt lists connected browser");
-
                 var buf = new byte[16 * 1024];
 
-                // 1) Action alias + flat snake_case args + browser_id routing
-                var navTask = tools.ExecuteAsync(new("call-1", ExternalBrowserTools.ActionTool,
-                    "{\"action\":\"open_url\",\"url\":\"https://docs.example/next\",\"wait_until\":\"domcontentloaded\",\"browser_id\":\"edge-tools\"}"),
-                    CancellationToken.None);
-                var navRecv = await ws.ReceiveAsync(buf, CancellationToken.None);
-                using (var navDoc = JsonDocument.Parse(Encoding.UTF8.GetString(buf, 0, navRecv.Count)))
-                {
-                    Assert(navDoc.RootElement.GetProperty("action").GetString() == "navigate", "open_url normalized to navigate");
-                    var navArgs = navDoc.RootElement.GetProperty("arguments");
-                    Assert(navArgs.GetProperty("url").GetString() == "https://docs.example/next", "flat url preserved");
-                    Assert(navArgs.GetProperty("waitUntil").GetString() == "domcontentloaded", "wait_until normalized to waitUntil");
-                    Assert(!navArgs.TryGetProperty("browserId", out _), "browserId stripped from extension payload");
-                    await ws.SendAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
-                    {
-                        t = "result",
-                        id = navDoc.RootElement.GetProperty("id").GetString()!,
-                        ok = true,
-                        result = new { ok = true, tabId = 5, url = "https://docs.example/next" }
-                    })), WebSocketMessageType.Text, true, CancellationToken.None);
-                }
-                var navRes = await navTask;
-                Assert(navRes.Success && navRes.Content.Contains("docs.example/next"), "navigate returned success");
+                // 1) Disabled toggle returns actionable error before touching browser
+                relayEnabled = false;
+                var disabledRes = await ((FuFuCode.Core.Extensions.ExternalBrowserBridge)server)
+                    .ExecuteAsync("state", "{}", "edge-tools", null, CancellationToken.None);
+                Assert(disabledRes.Contains("externalBrowserEnabled", StringComparison.Ordinal), "disabled error explains setting");
+                relayEnabled = true;
 
-                // 2) Screenshot extracts data URL into multimodal PureToolResult.Images by default
-                var png1x1 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
-                var shotTask = tools.ExecuteAsync(new("call-2", ExternalBrowserTools.ActionTool,
-                    "{\"action\":\"screenshot\",\"full_page\":true,\"tab_id\":5}"), CancellationToken.None);
-                var shotRecv = await ws.ReceiveAsync(buf, CancellationToken.None);
-                using (var shotDoc = JsonDocument.Parse(Encoding.UTF8.GetString(buf, 0, shotRecv.Count)))
+                // 2) Ambient CapabilityBus.CurrentAgentId flows automatically into BrowserRelayServer.ExecuteAsync
+                var host = new FuFuCode.Core.Backend.KernelHost("session-agent-1", temp)
                 {
-                    var shotArgs = shotDoc.RootElement.GetProperty("arguments");
-                    Assert(shotArgs.GetProperty("fullPage").GetBoolean() && shotArgs.GetProperty("tabId").GetInt32() == 5,
-                        "full_page and tab_id normalized");
+                    Agent = new FuFuCode.Core.Backend.AgentIdentity("session-agent-1")
+                };
+                var extCap = FuFuCode.Core.Extensions.ExtensionToolScopeExtensions.Tool(
+                    "probe_ext_browser",
+                    "probe",
+                    "{\"type\":\"object\"}",
+                    async (call, ct) =>
+                    {
+                        var payload = await ((FuFuCode.Core.Extensions.ExternalBrowserBridge)server)
+                            .ExecuteAsync("evaluate", "{\"script\":\"1+1\"}", "edge-tools", null, ct);
+                        return new FuFuCode.Core.Backend.PureToolResult(call.Id, true, payload);
+                    });
+                var bus = new FuFuCode.Core.Backend.CapabilityBus(() => [extCap], host);
+                var busTask = bus.DispatchAsync(new("c1", "probe_ext_browser", "{}"), CancellationToken.None);
+                var recv1 = await ws.ReceiveAsync(buf, CancellationToken.None);
+                using (var doc1 = JsonDocument.Parse(Encoding.UTF8.GetString(buf, 0, recv1.Count)))
+                {
                     await ws.SendAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
                     {
                         t = "result",
-                        id = shotDoc.RootElement.GetProperty("id").GetString()!,
+                        id = doc1.RootElement.GetProperty("id").GetString()!,
                         ok = true,
-                        result = new { ok = true, url = "https://docs.example/next", image = png1x1 }
+                        result = new { ok = true, value = 2 }
                     })), WebSocketMessageType.Text, true, CancellationToken.None);
                 }
-                var shotRes = await shotTask;
-                Assert(shotRes.Success && shotRes.Images is { Count: 1 } && shotRes.Images[0].MimeType == "image/png" &&
-                       !shotRes.Content.Contains("iVBORw0KGgo"),
-                    "screenshot attached as multimodal image and stripped from JSON text");
+                var busRes = await busTask;
+                Assert(busRes.Success && seenApprovalAgent == "session-agent-1",
+                    $"ambient agentId should route to session-agent-1 (got {seenApprovalAgent})");
+                Assert(FuFuCode.Core.Backend.CapabilityBus.CurrentAgentId is null, "ambient agentId restored after dispatch");
 
                 // 3) Same-origin SPA route change during approval does not trigger false drift error
                 var spaTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 server.ApprovalHandler = async (_, ct) => await spaTcs.Task.WaitAsync(ct);
-                var evalTask = tools.ExecuteAsync(new("call-3", ExternalBrowserTools.ActionTool,
-                    "{\"action\":\"evaluate\",\"script\":\"document.title\"}"), CancellationToken.None);
+                var evalTask = ((FuFuCode.Core.Extensions.ExternalBrowserBridge)server)
+                    .ExecuteAsync("evaluate", "{\"script\":\"document.title\"}", "edge-tools", "session-agent-1", CancellationToken.None);
                 await Task.Delay(30);
-                await ws.SendAsync(Encoding.UTF8.GetBytes("{\"t\":\"tabUpdated\",\"tab\":{\"tabId\":5,\"active\":true,\"url\":\"https://docs.example/next#section-2\"}}"),
+                await ws.SendAsync(Encoding.UTF8.GetBytes("{\"t\":\"tabUpdated\",\"tab\":{\"tabId\":5,\"active\":true,\"url\":\"https://docs.example/page#section-2\"}}"),
                     WebSocketMessageType.Text, true, CancellationToken.None);
                 await Task.Delay(30);
                 spaTcs.TrySetResult(true);
@@ -621,7 +615,7 @@ internal static class BrowserRelayTests
                     })), WebSocketMessageType.Text, true, CancellationToken.None);
                 }
                 var evalRes = await evalTask;
-                Assert(evalRes.Success && evalRes.Content.Contains("Docs"), "same-origin SPA hash change allowed");
+                Assert(evalRes.Contains("Docs", StringComparison.Ordinal), "same-origin SPA hash change allowed");
 
                 await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "ok", CancellationToken.None);
             }
