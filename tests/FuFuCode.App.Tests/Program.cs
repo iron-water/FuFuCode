@@ -18,6 +18,7 @@ internal static class Program
         if (TestUiHost.PumpTask(StorageTests.RunAsync()) != 0) return 1;
 
         Ui1Tests.Run();
+        MotionTests.Run(checks);
         using (TestUiHost.UseBackgroundSync())
         {
             if (SettingsTests.Run() != 0) return 1;

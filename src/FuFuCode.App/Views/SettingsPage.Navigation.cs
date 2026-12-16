@@ -71,6 +71,7 @@ public partial class SettingsPage
         SettingsNavigationMarker.IsVisible = true;
         if (!animate) _navigationMarkerOffset.Y = target;
         else _navigationMarkerAnimation = Motion.AnimateValue(_navigationMarkerOffset.Y, target,
-            Motion.StandardDuration, value => _navigationMarkerOffset.Y = value);
+            Motion.ForDistance(target - _navigationMarkerOffset.Y), value => _navigationMarkerOffset.Y = value,
+            frameOwner: TopLevel.GetTopLevel(this), easing: Motion.PointToPoint);
     }
 }

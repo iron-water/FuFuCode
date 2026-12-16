@@ -68,13 +68,15 @@ internal static class SurfaceMotion
                 return;
             }
             Apply(_progress);
-            _animation = Motion.AnimateValue(_progress, target,
-                target > 0 ? Motion.Slow : Motion.Base, Apply, () =>
+            // 进入 250ms Decelerate，退出 167ms Accelerate；中途反向只走剩余进度对应的时长。
+            var full = target > 0 ? Motion.Slow : Motion.Base;
+            var duration = TimeSpan.FromMilliseconds(full.TotalMilliseconds * Math.Max(Math.Abs(target - _progress), .35));
+            _animation = Motion.AnimateValue(_progress, target, duration, Apply, () =>
                 {
                     if (generation != _generation) return;
                     _animation = null;
                     completed?.Invoke();
-                });
+                }, TopLevel.GetTopLevel(_surface), target > 0 ? Motion.Decelerate : Motion.Accelerate);
         }
 
         private void Apply(double value)

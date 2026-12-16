@@ -61,7 +61,7 @@
     <Setter Property="BoxShadow" Value="{DynamicResource FluentCardShadow}"/>
     <Setter Property="Transitions">
       <Transitions>
-        <BrushTransition Property="Background" Duration="0:0:0.1" Easing="CubicEaseOut"/>
+        <BrushTransition Property="Background" Duration="0:0:0.083" Easing="LinearEasing"/>
       </Transitions>
     </Setter>
   </Style>
@@ -97,8 +97,8 @@
     <Setter Property="Cursor" Value="Hand"/>
     <Setter Property="Transitions">
       <Transitions>
-        <BrushTransition Property="Background" Duration="0:0:0.1" Easing="CubicEaseOut"/>
-        <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.1" Easing="CubicEaseOut"/>
+        <BrushTransition Property="Background" Duration="0:0:0.083" Easing="LinearEasing"/>
+        <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.083" Easing="0,0,0,1"/>
       </Transitions>
     </Setter>
   </Style>
@@ -182,7 +182,7 @@
     <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
     <Setter Property="Transitions">
       <Transitions>
-        <BrushTransition Property="Background" Duration="0:0:0.1" Easing="CubicEaseOut"/>
+        <BrushTransition Property="Background" Duration="0:0:0.083" Easing="LinearEasing"/>
       </Transitions>
     </Setter>
   </Style>
@@ -246,12 +246,13 @@
     <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
     <Setter Property="Padding" Value="24,20,20,0"/>
     <Setter Property="RenderTransform" Value="translate(0,0)"/>
-    <!-- 分类切换淡入+上滑（Win11 设置同款 ~160ms），由 AnimateContentIn 复位触发。
+    <!-- 分类切换 = Windows 页面 Entrance：上滑 24px 250ms Decelerate，透明度 167ms 线性先到位，
+         由 AnimateContentIn 复位触发（motion-system.md §5.1）。
          TransformOperationsTransition 要求 RenderTransform 为 TransformOperations。 -->
     <Setter Property="Transitions">
       <Transitions>
-        <DoubleTransition Property="Opacity" Duration="0:0:0.16" Easing="CubicEaseOut"/>
-        <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.16" Easing="CubicEaseOut"/>
+        <DoubleTransition Property="Opacity" Duration="0:0:0.167" Easing="LinearEasing"/>
+        <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.25" Easing="0,0,0,1"/>
       </Transitions>
     </Setter>
   </Style>
@@ -271,7 +272,7 @@
     <Setter Property="CornerRadius" Value="4"/>
     <Setter Property="Transitions">
       <Transitions>
-        <BrushTransition Property="Background" Duration="0:0:0.1" Easing="CubicEaseOut"/>
+        <BrushTransition Property="Background" Duration="0:0:0.083" Easing="LinearEasing"/>
       </Transitions>
     </Setter>
   </Style>
@@ -309,7 +310,7 @@
     <Setter Property="Opacity" Value="0"/>
     <Setter Property="Transitions">
       <Transitions>
-        <DoubleTransition Property="Opacity" Duration="0:0:0.16" Easing="CubicEaseOut"/>
+        <DoubleTransition Property="Opacity" Duration="0:0:0.167" Easing="0,0,0,1"/>
       </Transitions>
     </Setter>
   </Style>
@@ -411,7 +412,7 @@
     <Setter Property="Cursor" Value="Hand"/>
     <Setter Property="Transitions">
       <Transitions>
-        <BrushTransition Property="Background" Duration="0:0:0.1" Easing="CubicEaseOut"/>
+        <BrushTransition Property="Background" Duration="0:0:0.083" Easing="LinearEasing"/>
       </Transitions>
     </Setter>
   </Style>
@@ -864,7 +865,7 @@
     <Setter Property="BoxShadow" Value="{DynamicResource FluentPillShadow}"/>
     <Setter Property="Transitions">
       <Transitions>
-        <BrushTransition Property="Background" Duration="0:0:0.1" Easing="CubicEaseOut"/>
+        <BrushTransition Property="Background" Duration="0:0:0.083" Easing="LinearEasing"/>
       </Transitions>
     </Setter>
   </Style>
@@ -911,8 +912,8 @@
     <Setter Property="BoxShadow" Value="{DynamicResource FluentPillShadow}"/>
     <Setter Property="Transitions">
       <Transitions>
-        <BrushTransition Property="Background" Duration="0:0:0.1" Easing="CubicEaseOut"/>
-        <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.1" Easing="CubicEaseOut"/>
+        <BrushTransition Property="Background" Duration="0:0:0.083" Easing="LinearEasing"/>
+        <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.083" Easing="0,0,0,1"/>
       </Transitions>
     </Setter>
   </Style>
@@ -1170,8 +1171,8 @@
     <Setter Property="Cursor" Value="Hand"/>
     <Setter Property="Transitions">
       <Transitions>
-        <BrushTransition Property="Background" Duration="0:0:0.1" Easing="CubicEaseOut"/>
-        <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.1" Easing="CubicEaseOut"/>
+        <BrushTransition Property="Background" Duration="0:0:0.083" Easing="LinearEasing"/>
+        <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.083" Easing="0,0,0,1"/>
       </Transitions>
     </Setter>
   </Style>
@@ -1191,7 +1192,7 @@
     <Setter Property="Cursor" Value="Hand"/>
     <Setter Property="Transitions">
       <Transitions>
-        <BrushTransition Property="Background" Duration="0:0:0.1" Easing="CubicEaseOut"/>
+        <BrushTransition Property="Background" Duration="0:0:0.083" Easing="LinearEasing"/>
       </Transitions>
     </Setter>
   </Style>
@@ -1482,7 +1483,7 @@
     <Setter Property="CornerRadius" Value="11"/>
     <Setter Property="Transitions">
       <Transitions>
-        <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.1" Easing="CubicEaseOut"/>
+        <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.083" Easing="0,0,0,1"/>
       </Transitions>
     </Setter>
   </Style>

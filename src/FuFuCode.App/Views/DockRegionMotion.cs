@@ -98,14 +98,15 @@ internal sealed class DockRegionMotion(Control panel, Control splitter, Action<d
     {
         var generation = _generation;
         var finished = false;
-        var animation = Motion.AnimateValue(0, 1, Motion.StandardDuration,
+        // 停靠区是区域级运动：打开 250ms Decelerate，关闭 167ms Accelerate（退出比进入快一档）。
+        var animation = Motion.AnimateValue(0, 1, _visible ? Motion.Slow : Motion.Base,
             progress => { if (generation == _generation) apply(progress); }, () =>
             {
                 if (generation != _generation) return;
                 finished = true;
                 _animation = null;
                 completed();
-            }, frameOwner: TopLevel.GetTopLevel(panel));
+            }, frameOwner: TopLevel.GetTopLevel(panel), easing: _visible ? Motion.Decelerate : Motion.Accelerate);
         if (!finished) _animation = animation;
         else animation.Dispose();
     }

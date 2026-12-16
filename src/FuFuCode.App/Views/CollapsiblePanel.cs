@@ -143,19 +143,25 @@ public sealed class CollapsiblePanel : ContentControl
         var target = expanded ? MeasureContentHeight() : 0;
         var opacity = Opacity;
         MaxHeight = from;
-        _animation = Motion.AnimateValue(from, target, Motion.StandardDuration,
+        // 时长按高度变化取档（小卡片快、长输出慢）；收起比展开快一档，读起来像“让开”而不是“慢慢合上”。
+        var duration = Motion.ForDistance(target - from);
+        if (!expanded && duration > Motion.Base) duration = duration == Motion.Long ? Motion.Slow : Motion.Base;
+        // 编排：展开时内容在前 60% 进程内淡入完毕；收起时内容在前 40% 先淡出，再收高度。
+        var fadeSpan = expanded ? .6 : .4;
+        _animation = Motion.AnimateValue(from, target, duration,
             value =>
             {
                 MaxHeight = value;
                 var progress = Math.Abs(target - from) < .01 ? 1 : (value - from) / (target - from);
-                Opacity = opacity + ((expanded ? 1 : 0) - opacity) * progress;
+                var fade = Math.Clamp(progress / fadeSpan, 0, 1);
+                Opacity = opacity + ((expanded ? 1 : 0) - opacity) * fade;
             },
             () =>
             {
                 MaxHeight = expanded ? double.PositiveInfinity : 0;
                 Opacity = expanded ? 1 : 0;
                 if (!expanded) SetMounted(false);
-            });
+            }, TopLevel.GetTopLevel(this));
     }
 
     /// <summary>直接量内容，不受当前 MaxHeight 影响。</summary>

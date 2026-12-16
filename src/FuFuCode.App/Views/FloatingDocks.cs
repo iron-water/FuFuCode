@@ -75,14 +75,14 @@ internal sealed class FloatingDocks(IMainWindowShell shell)
         { DockFloatingRegion(id, destination); return; }
         var window = host.Window;
         var committed = false;
-        _ = Motion.AnimateValue(1, 0, Motion.Fast, value => window.Opacity = value, () =>
+        _ = Motion.AnimateValue(1, 0, Motion.Base, value => window.Opacity = value, () =>
         {
             if (committed) return;
             committed = true;
             window.Opacity = 1;
             _shell.AnimateNextLayout = true;
             DockFloatingRegion(id, destination);
-        });
+        }, easing: Motion.Accelerate);
     }
 
     private void HideFloatingRegion(string id)

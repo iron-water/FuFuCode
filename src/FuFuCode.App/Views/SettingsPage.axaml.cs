@@ -266,7 +266,7 @@ public partial class SettingsPage : UserControl
         _contentAnimCts = new CancellationTokenSource();
         var host = SettingsContentHost;
         host.Opacity = 0;
-        host.RenderTransform = TransformOperations.Parse("translate(0px,12px)");
+        host.RenderTransform = TransformOperations.Parse("translate(0px,24px)");
         Dispatcher.UIThread.Post(() =>
         {
             if (_contentAnimCts.IsCancellationRequested) return;

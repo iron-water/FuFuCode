@@ -354,7 +354,7 @@
         <Setter Property="VerticalContentAlignment" Value="Center"/>
         <Setter Property="Transitions">
             <Transitions>
-                <BrushTransition Property="Background" Duration="0:0:0.1" Easing="CubicEaseOut"/>
+                <BrushTransition Property="Background" Duration="0:0:0.083" Easing="LinearEasing"/>
             </Transitions>
         </Setter>
     </Style>
@@ -457,8 +457,8 @@
         <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
         <Setter Property="Transitions">
             <Transitions>
-                <BrushTransition Property="Background" Duration="0:0:0.1" Easing="CubicEaseOut"/>
-                <BrushTransition Property="Foreground" Duration="0:0:0.1" Easing="CubicEaseOut"/>
+                <BrushTransition Property="Background" Duration="0:0:0.083" Easing="LinearEasing"/>
+                <BrushTransition Property="Foreground" Duration="0:0:0.083" Easing="LinearEasing"/>
             </Transitions>
         </Setter>
     </Style>
@@ -590,7 +590,7 @@
         <Setter Property="Foreground" Value="{DynamicResource HyperlinkForegroundBrush}"/>
         <Setter Property="Transitions">
             <Transitions>
-                <BrushTransition Property="Background" Duration="0:0:0.1" Easing="CubicEaseOut"/>
+                <BrushTransition Property="Background" Duration="0:0:0.083" Easing="LinearEasing"/>
             </Transitions>
         </Setter>
     </Style>
@@ -606,7 +606,7 @@
         <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
         <Setter Property="Transitions">
             <Transitions>
-                <BrushTransition Property="Background" Duration="0:0:0.1" Easing="CubicEaseOut"/>
+                <BrushTransition Property="Background" Duration="0:0:0.083" Easing="LinearEasing"/>
             </Transitions>
         </Setter>
     </Style>
@@ -778,7 +778,7 @@
         <Setter Property="BoxShadow" Value="{DynamicResource FluentPillShadow}"/>
         <Setter Property="Transitions">
             <Transitions>
-                <BrushTransition Property="BorderBrush" Duration="0:0:0.1" Easing="CubicEaseOut"/>
+                <BrushTransition Property="BorderBrush" Duration="0:0:0.083" Easing="LinearEasing"/>
             </Transitions>
         </Setter>
     </Style>
@@ -839,7 +839,7 @@
         <Setter Property="BorderThickness" Value="1"/>
         <Setter Property="Transitions">
             <Transitions>
-                <BrushTransition Property="Background" Duration="0:0:0.1" Easing="CubicEaseOut"/>
+                <BrushTransition Property="Background" Duration="0:0:0.083" Easing="LinearEasing"/>
             </Transitions>
         </Setter>
     </Style>

@@ -72,7 +72,7 @@
         <Border x:Name="CurrentTurnMarker" Width="3" Height="16" CornerRadius="1.5"
                 Background="{DynamicResource AppAccent}" HorizontalAlignment="Left"
                 VerticalAlignment="Top" IsVisible="False" IsHitTestVisible="False">
-          <Border.Transitions><Transitions><ThicknessTransition Property="Margin" Duration="0:0:0.12"/></Transitions></Border.Transitions>
+          <Border.Transitions><Transitions><ThicknessTransition Property="Margin" Duration="0:0:0.167" Easing="0.55,0.55,0,1"/></Transitions></Border.Transitions>
         </Border>
       </Grid>
       <!-- 正文与输入框共用阅读列；两侧为等宽的刻度留白，滚动条放在列外。 -->
@@ -604,7 +604,7 @@
                 HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,20,10">
           <Border.Transitions>
             <Transitions>
-              <DoubleTransition Property="Opacity" Duration="0:0:0.15"/>
+              <DoubleTransition Property="Opacity" Duration="0:0:0.167" Easing="0,0,0,1"/>
             </Transitions>
           </Border.Transitions>
         <Button x:Name="BackToLatestButton" Classes="backToLatest"

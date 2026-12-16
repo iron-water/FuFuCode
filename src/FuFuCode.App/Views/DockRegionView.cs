@@ -191,8 +191,8 @@ internal sealed class DockRegionView : UserControl
         if (_selectedId is null || Motion.Reduced) return;
         if (Catalog.FirstOrDefault(page => page.Id == _selectedId)?.Content is not { } content) return;
         content.Opacity = 0.35;
-        _ = Motion.AnimateValue(0.35, 1, Motion.Fast,
-            value => content.Opacity = value, () => content.Opacity = 1);
+        _ = Motion.AnimateValue(0.35, 1, Motion.Base,
+            value => content.Opacity = value, () => content.Opacity = 1, TopLevel.GetTopLevel(content), Motion.Linear);
     }
 
     internal bool CancelDrag()
@@ -253,11 +253,11 @@ internal sealed class DockRegionView : UserControl
         void FadeIn()
         {
             if (generation != _strokeGeneration || target is null) return;
-            _strokeAnimation = Motion.AnimateValue(0, 1, Motion.Fast, value => target.Opacity = value);
+            _strokeAnimation = Motion.AnimateValue(0, 1, Motion.Fast, value => target.Opacity = value, easing: Motion.Linear);
         }
         if (fading.Length == 0) { FadeIn(); return; }
         _strokeAnimation = Motion.AnimateValue(0, 1, Motion.Fast,
-            value => { foreach (var item in fading) item.Stroke.Opacity = item.From * (1 - value); }, FadeIn);
+            value => { foreach (var item in fading) item.Stroke.Opacity = item.From * (1 - value); }, FadeIn, easing: Motion.Linear);
     }
 
     public void Render(WorkbenchLayoutState state)
@@ -376,8 +376,8 @@ internal sealed class DockRegionView : UserControl
             target = Math.Clamp(target, 0, Math.Max(0, _tabScroll.Extent.Width - viewport));
             if (!animate || Motion.Reduced || Integration.MemoryProfile.DisableVisualEffects)
                 _tabScroll.Offset = new Vector(target, 0);
-            else _tabScrollAnimation = Motion.AnimateValue(from, target, Motion.StandardDuration,
-                value => _tabScroll.Offset = new Vector(value, 0));
+            else _tabScrollAnimation = Motion.AnimateValue(from, target, Motion.ForDistance(target - from),
+                value => _tabScroll.Offset = new Vector(value, 0), frameOwner: TopLevel.GetTopLevel(_tabScroll), easing: Motion.PointToPoint);
         }, DispatcherPriority.Loaded);
     }
 

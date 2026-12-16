@@ -149,13 +149,13 @@ internal sealed class DockWorkspace(IMainWindowShell shell)
         {
             var window = host.Window;
             var disposed = false;
-            _ = Motion.AnimateValue(1, 0, Motion.Fast, value => window.Opacity = value, () =>
+            _ = Motion.AnimateValue(1, 0, Motion.Base, value => window.Opacity = value, () =>
             {
                 if (disposed) return;
                 disposed = true;
                 window.Opacity = 1;
                 Commit();
-            });
+            }, easing: Motion.Accelerate);
             return;
         }
         Commit();

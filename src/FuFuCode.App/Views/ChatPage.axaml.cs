@@ -33,7 +33,9 @@ public partial class ChatPage : UserControl
     private readonly ImeEnterGuard _imeGuard = new();
     private Avalonia.Controls.Presenters.TextPresenter? _inputPresenter;
     private bool _programmaticScroll;
-    private Avalonia.Threading.DispatcherTimer? _scrollTimer;
+    private IDisposable? _scrollAnimation;
+    /// <summary>流式跟随最新输出的弹簧：内容一段段长高时，视口连续上移，不再一格一格跳。</summary>
+    private Motion.SpringValue? _followSpring;
 
     /// <summary>滚轮停止后的兜底判定：最后一次 ScrollChanged 可能落在用户输入的忽略窗口内。</summary>
     private IDisposable? _atBottomTimer;
@@ -131,7 +133,14 @@ public partial class ChatPage : UserControl
         TimelineScroller.KeyDown += (_, _) => MarkUserScrollInput();
     }
 
-    private void MarkUserScrollInput() => _lastUserInputTicks = Stopwatch.GetTimestamp();
+    private void MarkUserScrollInput()
+    {
+        _lastUserInputTicks = Stopwatch.GetTimestamp();
+        // 用户一碰滚动就交还控制权：跟随位移立即归零、停掉程序化滚动，不和手指抢位置。
+        ResetFollowShift();
+        _scrollAnimation?.Dispose();
+        _scrollAnimation = null;
+    }
 
     private void OnConversationMarginWheel(object? sender, PointerWheelEventArgs e)
     {
@@ -514,42 +523,47 @@ public partial class ChatPage : UserControl
     /// </summary>
     private void AnimateScrollTo(double target)
     {
-        if (MotionPreference.ReducedMotion)
-        {
-            TimelineScroller.Offset = new Vector(TimelineScroller.Offset.X, target);
-            return;
-        }
-
+        ResetFollowShift();
+        _scrollAnimation?.Dispose();
+        _scrollAnimation = null;
         var start = TimelineScroller.Offset.Y;
         var distance = target - start;
-        if (Math.Abs(distance) < 4)
+        if (Motion.Reduced || Math.Abs(distance) < 4)
         {
-            TimelineScroller.Offset = new Vector(TimelineScroller.Offset.X, target);
+            SetProgrammaticOffset(target);
             return;
         }
 
-        _scrollTimer?.Stop();
-        var startedAt = Stopwatch.GetTimestamp();
-        const double durationMs = 220;
-        var timer = new Avalonia.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
-        _scrollTimer = timer;
-        timer.Tick += (_, _) =>
+        // 同屏位移：PointToPoint 曲线，时长按距离取档；超过三屏的远距离先瞬移到最后一屏再滑入，避免长时间飞滚。
+        var viewport = Math.Max(1, TimelineScroller.Viewport.Height);
+        if (Math.Abs(distance) > viewport * 3)
         {
-            var elapsed = (Stopwatch.GetTimestamp() - startedAt) * 1000.0 / Stopwatch.Frequency;
-            var t = Math.Clamp(elapsed / durationMs, 0, 1);
-            var eased = 1 - Math.Pow(1 - t, 3);
-            _programmaticScroll = true;
-            _programmaticUntilTicks = Stopwatch.GetTimestamp() + (long)(Stopwatch.Frequency * 0.12);
-            TimelineScroller.Offset = new Vector(TimelineScroller.Offset.X, start + distance * eased);
-            if (t < 1) return;
-            timer.Stop();
-            if (ReferenceEquals(_scrollTimer, timer)) _scrollTimer = null;
-        };
-        timer.Start();
+            start = target - Math.Sign(distance) * viewport;
+            SetProgrammaticOffset(start);
+            distance = target - start;
+        }
+        _scrollAnimation = Motion.AnimateValue(start, target, Motion.ForDistance(distance), SetProgrammaticOffset,
+            () => _scrollAnimation = null, TopLevel.GetTopLevel(this), Motion.PointToPoint);
+    }
+
+    private void SetProgrammaticOffset(double y)
+    {
+        _programmaticScroll = true;
+        // 不能立即复位：ScrollChanged 是异步到达的，立即复位会把程序化滚动误判为用户滚动。
+        _programmaticUntilTicks = Stopwatch.GetTimestamp() + (long)(Stopwatch.Frequency * 0.12);
+        try
+        {
+            TimelineScroller.Offset = new Vector(TimelineScroller.Offset.X, y);
+        }
+        finally
+        {
+            _programmaticScroll = false;
+        }
     }
 
     public void ScrollToEnd()
     {
+        if (_scrollAnimation is not null) return; // 显式“回到最新”正在滑动，终点相同，不打断。
         _programmaticScroll = true;
         // 不能立即复位：ScrollChanged 是异步到达的，立即复位会把程序化滚动误判为用户滚动。
         _programmaticUntilTicks = Stopwatch.GetTimestamp() + (long)(Stopwatch.Frequency * 0.12);
@@ -561,6 +575,35 @@ public partial class ChatPage : UserControl
         {
             _programmaticScroll = false;
         }
+    }
+
+    /// <summary>流式跟随的视觉位移（FLIP）：滚动位置照常瞬时贴底，内容先留在原处，再由弹簧连续上移归零。</summary>
+    private readonly Avalonia.Media.TranslateTransform _followShift = new();
+
+    /// <summary>
+    /// 流式输出时内容每个刷新节拍长高一小段，跟随滚动会一格一格跳。这里在布局之后拿到真实的
+    /// 偏移增量 Δ：先把时间线向下平移 Δ（视觉上原地不动），再用跟随弹簧把平移收回 0。
+    /// 只动渲染变换，不触发布局；新增量到来时沿当前速度继续，不重启。超过一屏的跳转不做。
+    /// </summary>
+    private void SmoothFollowShift(ScrollChangedEventArgs e, MainViewModel vm)
+    {
+        var delta = e.OffsetDelta.Y;
+        var viewport = TimelineScroller.Viewport.Height;
+        if (Motion.Reduced || delta <= .5 || e.ExtentDelta.Y <= .5 || viewport <= 0 || delta > viewport ||
+            !vm.Input.IsTurnActive || _scrollAnimation is not null)
+            return;
+        if (!ReferenceEquals(TimelineItems.RenderTransform, _followShift)) TimelineItems.RenderTransform = _followShift;
+        _followSpring ??= new Motion.SpringValue(0, Motion.SpringSpec.Follow, y => _followShift.Y = y,
+            () => TopLevel.GetTopLevel(this));
+        var shift = Math.Min(_followShift.Y + delta, viewport);
+        _followSpring.Sync(shift);
+        _followShift.Y = shift;
+        _followSpring.SetTarget(0);
+    }
+
+    private void ResetFollowShift()
+    {
+        if (_followSpring is { IsAnimating: true } || _followShift.Y != 0) _followSpring?.Snap(0);
     }
 
     private void ToggleRightPanel_Click(object? sender, RoutedEventArgs e)
@@ -577,6 +620,8 @@ public partial class ChatPage : UserControl
         var now = Stopwatch.GetTimestamp();
         if (_programmaticScroll || now < _programmaticUntilTicks || DataContext is not MainViewModel vm)
         {
+            if (DataContext is MainViewModel following && (_programmaticScroll || now < _programmaticUntilTicks))
+                SmoothFollowShift(e, following);
             return;
         }
 

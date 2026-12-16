@@ -58,28 +58,27 @@ public partial class ChatPage
         if (!expanded && ComposerCard.IsKeyboardFocusWithin) ComposerRevealButton.Focus();
         ApplyComposerProgress(_composerProgress);
         var from = _composerProgress;
-        var duration = (expanded ? Motion.SlowDuration : Motion.StandardDuration).TotalMilliseconds *
-            Math.Abs(target - from);
-        if (duration < 1)
+        // 展开是进入（区域级 250ms，Decelerate）；收起是退出（组件级 167ms，Accelerate）。中途反向按剩余进度缩短。
+        var duration = TimeSpan.FromMilliseconds((expanded ? Motion.Slow : Motion.Base).TotalMilliseconds *
+            Math.Abs(target - from));
+        if (duration.TotalMilliseconds < 1)
         {
             ApplyComposerProgress(target);
             FinishComposerMotion();
             return;
         }
 
-        // 使用窗口的动画帧，避免后台优先级计时器被布局和文本渲染饿死。
-        var started = System.Diagnostics.Stopwatch.GetTimestamp();
-        void Frame(TimeSpan _)
+        _composerAnimation?.Dispose();
+        _composerAnimation = Motion.AnimateValue(from, target, duration, value =>
         {
-            if (version != _composerAnimationVersion) return;
-            var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-            var progress = Motion.Reduced ? 1 : Math.Clamp(elapsed / duration, 0, 1);
-            ApplyComposerProgress(from + (target - from) * (1 - Math.Pow(1 - progress, 3)));
-            if (progress < 1) topLevel.RequestAnimationFrame(Frame);
-            else FinishComposerMotion();
-        }
-        topLevel.RequestAnimationFrame(Frame);
+            if (version == _composerAnimationVersion) ApplyComposerProgress(value);
+        }, () =>
+        {
+            if (version == _composerAnimationVersion) FinishComposerMotion();
+        }, topLevel, expanded ? Motion.Decelerate : Motion.Accelerate);
     }
+
+    private IDisposable? _composerAnimation;
 
     private double _inputMinHeight;
     private IDisposable? _inputHeightAnimation;
@@ -108,11 +107,16 @@ public partial class ChatPage
     }
 
     /// <summary>发送/停止/重发共用一个位置：新出现的按钮淡入，切换读作一次交叉淡化而不是硬切。</summary>
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Control, IDisposable> Morphs = new();
+
     private static void MorphIn(Control button)
     {
-        if (Motion.Reduced || Integration.MemoryProfile.DisableVisualEffects) return;
-        _ = Motion.AnimateValue(0, 1, Motion.Base, value => button.Opacity = value,
-            () => button.Opacity = 1, TopLevel.GetTopLevel(button));
+        if (Motion.Reduced) return;
+        // 连续切换（发送→停止→重发）时取消上一段淡入，从当前透明度接着走，不会每次闪回 0。
+        if (Morphs.TryGetValue(button, out var previous)) previous.Dispose();
+        var from = Morphs.TryGetValue(button, out _) ? button.Opacity : 0;
+        Morphs.AddOrUpdate(button, Motion.AnimateValue(from, 1, Motion.Base, value => button.Opacity = value,
+            () => { button.Opacity = 1; Morphs.Remove(button); }, TopLevel.GetTopLevel(button), Motion.Linear));
     }
 
     private void ApplyComposerProgress(double progress)
