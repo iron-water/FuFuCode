@@ -54,6 +54,24 @@ internal sealed partial class TeamRuntime : IDisposable
     // The root conversation belongs to the human and stays reusable across turn interrupts and team stops.
     private static bool IsTerminated(TeamMember member) => member.State == "ended" || !IsRoot(member) && member.State == "canceled";
     private static bool CannotAct(TeamMember member) => IsTerminated(member) || !IsRoot(member) && member.State == "failed";
+    private static bool IsPassiveDelivery(string? delivery) => delivery is "passive" or "passive_in_turn";
+    private FuFuCode.Core.TeamReportSettings CurrentReportSettings()
+    {
+        _services.Manager.Settings.ReloadIfChanged();
+        return _services.Manager.Settings.Current.EffectiveTeamReports;
+    }
+    private static (TeamSnapshot Team, bool Changed) MarkResultsSeen(TeamSnapshot team, string actor, HashSet<string>? ids = null)
+    {
+        var changed = false;
+        var members = team.Members.Select(m =>
+        {
+            if (m.OperatorId != actor || m.IsScribe || m.ResultRevision <= m.ResultSeenRevision ||
+                ids != null && !ids.Contains(m.Id)) return m;
+            changed = true;
+            return m with { ResultSeenRevision = m.ResultRevision };
+        }).ToArray();
+        return changed ? (team with { Members = members }, true) : (team, false);
+    }
     private static TeamSnapshot Replace(TeamSnapshot team, TeamMember member) =>
         team with { Members = team.Members.Select(m => m.Id == member.Id ? member : m).ToArray() };
     private static string Key() => Guid.NewGuid().ToString("N");
@@ -94,8 +112,21 @@ internal sealed partial class TeamRuntime : IDisposable
         var team = Resolve(command.TeamId, actor);
         switch (command.Action)
         {
-            case "status": case "observe": case "bill": case "read_result": case "board_list":
+            case "status": case "observe": case "bill": case "board_list":
                 if (command.MemberId != null) Member(team, command.MemberId);
+                return new([View(team, actor)]);
+            case "read_result":
+                if (command.MemberId != null) Member(team, command.MemberId);
+                if (actor != null)
+                {
+                    lock (_gate)
+                    {
+                        team = Get(team.Id);
+                        var filter = command.MemberId == null ? null : new HashSet<string>(StringComparer.Ordinal) { command.MemberId };
+                        var (marked, changed) = MarkResultsSeen(team, actor, filter);
+                        if (changed) team = Save(marked, "result-cursor");
+                    }
+                }
                 return new([View(team, actor)]);
             case "read": return new([], Entry: team.Board.Single(e => e.Id == Require(command.Id)));
             case "wait": return await WaitAsync(team.Id, command, actor, token);

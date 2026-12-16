@@ -16,6 +16,7 @@ internal sealed partial class TuiController
     private FuFuCode.Core.AppSettingsStore? _lazyAppSettings;
     private FuFuCode.Core.Security.SecurityPolicyStore? _lazySecurityStore;
     private FuFuCode.Core.FumoSettings _ephemeralFumoSettings = new();
+    private FuFuCode.Core.TeamReportSettings _ephemeralTeamReports = new();
     private FuFuCode.Core.Security.SecuritySettings _ephemeralSecuritySettings = new();
 
     private sealed record InlineEditSession(
@@ -172,6 +173,48 @@ internal sealed partial class TuiController
             return false;
         }
 
+        if (notice is { Length: > 0 })
+        {
+            if (statusOnly) _status = notice;
+            else Info(notice);
+        }
+        Dirty = true;
+        return true;
+    }
+
+    private FuFuCode.Core.TeamReportSettings CurrentTeamReportSettings()
+    {
+        if (TryGetAppSettingsStore() is { } store)
+        {
+            store.ReloadIfChanged();
+            return store.Current.EffectiveTeamReports;
+        }
+        return _ephemeralTeamReports;
+    }
+
+    private bool ApplyTeamReportSettings(Func<FuFuCode.Core.TeamReportSettings, FuFuCode.Core.TeamReportSettings> change,
+        string? notice, bool statusOnly = false)
+    {
+        try
+        {
+            if (TryGetAppSettingsStore() is { } store)
+            {
+                store.Update(settings =>
+                {
+                    var next = change(settings.EffectiveTeamReports);
+                    return settings with { TeamReports = next == new FuFuCode.Core.TeamReportSettings() ? null : next };
+                });
+            }
+            else
+            {
+                _ephemeralTeamReports = change(_ephemeralTeamReports);
+            }
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            Error(ex.GetBaseException().Message);
+            return false;
+        }
         if (notice is { Length: > 0 })
         {
             if (statusOnly) _status = notice;
@@ -459,7 +502,7 @@ internal sealed partial class TuiController
                 var appSettingsPath = TryGetAppSettingsStore() is { } appStore
                     ? Path.Combine(appStore.DataRoot, "settings.json")
                     : null;
-                Info(FuiConfigGuide.BuildOverviewSummary(_settingsStore.Path, _settings, appSettingsPath, CurrentFumoSettings()));
+                Info(FuiConfigGuide.BuildOverviewSummary(_settingsStore.Path, _settings, appSettingsPath, CurrentFumoSettings(), CurrentTeamReportSettings()));
                 return;
             case "path":
                 var copied = _clipboard.CopyText(_settingsStore.Path);
@@ -554,6 +597,14 @@ internal sealed partial class TuiController
             ApplyFumoSettings(_ => preview, $"{fumoDef.Label}：{fumoDef.FormatValue(preview)}");
             return;
         }
+        if (FuiTeamSettingsCatalog.Find(key) is { } teamDef)
+        {
+            FuFuCode.Core.TeamReportSettings preview;
+            try { preview = teamDef.Apply(CurrentTeamReportSettings(), value); }
+            catch (ArgumentException ex) { Error(ex.Message); return; }
+            ApplyTeamReportSettings(_ => preview, $"{teamDef.Label}：{teamDef.FormatValue(preview)}");
+            return;
+        }
         if (FuiSecuritySettingsCatalog.Find(key) is { } secDef)
         {
             FuFuCode.Core.Security.SecuritySettings preview;
@@ -623,7 +674,8 @@ internal sealed partial class TuiController
                 Detail: choice => choice.Detail ??
                     (FuiSettingCatalog.Find(choice.Value) is { } definition
                         ? FuiSettingCatalog.Description(definition)
-                        : FuiFumoSettingsCatalog.Find(choice.Value)?.Detail),
+                        : FuiFumoSettingsCatalog.Find(choice.Value)?.Detail ??
+                          FuiTeamSettingsCatalog.Find(choice.Value)?.Detail),
                 GroupHeader: choice => choice.Value.StartsWith(SettingsGroupPrefix, StringComparison.Ordinal),
                 PreserveOrder: true,
                 Footer: footer),
@@ -708,6 +760,10 @@ internal sealed partial class TuiController
         };
         foreach (var def in FuiFumoSettingsCatalog.Definitions)
             choices.Add(FuiFumoSettingsCatalog.BuildChoice(current, def));
+        var teamReports = CurrentTeamReportSettings();
+        choices.Add(new(SettingsGroupPrefix + FuiTeamSettingsCatalog.SectionTitle, FuiTeamSettingsCatalog.SectionTitle));
+        foreach (var def in FuiTeamSettingsCatalog.Definitions)
+            choices.Add(FuiTeamSettingsCatalog.BuildChoice(teamReports, def));
         string? lastSection = null;
         foreach (var def in FuiSecuritySettingsCatalog.KernelDefinitions)
         {
@@ -808,6 +864,10 @@ internal sealed partial class TuiController
         choices.Add(new(SettingsGroupPrefix + FuiFumoSettingsCatalog.CategoryTitle, "FUMO 内核"));
         foreach (var def in FuiFumoSettingsCatalog.Definitions)
             choices.Add(FuiFumoSettingsCatalog.BuildChoice(fumoCurrent, def));
+        var teamCurrent = CurrentTeamReportSettings();
+        choices.Add(new(SettingsGroupPrefix + FuiTeamSettingsCatalog.SectionTitle, FuiTeamSettingsCatalog.SectionTitle));
+        foreach (var def in FuiTeamSettingsCatalog.Definitions)
+            choices.Add(FuiTeamSettingsCatalog.BuildChoice(teamCurrent, def));
         var secCurrent = CurrentSecuritySettings();
         foreach (var def in FuiSecuritySettingsCatalog.KernelDefinitions)
             choices.Add(FuiSecuritySettingsCatalog.BuildChoice(secCurrent, def));
@@ -1009,6 +1069,16 @@ internal sealed partial class TuiController
         }
         if (FuiFumoSettingsCatalog.Find(key) is { } fumoDef)
             return AdjustFumoSettingInline(fumoDef, direction, coarse, sliderRatio);
+        if (FuiTeamSettingsCatalog.Find(key) is { } teamDef)
+        {
+            var nextTeam = FuiTeamSettingsCatalog.Cycle(CurrentTeamReportSettings(), teamDef, direction);
+            if (!ApplyTeamReportSettings(_ => nextTeam, $"{teamDef.Label}：{teamDef.FormatValue(nextTeam)}", statusOnly: true))
+                return false;
+            if (_picker is not null && _pickerAction == "settings")
+                _picker.ReplaceChoices(CurrentSettingsChoices());
+            Dirty = true;
+            return true;
+        }
         if (FuiSecuritySettingsCatalog.Find(key) is { } secDef)
             return AdjustSecuritySettingInline(secDef, direction);
         if (FuiSettingCatalog.Find(key) is not { } definition || definition.Apply is null)
@@ -1511,6 +1581,13 @@ internal sealed partial class TuiController
             var preview = FuiFumoSettingsCatalog.Cycle(CurrentFumoSettings(), fumoDef);
             if (ApplyFumoSettings(_ => preview, $"{fumoDef.Label}：{fumoDef.FormatValue(preview)}"))
                 OpenSettings(query, categoryId, fumoDef.Key);
+            return;
+        }
+        if (FuiTeamSettingsCatalog.Find(key) is { } teamDef)
+        {
+            var preview = FuiTeamSettingsCatalog.Cycle(CurrentTeamReportSettings(), teamDef);
+            if (ApplyTeamReportSettings(_ => preview, $"{teamDef.Label}：{teamDef.FormatValue(preview)}"))
+                OpenSettings(query, categoryId, teamDef.Key);
             return;
         }
         if (FuiSecuritySettingsCatalog.Find(key) is { } secDef)

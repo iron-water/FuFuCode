@@ -12,7 +12,7 @@ internal sealed partial class TeamRuntime
     {
         if (candidate.WaitCall != null || candidate.WaitingFor != null || session.State.Busy || log.IsBlocked) return false;
         var history = log.Read();
-        var pending = _store.Pending(teamId).Where(n => n.To == candidate.Id && n.Delivery != "passive").ToArray();
+        var pending = _store.Pending(teamId).Where(n => n.To == candidate.Id && !IsPassiveDelivery(n.Delivery)).ToArray();
         if (RecoverableOutcome(teamId, candidate, history, pending) is not { } outcome) return false;
         var terminal = history.Last(e => e.Kind == "settled");
         lock (_gate)

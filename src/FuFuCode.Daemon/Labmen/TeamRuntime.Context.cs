@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using FuFuCode.Core;
 using FuFuCode.Core.Backend;
 using FuFuCode.Core.Hosting;
@@ -36,8 +38,8 @@ internal sealed partial class TeamRuntime
         return next;
     }
 
-    // Pull a single count into the next natural turn. A post never loads or wakes readers. Commit
-    // the cursor after the inbound: the deterministic ID deduplicates a crash between those writes.
+    // Pull a single count/digest into the next natural turn. Posts and pull-mode settlements never
+    // load or wake readers. Commit cursors after inbound delivery so deterministic IDs deduplicate crashes.
     internal void PrepareTurn(HubSession session)
     {
         if (session.Session.Chat is not NativeCSharpChatSession { KernelEvents: KernelEventLog log }) return;
@@ -46,8 +48,8 @@ internal sealed partial class TeamRuntime
             if (_shutdown.IsCancellationRequested || _store.ForMember(session.Info.Id) is not { } team) return;
             var member = Member(team, session.Info.Id);
             if (IsTerminated(member)) return;
-            var changed = member.BoardCursor < team.Board.Length;
-            if (changed)
+            var boardChanged = member.BoardCursor < team.Board.Length;
+            if (boardChanged)
             {
                 var hidden = team.Board.SelectMany(e => e.Supersedes ?? []).ToHashSet(StringComparer.Ordinal);
                 var count = team.Board.Skip(member.BoardCursor).Count(e => e.Author != member.Id && !hidden.Contains(e.Id) && Subscribed(team, member, e));
@@ -55,9 +57,51 @@ internal sealed partial class TeamRuntime
                     log.DeliverInbound(new($"board:{team.Id}:{team.Board.Length}", "host", $"共享事实板有 {count} 条新内容，可按需查看。",
                         InboundAuthority.Host, InboundDelivery.Passive));
                 member = member with { BoardCursor = team.Board.Length };
+                team = Replace(team, member);
             }
-            if (changed) Save(Replace(team, member), "board-cursor");
+            var resultChanged = false;
+            if (!session.State.Busy)
+            {
+                var unread = team.Members.Where(m => m.OperatorId == member.Id && !m.IsScribe && !Unsettled(m) &&
+                    m.ResultRevision > m.ResultSeenRevision).ToArray();
+                if (unread.Length > 0)
+                {
+                    var key = team.Id + "|" + member.Id + "|" + string.Join(",", unread.Select(m => $"{m.Id}:{m.ResultRevision}"));
+                    var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)))[..16];
+                    var lines = unread.Select(m => $"- {m.Name} ({m.Id}) · {m.State}：{SummarizeResult(m.Result, m.OutputWarning)}");
+                    var body = $"有 {unread.Length} 位下属成员已有未读结果（可按需用 team(action=\"read_result\", memberId=\"...\") 查看全文）：\n" +
+                        string.Join('\n', lines);
+                    log.DeliverInbound(new($"results:{hash}", "host", body, InboundAuthority.Host, InboundDelivery.Passive));
+                    (team, resultChanged) = MarkResultsSeen(team, member.Id, unread.Select(m => m.Id).ToHashSet(StringComparer.Ordinal));
+                }
+            }
+            if (boardChanged || resultChanged) Save(team, boardChanged ? "board-cursor" : "result-cursor");
         }
+    }
+
+    private static string SummarizeResult(string? result, string? warning)
+    {
+        var raw = string.IsNullOrWhiteSpace(warning) ? result
+            : string.IsNullOrWhiteSpace(result) ? warning : $"{warning} {result}";
+        if (string.IsNullOrWhiteSpace(raw)) return "无正文输出";
+        var sb = new StringBuilder(Math.Min(raw.Length, 128));
+        var prevSpace = false;
+        foreach (var ch in raw)
+        {
+            if (char.IsWhiteSpace(ch))
+            {
+                if (sb.Length > 0 && !prevSpace) sb.Append(' ');
+                prevSpace = true;
+                continue;
+            }
+            prevSpace = false;
+            sb.Append(ch);
+            if (sb.Length >= 121) break;
+        }
+        var text = sb.ToString().TrimEnd();
+        if (text.Length <= 120) return text;
+        var cut = char.IsHighSurrogate(text[119]) ? 119 : 120;
+        return text[..cut] + "…";
     }
 
     // Only a successful Submit counts as a human message. A failed image probe or racing send

@@ -36,7 +36,7 @@ internal sealed partial class TeamRuntime
                 {
                     lock (_gate) Save(Get(team.Id), "delivered", notice);
                 }
-                else if (notice.Delivery == "passive" || Member(Get(team.Id), notice.To).State != "suspended")
+                else if (IsPassiveDelivery(notice.Delivery) || Member(Get(team.Id), notice.To).State != "suspended")
                     Dispatch(team.Id, notice);
             }
         }
@@ -109,7 +109,8 @@ internal sealed partial class TeamRuntime
     {
         try
         {
-            var target = Member(Get(teamId), notice.To);
+            var snapshot = Get(teamId);
+            var target = Member(snapshot, notice.To);
             if (CannotAct(target)) return;
             var authority = notice.From switch
             {
@@ -122,11 +123,15 @@ internal sealed partial class TeamRuntime
             {
                 "wake" => InboundDelivery.Wake,
                 "reply" => InboundDelivery.Reply,
-                "passive" => InboundDelivery.Passive,
+                "passive" or "passive_in_turn" => InboundDelivery.Passive,
                 "send" or "followup" => InboundDelivery.Followup,
                 "steer" or "ask" => InboundDelivery.Steer,
                 _ => throw new InvalidOperationException("未知投递方式。")
             };
+            var isUpwardSend = notice.Delivery == "send" && authority == InboundAuthority.Agent &&
+                snapshot.Members.FirstOrDefault(m => m.Id == notice.From)?.OperatorId == target.Id;
+            var safePoint = notice.Delivery == "passive_in_turn" ||
+                isUpwardSend && CurrentReportSettings().EffectiveBusyOperatorSend == FuFuCode.Core.TeamReportSettings.SendInTurn;
             var (session, lease) = await _hub.AcquireAsync(target.Id, token).ConfigureAwait(false);
             using var pin = lease;
             if (session.Session.Chat is not NativeCSharpChatSession { KernelEvents: KernelEventLog log } native)
@@ -153,7 +158,11 @@ internal sealed partial class TeamRuntime
                 }
                 if (delivery != InboundDelivery.Passive) PrepareTurn(session);
                 await session.DeliverAsync(new KernelInbound(notice.DeliveryId, notice.From, notice.Body, authority,
-                    delivery, notice.InReplyTo, notice.Refs, External: notice.Delivery == "passive")).ConfigureAwait(false);
+                    delivery, notice.InReplyTo, notice.Refs,
+                    External: IsPassiveDelivery(notice.Delivery) && authority != InboundAuthority.Agent)
+                {
+                    SafePoint = safePoint
+                }).ConfigureAwait(false);
                 lock (_gate)
                 {
                     var team = Get(teamId);
@@ -181,8 +190,10 @@ internal sealed partial class TeamRuntime
                 if (_store.Get(teamId) is not { } team) return;
                 var member = Member(team, notice.To);
                 if (IsTerminated(member) || !_store.IsPending(teamId, notice.DeliveryId)) return;
+                var nextRevision = member.OperatorId != null && !member.IsScribe
+                    ? member.ResultRevision + 1 : member.ResultRevision;
                 team = Save(Replace(team, member with { State = "failed", Result = ex.Message,
-                    WaitingFor = null, WaitCall = null, WaitDeadline = null }), "failed", notice);
+                    ResultRevision = nextRevision, WaitingFor = null, WaitCall = null, WaitDeadline = null }), "failed", notice);
                 DisarmWaitLocked(member.Id);
                 WakeWaitersLocked(team, wakeups, member.Id);
             }

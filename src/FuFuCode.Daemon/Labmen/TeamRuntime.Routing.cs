@@ -42,8 +42,20 @@ internal sealed partial class TeamRuntime
             if (sender != null && !CanRoute(team, sender, target))
                 throw new UnauthorizedAccessException("没有有效的通讯连接。");
 
+            var delivery = command.Action;
+            var passiveSend = false;
+            if (command.Action == "send" && sender != null && target != null && sender.OperatorId == target.Id && IsRoot(target))
+            {
+                var reports = CurrentReportSettings();
+                if (reports.EffectiveIdleRootSend == FuFuCode.Core.TeamReportSettings.IdleRootPassive)
+                {
+                    passiveSend = true;
+                    delivery = reports.EffectiveBusyOperatorSend == FuFuCode.Core.TeamReportSettings.SendInTurn
+                        ? "passive_in_turn" : "passive";
+                }
+            }
             var id = ask ? Require(command.Id) : Key();
-            notice = new(id, from, to, body, command.Action, DateTimeOffset.UtcNow, question?.Id, command.Refs, ReceiptId: ask ? Key() : null);
+            notice = new(id, from, to, body, delivery, DateTimeOffset.UtcNow, question?.Id, command.Refs, ReceiptId: ask ? Key() : null);
             if (ask)
             {
                 if (sender == null) throw new ArgumentException("ask 需要成员的内核调用。");
@@ -64,7 +76,7 @@ internal sealed partial class TeamRuntime
                     target = target with { WaitCall = null, WaitingFor = null, WaitDeadline = null };
             }
             if (ask || target == null) team = team with { Inbox = [.. team.Inbox, notice] };
-            if (target != null && target.WaitCall == null)
+            if (target != null && target.WaitCall == null && !passiveSend)
                 team = Replace(team, target with { State = "running" });
 
             var route = (teamId, from, to);

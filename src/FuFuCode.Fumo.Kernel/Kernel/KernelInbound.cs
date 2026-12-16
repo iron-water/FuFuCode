@@ -8,6 +8,9 @@ public sealed record KernelInbound(string Id, string From, string Body, InboundA
     string? BatchId = null, bool External = false)
 {
     public IReadOnlyList<PureImageAttachment>? Images { get; init; }
+    /// <summary>允许在活跃回合的工具批安全点直接消费，不拆散工具组也不触发运行中工具的 Steer 后台移交。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool SafePoint { get; init; }
     internal bool IsInstruction => !External && Authority is InboundAuthority.Human or InboundAuthority.Operator;
 }
 
@@ -175,7 +178,7 @@ public sealed partial class KernelEventLog
     {
         // 回合闸门保证单一消费方。外部渲染代码不在日志锁内执行，投递可继续追加。
         KernelInbound? next;
-        lock (_gate) next = _queuedInbound.Find(m => turnStart || m.Delivery is InboundDelivery.Steer or InboundDelivery.Reply);
+        lock (_gate) next = _queuedInbound.Find(m => turnStart || m.SafePoint || m.Delivery is InboundDelivery.Steer or InboundDelivery.Reply);
         if (next is null) return null;
         var message = rendering.RenderInbound(this, next);
         lock (_gate)

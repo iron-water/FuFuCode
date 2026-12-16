@@ -24,6 +24,11 @@ public sealed partial class AdvancedSettingsViewModel : ObservableObject
         public override string ToString() => Label;
     }
 
+    public sealed record ChoiceOption(string Id, string Label)
+    {
+        public override string ToString() => Label;
+    }
+
     private AppSettingsStore? _store;
     private SecurityCenterViewModel? _security;
 
@@ -37,6 +42,22 @@ public sealed partial class AdvancedSettingsViewModel : ObservableObject
         new(FumoSettings.CheckpointsAuto, "自动"),
         new(FumoSettings.CheckpointsOn, "开启"),
         new(FumoSettings.CheckpointsOff, "关闭")
+    ];
+    public IReadOnlyList<ChoiceOption> TeamCompletionDeliveryOptions { get; } =
+    [
+        new(TeamReportSettings.DeliveryPull, "按需拉取"),
+        new(TeamReportSettings.DeliveryPassive, "全量被动"),
+        new(TeamReportSettings.DeliveryFollowup, "主动唤醒")
+    ];
+    public IReadOnlyList<ChoiceOption> TeamBusyOperatorSendOptions { get; } =
+    [
+        new(TeamReportSettings.SendInTurn, "当轮安全点"),
+        new(TeamReportSettings.SendFollowup, "回合后跟进")
+    ];
+    public IReadOnlyList<ChoiceOption> TeamIdleRootSendOptions { get; } =
+    [
+        new(TeamReportSettings.IdleRootPassive, "被动待读"),
+        new(TeamReportSettings.IdleRootWake, "自动唤醒")
     ];
 
     public void Attach(AppSettingsStore store, SecurityCenterViewModel? security = null)
@@ -71,12 +92,14 @@ public sealed partial class AdvancedSettingsViewModel : ObservableObject
         _security?.Refresh();
         OnPropertyChanged(nameof(ShellOptions));
         OnPropertyChanged(nameof(Current));
+        OnPropertyChanged(nameof(TeamReports));
         OnPropertyChanged(nameof(Policy));
         OnPropertyChanged(nameof(IsPolicyAvailable));
         OnPropertyChanged(nameof(EffectiveShellText));
     }
 
     public FumoSettings Current => _store?.Current.Fumo ?? new FumoSettings();
+    public TeamReportSettings TeamReports => _store?.Current.EffectiveTeamReports ?? new TeamReportSettings();
     public SecuritySettings Policy => _security?.Settings ?? new SecuritySettings();
     public bool IsPolicyAvailable => _security?.IsAvailable == true;
 
@@ -122,6 +145,48 @@ public sealed partial class AdvancedSettingsViewModel : ObservableObject
         var normalized = FumoSettings.NormalizeCheckpointsMode(mode);
         if (string.Equals(normalized, SelectedCheckpointsMode, StringComparison.OrdinalIgnoreCase)) return;
         Save(current => current with { Checkpoints = normalized });
+    }
+
+    public void SetTeamCompletionDelivery(string mode)
+    {
+        var normalized = TeamReportSettings.NormalizeCompletionDelivery(mode);
+        if (string.Equals(normalized, TeamReports.EffectiveCompletionDelivery, StringComparison.OrdinalIgnoreCase)) return;
+        SaveTeamReports(current => current with { CompletionDelivery = normalized });
+    }
+
+    public void SetTeamBusyOperatorSend(string mode)
+    {
+        var normalized = TeamReportSettings.NormalizeBusyOperatorSend(mode);
+        if (string.Equals(normalized, TeamReports.EffectiveBusyOperatorSend, StringComparison.OrdinalIgnoreCase)) return;
+        SaveTeamReports(current => current with { BusyOperatorSend = normalized });
+    }
+
+    public void SetTeamIdleRootSend(string mode)
+    {
+        var normalized = TeamReportSettings.NormalizeIdleRootSend(mode);
+        if (string.Equals(normalized, TeamReports.EffectiveIdleRootSend, StringComparison.OrdinalIgnoreCase)) return;
+        SaveTeamReports(current => current with { IdleRootSend = normalized });
+    }
+
+    private void SaveTeamReports(Func<TeamReportSettings, TeamReportSettings> change)
+    {
+        if (_store is null) return;
+        try
+        {
+            _store.Update(settings =>
+            {
+                var next = change(settings.EffectiveTeamReports);
+                return settings with { TeamReports = next == new TeamReportSettings() ? null : next };
+            });
+            HasError = false;
+            Status = null;
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            HasError = true;
+            Status = "保存失败：" + error.GetBaseException().Message;
+        }
+        OnPropertyChanged(nameof(TeamReports));
     }
 
     public void Reset() => Save(_ => new FumoSettings(), clear: true);

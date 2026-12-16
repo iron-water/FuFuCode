@@ -89,7 +89,10 @@ internal sealed partial class TeamRuntime
         deferAdmission |= _pausedWaitTeams.Contains(team.Id);
         var resolved = waiter with { State = deferAdmission ? "suspended" : "running",
             WaitingFor = null, WaitCall = null, WaitDeadline = null };
-        team = Save(Replace(team, resolved), "intent", reply);
+        var updated = Replace(team, resolved);
+        if (!pending)
+            (updated, _) = MarkResultsSeen(updated, waiter.Id, targets.Select(t => t.Id).ToHashSet(StringComparer.Ordinal));
+        team = Save(updated, "intent", reply);
         DisarmWaitLocked(waiter.Id);
         if (!deferAdmission) dispatch = reply;
         return team;

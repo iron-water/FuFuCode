@@ -929,6 +929,37 @@ internal static class SettingsTests
             Type(ui, "/settings set fumo.allow-command-timeout-override true");
             Key(ui, ConsoleKey.Enter, ctrl: true);
 
+            // Team report delivery settings exposed in FUMO submenu and /settings set.
+            Type(ui, "/settings fumo");
+            Key(ui, ConsoleKey.Enter, ctrl: true);
+            var fumoWithTeam = ui.View().Overlay!;
+            Require(fumoWithTeam.Items.Any(i => i.Value == FuFuCode.Core.SettingKeys.TeamCompletionDelivery) &&
+                    fumoWithTeam.Items.Any(i => i.Value == FuFuCode.Core.SettingKeys.TeamBusyOperatorSend) &&
+                    fumoWithTeam.Items.Any(i => i.Value == FuFuCode.Core.SettingKeys.TeamIdleRootSend),
+                "FUMO 内核 submenu exposes all three team report settings");
+            Key(ui, ConsoleKey.Escape);
+            Key(ui, ConsoleKey.Escape);
+
+            Type(ui, "/settings set team.completion-delivery passive");
+            Key(ui, ConsoleKey.Enter, ctrl: true);
+            Type(ui, "/settings set team.busy-operator-send followup");
+            Key(ui, ConsoleKey.Enter, ctrl: true);
+            Type(ui, "/settings set team.idle-root-send wake");
+            Key(ui, ConsoleKey.Enter, ctrl: true);
+            var teamPersisted = new FuFuCode.Core.AppSettingsStore(new FuFuCode.Core.AppDataLayout(root.FullName)).Current.TeamReports;
+            Eq("passive", teamPersisted?.CompletionDelivery, "FUI /settings set persists team.completion-delivery");
+            Eq("followup", teamPersisted?.BusyOperatorSend, "FUI /settings set persists team.busy-operator-send");
+            Eq("wake", teamPersisted?.IdleRootSend, "FUI /settings set persists team.idle-root-send");
+
+            Type(ui, "/settings set team.completion-delivery pull");
+            Key(ui, ConsoleKey.Enter, ctrl: true);
+            Type(ui, "/settings set team.busy-operator-send in_turn");
+            Key(ui, ConsoleKey.Enter, ctrl: true);
+            Type(ui, "/settings set team.idle-root-send passive");
+            Key(ui, ConsoleKey.Enter, ctrl: true);
+            Eq(null, new FuFuCode.Core.AppSettingsStore(new FuFuCode.Core.AppDataLayout(root.FullName)).Current.TeamReports,
+                "resetting team report settings to defaults clears TeamReports block");
+
             // FUI CLI flags
             Eq("off", TuiOptions.Parse(["--no-checkpoints"]).CheckpointsMode, "fui --no-checkpoints parses off");
             Eq("on", TuiOptions.Parse(["--checkpoints", "on"]).CheckpointsMode, "fui --checkpoints on parses on");

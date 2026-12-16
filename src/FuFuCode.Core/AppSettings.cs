@@ -15,6 +15,9 @@ public static class SettingKeys
     public const string GitHubRepository = "githubRepository";
     public const string Performance = "performance";
     public const string FumoCheckpoints = "fumo.checkpoints";
+    public const string TeamCompletionDelivery = "team.completion-delivery";
+    public const string TeamBusyOperatorSend = "team.busy-operator-send";
+    public const string TeamIdleRootSend = "team.idle-root-send";
 }
 
 /// <summary>
@@ -80,6 +83,74 @@ public sealed record TeamScheduleSettings(string Language, string? Source = null
     string? CompletionSource = null, string? WakeSource = null);
 public sealed record BoardScribeSettings(int Threshold, string Model);
 
+/// <summary>
+/// 团队上行汇报与提醒策略（settings.json → teamReports）。
+/// 默认遵循 Labmen 哲学：子成员结果按游标拉取去重、忙碌上级回合内安全点可见、空闲根对话默认不被打扰。
+/// </summary>
+public sealed record TeamReportSettings(
+    string CompletionDelivery = TeamReportSettings.DeliveryPull,
+    string BusyOperatorSend = TeamReportSettings.SendInTurn,
+    string IdleRootSend = TeamReportSettings.IdleRootPassive)
+{
+    public const string DeliveryPull = "pull";
+    public const string DeliveryPassive = "passive";
+    public const string DeliveryFollowup = "followup";
+
+    public const string SendInTurn = "in_turn";
+    public const string SendFollowup = "followup";
+
+    public const string IdleRootPassive = "passive";
+    public const string IdleRootWake = "wake";
+
+    public static IReadOnlyList<string> CompletionDeliveryModes { get; } =
+        [DeliveryPull, DeliveryPassive, DeliveryFollowup];
+    public static IReadOnlyList<string> BusyOperatorSendModes { get; } =
+        [SendInTurn, SendFollowup];
+    public static IReadOnlyList<string> IdleRootSendModes { get; } =
+        [IdleRootPassive, IdleRootWake];
+
+    public string EffectiveCompletionDelivery =>
+        string.IsNullOrWhiteSpace(CompletionDelivery) ? DeliveryPull : CompletionDelivery;
+    public string EffectiveBusyOperatorSend =>
+        string.IsNullOrWhiteSpace(BusyOperatorSend) ? SendInTurn : BusyOperatorSend;
+    public string EffectiveIdleRootSend =>
+        string.IsNullOrWhiteSpace(IdleRootSend) ? IdleRootPassive : IdleRootSend;
+
+    public static bool IsValidCompletionDelivery(string? value) =>
+        value is DeliveryPull or DeliveryPassive or DeliveryFollowup;
+    public static bool IsValidBusyOperatorSend(string? value) =>
+        value is SendInTurn or SendFollowup;
+    public static bool IsValidIdleRootSend(string? value) =>
+        value is IdleRootPassive or IdleRootWake;
+
+    public static string NormalizeCompletionDelivery(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return DeliveryPull;
+        var normalized = value.Trim().ToLowerInvariant();
+        if (!IsValidCompletionDelivery(normalized))
+            throw new ArgumentException($"不支持的子成员完成汇报模式：{value}。可选：pull、passive、followup。");
+        return normalized;
+    }
+
+    public static string NormalizeBusyOperatorSend(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return SendInTurn;
+        var normalized = value.Trim().ToLowerInvariant().Replace('-', '_');
+        if (!IsValidBusyOperatorSend(normalized))
+            throw new ArgumentException($"不支持的忙碌上级收件模式：{value}。可选：in_turn、followup。");
+        return normalized;
+    }
+
+    public static string NormalizeIdleRootSend(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return IdleRootPassive;
+        var normalized = value.Trim().ToLowerInvariant();
+        if (!IsValidIdleRootSend(normalized))
+            throw new ArgumentException($"不支持的空闲根对话收件模式：{value}。可选：passive、wake。");
+        return normalized;
+    }
+}
+
 public sealed record AppSettings(int Version = 1, string? SelectedModel = null,
     string? ThinkingLevel = null, string Theme = "system", string? ProxyUrl = null,
     CompatibleEndpoint? Endpoint = null,
@@ -99,9 +170,13 @@ public sealed record AppSettings(int Version = 1, string? SelectedModel = null,
     PerformanceSettings? Performance = null,
     BoardScribeSettings? BoardScribe = null,
     TeamScheduleSettings? TeamSchedule = null,
+    TeamReportSettings? TeamReports = null,
     // FUMO 内核高级设置；旧配置没有该字段时全部跟随默认。
     FumoSettings? Fumo = null)
 {
+    [JsonIgnore]
+    public TeamReportSettings EffectiveTeamReports => TeamReports ?? new TeamReportSettings();
+
     /// <summary>生效的模型 id：优先端点 modelId，其次 selectedModel，最后回退端点首个可用模型。</summary>
     public string? ResolveEffectiveModelId() =>
         Endpoint is { } endpoint ? endpoint.ResolveModelId(SelectedModel) :
@@ -406,6 +481,15 @@ public sealed class AppSettingsStore
         }
         if (settings.BoardScribe is { } scribe && (scribe.Threshold < 2 || string.IsNullOrWhiteSpace(scribe.Model)))
             throw new ArgumentException("事实板自动合并必须指定至少两项的阈值和书记模型。");
+        if (settings.TeamReports is { } reports)
+        {
+            if (reports.CompletionDelivery is not null && !TeamReportSettings.IsValidCompletionDelivery(reports.CompletionDelivery))
+                throw new ArgumentException("Invalid team completion delivery mode.");
+            if (reports.BusyOperatorSend is not null && !TeamReportSettings.IsValidBusyOperatorSend(reports.BusyOperatorSend))
+                throw new ArgumentException("Invalid team busy operator send mode.");
+            if (reports.IdleRootSend is not null && !TeamReportSettings.IsValidIdleRootSend(reports.IdleRootSend))
+                throw new ArgumentException("Invalid team idle root send mode.");
+        }
         if (settings.Fumo is { } fumo)
         {
             // 只挡脏值；跨平台或未来新增的 shell id 由运行时如实报告不可用，不让整份设置读不出来。

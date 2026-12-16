@@ -94,7 +94,7 @@ internal sealed partial class TeamRuntime
                     }
 
                     // A queued steer cannot get in front of the reply which releases a blocking K1.
-                    var waiting = _store.Pending(teamId).Where(n => n.To == member.Id && n.Delivery != "passive").ToArray();
+                    var waiting = _store.Pending(teamId).Where(n => n.To == member.Id && !IsPassiveDelivery(n.Delivery)).ToArray();
                     if (waiting.Length != 0 && !session.State.Busy)
                     {
                         // An unfinished turn may have consumed its wake before the host persisted the
@@ -112,7 +112,10 @@ internal sealed partial class TeamRuntime
                     {
                         if (marker?.Call is { } blockedWait)
                             log.Append(new("resumed", Call: blockedWait, Detail: teamId, Result: new(blockedWait.Id, false, "unknown_terminal_facts")));
-                        var failed = Save(Replace(current, member with { State = "failed", Result = "存在结果未知的外部命令，未自动恢复；请检查后手动处理。" }), "failed");
+                        var nextRevision = member.OperatorId != null && !member.IsScribe
+                            ? member.ResultRevision + 1 : member.ResultRevision;
+                        var failed = Save(Replace(current, member with { State = "failed",
+                            Result = "存在结果未知的外部命令，未自动恢复；请检查后手动处理。", ResultRevision = nextRevision }), "failed");
                         WakeWaitersLocked(failed, wakeups, member.Id);
                     }
                     else

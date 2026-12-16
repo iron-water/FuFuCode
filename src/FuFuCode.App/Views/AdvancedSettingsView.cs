@@ -23,6 +23,9 @@ public sealed class AdvancedSettingsView : UserControl
     private readonly ToggleSwitch _allowCommandTimeoutOverride = new() { OnContent = "", OffContent = "" };
     private readonly ToggleSwitch _nativeWebSearch = new() { OnContent = "", OffContent = "" };
     private readonly ComboBox _checkpoints = new() { MinWidth = 140 };
+    private readonly ComboBox _teamCompletionDelivery = new() { MinWidth = 140 };
+    private readonly ComboBox _teamBusyOperatorSend = new() { MinWidth = 140 };
+    private readonly ComboBox _teamIdleRootSend = new() { MinWidth = 140 };
     private readonly NumericUpDown _timeout = new()
     {
         Minimum = 1, Maximum = FumoSettings.MaxCommandTimeoutSeconds, Increment = 30, Width = 130, FormatString = "0",
@@ -47,6 +50,9 @@ public sealed class AdvancedSettingsView : UserControl
         AutomationProperties.SetAutomationId(_allowCommandTimeoutOverride, "advanced-fumo-allow-command-timeout-override");
         AutomationProperties.SetAutomationId(_nativeWebSearch, "advanced-fumo-native-web-search");
         AutomationProperties.SetAutomationId(_checkpoints, "advanced-fumo-checkpoints");
+        AutomationProperties.SetAutomationId(_teamCompletionDelivery, "advanced-team-completion-delivery");
+        AutomationProperties.SetAutomationId(_teamBusyOperatorSend, "advanced-team-busy-operator-send");
+        AutomationProperties.SetAutomationId(_teamIdleRootSend, "advanced-team-idle-root-send");
         AutomationProperties.SetAutomationId(_projectDocMax, "advanced-fumo-project-doc-max");
         AutomationProperties.SetAutomationId(_rulesMax, "advanced-fumo-rules-max");
         _status.IsVisible = false;
@@ -84,6 +90,21 @@ public sealed class AdvancedSettingsView : UserControl
             if (!_syncing && _checkpoints.SelectedItem is AdvancedSettingsViewModel.CheckpointOption option)
                 _model?.SetCheckpoints(option.Id);
         };
+        _teamCompletionDelivery.SelectionChanged += (_, _) =>
+        {
+            if (!_syncing && _teamCompletionDelivery.SelectedItem is AdvancedSettingsViewModel.ChoiceOption option)
+                _model?.SetTeamCompletionDelivery(option.Id);
+        };
+        _teamBusyOperatorSend.SelectionChanged += (_, _) =>
+        {
+            if (!_syncing && _teamBusyOperatorSend.SelectedItem is AdvancedSettingsViewModel.ChoiceOption option)
+                _model?.SetTeamBusyOperatorSend(option.Id);
+        };
+        _teamIdleRootSend.SelectionChanged += (_, _) =>
+        {
+            if (!_syncing && _teamIdleRootSend.SelectedItem is AdvancedSettingsViewModel.ChoiceOption option)
+                _model?.SetTeamIdleRootSend(option.Id);
+        };
         var reset = new Button { Content = "恢复默认" };
         AutomationProperties.SetAutomationId(reset, "advanced-fumo-reset");
         reset.Click += (_, _) => _model?.Reset();
@@ -105,6 +126,11 @@ public sealed class AdvancedSettingsView : UserControl
             SettingsLayout.Row("项目约定字符预算", null, _projectDocMax, "Document"),
             SettingsLayout.Row("RULES.md 字符预算", null, _rulesMax, "Document"),
             SettingsLayout.Row("恢复 FUMO 默认设置", null, reset, "ArrowUndo")));
+        body.Children.Add(SettingsLayout.GroupHeader("团队协作回报"));
+        body.Children.Add(SettingsLayout.Group(
+            SettingsLayout.Row("子成员完成汇报", null, _teamCompletionDelivery, "Automation"),
+            SettingsLayout.Row("忙碌上级收成员消息", null, _teamBusyOperatorSend, "Chat"),
+            SettingsLayout.Row("空闲主会话收成员消息", null, _teamIdleRootSend, "Alert")));
         body.Children.Add(_status);
         body.Children.Add(_policyHost);
         Content = body;
@@ -143,6 +169,19 @@ public sealed class AdvancedSettingsView : UserControl
             if (!ReferenceEquals(_checkpoints.ItemsSource, _model.CheckpointOptions)) _checkpoints.ItemsSource = _model.CheckpointOptions;
             _checkpoints.SelectedItem = _model.CheckpointOptions.FirstOrDefault(option =>
                 string.Equals(option.Id, _model.SelectedCheckpointsMode, StringComparison.OrdinalIgnoreCase));
+            var teamReports = _model.TeamReports;
+            if (!ReferenceEquals(_teamCompletionDelivery.ItemsSource, _model.TeamCompletionDeliveryOptions))
+                _teamCompletionDelivery.ItemsSource = _model.TeamCompletionDeliveryOptions;
+            _teamCompletionDelivery.SelectedItem = _model.TeamCompletionDeliveryOptions.FirstOrDefault(option =>
+                string.Equals(option.Id, teamReports.EffectiveCompletionDelivery, StringComparison.OrdinalIgnoreCase));
+            if (!ReferenceEquals(_teamBusyOperatorSend.ItemsSource, _model.TeamBusyOperatorSendOptions))
+                _teamBusyOperatorSend.ItemsSource = _model.TeamBusyOperatorSendOptions;
+            _teamBusyOperatorSend.SelectedItem = _model.TeamBusyOperatorSendOptions.FirstOrDefault(option =>
+                string.Equals(option.Id, teamReports.EffectiveBusyOperatorSend, StringComparison.OrdinalIgnoreCase));
+            if (!ReferenceEquals(_teamIdleRootSend.ItemsSource, _model.TeamIdleRootSendOptions))
+                _teamIdleRootSend.ItemsSource = _model.TeamIdleRootSendOptions;
+            _teamIdleRootSend.SelectedItem = _model.TeamIdleRootSendOptions.FirstOrDefault(option =>
+                string.Equals(option.Id, teamReports.EffectiveIdleRootSend, StringComparison.OrdinalIgnoreCase));
             _effective.Text = _model.EffectiveShellText;
             _status.Text = _model.Status ?? string.Empty;
             _status.IsVisible = _model.HasError;

@@ -33,6 +33,10 @@ public sealed record TeamMember(string Id, string Name, string Goal, string Stat
     // Later and nested summons may add criteria, but never replace the team's original condition.
     public string? BatchDoneWhen { get; init; }
     public int UnknownTokenMessages { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public long ResultRevision { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public long ResultSeenRevision { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     public string TokenDisplay => TeamBill.FormatTokens(Tokens, UnknownTokenMessages);
 }

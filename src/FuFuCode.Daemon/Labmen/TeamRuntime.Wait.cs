@@ -56,7 +56,16 @@ internal sealed partial class TeamRuntime
                 var waiter = actor == null ? null : Member(team, actor);
                 if (waiter != null && targets.Any(m => !CanRoute(team, waiter, m)))
                     throw new UnauthorizedAccessException("只能等待已连接的成员。");
-                if (!targets.Any(Unsettled)) return new([View(team, actor)]);
+                if (!targets.Any(Unsettled))
+                {
+                    if (actor != null)
+                    {
+                        var (marked, seenChanged) = MarkResultsSeen(team, actor,
+                            targets.Select(t => t.Id).ToHashSet(StringComparer.Ordinal));
+                        if (seenChanged) team = Save(marked, "result-cursor");
+                    }
+                    return new([View(team, actor)]);
+                }
                 if (waiter != null)
                 {
                     if (waiter.WaitCall != null || waiter.WaitingFor != null || IsTerminated(waiter))
@@ -137,7 +146,9 @@ internal sealed partial class TeamRuntime
         if (outputWarning != null && member.SchemaMode == MemberSchemaMode.Strict) status = "failed";
         var notices = new List<TeamNotice>();
         TeamSnapshot settled;
-        var wake = !blocked && !IsTerminated(member) && _services.Manager.Settings.Current.TeamSchedule?.WakeSource != null &&
+        var reportSettings = CurrentReportSettings();
+        var hasWakeScript = _services.Manager.Settings.Current.TeamSchedule?.WakeSource != null;
+        var wake = !blocked && !IsTerminated(member) && hasWakeScript &&
             await RequestWakeAsync(snapshot, ChargeUsage(member, recent, terminalSequence) with
                 { State = status, Result = result, OutputWarning = outputWarning }).ConfigureAwait(false);
         lock (_gate)
@@ -149,7 +160,8 @@ internal sealed partial class TeamRuntime
             if (recovered != null && (member.State != "suspended" || log!.IsBlocked ||
                 log.Read(terminalSequence).Any(IsNewWork))) return;
             member = ChargeUsage(member, recent, terminalSequence) with { SettledThrough = terminalSequence };
-            if (!IsRoot(member) && member.State == "canceled") status = "canceled";
+            var wasCanceled = !IsRoot(member) && member.State == "canceled";
+            if (wasCanceled) status = "canceled";
             else if (blocked)
             {
                 // A reply may already have unblocked the batch while we were reading the log.
@@ -164,8 +176,10 @@ internal sealed partial class TeamRuntime
                 return;
             }
 
+            var nextRevision = member.OperatorId != null && !member.IsScribe && !wasCanceled
+                ? member.ResultRevision + 1 : member.ResultRevision;
             member = member with { State = status, Result = result, OutputWarning = outputWarning,
-                WaitingFor = null, WaitCall = null, WaitDeadline = null };
+                ResultRevision = nextRevision, WaitingFor = null, WaitCall = null, WaitDeadline = null };
             team = Replace(team, member);
             if (member.OperatorId is { } parent)
             {
@@ -175,12 +189,23 @@ internal sealed partial class TeamRuntime
                     "result", DateTimeOffset.UtcNow);
                 team = team with { Inbox = [.. team.Inbox, report] };
                 var owner = Member(team, parent);
-                // A passive report is available on the next turn without starting a model request.
-                if (!CannotAct(owner) && owner.WaitCall == null)
+                if (!CannotAct(owner) && owner.WaitCall == null && !wasCanceled && !member.IsScribe)
                 {
-                    var followup = wake && MayWake(team, member, owner);
-                    if (followup) team = Replace(team, owner with { State = "running" });
-                    notices.Add(report with { Delivery = followup ? "followup" : "passive" });
+                    var deliveryMode = reportSettings.EffectiveCompletionDelivery;
+                    var wantFollowup = hasWakeScript ? wake : deliveryMode == FuFuCode.Core.TeamReportSettings.DeliveryFollowup;
+                    var followup = wantFollowup && MayWake(team, member, owner);
+                    if (followup)
+                    {
+                        member = member with { ResultSeenRevision = nextRevision };
+                        team = Replace(Replace(team, member), owner with { State = "running" });
+                        notices.Add(report with { Delivery = "followup" });
+                    }
+                    else if (deliveryMode == FuFuCode.Core.TeamReportSettings.DeliveryPassive)
+                    {
+                        member = member with { ResultSeenRevision = nextRevision };
+                        team = Replace(team, member);
+                        notices.Add(report with { Delivery = "passive" });
+                    }
                 }
             }
             team = Save(team, "settled", intents: notices.Count == 0 ? null : notices.ToArray());

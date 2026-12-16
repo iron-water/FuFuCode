@@ -37,6 +37,38 @@ internal static class InboundWakeTests
             events.Count(e => e.ConsumedInboundId != null) == 4 && !events.Any(e => e.Message is { Role: PureAgentRole.User, Content: "" }),
             "no synthetic empty user messages or duplicate inbound consumption");
 
+        // SafePoint=true delivers Passive and Followup at the next mid-turn safe point without waking idle Passive or spawning ghost follow-up turns.
+        var spModel = new PausedModel();
+        var spEngine = new PureCSharpAgentEngine(modelClient: spModel);
+        using (var spSession = new NativeCSharpChatSession(spEngine, sessionId: "inbound-safepoint", modelId: "mock"))
+        {
+            var idleSafePassive = new KernelInbound("sp-idle", "child", "quiet-while-idle", InboundAuthority.Agent, InboundDelivery.Passive) { SafePoint = true };
+            checks.Check(!spSession.ReceiveInbound(idleSafePassive) && !spSession.TryStartInbound(),
+                "SafePoint passive never wakes an idle session");
+
+            var spWake = new KernelInbound("sp-wake", "operator", "start-sp-turn", InboundAuthority.Operator, InboundDelivery.Wake);
+            checks.Check(spSession.ReceiveInbound(spWake) && spSession.TryStartInbound(), "idle wake starts turn");
+            await spModel.Started.Task.WaitAsync(timeout.Token);
+            try
+            {
+                checks.Check(
+                    !spSession.ReceiveInbound(new("sp-busy-passive", "child", "mid-turn-passive", InboundAuthority.Agent, InboundDelivery.Passive) { SafePoint = true }) &&
+                    !spSession.ReceiveInbound(new("sp-busy-followup", "child", "mid-turn-followup", InboundAuthority.Agent, InboundDelivery.Followup) { SafePoint = true }),
+                    "SafePoint passive and followup enqueue into active turn without requesting a second slot");
+            }
+            finally { spModel.Release.TrySetResult(); }
+            while (spModel.Requests.Count < 2 || spSession.Activity != SessionActivity.Idle)
+                await Task.Delay(5, timeout.Token);
+            var spRequests = spModel.Requests.ToArray();
+            var spEvents = spSession.KernelEvents.Read();
+            checks.Check(spRequests.Length == 2 &&
+                spRequests[0].Contains("quiet-while-idle") && spRequests[0].Contains("start-sp-turn") &&
+                !spRequests[0].Contains("mid-turn-passive") && !spRequests[0].Contains("mid-turn-followup") &&
+                spRequests[1].Contains("mid-turn-passive") && spRequests[1].Contains("mid-turn-followup") &&
+                spEvents.Count(e => e.Kind == "turn-started") == 1,
+                "SafePoint messages are consumed inside the active turn with zero ghost follow-up turns");
+        }
+
         // Suspended terminal outcome + blocked SendAsync/SteerAsync rejection + tightened ApprovalLevel restore clamp
         var temp = TestTemp.Create("inbound-blocked-clamp");
         try

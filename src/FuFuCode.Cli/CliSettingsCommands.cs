@@ -23,6 +23,7 @@ public static class CliSettingsCommands
     public const string SupportedKeys =
         "selectedModel, thinkingLevel, theme, proxyUrl, endpoint, endpointCredential, " +
         "fumo.checkpoints, fumo.shell, fumo.shell-profile, fumo.command-timeout, fumo.allow-command-timeout-override, fumo.native-web-search, " +
+        "team.completion-delivery, team.busy-operator-send, team.idle-root-send, " +
         "fumo.write-isolation, fumo.disable-isolation-in-full, fumo.writable-roots, fumo.model-grants, " +
         "security.enabled, security.high-risk-command, security.injection-protection, " +
         "security.sensitive-data, security.audit, security.remote-http, security.local-http; " +
@@ -168,6 +169,7 @@ public static class CliSettingsCommands
                 SettingKeys.ProxyUrl, SettingKeys.Endpoint,
                 SettingKeys.FumoCheckpoints, FumoShellKey, FumoShellProfileKey,
                 FumoCommandTimeoutKey, FumoAllowCommandTimeoutOverrideKey, FumoNativeWebSearchKey,
+                SettingKeys.TeamCompletionDelivery, SettingKeys.TeamBusyOperatorSend, SettingKeys.TeamIdleRootSend,
                 CredentialStatusKey
             }.Concat(SecurityPolicyKeys.AllKeys).ToArray()
             : new[] { key };
@@ -203,13 +205,17 @@ public static class CliSettingsCommands
         FumoCommandTimeoutKey => (settings.Fumo ?? new FumoSettings()).CommandTimeoutSeconds,
         FumoAllowCommandTimeoutOverrideKey => (settings.Fumo ?? new FumoSettings()).AllowCommandTimeoutOverride,
         FumoNativeWebSearchKey => (settings.Fumo ?? new FumoSettings()).NativeWebSearch,
+        SettingKeys.TeamCompletionDelivery => settings.EffectiveTeamReports.EffectiveCompletionDelivery,
+        SettingKeys.TeamBusyOperatorSend => settings.EffectiveTeamReports.EffectiveBusyOperatorSend,
+        SettingKeys.TeamIdleRootSend => settings.EffectiveTeamReports.EffectiveIdleRootSend,
         _ => throw new ArgumentException("Unsupported setting key. Supported: " + SupportedKeys)
     };
 
     private static void ValidateWritableKey(string key)
     {
         if (key is not (SettingKeys.Model or SettingKeys.ThinkingLevel or SettingKeys.Theme or SettingKeys.ProxyUrl or SettingKeys.Endpoint
-            or SettingKeys.FumoCheckpoints or FumoShellKey or FumoShellProfileKey or FumoCommandTimeoutKey or FumoAllowCommandTimeoutOverrideKey or FumoNativeWebSearchKey))
+            or SettingKeys.FumoCheckpoints or FumoShellKey or FumoShellProfileKey or FumoCommandTimeoutKey or FumoAllowCommandTimeoutOverrideKey or FumoNativeWebSearchKey
+            or SettingKeys.TeamCompletionDelivery or SettingKeys.TeamBusyOperatorSend or SettingKeys.TeamIdleRootSend))
             throw new ArgumentException("Unsupported or read-only setting key. Supported: " + SupportedKeys);
     }
 
@@ -229,8 +235,17 @@ public static class CliSettingsCommands
             FumoCommandTimeoutKey => UpdateFumo(current, f => f with { CommandTimeoutSeconds = SecurityPolicyKeys.ParseOptionalPositiveInt(value, key) ?? new FumoSettings().CommandTimeoutSeconds }),
             FumoAllowCommandTimeoutOverrideKey => UpdateFumo(current, f => f with { AllowCommandTimeoutOverride = SecurityPolicyKeys.ParseBool(value, key) }),
             FumoNativeWebSearchKey => UpdateFumo(current, f => f with { NativeWebSearch = SecurityPolicyKeys.ParseBool(value, key) }),
+            SettingKeys.TeamCompletionDelivery => UpdateTeamReports(current, r => r with { CompletionDelivery = optional is null ? TeamReportSettings.DeliveryPull : TeamReportSettings.NormalizeCompletionDelivery(optional) }),
+            SettingKeys.TeamBusyOperatorSend => UpdateTeamReports(current, r => r with { BusyOperatorSend = optional is null ? TeamReportSettings.SendInTurn : TeamReportSettings.NormalizeBusyOperatorSend(optional) }),
+            SettingKeys.TeamIdleRootSend => UpdateTeamReports(current, r => r with { IdleRootSend = optional is null ? TeamReportSettings.IdleRootPassive : TeamReportSettings.NormalizeIdleRootSend(optional) }),
             _ => throw new ArgumentException("Unsupported setting key.")
         };
+    }
+
+    private static AppSettings UpdateTeamReports(AppSettings current, Func<TeamReportSettings, TeamReportSettings> change)
+    {
+        var next = change(current.EffectiveTeamReports);
+        return current with { TeamReports = next == new TeamReportSettings() ? null : next };
     }
 
     private static AppSettings UpdateFumo(AppSettings current, Func<FumoSettings, FumoSettings> change)
@@ -260,6 +275,9 @@ public static class CliSettingsCommands
         [FumoCommandTimeoutKey] = FumoCommandTimeoutKey,
         [FumoAllowCommandTimeoutOverrideKey] = FumoAllowCommandTimeoutOverrideKey,
         [FumoNativeWebSearchKey] = FumoNativeWebSearchKey,
+        [SettingKeys.TeamCompletionDelivery] = SettingKeys.TeamCompletionDelivery,
+        [SettingKeys.TeamBusyOperatorSend] = SettingKeys.TeamBusyOperatorSend,
+        [SettingKeys.TeamIdleRootSend] = SettingKeys.TeamIdleRootSend,
         [CredentialStatusKey] = CredentialStatusKey,
         [CredentialKey] = CredentialKey,
         [SecurityResetKey] = SecurityResetKey,

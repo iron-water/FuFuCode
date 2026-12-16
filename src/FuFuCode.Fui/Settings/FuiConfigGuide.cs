@@ -95,12 +95,13 @@ internal static class FuiConfigGuide
     }
 
     internal static string BuildOverviewSummary(string configPath, FuiSettings settings,
-        string? appSettingsPath = null, FuFuCode.Core.FumoSettings? fumoSettings = null)
+        string? appSettingsPath = null, FuFuCode.Core.FumoSettings? fumoSettings = null,
+        FuFuCode.Core.TeamReportSettings? teamReports = null)
     {
         var sb = new StringBuilder(1024);
         sb.AppendLine($"配置文件：{configPath}");
         if (!string.IsNullOrWhiteSpace(appSettingsPath))
-            sb.AppendLine($"全局配置：{appSettingsPath}（FUMO 内核项与桌面端/CLI 共享）");
+            sb.AppendLine($"全局配置：{appSettingsPath}（FUMO 内核与团队项与桌面端/CLI 共享）");
         sb.AppendLine("快捷用法：/settings set <键> <值> · /settings reload · /settings export · /settings reset confirm");
         sb.AppendLine();
         foreach (var group in FuiSettingCatalog.Groups)
@@ -116,6 +117,12 @@ internal static class FuiConfigGuide
             sb.AppendLine($"[{FuiFumoSettingsCatalog.CategoryTitle} · settings.json]");
             foreach (var d in FuiFumoSettingsCatalog.Definitions)
                 sb.AppendLine($"  {d.Key,-22} = {d.FormatValue(fumoSettings)}  ({d.Label})");
+        }
+        if (teamReports is not null)
+        {
+            sb.AppendLine($"[{FuiTeamSettingsCatalog.SectionTitle} · settings.json]");
+            foreach (var d in FuiTeamSettingsCatalog.Definitions)
+                sb.AppendLine($"  {d.Key,-26} = {d.FormatValue(teamReports)}  ({d.Label})");
         }
         return sb.ToString().TrimEnd();
     }
