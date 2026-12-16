@@ -15,7 +15,7 @@
                 Command="{Binding BackOrReturnCommand}" AutomationProperties.HelpText="{Binding BackToolTip}" AutomationProperties.Name="返回">
           <PathIcon Data="{DynamicResource Icon.ArrowLeft}" Width="16" Height="16"/>
         </Button>
-        <TextBlock Grid.Column="1" Classes="settingsPageTitle" Text="设置" Margin="4,0,0,0"/>
+        <TextBlock Grid.Column="1" Classes="subtitle" Text="设置" Margin="4,0,0,0" VerticalAlignment="Center"/>
         <TextBlock Grid.Column="3" Classes="meta" Text="{Binding SearchSummary}" VerticalAlignment="Center" MaxWidth="200"
                    TextTrimming="CharacterEllipsis" AutomationProperties.HelpText="{Binding SearchSummary}"/>
       </Grid>
@@ -72,7 +72,7 @@
       <Border x:Name="SettingsContentHost" Grid.Column="1" Classes="settingsContentHost">
         <Grid x:Name="SettingsContentArea" RowDefinitions="Auto,*">
           <!-- 面包屑 -->
-          <ItemsControl Grid.Row="0" ItemsSource="{Binding BreadcrumbTrail}" Margin="0,4,0,4"
+          <ItemsControl Grid.Row="0" ItemsSource="{Binding BreadcrumbTrail}" Margin="4,4,8,16" MaxWidth="880" HorizontalAlignment="Stretch"
                         VerticalAlignment="Bottom" AutomationProperties.Name="设置路径">
             <ItemsControl.ItemsPanel>
               <ItemsPanelTemplate><StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Bottom"/></ItemsPanelTemplate>

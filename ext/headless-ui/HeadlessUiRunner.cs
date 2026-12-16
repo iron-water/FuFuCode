@@ -158,7 +158,9 @@ public static class HeadlessUiRunner
             if (pageIndex + 1 >= arguments.Count) throw new ArgumentException("Missing --page value.");
             page = arguments[pageIndex + 1]; arguments.RemoveRange(pageIndex, 2);
         }
-        if (page is not ("chat" or "settings")) throw new ArgumentException("Unknown preview page.");
+        if (page is not ("chat" or "settings" or "topology")) throw new ArgumentException("Unknown preview page.");
+        // --demo：先在演示会话里跑完一个回合，让对话页截图有真实内容。
+        var demo = arguments.Remove("--demo");
         string? settingsCategory = null;
         var catIndex = arguments.IndexOf("--settings-category");
         if (catIndex >= 0)
@@ -227,7 +229,10 @@ public static class HeadlessUiRunner
         await Dispatcher.UIThread.InvokeAsync(() => window.UpdateLayout(), DispatcherPriority.Background);
         var navigation = new Dictionary<string, string>
         { ["nav.chat"] = "chat", ["nav.settings"] = "settings" };
-        await NavigateAsync("nav." + page);
+        if (demo) await window.PreviewChatTurnAsync(TimeSpan.FromSeconds(30));
+        if (page == "topology") await window.PreviewTopologyAsync();
+        else await NavigateAsync("nav." + page);
+        await Dispatcher.UIThread.InvokeAsync(() => window.UpdateLayout(), DispatcherPriority.Background);
         if (arguments[0] == "invoke")
         {
             var target = arguments[1];

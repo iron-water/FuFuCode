@@ -26,7 +26,7 @@ public sealed partial class WorkbenchSectionsView
                 vm.Change(current => set(current, value));
         };
         _bindings.Add(current => picker.SetValue(get(current)));
-        return SettingsLayout.Row(label, null, picker, "Document");
+        return SettingsLayout.Row(label, null, picker, "Edit");
     }
 
     private Control ChoiceRow(WorkbenchCustomizationViewModel vm, string label, string? description, string[] labels,
@@ -61,7 +61,7 @@ public sealed partial class WorkbenchSectionsView
     }
 
     private Control ToggleRow(string label, string? description, Func<WorkbenchAppearance, bool> get, Action<bool> set,
-        Func<bool>? getOverride = null, string? tooltip = null)
+        Func<bool>? getOverride = null, string? tooltip = null, string? icon = null)
     {
         var control = new ToggleSwitch { OnContent = "", OffContent = "", VerticalAlignment = VerticalAlignment.Center };
         if (tooltip is not null) AutomationProperties.SetHelpText(control, tooltip);
@@ -79,7 +79,7 @@ public sealed partial class WorkbenchSectionsView
             try { control.IsChecked = getOverride?.Invoke() ?? get(current); }
             finally { applying = false; }
         });
-        return SettingsLayout.ToggleRow(label, description, control);
+        return SettingsLayout.ToggleRow(label, description, control, icon);
     }
 
     private Control TextRow(WorkbenchCustomizationViewModel vm, string label, string? description,
@@ -99,7 +99,7 @@ public sealed partial class WorkbenchSectionsView
     }
 
     private Control ColorPickerRow(WorkbenchCustomizationViewModel vm, string title, string? description,
-        Func<WorkbenchAppearance, string> get, Func<WorkbenchAppearance, string, WorkbenchAppearance> set)
+        Func<WorkbenchAppearance, string> get, Func<WorkbenchAppearance, string, WorkbenchAppearance> set, string? icon = null)
     {
         var picker = new ColorPicker { IsAlphaEnabled = false, VerticalAlignment = VerticalAlignment.Center };
         picker.ColorChanged += (_, _) =>
@@ -133,11 +133,11 @@ public sealed partial class WorkbenchSectionsView
         }
 
         var host = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { custom, picker } };
-        return SettingsLayout.Row(title, description, host);
+        return SettingsLayout.Row(title, description, host, icon);
     }
 
     private Control EmphasisPickerRow(WorkbenchCustomizationViewModel vm) =>
-        ColorPickerRow(vm, "强调色", null, s => s.Emphasis, (s, value) => s with { Emphasis = value });
+        ColorPickerRow(vm, "强调色", null, s => s.Emphasis, (s, value) => s with { Emphasis = value }, "Sparkle");
 
     private Control ActionRow(string label, string? description, string buttonText, Action action, string automationId)
     {

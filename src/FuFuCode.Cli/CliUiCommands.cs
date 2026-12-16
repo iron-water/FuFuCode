@@ -42,7 +42,7 @@ public static class CliUiCommands
         for (var index = 0; index < args.Count; index++)
         {
             var token = args[index];
-            if (token is "--allow-action" or "--perf-turn") { options.Add(token); continue; }
+            if (token is "--allow-action" or "--perf-turn" or "--demo") { options.Add(token); continue; }
             if (ValueOptions.Contains(token))
             {
                 if (index + 1 >= args.Count) throw new ArgumentException("Missing value for " + token);
@@ -59,7 +59,7 @@ public static class CliUiCommands
             positionals.Add(token);
         }
 
-        if (page is not null and not ("chat" or "settings"))
+        if (page is not null and not ("chat" or "settings" or "topology"))
             throw new ArgumentException("Unknown preview page.");
         if (positionals.Count == 0) throw Usage();
         var command = positionals[0];
@@ -131,7 +131,7 @@ public static class CliUiCommands
     private static ArgumentException Usage() => new(
         "Usage: ui snapshot | screenshot <new.png> | invoke <action> [--allow-action] | " +
         "click|focus|toggle <automation-id> | set <automation-id> <value> " +
-        "[--page chat|settings] [--skin NAME] [--theme NAME] " +
+        "[--page chat|settings|topology] [--demo] [--skin NAME] [--theme NAME] " +
         "[--settings-category ID] [--settings-page ID] [--settings-scroll N] " +
         "[--settings-anchor TEXT] [--shortcuts-group TEXT] [--results DIR] [--timeout SEC] [--ui-host PATH].");
 

@@ -9,7 +9,7 @@ using FuFuCode.App.Integration;
 
 namespace FuFuCode.App.Views;
 
-/// <summary>用同一条四像素边框表达输入焦点；呼吸只更新画刷，不触发布局。</summary>
+/// <summary>用同一条 1px 主题描边表达输入焦点（design-system §卡片）；空闲呼吸只更新画刷透明度，不触发布局。</summary>
 public sealed class ComposerFocusBorder : Border
 {
     protected override Type StyleKeyOverride => typeof(Border);
@@ -22,6 +22,7 @@ public sealed class ComposerFocusBorder : Border
 
     public ComposerFocusBorder()
     {
+        ActualThemeVariantChanged += (_, _) => UpdateStrokeColor();
         UpdateStrokeWidth();
         BorderBrush = _stroke;
         // 填充延伸到整个描边下面，半透明呼吸时不会出现内外两种底色。
@@ -32,20 +33,28 @@ public sealed class ComposerFocusBorder : Border
         {
             if (!CanPulse) { RefreshPulse(); return; }
             var seconds = System.Diagnostics.Stopwatch.GetElapsedTime(_started).TotalSeconds;
-            _stroke.Opacity = 0.12 + 0.88 * (0.5 + 0.5 * Math.Cos(seconds * Math.PI / 2.4));
+            _stroke.Opacity = 0.35 + 0.65 * (0.5 + 0.5 * Math.Cos(seconds * Math.PI / 2.4));
         };
         PropertyChanged += (_, e) =>
         {
+            if (e.Property == IsKeyboardFocusWithinProperty) UpdateStrokeColor();
             if (e.Property == IsKeyboardFocusWithinProperty || e.Property == IsVisibleProperty) RefreshPulse();
         };
     }
 
     private void UpdateStrokeWidth()
     {
-        // 以屏幕像素计宽：150% DPI 下也保持 4px，而不是放大成 6px。
-        var width = 4 / (_topLevel?.RenderScaling ?? 1);
-        BorderThickness = new Thickness(width);
-        Padding = new Thickness(17 - width, 15 - width, 17 - width, 13 - width);
+        // 卡片描边统一 1px（设计规范 §6）；颜色跟随主题令牌：聚焦用强调色，空闲用聚焦描边令牌呼吸。
+        BorderThickness = new Thickness(1);
+        Padding = new Thickness(15, 13, 15, 11);
+        UpdateStrokeColor();
+    }
+
+    private void UpdateStrokeColor()
+    {
+        var key = IsKeyboardFocusWithin ? "AppAccent" : "AppComposerStrokeFocused";
+        if (this.TryFindResource(key, ActualThemeVariant, out var value))
+            _stroke.Color = value switch { ISolidColorBrush brush => brush.Color, Color color => color, _ => _stroke.Color };
     }
 
     private void OnScalingChanged(object? sender, EventArgs e) => UpdateStrokeWidth();

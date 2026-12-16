@@ -17,14 +17,14 @@ public sealed partial class WorkbenchSectionsView
     {
         Group(rows, "主题与风格",
             ChoiceRow(vm, "主题", null, ["跟随系统", "浅色", "深色"], s => s.Theme, (s, v) => s with { Theme = v }, "Color", "system", "light", "dark"),
-            CustomChoiceRow("预设", null, ["标准", "紧凑", "阅读"], PresetOf, value => vm.Preset(value), "ArrowClockwise", "standard", "compact", "reading"));
+            CustomChoiceRow("预设", null, ["标准", "紧凑", "阅读"], PresetOf, value => vm.Preset(value), "AppsList", "standard", "compact", "reading"));
 
         Group(rows, "主题色与强调色",
             ToggleRow("跟随系统主题色", null, s => s.Accent == "system",
-                value => vm.Change(s => s with { Accent = value ? "system" : Hex(s.EffectiveAccent) })),
+                value => vm.Change(s => s with { Accent = value ? "system" : Hex(s.EffectiveAccent) }), icon: "Settings"),
             ColorPickerRow(vm, "自定义主题色", null,
                 s => s.Accent == "system" ? Hex(s.EffectiveAccent) : s.Accent,
-                (s, value) => s with { Accent = value }),
+                (s, value) => s with { Accent = value }, "Color"),
             EmphasisPickerRow(vm));
 
         var baseGroupStart = rows.Children.Count;
@@ -60,9 +60,9 @@ public sealed partial class WorkbenchSectionsView
                 s => s.ChineseFont, (s, v) => s with { ChineseFont = v }, "appearance-chinese-font"),
             ChoiceRow(vm, "字号", null, ["11", "12", "13", "14", "16", "18", "20", "24"],
                 s => ((int)Math.Round(s.FontSize)).ToString(), (s, v) => s with { FontSize = double.Parse(v) }, "Document", "11", "12", "13", "14", "16", "18", "20", "24"),
-            ChoiceRow(vm, "密度", null, ["紧凑", "舒适", "宽松"], s => s.Density, (s, v) => s with { Density = v }, "AppsList", "compact", "cozy", "airy"),
-            ChoiceRow(vm, "圆角", null, ["无", "中", "大"], s => s.Radius, (s, v) => s with { Radius = v }, "PanelRight", "none", "mid", "high"),
-            ChoiceRow(vm, "阅读宽度", null, ["窄", "标准", "宽", "自由"], s => s.ReadingWidth, (s, v) => s with { ReadingWidth = v }, "Document", "narrow", "standard", "wide", "free"));
+            ChoiceRow(vm, "密度", null, ["紧凑", "舒适", "宽松"], s => s.Density, (s, v) => s with { Density = v }, "ZoomIn", "compact", "cozy", "airy"),
+            ChoiceRow(vm, "圆角", null, ["无", "中", "大"], s => s.Radius, (s, v) => s with { Radius = v }, "FullScreenMaximize", "none", "mid", "high"),
+            ChoiceRow(vm, "阅读宽度", null, ["窄", "标准", "宽", "自由"], s => s.ReadingWidth, (s, v) => s with { ReadingWidth = v }, "PanelLeft", "narrow", "standard", "wide", "free"));
 
         var arrangeEntry = SettingsLayout.ChevronRow("前端功能排布", null,
             () => PageRequested?.Invoke("appearance.arrange"), "PanelLeft");

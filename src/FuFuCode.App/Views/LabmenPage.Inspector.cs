@@ -17,10 +17,10 @@ namespace FuFuCode.App;
 internal sealed partial class LabmenView
 {
     private readonly Border _inspector = new() { IsVisible = false, Width = 328, ZIndex = 12 };
-    private readonly TextBlock _inspectorSymbol = new() { FontSize = 15, VerticalAlignment = VerticalAlignment.Center };
-    private readonly TextBlock _inspectorName = new() { FontSize = 15, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _inspectorSymbol = new() { FontSize = 14, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _inspectorName = new() { FontSize = 14, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
     private readonly Border _inspectorStateBadge = new();
-    private readonly TextBlock _inspectorStateText = new() { FontSize = 11 };
+    private readonly TextBlock _inspectorStateText = new() { FontSize = 12 };
     private readonly TextBlock _inspectorMeta = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap };
     private readonly StackPanel _inspectorBody = new() { Spacing = 8 };
     private readonly Button _inspectorToggleSubteam;
@@ -198,7 +198,7 @@ internal sealed partial class LabmenView
             Children =
             {
                 emptyIcon,
-                new TextBlock { Text = "暂无协作团队", FontSize = 15, FontWeight = FontWeight.SemiBold, HorizontalAlignment = HorizontalAlignment.Center },
+                new TextBlock { Text = "暂无协作团队", FontSize = 14, FontWeight = FontWeight.SemiBold, HorizontalAlignment = HorizontalAlignment.Center },
                 emptySub,
                 emptySummon,
             },
@@ -325,7 +325,7 @@ internal sealed partial class LabmenView
 
         void AddField(string title, string value, string? resourceColor = null)
         {
-            var caption = new TextBlock { Text = title, FontWeight = FontWeight.SemiBold, FontSize = 11 };
+            var caption = new TextBlock { Text = title, FontWeight = FontWeight.SemiBold, FontSize = 12 };
             caption.Classes.Add("caption");
             var text = new SelectableTextBlock { Text = value, TextWrapping = TextWrapping.Wrap, FontSize = 12 };
             if (resourceColor is not null)
@@ -363,7 +363,7 @@ internal sealed partial class LabmenView
 
     private static StackPanel LegendItem(string glyph, IBrush brush, string label)
     {
-        var text = new TextBlock { Text = label, FontSize = 11, VerticalAlignment = VerticalAlignment.Center };
+        var text = new TextBlock { Text = label, FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
         text.Classes.Add("caption");
         return new StackPanel
         {

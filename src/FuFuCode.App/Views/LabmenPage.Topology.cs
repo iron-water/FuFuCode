@@ -265,7 +265,7 @@ internal sealed partial class LabmenView
             ToolTip.SetTip(toggle, action);
             Place(toggle, point.X + NodeWidth + 6, point.Y + (NodeHeight - 28) / 2);
 
-            var badge = new TextBlock { Text = subteam, FontSize = 11, MaxWidth = 212, TextTrimming = TextTrimming.CharacterEllipsis };
+            var badge = new TextBlock { Text = subteam, FontSize = 12, MaxWidth = 212, TextTrimming = TextTrimming.CharacterEllipsis };
             badge.Classes.Add("caption");
             if (n.AttentionDescendants > 0) badge.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("AppCriticalForeground"));
             Place(badge, point.X + 2, point.Y + NodeHeight + 4);
@@ -288,7 +288,7 @@ internal sealed partial class LabmenView
         {
             Text = n.Symbol,
             Foreground = StateBrush(m.State),
-            FontSize = 13,
+            FontSize = 14,
             VerticalAlignment = VerticalAlignment.Center,
         };
         var name = new TextBlock
@@ -296,9 +296,9 @@ internal sealed partial class LabmenView
             Text = m.Name,
             TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center,
-            FontSize = 13,
+            FontSize = 14,
         };
-        var row = new Grid { ColumnDefinitions = new("Auto,*,Auto"), ColumnSpacing = 7 };
+        var row = new Grid { ColumnDefinitions = new("Auto,*,Auto"), ColumnSpacing = 8 };
         AddAt(row, symbol, 0, 0);
         AddAt(row, name, 0, 1);
         if (hasPending)
