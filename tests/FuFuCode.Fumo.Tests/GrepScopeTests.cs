@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using FuFuCode.Core.Backend;
 
@@ -36,6 +37,7 @@ internal static class GrepScopeTests
             await CheckMultilineFoldAsync(checks, Grep, Write);
             await CheckOverlappingLiteralAsync(checks, Grep, Write);
             await CheckDirectoryPruningAsync(checks, Grep, Write);
+            await CheckFastEngineEdgeCasesAsync(checks, root, Grep, Write);
         }
         finally { TestTemp.Delete(root); }
     }
@@ -362,5 +364,86 @@ internal static class GrepScopeTests
         var unpruned = await grep(new { path = "prune", pattern = "PRUNE_HIT", output_mode = "files_with_matches" });
         checks.Check(unpruned.Success && unpruned.Content.Contains("已跳过 3 个默认排除目录"),
             "没有锚定 glob 时三处 bin 全部访问并计数（got " + unpruned.Content.Replace('\n', '|') + "）");
+    }
+
+    /// <summary>
+    /// 分块跨界（>256 KiB LF/CRLF/中文多字节与 >256 命中回放）、大文件块 2 非 UTF-8 GBK 回退、
+    /// RegexPrefilter 合取/多分支/空分支/换行逃逸保真，以及 GitIgnore 无取反 FrozenSet 与含 ! 取反层混用。
+    /// </summary>
+    private static async Task CheckFastEngineEdgeCasesAsync(Checks checks, string root,
+        Func<object, Task<PureToolResult>> grep, Action<string, string> write)
+    {
+        // 1) >256 KiB 分块跨界（CRLF + 中文多字节 + 跨页 >256 命中），确保行号与跨块匹配 100% 精确。
+        var chunkLines = new List<string>(4200);
+        for (var i = 1; i <= 4200; i++)
+        {
+            if (i == 3900) chunkLines.Add($"// 跨块标记_Async(中文注释) row={i}");
+            else if (i <= 265) chunkLines.Add($"CHUNK_REPLAY_HIT row={i}");
+            else chunkLines.Add($"// 普通填充行 number={i} ComputeSomething(context) // padding text to cross 256KiB");
+        }
+        write("fast/chunk_crlf.cs", string.Join("\r\n", chunkLines) + "\r\n");
+
+        var crossContent = await grep(new { path = "fast/chunk_crlf.cs", pattern = "跨块标记_Async\\(" });
+        checks.Check(crossContent.Success && crossContent.Content.Contains("3900: // 跨块标记_Async(中文注释) row=3900"),
+            "超过 256 KiB 的 CRLF+中文文件分块对换行齐，跨块命中行号精确（got " + crossContent.Content.Replace('\n', '|') + "）");
+
+        var replayMany = await grep(new { path = "fast/chunk_crlf.cs", pattern = "CHUNK_REPLAY_HIT", max_matches = 300 });
+        var replayCount = replayMany.Content.Split('\n').Count(l => l.Contains(": CHUNK_REPLAY_HIT", StringComparison.Ordinal));
+        checks.Check(replayMany.Success && replayCount == 265,
+            $">256 KiB 大文件超过单轮 256 命中上限时仍通过尾页回放完整返回 265 行（got {replayCount}）");
+
+        // 2) 第一块全纯 ASCII、第二块（>260 KiB 处）才出现 GBK 非 UTF-8 字节的大文件：不能误报 UTF-8 或漏匹配。
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        var gbkEnc = Encoding.GetEncoding(936);
+        var bigGbkPath = Path.Combine(root, "fast", "late_gbk.txt");
+        using (var fs = File.Create(bigGbkPath))
+        {
+            var pad = Encoding.ASCII.GetBytes(new string('a', 120) + "\r\n");
+            for (var i = 0; i < 2300; i++) fs.Write(pad); // >280 KiB 纯 ASCII 首块
+            fs.Write(gbkEnc.GetBytes("尾部中文关键字_LATE_GBK\r\n"));
+        }
+        var lateGbk = await grep(new { path = "fast/late_gbk.txt", pattern = "尾部中文关键字_LATE_GBK" });
+        checks.Check(lateGbk.Success && lateGbk.Content.Contains("尾部中文关键字_LATE_GBK") &&
+                     lateGbk.Content.Contains("不是 UTF-8"),
+            "超过 256 KiB 且在第二块才出现 GBK 的文件仍正确回退解码并标记非 UTF-8");
+
+        // 3) 独立 CR（'\r'）结尾文本与 \n 混合文件：保持与 StreamReader.ReadLine 一致。
+        write("fast/cr_only.txt", "first\rCR_HIT_SECOND\rthird\n");
+        var crRes = await grep(new { path = "fast/cr_only.txt", pattern = "CR_HIT_SECOND" });
+        checks.Check(crRes.Success && crRes.Content.Contains("2: CR_HIT_SECOND"),
+            "含独立 \\r 断行的文件与 StreamReader 行号口径一致");
+
+        // 4) 正则预过滤声音性与边缘构造（合取多锚点、空分支 foo|bar|、multiline CRLF 换行转义、单行多命中 count 去重）。
+        write("fast/regex.cs",
+            "ComputeAlphaX ComputeBetaX ComputeGammaX\r\n" +
+            "ComputeAlphaX line2\r\n" +
+            "noUpperX ComputeOnly\r\n" +
+            "alpha\r\nbeta\r\n");
+        var conjCount = await grep(new { path = "fast/regex.cs", pattern = @"\bCompute[A-Za-z]+X\b", output_mode = "count" });
+        checks.Check(conjCount.Success && conjCount.Content.Contains("fast/regex.cs: 2"),
+            "同文件合取字面量预筛与单行多处命中只计一次行数语义严格一致");
+        var emptyBranch = await grep(new { path = "fast/regex.cs", pattern = "NEVER_AAA|" });
+        checks.Check(emptyBranch.Success && emptyBranch.Content.Contains("1: ComputeAlphaX"),
+            "包含空分支的正则不误触发字面量拒检");
+        var mlCrlf = await grep(new { path = "fast/regex.cs", pattern = @"alpha\nbeta", multiline = true });
+        checks.Check(mlCrlf.Success && mlCrlf.Content.Contains("4: alpha") && mlCrlf.Content.Contains("5: beta"),
+            "multiline 正则中的 \\n 在 CRLF 原始字节下不被预过滤器误过滤");
+        var denseUpper = await grep(new { path = "fast/regex.cs", pattern = @"\b[A-Z]{2,}[a-z]+X\b", output_mode = "count" });
+        checks.Check(denseUpper.Success && denseUpper.Content.StartsWith("未找到匹配项。", StringComparison.Ordinal),
+            "密集字符类 [A-Z] 在不命中时正确返回空");
+
+        // 5) GitIgnoreRules 快路径：纯正向 FrozenSet 层与带 ! 取反层嵌套 + 多点后缀 *.min.js。
+        write("gi/pure/.gitignore", "*.tmp\n*.min.js\nbin/\nsecret.cfg\n");
+        write("gi/pure/keep.js", "GI_FAST\n");
+        write("gi/pure/app.min.js", "GI_FAST\n");
+        write("gi/pure/a.tmp", "GI_FAST\n");
+        write("gi/pure/secret.cfg", "GI_FAST\n");
+        write("gi/pure/neg/.gitignore", "*.log\n!keep.log\n");
+        write("gi/pure/neg/drop.log", "GI_FAST\n");
+        write("gi/pure/neg/keep.log", "GI_FAST\n");
+        var giFiles = Listed((await grep(new { path = "gi/pure", pattern = "GI_FAST", output_mode = "files_with_matches" })).Content)
+            .OrderBy(x => x, StringComparer.Ordinal).ToArray();
+        checks.Check(giFiles.SequenceEqual(["gi/pure/keep.js", "gi/pure/neg/keep.log"]),
+            "GitIgnore 无取反 FrozenSet 层与带 ! 取反层叠加结果完全正确（got " + string.Join(",", giFiles) + "）");
     }
 }

@@ -208,15 +208,25 @@ public sealed partial class ProductionToolDispatcher
         // 每次检索自带独立上下文：检索根、展示基准与从仓库根到检索根的 .gitignore 分层。
         var scope = CreateSearchScope(singleFile ? Path.GetDirectoryName(targetDir)! : targetDir, includeIgnored);
         var notes = new TraversalNotes();
-        var candidates = singleFile
-            ? SingleFileCandidate(targetDir, scope, filter)
-            : EnumerateDirectoryCandidates(scope, filter, includeIgnored, notes, ct);
 
         try
         {
-            // 专用线程跑消费端：工作线程要用线程池，消费端占住池线程会在小机器上诱发饥饿注入延迟。
-            await Task.Factory.StartNew(() => GrepPipeline.Run(candidates, page, matcher, ct), ct,
-                TaskCreationOptions.LongRunning, TaskScheduler.Default).ConfigureAwait(false);
+            if (singleFile)
+            {
+                if (SecurityReadable(targetDir))
+                {
+                    var display = scope.Display(targetDir);
+                    if (filter.Accept(display))
+                        GrepPipeline.RunSingleFile(targetDir, display, page, matcher, ct);
+                }
+            }
+            else
+            {
+                // 专用线程跑消费端：工作线程要用线程池，消费端占住池线程会在小机器上诱发饥饿注入延迟。
+                await Task.Factory.StartNew(
+                    () => GrepPipeline.Run(this, scope, filter, includeIgnored, page, matcher, notes, ct),
+                    ct, TaskCreationOptions.LongRunning, TaskScheduler.Default).ConfigureAwait(false);
+            }
         }
         catch (RegexMatchTimeoutException)
         {
@@ -235,19 +245,6 @@ public sealed partial class ProductionToolDispatcher
         if (page.CursorInvalid)
             return new PureToolResult(call.Id, false, "cursor 指向的行已不存在（文件变短了）；请从第一页重新搜索。");
         return new PureToolResult(call.Id, true, page.Format());
-    }
-
-    /// <summary>
-    /// 显式单文件：不建索引、不看 .gitignore（同 ripgrep，显式路径照常检索），glob/type 按展示路径生效。
-    /// 走与目录检索完全相同的管线，游标、回放与跳过说明因此只有一套语义。
-    /// </summary>
-    private IEnumerable<(string Full, string Display)> SingleFileCandidate(string target, SearchScope scope,
-        CandidateFilter filter)
-    {
-        if (!SecurityReadable(target)) yield break;
-        var display = scope.Display(target);
-        if (!filter.Accept(display)) yield break;
-        yield return (target, display);
     }
 
     private static bool IsGrepParameter(string name) => name is

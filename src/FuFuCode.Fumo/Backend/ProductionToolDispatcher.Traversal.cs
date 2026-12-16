@@ -1,7 +1,9 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
-using System.Linq;
+using System.IO.Enumeration;
+using System.Runtime.InteropServices;
 using System.Threading;
 
 namespace FuFuCode.Core.Backend;
@@ -17,101 +19,211 @@ internal sealed class TraversalNotes
 
     public void NoteExcludedDirectory() => ExcludedDirectories++;
     public void NoteLinkedDirectory() => LinkedDirectories++;
+    public void Add(int excluded, int linked)
+    {
+        ExcludedDirectories += excluded;
+        LinkedDirectories += linked;
+    }
 }
 
-/// <summary>grep_search 与 glob_files 共用的目录遍历与通配符匹配。</summary>
+/// <summary>单个通过全部过滤/权限判定的候选文件元数据（供 <see cref="GrepPipeline"/> 零二次 stat/open 扫描）。</summary>
+internal readonly record struct CandidateFile(string Full, string Display, long KnownSize, bool IsReparsePoint);
+
+/// <summary>单目录单遍枚举快照（文件在前、子目录在后，均已按 Ordinal 排序）。</summary>
+internal readonly record struct DirectorySnapshot(
+    CandidateFile[] Files,
+    DirectoryChild[] Children,
+    int ExcludedDirectories,
+    int LinkedDirectories);
+
+internal readonly record struct DirectoryChild(string Full, string NormWithSlash, IgnoreStack Ignore);
+
+/// <summary>grep_search 与 glob_files 共用的单遍目录遍历与通配符匹配。</summary>
 public sealed partial class ProductionToolDispatcher
 {
+    private static readonly Comparison<RawDirEntry> RawNameOrdinal =
+        static (a, b) => string.CompareOrdinal(a.Name, b.Name);
+
+    private readonly record struct RawDirEntry(string Name, long Size, FileAttributes Attrs);
+
     /// <summary>
-    /// 磁盘真实枚举：每层先按序号序给文件，再按序号序深入子目录（深度优先，cursor 依赖此顺序）。
-    /// 惰性产出，早停时不触碰剩余目录。所有坐标都由 <see cref="SearchScope"/> 给出——
-    /// .gitignore 分层已从仓库根一路装到检索根（含起点自己那一层），不再按工作区根猜。
+    /// 磁盘真实单遍枚举：每层先按序号序给文件，再按序号序深入子目录（深度优先，cursor 依赖此顺序）。
+    /// 惰性产出，早停时不触碰剩余目录。
     /// </summary>
     private IEnumerable<(string Full, string Display)> EnumerateDirectoryCandidates(SearchScope scope,
         CandidateFilter filter, bool includeIgnored, TraversalNotes? notes, CancellationToken ct)
     {
-        var pending = new Stack<(string Directory, IgnoreStack Ignore)>();
-        pending.Push((scope.Root, scope.Ignore));
+        var pending = new Stack<(string Directory, string NormWithSlash, IgnoreStack Ignore)>();
+        pending.Push((scope.Root, scope.RootPath, scope.Ignore));
         while (pending.Count > 0)
         {
             ct.ThrowIfCancellationRequested();
-            var (currentDir, ignore) = pending.Pop();
-            string[] files;
-            try
-            {
-                files = Directory.EnumerateFiles(currentDir).Order(StringComparer.Ordinal).ToArray();
-            }
-            catch (Exception error) when (IsTraversalFailure(error))
-            {
-                // 目录在遍历中被删除或权限变化：停止该目录，继续其它分支。
-                continue;
-            }
+            var (currentDir, normWithSlash, ignore) = pending.Pop();
+            var snapshot = EnumerateDirectorySinglePass(currentDir, normWithSlash, ignore, scope, filter, includeIgnored, ct);
+            notes?.Add(snapshot.ExcludedDirectories, snapshot.LinkedDirectories);
 
-            // 检索根（及其祖先）的 .gitignore 已由 SearchScope 装入；更深目录在这里追加。
-            if (!includeIgnored && !PathEquals(currentDir, scope.Root) &&
-                files.Any(file => Path.GetFileName(file).Equals(".gitignore", StringComparison.OrdinalIgnoreCase)))
-                ignore = ignore.With(SearchScope.DirectoryPath(currentDir),
-                    NestedIgnoreRules(Path.Combine(currentDir, ".gitignore")));
-
-            foreach (var file in files)
+            foreach (var file in snapshot.Files)
             {
                 ct.ThrowIfCancellationRequested();
-                // 纯字符串判定先行：被忽略或被过滤掉的文件不付安全策略查询与后续开销。
-                var normalized = SearchScope.FilePath(file);
-                if (ignore.IsIgnored(normalized)) continue;
-                if (!filter.Accept(scope.RelativeToRoot(normalized))) continue;
-                if (!SecurityReadable(file)) continue;
-                yield return (file, scope.Display(normalized));
-            }
-
-            string[] subDirs;
-            try
-            {
-                subDirs = Directory.EnumerateDirectories(currentDir).Order(StringComparer.Ordinal).ToArray();
-            }
-            catch (Exception error) when (IsTraversalFailure(error))
-            {
-                continue;
+                yield return (file.Full, file.Display);
             }
 
             // 栈后进先出：逆序压栈，保证按序号序深入。
-            for (var i = subDirs.Length - 1; i >= 0; i--)
-                if (TryDescend(subDirs[i], scope, ignore, includeIgnored, filter, notes))
-                    pending.Push((subDirs[i], ignore));
+            var children = snapshot.Children;
+            for (var i = children.Length - 1; i >= 0; i--)
+                pending.Push((children[i].Full, children[i].NormWithSlash, children[i].Ignore));
         }
     }
 
     /// <summary>
-    /// 是否下钻该目录：.git 与默认排除目录直接跳过（计数上报），.gitignore 命中跳过，
-    /// 锚定 glob 的目录前缀不可达时整棵子树剪掉，目录符号链接/联接不跟随。
+    /// 单次 OS <c>FindFirstFileEx</c>/<c>readdir</c> 完成文件+子目录+属性+长度抓取，
+    /// 结合栈上正斜杠路径拼接与 <see cref="System.Collections.Frozen.FrozenSet{T}"/> 规则查找，
+    /// 仅对通过全部路径过滤的文件调用 <see cref="SecurityReadable"/> 并分配展示路径。
+    /// 线程安全（仅内部读 <see cref="_nestedIgnore"/> 缓存与无锁 <see cref="SecurityReadable"/>），可由工作池并发调用。
     /// </summary>
-    private bool TryDescend(string subDir, SearchScope scope, IgnoreStack ignore, bool includeIgnored,
-        CandidateFilter filter, TraversalNotes? notes)
+    internal DirectorySnapshot EnumerateDirectorySinglePass(string currentDir, string normWithSlash, IgnoreStack ignore,
+        SearchScope scope, CandidateFilter filter, bool includeIgnored, CancellationToken ct)
     {
+        var rawFiles = new List<RawDirEntry>(16);
+        var rawDirs = new List<RawDirEntry>(8);
+        var sawGitignore = false;
+
         try
         {
-            var name = Path.GetFileName(subDir);
-            if (name.Equals(".git", StringComparison.OrdinalIgnoreCase)) return false;
-            if (ignore.IsIgnored(SearchScope.DirectoryPath(subDir))) return false;
-            // 剪枝先于"默认排除目录"计数：整棵不可达子树不下钻，也不该被算成一次主动跳过。
-            if (!filter.MayContainAccepted(scope.RelativeToRoot(subDir) + "/")) return false;
-            if (!includeIgnored && ExcludedDirectories.Contains(name))
+            var enumerable = new FileSystemEnumerable<byte>(
+                currentDir,
+                static (ref FileSystemEntry entry) => 0,
+                new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = true })
             {
-                notes?.NoteExcludedDirectory();
-                return false;
-            }
-            if (!SecurityReadable(subDir)) return false;
-            // 不跟随目录符号链接/联接，避免扫描到检索范围外或形成环。
-            if (new DirectoryInfo(subDir).Attributes.HasFlag(FileAttributes.ReparsePoint))
-            {
-                notes?.NoteLinkedDirectory();
-                return false;
-            }
-            return true;
+                ShouldIncludePredicate = (ref FileSystemEntry entry) =>
+                {
+                    if (entry.IsDirectory)
+                    {
+                        if (entry.FileName.Equals(".git", StringComparison.OrdinalIgnoreCase))
+                            return false;
+                        rawDirs.Add(new RawDirEntry(entry.FileName.ToString(), -1L, entry.Attributes));
+                        return false;
+                    }
+
+                    if (!includeIgnored && entry.FileName.Equals(".gitignore", StringComparison.OrdinalIgnoreCase))
+                        sawGitignore = true;
+                    var attrs = entry.Attributes;
+                    long len = -1;
+                    // Windows 下 entry.Length 直读 WIN32_FIND_DATA 零额外系统调用；Linux 留待过滤通过后 open 时取长度，免去对被忽略文件调 stat。
+                    if (OperatingSystem.IsWindows() && !attrs.HasFlag(FileAttributes.ReparsePoint))
+                    {
+                        try { len = entry.Length; }
+                        catch (Exception err) when (IsTraversalFailure(err)) { len = -1; }
+                    }
+                    rawFiles.Add(new RawDirEntry(entry.FileName.ToString(), len, attrs));
+                    return false;
+                }
+            };
+
+            using var enumerator = enumerable.GetEnumerator();
+            while (enumerator.MoveNext()) { }
         }
         catch (Exception error) when (IsTraversalFailure(error))
         {
-            return false;
+            return new DirectorySnapshot([], [], 0, 0);
+        }
+
+        ct.ThrowIfCancellationRequested();
+
+        if (!includeIgnored && sawGitignore && !PathEquals(currentDir, scope.Root))
+            ignore = ignore.With(normWithSlash, NestedIgnoreRules(Path.Combine(currentDir, ".gitignore")));
+
+        if (rawFiles.Count > 1) CollectionsMarshal.AsSpan(rawFiles).Sort(RawNameOrdinal);
+        if (rawDirs.Count > 1) CollectionsMarshal.AsSpan(rawDirs).Sort(RawNameOrdinal);
+
+        var dirFullWithSep = Path.EndsInDirectorySeparator(currentDir)
+            ? currentDir
+            : currentDir + Path.DirectorySeparatorChar;
+        var rootLen = scope.RootPath.Length;
+        var withinDisplay = normWithSlash.StartsWith(scope.DisplayBasePath, PathComparison);
+        var displayPrefix = withinDisplay ? normWithSlash[scope.DisplayBasePath.Length..] : normWithSlash;
+        var skipIgnore = ignore.IsEmpty;
+        var skipFilter = filter.IsAcceptAll;
+        var maxNameLen = 0;
+        foreach (var f in rawFiles) if (f.Name.Length > maxNameLen) maxNameLen = f.Name.Length;
+        foreach (var d in rawDirs) if (d.Name.Length > maxNameLen) maxNameLen = d.Name.Length;
+
+        var scratchNeeded = normWithSlash.Length + maxNameLen + 1;
+        char[]? rentedScratch = scratchNeeded > 1024 ? ArrayPool<char>.Shared.Rent(scratchNeeded) : null;
+        Span<char> pathBuf = rentedScratch ?? stackalloc char[scratchNeeded];
+        normWithSlash.AsSpan().CopyTo(pathBuf);
+
+        try
+        {
+            var excludedDirs = 0;
+            var linkedDirs = 0;
+            List<CandidateFile>? acceptedFiles = rawFiles.Count > 0 ? new List<CandidateFile>(rawFiles.Count) : null;
+
+            foreach (var f in rawFiles)
+            {
+                ct.ThrowIfCancellationRequested();
+                var nameSpan = f.Name.AsSpan();
+                nameSpan.CopyTo(pathBuf[normWithSlash.Length..]);
+                var normLen = normWithSlash.Length + nameSpan.Length;
+
+                if (!skipIgnore && ignore.IsIgnored(pathBuf[..normLen], isDirectory: false))
+                    continue;
+                if (!skipFilter && !filter.Accept(pathBuf[rootLen..normLen]))
+                    continue;
+
+                var fullPath = string.Concat(dirFullWithSep, f.Name);
+                if (!SecurityReadable(fullPath)) continue;
+
+                var displayPath = string.Concat(displayPrefix, f.Name);
+                acceptedFiles!.Add(new CandidateFile(fullPath, displayPath, f.Size, f.Attrs.HasFlag(FileAttributes.ReparsePoint)));
+            }
+
+            List<DirectoryChild>? acceptedDirs = rawDirs.Count > 0 ? new List<DirectoryChild>(rawDirs.Count) : null;
+            var excludedLookup = ExcludedDirectories.GetAlternateLookup<ReadOnlySpan<char>>();
+
+            foreach (var d in rawDirs)
+            {
+                ct.ThrowIfCancellationRequested();
+                var nameSpan = d.Name.AsSpan();
+                nameSpan.CopyTo(pathBuf[normWithSlash.Length..]);
+                var normLenWithoutSlash = normWithSlash.Length + nameSpan.Length;
+                pathBuf[normLenWithoutSlash] = '/';
+                var normLenWithSlash = normLenWithoutSlash + 1;
+
+                if (!skipIgnore && ignore.IsIgnored(pathBuf[..normLenWithoutSlash], isDirectory: true))
+                    continue;
+                // 剪枝先于"默认排除目录"计数：整棵不可达子树不下钻，也不该被算成一次主动跳过。
+                if (!skipFilter && !filter.MayContainAccepted(pathBuf[rootLen..normLenWithSlash]))
+                    continue;
+                if (!includeIgnored && excludedLookup.Contains(nameSpan))
+                {
+                    excludedDirs++;
+                    continue;
+                }
+
+                var subDirFull = string.Concat(dirFullWithSep, d.Name);
+                if (!SecurityReadable(subDirFull)) continue;
+
+                // 不跟随目录符号链接/联接，避免扫描到检索范围外或形成环（直接复用 FindFirstFile 属性，零 stat 系统调用）。
+                if (d.Attrs.HasFlag(FileAttributes.ReparsePoint))
+                {
+                    linkedDirs++;
+                    continue;
+                }
+
+                var subDirNorm = pathBuf[..normLenWithSlash].ToString();
+                acceptedDirs!.Add(new DirectoryChild(subDirFull, subDirNorm, ignore));
+            }
+
+            return new DirectorySnapshot(
+                acceptedFiles is { Count: > 0 } ? acceptedFiles.ToArray() : [],
+                acceptedDirs is { Count: > 0 } ? acceptedDirs.ToArray() : [],
+                excludedDirs,
+                linkedDirs);
+        }
+        finally
+        {
+            if (rentedScratch is not null) ArrayPool<char>.Shared.Return(rentedScratch);
         }
     }
 

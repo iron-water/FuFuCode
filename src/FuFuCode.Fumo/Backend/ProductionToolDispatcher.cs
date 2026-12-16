@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -24,14 +25,14 @@ public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICap
     private static readonly StringComparison PathComparison =
         OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
-    // 默认检索与遍历时忽略的噪音文件夹
-    private static readonly HashSet<string> ExcludedDirectories = new(
-        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)
-    {
-        ".git", ".claude", "bin", "obj", "node_modules", "out", "artifacts", ".vs", ".idea", ".workbuddy",
-        "dist", "target", "coverage", "venv", ".venv", ".next", ".gradle", "__pycache__", ".dart_tool",
-        ".pytest_cache", ".mypy_cache", ".terraform", "Pods", "DerivedData", ".next-cache"
-    };
+    // 默认检索与遍历时忽略的噪音文件夹（FrozenSet 支持 ReadOnlySpan<char> 零分配查找）
+    private static readonly FrozenSet<string> ExcludedDirectories = FrozenSet.ToFrozenSet(
+        [
+            ".git", ".claude", "bin", "obj", "node_modules", "out", "artifacts", ".vs", ".idea", ".workbuddy",
+            "dist", "target", "coverage", "venv", ".venv", ".next", ".gradle", "__pycache__", ".dart_tool",
+            ".pytest_cache", ".mypy_cache", ".terraform", "Pods", "DerivedData", ".next-cache"
+        ],
+        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
     public ProductionToolDispatcher(string? workspaceRoot = null)
     {

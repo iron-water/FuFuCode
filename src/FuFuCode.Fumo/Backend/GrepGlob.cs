@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.IO;
 
@@ -17,17 +18,24 @@ internal abstract class CandidateFilter
     internal static readonly StringComparison PathComparison =
         OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
-    public abstract bool Accept(string relative);
+    public virtual bool Accept(string relative) => Accept(relative.AsSpan());
+
+    public abstract bool Accept(ReadOnlySpan<char> relative);
 
     /// <summary>
     /// 目录前缀可达性：<paramref name="directory"/> 相对检索根、带尾 <c>/</c>。
     /// 返回 false 时整棵子树都不可能有被接受的路径，遍历不必下钻。
     /// </summary>
-    public virtual bool MayContainAccepted(string directory) => true;
+    public virtual bool MayContainAccepted(string directory) => MayContainAccepted(directory.AsSpan());
+
+    public virtual bool MayContainAccepted(ReadOnlySpan<char> directory) => true;
+
+    public virtual bool IsAcceptAll => false;
 
     private sealed class AcceptAll : CandidateFilter
     {
-        public override bool Accept(string relative) => true;
+        public override bool IsAcceptAll => true;
+        public override bool Accept(ReadOnlySpan<char> relative) => true;
     }
 }
 
@@ -47,9 +55,9 @@ internal static class GlobPrefix
     }
 
     /// <summary>字面前缀是否可能与目录相交（目录是前缀的祖先，或目录在前缀之下）。</summary>
-    public static bool MayReach(string prefix, string directory) =>
+    public static bool MayReach(string prefix, ReadOnlySpan<char> directory) =>
         prefix.Length == 0 ||
-        prefix.StartsWith(directory, CandidateFilter.PathComparison) ||
+        prefix.AsSpan().StartsWith(directory, CandidateFilter.PathComparison) ||
         directory.StartsWith(prefix, CandidateFilter.PathComparison);
 }
 
@@ -61,17 +69,17 @@ internal sealed class WildcardCandidateFilter(GlobMatcher matcher, string prefix
 {
     private readonly string _prefix = prefix;
 
-    public override bool Accept(string relative) =>
-        matcher.IsMatch(Path.GetFileName(relative.AsSpan())) || matcher.IsMatch(relative);
+    public override bool Accept(ReadOnlySpan<char> relative) =>
+        matcher.IsMatch(Path.GetFileName(relative)) || matcher.IsMatch(relative);
 
-    public override bool MayContainAccepted(string directory) =>
+    public override bool MayContainAccepted(ReadOnlySpan<char> directory) =>
         _prefix.Length == 0 || GlobPrefix.MayReach(_prefix, directory);
 }
 
 /// <summary>多模式组合过滤：任一子过滤器命中即接受。</summary>
 internal sealed class AnyCandidateFilter(CandidateFilter[] filters) : CandidateFilter
 {
-    public override bool Accept(string relative)
+    public override bool Accept(ReadOnlySpan<char> relative)
     {
         foreach (var filter in filters)
             if (filter.Accept(relative))
@@ -79,7 +87,7 @@ internal sealed class AnyCandidateFilter(CandidateFilter[] filters) : CandidateF
         return false;
     }
 
-    public override bool MayContainAccepted(string directory)
+    public override bool MayContainAccepted(ReadOnlySpan<char> directory)
     {
         foreach (var filter in filters)
             if (filter.MayContainAccepted(directory))
@@ -96,19 +104,33 @@ internal sealed class AnyCandidateFilter(CandidateFilter[] filters) : CandidateF
 /// </summary>
 internal sealed class GrepCandidateFilter : CandidateFilter
 {
+    private static readonly StringComparer PathComparer =
+        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
     private readonly (GlobMatcher Matcher, bool Negated)[] _globs;
+    private readonly FrozenSet<string>? _includeExtSet;
+    private readonly FrozenSet<string>? _excludeExtSet;
     private readonly GlobMatcher[] _includeTypes;
     private readonly GlobMatcher[] _excludeTypes;
+    private readonly bool _hasPositiveIncludeType;
     private readonly bool _hasPositiveGlob;
     /// <summary>正向锚定 glob 的字面前缀；null 表示存在无法定位的形态（未锚定、或以通配符开头），不能剪枝。</summary>
     private readonly string[]? _anchoredPrefixes;
 
-    private GrepCandidateFilter((GlobMatcher, bool)[] globs, GlobMatcher[] includeTypes, GlobMatcher[] excludeTypes,
+    public override bool IsAcceptAll =>
+        _globs.Length == 0 && !_hasPositiveIncludeType && _excludeTypes.Length == 0 && _excludeExtSet is null;
+
+    private GrepCandidateFilter((GlobMatcher, bool)[] globs,
+        FrozenSet<string>? includeExtSet, GlobMatcher[] includeTypes,
+        FrozenSet<string>? excludeExtSet, GlobMatcher[] excludeTypes,
         string[]? anchoredPrefixes)
     {
         _globs = globs;
+        _includeExtSet = includeExtSet;
         _includeTypes = includeTypes;
+        _excludeExtSet = excludeExtSet;
         _excludeTypes = excludeTypes;
+        _hasPositiveIncludeType = includeExtSet is not null || includeTypes.Length > 0;
         _anchoredPrefixes = anchoredPrefixes;
         foreach (var (_, negated) in globs) _hasPositiveGlob |= !negated;
     }
@@ -155,6 +177,7 @@ internal sealed class GrepCandidateFilter : CandidateFilter
         // 只有"存在正向模式、且每个正向模式都能定位到字面前缀"时才能剪枝：否则任何目录都可能藏着命中。
         var anchoredPrefixes = prunable && prefixes.Count > 0 ? prefixes.ToArray() : null;
 
+        List<string>? includeExts = null, excludeExts = null;
         var includeTypes = new List<GlobMatcher>();
         var excludeTypes = new List<GlobMatcher>();
         foreach (var raw in types)
@@ -168,37 +191,101 @@ internal sealed class GrepCandidateFilter : CandidateFilter
                         "（rg --type 常见别名如 rust→rs、python→py、csharp→cs 同样可用）";
                 return false;
             }
-            var target = negated ? excludeTypes : includeTypes;
             foreach (var extension in extensions)
             {
+                if (TryExtractSimpleExtension(extension, out var ext))
+                {
+                    if (negated) (excludeExts ??= []).Add(ext);
+                    else (includeExts ??= []).Add(ext);
+                    continue;
+                }
+                var target = negated ? excludeTypes : includeTypes;
                 var matcher = GlobMatcher.TryParseGlob(extension, anchored: false, ignoreCase: OperatingSystem.IsWindows());
                 if (matcher is not null) target.Add(matcher);
             }
         }
-        filter = new GrepCandidateFilter(rules.ToArray(), includeTypes.ToArray(), excludeTypes.ToArray(), anchoredPrefixes);
+        filter = new GrepCandidateFilter(
+            rules.ToArray(),
+            includeExts?.ToFrozenSet(PathComparer),
+            includeTypes.ToArray(),
+            excludeExts?.ToFrozenSet(PathComparer),
+            excludeTypes.ToArray(),
+            anchoredPrefixes);
         return true;
     }
 
-    public override bool Accept(string relative)
+    private static readonly System.Buffers.SearchValues<char> GlobMetaChars =
+        System.Buffers.SearchValues.Create("*?[{/.\\");
+
+    private static bool TryExtractSimpleExtension(string pattern, out string ext)
     {
-        var path = relative.AsSpan();
-        foreach (var matcher in _excludeTypes)
-            if (matcher.IsMatch(path)) return false;
-        if (_includeTypes.Length > 0)
+        if (pattern.Length >= 3 && pattern[0] == '*' && pattern[1] == '.' &&
+            pattern.AsSpan(2).IndexOfAny(GlobMetaChars) < 0)
         {
-            var typed = false;
-            foreach (var matcher in _includeTypes)
-                if (matcher.IsMatch(path)) { typed = true; break; }
-            if (!typed) return false;
+            ext = pattern[1..];
+            return true;
         }
-        if (_globs.Length == 0) return true;
-        bool? decision = null;
-        foreach (var (matcher, negated) in _globs)
-            if (matcher.IsMatch(path)) decision = !negated;
-        return decision ?? !_hasPositiveGlob;
+        ext = string.Empty;
+        return false;
     }
 
-    public override bool MayContainAccepted(string directory)
+    public override bool Accept(ReadOnlySpan<char> path)
+    {
+        if (_excludeExtSet is not null || _includeExtSet is not null)
+        {
+            var ext = ExtensionOf(path);
+            if (_excludeExtSet is not null && !ext.IsEmpty &&
+                _excludeExtSet.GetAlternateLookup<ReadOnlySpan<char>>().Contains(ext))
+                return false;
+            if (_excludeTypes.Length > 0)
+            {
+                foreach (var matcher in _excludeTypes)
+                    if (matcher.IsMatch(path)) return false;
+            }
+            if (_hasPositiveIncludeType)
+            {
+                var typed = !ext.IsEmpty && _includeExtSet is not null &&
+                            _includeExtSet.GetAlternateLookup<ReadOnlySpan<char>>().Contains(ext);
+                if (!typed && _includeTypes.Length > 0)
+                {
+                    foreach (var matcher in _includeTypes)
+                        if (matcher.IsMatch(path)) { typed = true; break; }
+                }
+                if (!typed) return false;
+            }
+        }
+        else
+        {
+            foreach (var matcher in _excludeTypes)
+                if (matcher.IsMatch(path)) return false;
+            if (_includeTypes.Length > 0)
+            {
+                var typed = false;
+                foreach (var matcher in _includeTypes)
+                    if (matcher.IsMatch(path)) { typed = true; break; }
+                if (!typed) return false;
+            }
+        }
+
+        if (_globs.Length == 0) return true;
+        // 后出现者覆盖前者：从末尾逆序匹配，首中即返回。
+        for (var i = _globs.Length - 1; i >= 0; i--)
+        {
+            var (matcher, negated) = _globs[i];
+            if (matcher.IsMatch(path)) return !negated;
+        }
+        return !_hasPositiveGlob;
+    }
+
+    private static ReadOnlySpan<char> ExtensionOf(ReadOnlySpan<char> path)
+    {
+        var slash = path.LastIndexOf('/');
+        var name = slash >= 0 ? path[(slash + 1)..] : path;
+        var dot = name.LastIndexOf('.');
+        return dot >= 0 && dot + 1 < name.Length ? name[dot..] : ReadOnlySpan<char>.Empty;
+    }
+
+    public override bool MayContainAccepted(ReadOnlySpan<char> directory)
     {
         if (_anchoredPrefixes is null) return true;
         foreach (var prefix in _anchoredPrefixes)

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
@@ -30,18 +31,41 @@ internal sealed class GrepMatcher
     internal static readonly UTF8Encoding StrictUtf8 = new(false, true);
     internal static readonly UTF8Encoding LaxUtf8 = new(false, false);
 
+    private static readonly ConcurrentDictionary<SpecKey, CompiledSpec> SpecCache = new();
+    private const int MaxCachedSpecs = 64;
+
+    private readonly record struct SpecKey(string Pattern, bool IgnoreCase, bool Multiline, bool IsRegex);
+    private sealed record CompiledSpec(Regex? Regex, RegexPrefilter Prefilter, byte[] PatternUtf8, bool PatternIsAscii,
+        RegexPrefilter.AsciiLiteral? LiteralAscii, bool PatternHasNewline);
+
     private readonly string _pattern;
     private readonly StringComparison _comparison;
     private readonly Regex? _regex;
+    private readonly RegexPrefilter _prefilter;
+    private readonly byte[] _patternUtf8;
+    private readonly bool _patternIsAscii;
+    private readonly RegexPrefilter.AsciiLiteral? _literalAscii;
+    private readonly bool _patternHasNewline;
     private readonly bool _word, _wholeLine;
 
+    public bool IgnoreCase { get; }
     public bool Invert { get; }
     public bool OnlyMatching { get; }
     public bool Multiline { get; }
+    public bool Word => _word;
+    public bool WholeLine => _wholeLine;
+    public bool IsLiteralPattern => _regex is null;
+    public RegexPrefilter Prefilter => _prefilter;
+    public byte[] PatternUtf8 => _patternUtf8;
+    public bool PatternIsAscii => _patternIsAscii;
+    public RegexPrefilter.AsciiLiteral? LiteralAscii => _literalAscii;
+    public bool PatternHasNewline => _patternHasNewline;
+    internal Regex? CompiledRegex => _regex;
 
     /// <exception cref="ArgumentException">正则无效。</exception>
     public GrepMatcher(GrepQuery query)
     {
+        IgnoreCase = query.IgnoreCase;
         Multiline = query.Multiline;
         Invert = query.Invert;
         OnlyMatching = query.OnlyMatching;
@@ -50,8 +74,136 @@ internal sealed class GrepMatcher
         // 多行模式按整文件匹配：统一换行为 \n，模式里的 \r\n 同样归一。
         _pattern = query.Multiline ? NormalizeNewlines(query.Pattern) : query.Pattern;
         _comparison = query.IgnoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        if (!query.Literal && query.Pattern.AsSpan().IndexOfAny(@"\.^$|?*+()[]{}") >= 0)
-            _regex = CreateRegex(query.Pattern, query.IgnoreCase, query.Multiline);
+        var isRegex = !query.Literal && query.Pattern.AsSpan().IndexOfAny(@"\.^$|?*+()[]{}") >= 0;
+
+        var key = new SpecKey(_pattern, query.IgnoreCase, query.Multiline, isRegex);
+        if (!SpecCache.TryGetValue(key, out var spec))
+        {
+            var regex = isRegex ? CreateRegex(query.Pattern, query.IgnoreCase, query.Multiline) : null;
+            var prefilter = regex is not null
+                ? RegexPrefilter.Build(query.Pattern, query.IgnoreCase, query.Multiline)
+                : RegexPrefilter.None;
+            var hasNewline = _pattern.AsSpan().IndexOfAny('\r', '\n') >= 0;
+            var patternUtf8 = hasNewline ? [] : Encoding.UTF8.GetBytes(_pattern);
+            var isAscii = RegexPrefilter.IsAsciiString(_pattern);
+            RegexPrefilter.AsciiLiteral? litAscii = !isRegex && !hasNewline && isAscii
+                ? RegexPrefilter.BuildAsciiLiteral(_pattern, query.IgnoreCase)
+                : null;
+            spec = new CompiledSpec(regex, prefilter, patternUtf8, isAscii, litAscii, hasNewline);
+            if (SpecCache.Count >= MaxCachedSpecs) SpecCache.Clear();
+            SpecCache.TryAdd(key, spec);
+        }
+
+        _regex = spec.Regex;
+        _prefilter = spec.Prefilter;
+        _patternUtf8 = spec.PatternUtf8;
+        _patternIsAscii = spec.PatternIsAscii;
+        _literalAscii = spec.LiteralAscii;
+        _patternHasNewline = spec.PatternHasNewline;
+    }
+
+    /// <summary>能否对纯原始 UTF-8 字节块直接执行快速字面量匹配（无正则、无跨行换行、大小写条件满足）。</summary>
+    public bool CanUseRawLiteralBytes(bool bufferIsAscii)
+    {
+        if (_regex is not null || _patternHasNewline || _patternUtf8.Length == 0) return false;
+        if (!IgnoreCase) return true;
+        // 大小写不敏感时只在纯 ASCII 模式或纯 ASCII 缓冲下使用原始字节，完全规避非 ASCII 折叠特例。
+        return _patternIsAscii && bufferIsAscii;
+    }
+
+    /// <summary>在原始 UTF-8 字节块中寻找下一处字面量或正则主锚点位置；不支持预判时返回 0 令调用方走常规判定。</summary>
+    public bool CanPrefilterBytes(bool bufferIsAscii, out bool hasPrefilter)
+    {
+        if (_regex is null)
+        {
+            hasPrefilter = CanUseRawLiteralBytes(bufferIsAscii);
+            return hasPrefilter;
+        }
+        if (_prefilter.PrimaryAscii is not null && (!IgnoreCase || bufferIsAscii))
+        {
+            hasPrefilter = true;
+            return true;
+        }
+        if (_prefilter.RequiredByteClass is not null)
+        {
+            hasPrefilter = true;
+            return true;
+        }
+        hasPrefilter = false;
+        return false;
+    }
+
+    public int FindRawCandidate(ReadOnlySpan<byte> utf8, bool bufferIsAscii)
+    {
+        if (_regex is null)
+        {
+            return IgnoreCase
+                ? RegexPrefilter.IndexOfAsciiLiteral(utf8, _literalAscii!.Value, ignoreCase: true)
+                : utf8.IndexOf(_patternUtf8);
+        }
+        if (_prefilter.PrimaryAscii is { } primary && (!IgnoreCase || bufferIsAscii))
+        {
+            var pos = RegexPrefilter.IndexOfAsciiLiteral(utf8, primary, IgnoreCase);
+            if (pos < 0) return -1;
+            if (!PassesSecondaryAscii(utf8, bufferIsAscii)) return -1;
+            return pos;
+        }
+        if (_prefilter.RequiredByteClass is { } bc)
+            return utf8.IndexOfAny(bc);
+        return 0;
+    }
+
+    public int FindNextRawHit(ReadOnlySpan<byte> utf8, bool bufferIsAscii)
+    {
+        if (_regex is null)
+        {
+            return IgnoreCase
+                ? RegexPrefilter.IndexOfAsciiLiteral(utf8, _literalAscii!.Value, ignoreCase: true)
+                : utf8.IndexOf(_patternUtf8);
+        }
+        if (_prefilter.PrimaryAscii is { } primary && (!IgnoreCase || bufferIsAscii))
+            return RegexPrefilter.IndexOfAsciiLiteral(utf8, primary, IgnoreCase);
+        if (_prefilter.RequiredByteClass is { } bc)
+            return utf8.IndexOfAny(bc);
+        return 0;
+    }
+
+    public bool PassesSecondaryAscii(ReadOnlySpan<byte> utf8OrLine, bool bufferIsAscii)
+    {
+        if (IgnoreCase && !bufferIsAscii) return true;
+        foreach (var sec in _prefilter.SecondaryAscii)
+            if (RegexPrefilter.IndexOfAsciiLiteral(utf8OrLine, sec, IgnoreCase) < 0) return false;
+        return true;
+    }
+
+    public static bool IsAsciiWordByte(byte b) =>
+        (uint)(b - 'a') <= ('z' - 'a') ||
+        (uint)(b - 'A') <= ('Z' - 'A') ||
+        (uint)(b - '0') <= ('9' - '0') ||
+        b == (byte)'_';
+
+    internal string BuildRowText(string line, int index, int length) =>
+        OnlyMatching ? MatchText(line, index, length) : MatchExcerpt(line, index, length);
+
+    internal static void CollectRowsSpan(GrepMatcher matcher, ReadOnlySpan<char> line, List<string> rows)
+    {
+        if (matcher.Invert)
+        {
+            if (!matcher.TryFind(line, 0, out _, out _)) rows.Add(ContextExcerpt(line.ToString()));
+            return;
+        }
+        if (!matcher.OnlyMatching)
+        {
+            if (matcher.TryFind(line, 0, out var index, out var length))
+                rows.Add(MatchExcerpt(line.ToString(), index, length));
+            return;
+        }
+        var lineStr = line.ToString();
+        for (var at = 0; at <= line.Length && matcher.TryFind(line, at, out var found, out var foundLength);)
+        {
+            rows.Add(MatchText(lineStr, found, foundLength));
+            at = found + Math.Max(foundLength, 1);
+        }
     }
 
     /// <summary>
@@ -258,7 +410,7 @@ internal sealed class GrepMatcher
         return read > 0 && IsBinaryContent(buffer[..read]);
     }
 
-    private static bool IsBinaryContent(ReadOnlySpan<byte> buffer)
+    internal static bool IsBinaryContent(ReadOnlySpan<byte> buffer)
     {
         if (buffer.Length == 0) return false;
         // UTF-16 LE/BE 与 UTF-8 BOM 都是合法文本，即使后续字节含 NUL。

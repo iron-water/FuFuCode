@@ -1,5 +1,6 @@
 using System;
 using System.Buffers;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Text;
@@ -501,6 +502,8 @@ internal sealed class GitIgnoreRules
     private static readonly bool IgnoreCase = OperatingSystem.IsWindows();
     private static readonly StringComparison PathComparison =
         IgnoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+    private static readonly StringComparer PathComparer =
+        IgnoreCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 
     private enum MatchKind : byte
     {
@@ -518,45 +521,95 @@ internal sealed class GitIgnoreRules
         public readonly string? Literal = literal;
         public readonly GlobMatcher? Matcher = matcher;
 
-        public bool Matches(ReadOnlySpan<char> path)
+        public bool Matches(ReadOnlySpan<char> trimmedPath, bool isDirectory, ReadOnlySpan<char> segment)
         {
-            var endsWithSlash = path.Length > 0 && path[^1] == '/';
-            if (DirectoryOnly)
-            {
-                if (!endsWithSlash) return false;
-                var dirPath = path[..^1];
-                return MatchCore(dirPath);
-            }
+            if (DirectoryOnly && !isDirectory) return false;
 
             if (Kind == MatchKind.Glob)
             {
-                if (endsWithSlash)
-                    return Matcher!.IsMatch(path[..^1]) || Matcher.IsMatch(path);
-                return Matcher!.IsMatch(path);
+                if (!isDirectory) return Matcher!.IsMatch(trimmedPath);
+                if (Matcher!.IsMatch(trimmedPath)) return true;
+                // 保持与带尾 '/' 路径的兼容性（如模式以 '/' 或 '**/' 结尾）
+                Span<char> withSlash = trimmedPath.Length < 1024
+                    ? stackalloc char[trimmedPath.Length + 1]
+                    : new char[trimmedPath.Length + 1];
+                trimmedPath.CopyTo(withSlash);
+                withSlash[^1] = '/';
+                return Matcher.IsMatch(withSlash);
             }
 
-            var trimmed = endsWithSlash ? path[..^1] : path;
-            return MatchCore(trimmed);
-        }
-
-        private bool MatchCore(ReadOnlySpan<char> path) => Kind switch
-        {
-            MatchKind.ExactSegment => SegmentOf(path).Equals(Literal, PathComparison),
-            MatchKind.SuffixSegment => SegmentOf(path).EndsWith(Literal, PathComparison),
-            MatchKind.ExactPath => path.Equals(Literal, PathComparison),
-            MatchKind.Glob => Matcher!.IsMatch(path),
-            _ => false,
-        };
-
-        private static ReadOnlySpan<char> SegmentOf(ReadOnlySpan<char> path)
-        {
-            var slash = path.LastIndexOf('/');
-            return slash >= 0 ? path[(slash + 1)..] : path;
+            return Kind switch
+            {
+                MatchKind.ExactSegment => segment.Equals(Literal, PathComparison),
+                MatchKind.SuffixSegment => segment.EndsWith(Literal, PathComparison),
+                MatchKind.ExactPath => trimmedPath.Equals(Literal, PathComparison),
+                _ => false,
+            };
         }
     }
 
     private readonly Rule[] _rules;
-    private GitIgnoreRules(Rule[] rules) => _rules = rules;
+    private readonly bool _hasNegation;
+    // 无取反规则时的 O(1) 散列快路径（无需按顺序扫整张规则表）
+    private readonly FrozenSet<string>? _exactAny;
+    private readonly FrozenSet<string>? _exactDirOnly;
+    private readonly FrozenSet<string>? _extAny;
+    private readonly FrozenSet<string>? _extDirOnly;
+    private readonly Rule[] _fastFallbackRules;
+
+    private GitIgnoreRules(Rule[] rules)
+    {
+        _rules = rules;
+        var hasNegation = false;
+        foreach (var r in rules)
+        {
+            if (r.Negate) { hasNegation = true; break; }
+        }
+        _hasNegation = hasNegation;
+
+        if (hasNegation || rules.Length == 0)
+        {
+            _fastFallbackRules = rules;
+            return;
+        }
+
+        List<string>? exactAny = null, exactDir = null, extAny = null, extDir = null;
+        List<Rule>? fallback = null;
+        foreach (var r in rules)
+        {
+            if (r.Kind == MatchKind.ExactSegment && r.Literal is { } exact)
+            {
+                if (r.DirectoryOnly) (exactDir ??= []).Add(exact);
+                else (exactAny ??= []).Add(exact);
+                continue;
+            }
+            if (r.Kind == MatchKind.SuffixSegment && IsSingleExtensionSuffix(r.Literal, out var ext))
+            {
+                if (r.DirectoryOnly) (extDir ??= []).Add(ext);
+                else (extAny ??= []).Add(ext);
+                continue;
+            }
+            (fallback ??= []).Add(r);
+        }
+
+        _exactAny = exactAny?.ToFrozenSet(PathComparer);
+        _exactDirOnly = exactDir?.ToFrozenSet(PathComparer);
+        _extAny = extAny?.ToFrozenSet(PathComparer);
+        _extDirOnly = extDir?.ToFrozenSet(PathComparer);
+        _fastFallbackRules = fallback is null ? [] : fallback.ToArray();
+    }
+
+    private static bool IsSingleExtensionSuffix(string? suffix, out string extension)
+    {
+        if (suffix is { Length: >= 2 } && suffix[0] == '.' &&
+            suffix.AsSpan(1).IndexOfAny('.', '/', '\\') < 0)
+        {
+            extension = suffix;
+            return true;
+        }
+        extension = string.Empty;
+        return false;
+    }
 
     public static readonly GitIgnoreRules Empty = new([]);
     public bool IsEmpty => _rules.Length == 0;
@@ -592,13 +645,62 @@ internal sealed class GitIgnoreRules
         return rules.Count == 0 ? Empty : new GitIgnoreRules(rules.ToArray());
     }
 
-    /// <summary>最后一条命中的规则决定结果；没有规则命中返回 null（交给外层 .gitignore）。</summary>
+    /// <summary>兼容带尾 '/' 的相对路径调用。</summary>
     public bool? Match(ReadOnlySpan<char> path)
     {
-        bool? result = null;
-        foreach (var rule in _rules)
-            if (rule.Matches(path)) result = !rule.Negate;
-        return result;
+        var isDir = path.Length > 0 && path[^1] == '/';
+        var trimmed = isDir ? path[..^1] : path;
+        return Match(trimmed, isDir);
+    }
+
+    /// <summary>最后一条命中的规则决定结果；没有规则命中返回 null（交给外层 .gitignore）。</summary>
+    public bool? Match(ReadOnlySpan<char> trimmedPath, bool isDirectory)
+    {
+        if (_rules.Length == 0) return null;
+        var segment = SegmentOf(trimmedPath);
+
+        if (!_hasNegation)
+        {
+            if (_exactAny is not null && _exactAny.GetAlternateLookup<ReadOnlySpan<char>>().Contains(segment))
+                return true;
+            if (isDirectory && _exactDirOnly is not null &&
+                _exactDirOnly.GetAlternateLookup<ReadOnlySpan<char>>().Contains(segment))
+                return true;
+
+            if (_extAny is not null || (isDirectory && _extDirOnly is not null))
+            {
+                var dot = segment.LastIndexOf('.');
+                if (dot >= 0 && dot + 1 < segment.Length)
+                {
+                    var ext = segment[dot..];
+                    if (_extAny is not null && _extAny.GetAlternateLookup<ReadOnlySpan<char>>().Contains(ext))
+                        return true;
+                    if (isDirectory && _extDirOnly is not null &&
+                        _extDirOnly.GetAlternateLookup<ReadOnlySpan<char>>().Contains(ext))
+                        return true;
+                }
+            }
+
+            foreach (var rule in _fastFallbackRules)
+                if (rule.Matches(trimmedPath, isDirectory, segment))
+                    return true;
+            return null;
+        }
+
+        // 含 ! 取反时逆序匹配：最后命中的规则即决定结果，命中立即返回。
+        for (var i = _rules.Length - 1; i >= 0; i--)
+        {
+            ref readonly var rule = ref _rules[i];
+            if (rule.Matches(trimmedPath, isDirectory, segment))
+                return !rule.Negate;
+        }
+        return null;
+    }
+
+    private static ReadOnlySpan<char> SegmentOf(ReadOnlySpan<char> path)
+    {
+        var slash = path.LastIndexOf('/');
+        return slash >= 0 ? path[(slash + 1)..] : path;
     }
 
     private static bool TryBuildFastRule(string pattern, bool anchored, bool negate, bool directoryOnly, out Rule rule)
@@ -687,11 +789,23 @@ internal sealed class IgnoreStack
     /// <param name="absolutePath">绝对路径，正斜杠；目录带尾 <c>/</c>。</param>
     public bool IsIgnored(string absolutePath)
     {
+        if (_layers.Length == 0) return false;
+        var span = absolutePath.AsSpan();
+        var isDirectory = span.Length > 0 && span[^1] == '/';
+        var trimmed = isDirectory ? span[..^1] : span;
+        return IsIgnored(trimmed, isDirectory);
+    }
+
+    /// <summary>零分配路径判定：传入不含尾 '/' 的规范化正斜杠绝对路径与目录标志。</summary>
+    public bool IsIgnored(ReadOnlySpan<char> normalizedPathWithoutTrailingSlash, bool isDirectory)
+    {
+        if (_layers.Length == 0) return false;
         var ignored = false;
         foreach (var (basePath, rules) in _layers)
         {
-            if (!absolutePath.StartsWith(basePath, PathComparison)) continue;
-            if (rules.Match(absolutePath.AsSpan(basePath.Length)) is { } decision) ignored = decision;
+            if (!normalizedPathWithoutTrailingSlash.StartsWith(basePath, PathComparison)) continue;
+            if (rules.Match(normalizedPathWithoutTrailingSlash[basePath.Length..], isDirectory) is { } decision)
+                ignored = decision;
         }
         return ignored;
     }
