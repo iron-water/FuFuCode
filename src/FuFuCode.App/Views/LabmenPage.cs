@@ -6,98 +6,109 @@ using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Layout;
+using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
 using FuFuCode.Core.Hosting;
 
 namespace FuFuCode.App;
 
+/// <summary>
+/// Labmen 协作拓扑主视图：与 <see cref="Views.ChatPage"/> 共用同一工作区壳层（左右与底部停靠栏），
+/// 内部仅保留统一功能区命令栏与全幅拓扑画布；收件箱归属侧栏，成员详情与操作由点击节点后的悬浮信息块承载。
+/// </summary>
 internal sealed partial class LabmenView : Grid
 {
     private readonly Func<TeamCommand, CancellationToken, Task<TeamResult>> _query;
     private readonly Func<string?> _origin;
     private readonly Func<string?, Task> _open;
-    private readonly ComboBox _teams = new() { MinWidth = 160, MaxWidth = 340, PlaceholderText = "最近的团队" };
+    private readonly Func<Task>? _openInbox;
+    private readonly Action<TeamSnapshot[]>? _accept;
+    private readonly LabmenCommandBarSettings _barSettings;
+    private readonly LabmenToolbar _toolbar;
+    private readonly ComboBox _teams = new() { MinWidth = 170, MaxWidth = 310, Height = 28, Padding = new(8, 2), PlaceholderText = "选择团队" };
     private readonly TextBox _goal = new() { PlaceholderText = "从当前对话调集成员，输入目标" };
     private readonly TextBox _text = new() { PlaceholderText = "给选中的成员发消息" };
-    private readonly TextBlock _condition = Label("");
-    private readonly StackPanel _inbox = new() { Spacing = 10 };
-    private readonly TextBlock _status = Label("");
-    private readonly TextBlock _detail = Label("");
-    private readonly TextBlock _bill = Label("");
-    private readonly Grid _actions = new();
-    private readonly Button _publishButton;
-    private readonly Dictionary<(string Team, string Id), TextBox> _replies = [];
+    private readonly TextBlock _status = Label("正在准备…");
     private TeamSnapshot[] _snapshots = [];
     private TeamSnapshot? _team;
     private TeamMember? _member;
     private CancellationTokenSource? _visible;
     private bool _refreshing;
     private bool _busy;
-    private readonly Action<TeamSnapshot[]>? _accept;
-    private readonly Func<TeamNotice, bool, CancellationToken, Task>? _approve;
     private TeamSnapshot[]? _deferred;
     private string? _requestedTeam;
     private string? _requestedMember;
+    private bool _requestedOpenInspector;
     private int _revision;
 
-    internal LabmenView(Func<TeamCommand, CancellationToken, Task<TeamResult>> query,
-        Func<string?> origin, Func<string?, Task> open, Func<Task> back,
-        Action<TeamSnapshot[]>? accept = null, Func<TeamNotice, bool, CancellationToken, Task>? approve = null)
+    internal LabmenToolbar ToolbarForTesting => _toolbar;
+    internal LabmenCommandBarSettings CommandBarSettingsForTesting => _barSettings;
+    internal bool IsInspectorOpenForTesting => _inspector.IsVisible;
+    internal bool IsSummonOpenForTesting => _summonCard.IsVisible;
+    internal bool IsStatsOpenForTesting => _statsCard.IsVisible;
+
+    internal LabmenView(
+        Func<TeamCommand, CancellationToken, Task<TeamResult>> query,
+        Func<string?> origin,
+        Func<string?, Task> open,
+        Func<Task> back,
+        Action<TeamSnapshot[]>? accept = null,
+        Func<Task>? openInbox = null,
+        LabmenCommandBarSettings? barSettings = null)
     {
         _accept = accept;
-        _approve = approve;
+        _openInbox = openInbox;
         _query = query;
         _origin = origin;
         _open = open;
-        AutomationProperties.SetAutomationId(this, "LabmenTopology");
-        Margin = new Thickness(18);
-        RowDefinitions = new("Auto,Auto,Auto,*,Auto");
-        RowSpacing = 10;
-        var header = new WrapPanel();
-        header.Children.Add(new TextBlock { Text = "Labmen  /  协作拓扑", FontSize = 18, VerticalAlignment = VerticalAlignment.Center, Margin = new(0,0,14,0) });
-        header.Children.Add(_teams);
-        header.Children.Add(ButtonFor("刷新", () => RefreshAsync()));
-        header.Children.Add(ButtonFor("返回对话", back));
-        header.Children.Add(ButtonFor("新对话", () => open(null)));
-        _attachButton = ButtonFor("接入当前对话", PrepareAttach);
-        _deleteButton = ButtonFor("删除整队", PrepareDelete);
-        _attachButton.Margin = new(14, 0, 3, 0);
-        _attachButton.IsEnabled = _deleteButton.IsEnabled = false;
-        header.Children.Add(_attachButton);
-        header.Children.Add(_deleteButton);
-        AddAt(this, header, 0);
-        AddAt(this, Editor(_goal, ButtonFor("调集", SummonAsync)), 1);
-        _condition.MaxLines = 2;
-        _condition.IsVisible = false;
-        AddAt(this, new StackPanel { Spacing = 4, Children = { _status, _condition, _confirmation } }, 2);
-        var body = new Grid { ColumnDefinitions = new("3*,2*"), ColumnSpacing = 16 };
-        body.ColumnDefinitions[1].MaxWidth = 340;
+        _barSettings = barSettings ?? new LabmenCommandBarSettings();
+        _transform = new LayoutTransformControl { LayoutTransform = _scaleTransform };
         _overview = new Overview(this);
-        AddAt(body, CreateGraph(), 0);
-        AddAt(body, new ScrollViewer { Content = _inbox }, 0, 1);
-        AddAt(this, body, 3);
-        _actions.RowDefinitions = new("Auto,Auto,Auto");
-        _actions.RowSpacing = 6;
-        AddAt(_actions, _detail, 0);
-        _publishButton = ButtonFor("发布", () => ActAsync("publish"));
-        var follow = ButtonFor("跟随", () =>
-        {
-            CancelConfirmation();
-            return _member is null ? Task.CompletedTask : _open(_member.Id);
-        });
-        ToolTip.SetTip(follow, "只打开所选成员的对话，不改变团队成员关系。");
-        AddAt(_actions, Editor(_text, ButtonFor("发送", () => ActAsync("send")), ButtonFor("插话", () => ActAsync("steer")),
-            _publishButton, follow, ButtonFor("停止", () => ActAsync("stop"))), 1);
-        AddAt(_actions, _bill, 2);
-        AddAt(this, _actions, 4);
+        _publishButton = CompactActionButton("发布", () => ActAsync("publish"), "labmen-member-publish");
+        _inspectorToggleSubteam = CompactActionButton("展开子团队", () => { ToggleSelectedSubteam(); return Task.CompletedTask; }, "labmen-inspector-toggle-subteam");
+        _restoreRibbon = ButtonFor("显示工具栏", () => { _barSettings.IsHidden = false; return Task.CompletedTask; });
+
+        AutomationProperties.SetAutomationId(this, "LabmenTopology");
+        AutomationProperties.SetName(_teams, "选择协作团队");
+        this.Bind(BackgroundProperty, new DynamicResourceExtension("AppMicaPageBackground"));
+        RowDefinitions = new("Auto,*,Auto");
+
+        _toolbar = new LabmenToolbar(
+            teamPicker: _teams,
+            statusLine: _status,
+            settings: _barSettings,
+            summon: new("LabmenSummon", "Add", "调集", () => ToggleSummonPopover(), Tooltip: "从当前对话调集新成员"),
+            attach: new("LabmenAttach", "PlugConnected", "接入当前对话", () => RunSafe(PrepareAttach), CanAttach),
+            delete: new("LabmenDelete", "DismissCircle", "删除整队", () => RunSafe(PrepareDelete), CanDelete),
+            openInbox: new("LabmenOpenInbox", "Alert", "收件箱", () => RunSafe(OpenInboxAsync), Tooltip: "打开侧栏收件箱与通知"),
+            backToChat: new("LabmenBackToChat", "Chat", "返回对话", () => RunSafe(back), Tooltip: "返回当前对话"),
+            newChat: new("LabmenNewChat", "WindowNew", "新对话", () => RunSafe(() => open(null)), Tooltip: "开启新对话"),
+            zoomOut: new("LabmenZoomOut", "ZoomOut", "缩小", () => ZoomBy(1 / 1.2)),
+            zoomIn: new("LabmenZoomIn", "ZoomIn", "放大", () => ZoomBy(1.2)),
+            fit: new("LabmenFit", "FullScreenMaximize", "适应", FitToView, Tooltip: "缩放以适应当前画布"),
+            refresh: new("LabmenRefresh", "ArrowClockwise", "刷新", () => RunSafe(RefreshAsync), Tooltip: "刷新团队拓扑"),
+            stats: new("LabmenStats", "Speedometer", "统计", () => ToggleStatsPopover(), () => _team is not null, Tooltip: "查看团队统计、账单与验收条件"),
+            expandAll: new("LabmenExpandAll", "ChevronDown", "展开全部", ExpandAllSubteams, HasCollapsibleSubteams),
+            collapseAll: new("LabmenCollapseAll", "ChevronUp", "收起全部", CollapseAllSubteams, HasCollapsibleSubteams));
+
+        InitializeOverlays();
+        AddAt(this, _toolbar, 0);
+        AddAt(this, CreateGraph(), 1);
+        ApplyCommandBarLayout();
+        _barSettings.Changed += ApplyCommandBarLayout;
+
         _teams.SelectionChanged += (_, _) =>
         {
             var i = _teams.SelectedIndex;
             if (!_refreshing && i >= 0 && i < _snapshots.Length) Show(_snapshots[i]);
         };
         _teams.DropDownClosed += (_, _) => ApplyDeferred();
-        _inbox.LostFocus += (_, _) => Avalonia.Threading.Dispatcher.UIThread.Post(ApplyDeferred);
+        _text.LostFocus += (_, _) => Avalonia.Threading.Dispatcher.UIThread.Post(ApplyDeferred);
+        _goal.LostFocus += (_, _) => Avalonia.Threading.Dispatcher.UIThread.Post(ApplyDeferred);
+
+        KeyDown += OnViewKeyDown;
         AttachedToVisualTree += async (_, _) =>
         {
             _visible = new();
@@ -107,6 +118,8 @@ internal sealed partial class LabmenView : Grid
         DetachedFromVisualTree += (_, _) =>
         {
             CancelConfirmation();
+            _summonCard.IsVisible = false;
+            _statsCard.IsVisible = false;
             var previous = _visible;
             _visible = null;
             _busy = false;
@@ -115,34 +128,68 @@ internal sealed partial class LabmenView : Grid
         };
     }
 
+    private void OnViewKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.F1 && e.KeyModifiers == KeyModifiers.Control)
+        {
+            _barSettings.IsHidden = !_barSettings.IsHidden;
+            e.Handled = true;
+            return;
+        }
+        if (e.Key != Key.Escape) return;
+        if (_confirmation.IsVisible) { CancelConfirmation(); e.Handled = true; }
+        else if (_summonCard.IsVisible) { _summonCard.IsVisible = false; e.Handled = true; }
+        else if (_statsCard.IsVisible) { _statsCard.IsVisible = false; e.Handled = true; }
+        else if (_inspector.IsVisible) { CloseInspector(); e.Handled = true; }
+    }
+
+    internal void ApplyCommandBarLayout()
+    {
+        _toolbar.IsVisible = !_barSettings.IsHidden;
+        _restoreRibbon.IsVisible = _barSettings.IsHidden;
+        SetRow(_toolbar, _barSettings.Placement == LabmenCommandBarPlacement.Bottom ? 2 : 0);
+    }
+
+    private bool HasCollapsibleSubteams() =>
+        _team is not null && _team.Members.Any(m => m.OperatorId is not null && _team.Members.Any(c => c.OperatorId == m.Id));
+
+    private Task OpenInboxAsync() => _openInbox?.Invoke() ?? Task.CompletedTask;
+
+    private void RunSafe(Func<Task> command) => _ = RunSafeCoreAsync(command);
+
+    private async Task RunSafeCoreAsync(Func<Task> command)
+    {
+        try { await command(); }
+        catch (Exception error) { _status.Text = error.Message; }
+    }
+
     private static TextBlock Label(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap, MaxLines = 4, TextTrimming = TextTrimming.CharacterEllipsis };
+
     private static void AddAt(Grid grid, Control child, int row, int col = 0)
     {
         SetRow(child, row);
         SetColumn(child, col);
         grid.Children.Add(child);
     }
+
     private static Grid Editor(TextBox input, params Button[] buttons)
     {
         var grid = new Grid { ColumnDefinitions = new("*,Auto"), ColumnSpacing = 6 };
         AddAt(grid, input, 0);
-        var bar = new StackPanel { Orientation = Orientation.Horizontal };
+        var bar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
         foreach (var button in buttons) bar.Children.Add(button);
         AddAt(grid, bar, 0, 1);
         return grid;
     }
+
     private Button ButtonFor(string name, Func<Task> command)
     {
         var button = new Button { Content = name, Margin = new Thickness(3, 0), VerticalAlignment = VerticalAlignment.Center };
-        button.Click += async (_, _) =>
-        {
-            try { await command(); }
-            catch (Exception error) { _status.Text = error.Message; }
-        };
+        button.Click += (_, _) => RunSafe(command);
         return button;
     }
 
-    // 推送只保留最新完整快照；输入答复或选择团队时不拆控件、不抢焦点。
+    // 推送只保留最新完整快照；编辑消息或选择团队时不拆控件、不抢焦点。
     internal void ReceiveSnapshot(TeamSnapshot[] teams)
     {
         _revision++;
@@ -152,7 +199,7 @@ internal sealed partial class LabmenView : Grid
 
     private void ApplyDeferred()
     {
-        if (_visible is null || _busy || _inbox.IsKeyboardFocusWithin || _teams.IsDropDownOpen || _deferred is null) return;
+        if (_visible is null || _busy || _teams.IsDropDownOpen || _text.IsKeyboardFocusWithin || _goal.IsKeyboardFocusWithin || _deferred is null) return;
         ApplySnapshot(_deferred);
     }
 
@@ -161,6 +208,7 @@ internal sealed partial class LabmenView : Grid
         CancelConfirmation();
         _requestedTeam = teamId;
         _requestedMember = memberId;
+        _requestedOpenInspector = true;
         if (latest is not null) _deferred = latest;
         // 从系统通知首次打开时，页面和窗口级订阅都可能尚未收到首包。不得丢掉待定位的团队。
         if (!_busy && (_deferred is not null || _snapshots.Length > 0)) ApplySnapshot(_deferred ?? _snapshots);
@@ -173,8 +221,7 @@ internal sealed partial class LabmenView : Grid
         _snapshots = teams.OrderByDescending(t => t.Updated).ThenBy(t => t.Id, StringComparer.Ordinal).ToArray();
         var teamIds = _snapshots.Select(t => t.Id).ToHashSet(StringComparer.Ordinal);
         foreach (var key in _branches.Keys.Where(k => !teamIds.Contains(k)).ToArray()) _branches.Remove(key);
-        var questions = _snapshots.SelectMany(t => t.Inbox.Where(n => n.Delivery == "ask").Select(n => (t.Id, n.DeliveryId))).ToHashSet();
-        foreach (var key in _replies.Keys.Where(k => !questions.Contains(k)).ToArray()) _replies.Remove(key);
+        _toolbar.SetInboxPendingCount(_snapshots.Sum(CountPendingForTeam));
         _refreshing = true;
         try
         {
@@ -187,10 +234,15 @@ internal sealed partial class LabmenView : Grid
                 if (index < 0 && _snapshots.Length > 0) index = 0;
             }
             _teams.SelectedIndex = index;
-            Show(index < 0 ? null : _snapshots[index]);
-            if (index < 0 && _requestedTeam is not null) _status.Text = "目标团队已不可用，请刷新收件箱。";
+            Show(index < 0 ? null : _snapshots[index], forceOpenInspector: _requestedOpenInspector);
+            if (index < 0 && _requestedTeam is not null) _status.Text = "目标团队已不可用，请刷新侧栏收件箱。";
         }
-        finally { _refreshing = false; _requestedTeam = _requestedMember = null; }
+        finally
+        {
+            _refreshing = false;
+            _requestedTeam = _requestedMember = null;
+            _requestedOpenInspector = false;
+        }
     }
 
     internal static string? SummonedTeamId(TeamCommand command, TeamResult response)
@@ -203,8 +255,7 @@ internal sealed partial class LabmenView : Grid
 
     internal Task RefreshAsync() => ExecuteAsync(new("list"));
 
-    private async Task ExecuteAsync(TeamCommand command, Action? success = null,
-        Func<CancellationToken, Task>? operation = null)
+    private async Task ExecuteAsync(TeamCommand command, Action? success = null)
     {
         if (_busy) { _status.Text = "正在同步，请稍后重试。"; return; }
         CancelConfirmation();
@@ -213,8 +264,7 @@ internal sealed partial class LabmenView : Grid
         var token = lifetime?.Token ?? CancellationToken.None;
         try
         {
-            if (operation is not null) await operation(token);
-            else if (command.Action != "list")
+            if (command.Action != "list")
             {
                 var result = await _query(command, token);
                 token.ThrowIfCancellationRequested();
@@ -226,7 +276,7 @@ internal sealed partial class LabmenView : Grid
             var revision = _revision;
             var response = await _query(new("list"), token);
             token.ThrowIfCancellationRequested();
-            // 请求在途时到达的推送比旧查询更可靠，尤其不能让已答复的问题在重连时复活。
+            // 请求在途时到达的推送比旧查询更可靠，尤其不能让已处理项在重连时复活。
             var teams = revision != _revision && _deferred is not null ? _deferred : response.Teams;
             _accept?.Invoke(teams);
             ApplySnapshot(teams);
@@ -244,8 +294,13 @@ internal sealed partial class LabmenView : Grid
     {
         if (_origin() is not { } id || string.IsNullOrWhiteSpace(_goal.Text)) { _status.Text = "请打开对话并填写目标。"; return Task.CompletedTask; }
         var goal = _goal.Text.Trim();
-        return ExecuteAsync(new("summon", MemberId: id, Goal: goal, Tasks: [new(goal)]), () => { if (_goal.Text?.Trim() == goal) _goal.Text = ""; });
+        return ExecuteAsync(new("summon", MemberId: id, Goal: goal, Tasks: [new(goal)]), () =>
+        {
+            if (_goal.Text?.Trim() == goal) _goal.Text = "";
+            _summonCard.IsVisible = false;
+        });
     }
+
     private Task ActAsync(string action)
     {
         if (_member is null || _team is null) return Task.CompletedTask;
@@ -254,6 +309,16 @@ internal sealed partial class LabmenView : Grid
         return ExecuteAsync(new(action, _team.Id, _member.Id, Body: body), () => { if (_text.Text == body) _text.Text = ""; });
     }
 
+    private static bool IsPendingNotice(TeamSnapshot team, TeamNotice notice) =>
+        notice.To == "human" && (notice.Delivery is "ask" or "approval" || team.PublicationConfirmation(notice) is not null);
+
+    private static int CountPendingForTeam(TeamSnapshot team) =>
+        team.Inbox.Count(n => IsPendingNotice(team, n));
+
+    private static int CountPendingForMember(TeamSnapshot team, string memberId) =>
+        team.Inbox.Count(n => IsPendingNotice(team, n) &&
+            (n.From == memberId || team.PublicationConfirmation(n)?.MemberId == memberId));
+
     // 同名、同分钟更新的团队也必须是不同的下拉项，不能按显示字符串相等性选错。
     private sealed record TeamOption(string Id, string Caption)
     {
@@ -261,76 +326,26 @@ internal sealed partial class LabmenView : Grid
     }
 
     private static TeamOption TeamCaption(TeamSnapshot team) => new(team.Id,
-        $"{team.Updated.ToLocalTime():MM-dd HH:mm}  {Short(team.Goal)}  ·  运行 {team.ActiveSlots}/{team.Members.Length}  ·  {team.Bill.TokenDisplay} tokens");
+        $"{team.Updated.ToLocalTime():MM-dd HH:mm}  {Short(team.Goal)}");
 
-    private static string BillText(TeamSnapshot team)
-    {
-        var bill = team.Bill;
-        return $"运行槽 {team.ActiveSlots}   ·   耗时 {bill.WallSeconds:F1}s   ·   并行度 {bill.EffectiveParallelism:F2}   ·   {bill.TokenDisplay} tokens   ·   等待 {bill.WaitSeconds:F1}s   ·   消息 {bill.Messages}   ·   提问 {bill.Questions}   ·   失败 {bill.Failures}   ·   取消 {bill.Cancellations}"
-            + $"\n发布核验 {bill.PublishChecks}   ·   已核验发布 {bill.VerifiedPublications}   ·   发布 {bill.Publications}   ·   导出 {bill.Exports}   ·   发布失败 {bill.PublicationFailures}   ·   冲突 {bill.Conflicts}   ·   死锁 {bill.Deadlocks}"
-            + $"\n关键路径 {bill.CriticalSeconds:F1}s   ·   墙钟差 {bill.LossSeconds:F1}s   ·   等人 {bill.HumanWaitSeconds:F1}s   ·   人工消息 {bill.HumanMessages}   ·   收件 {bill.InboxItems}"
-            + (bill.TokensPerPublication is { } cost ? $"   ·   每次发布 {cost:N0} tokens" : "");
-    }
-
-    private void Show(TeamSnapshot? team)
+    private void Show(TeamSnapshot? team, bool forceOpenInspector = false)
     {
         var changed = _team?.Id != team?.Id;
         _team = team;
-        ToolTip.SetTip(_teams, team is null ? null : $"{team.Id} · {team.Goal}\n运行槽 {team.ActiveSlots}/{team.Members.Length} · {team.Bill.TokenDisplay} tokens");
-        _actions.IsVisible = team?.Members.Length > 0;
-        _condition.IsVisible = !string.IsNullOrWhiteSpace(team?.DoneWhen);
-        var assessment = team?.Bill.CompletionMet switch { true => " · 评估参考：满足", false => " · 评估参考：未满足", _ => "" };
-        _condition.IsVisible |= assessment.Length > 0;
-        _condition.Text = _condition.IsVisible ? $"验收条件：{team?.DoneWhen ?? "未指定"}{assessment}" : null;
-        ToolTip.SetTip(_condition, _condition.Text);
-        _inbox.Children.Clear();
-        _inbox.Children.Add(new TextBlock { Text = "收件箱", FontSize = 16 });
+        if (changed) CancelConfirmation();
+        ToolTip.SetTip(_teams, team is null ? null : $"{team.Id} · {team.Goal}\n运行 {team.ActiveSlots}/{team.Members.Length} · {team.Bill.TokenDisplay} tokens");
         if (team is null)
         {
             ToolTip.SetTip(_status, null);
-            _status.Text = "暂无团队。输入目标后点击调集。";
+            _status.Text = "暂无团队";
+            _statsCard.IsVisible = false;
+            _emptyState.IsVisible = true;
             ClearGraph();
-            Select(null);
+            Select(null, openInspector: false);
             return;
         }
-        _bill.Text = BillText(team);
-        ToolTip.SetTip(_bill, _bill.Text);
-        ShowGraph(team, _requestedMember, changed || _requestedTeam is not null);
-        if (team.Inbox.Length == 0) _inbox.Children.Add(Label("暂无消息"));
-        foreach (var item in team.Inbox.OrderByDescending(m => m.Time))
-        {
-            var from = team.Members.FirstOrDefault(m => m.Id == item.From)?.Name ?? item.From;
-            _inbox.Children.Add(Label($"{from}   ·   {item.Time.ToLocalTime():MM-dd HH:mm}   ·   {item.Delivery}"));
-            _inbox.Children.Add(new SelectableTextBlock { Text = item.Body, TextWrapping = TextWrapping.Wrap });
-            if (item.To != "human") continue;
-            if (team.PublicationConfirmation(item) is { } publish)
-            {
-                _inbox.Children.Add(ButtonFor("核对封存版本", () => Review(new(publish, team, _member?.Id, _origin()),
-                    "确认核验并发布", $"{item.Body}\n仅授权此版本发布到团队分支，不会导出或推送。")));
-                continue;
-            }
-            if (item.Delivery == "approval" && _approve is not null)
-            {
-                var decisions = new StackPanel { Orientation = Orientation.Horizontal };
-                Task Decide(bool allow) => ExecuteAsync(new("list"), operation: ct => _approve(item, allow, ct));
-                decisions.Children.Add(ButtonFor("允许一次", () => Decide(true)));
-                decisions.Children.Add(ButtonFor("拒绝", () => Decide(false)));
-                _inbox.Children.Add(decisions);
-                continue;
-            }
-            if (team.ConflictResolution(item) is { } resolution)
-            {
-                var resolve = ButtonFor("解除冲突提示", () => ExecuteAsync(resolution));
-                ToolTip.SetTip(resolve, "仅确认解除这条提示，不会合并文件或更改工作区。");
-                _inbox.Children.Add(resolve);
-                continue;
-            }
-            if (item.Delivery != "ask") continue;
-            var key = (team.Id, item.DeliveryId);
-            if (!_replies.TryGetValue(key, out var reply)) _replies.Add(key, reply = new TextBox { PlaceholderText = "在此答复" });
-            if (reply.Parent is Grid old) old.Children.Remove(reply);
-            _inbox.Children.Add(Editor(reply, ButtonFor("回复", () => string.IsNullOrWhiteSpace(reply.Text) ? Task.CompletedTask :
-                ExecuteAsync(new("reply", team.Id, item.From, InReplyTo: item.DeliveryId, Body: reply.Text), () => _replies.Remove(key)))));
-        }
+        _emptyState.IsVisible = false;
+        bool? openInspector = forceOpenInspector ? true : null;
+        ShowGraph(team, _requestedMember, changed || _requestedTeam is not null, openInspector: openInspector);
     }
 }

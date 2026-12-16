@@ -499,5 +499,9 @@ public sealed partial class ToolCallBlockViewModel : BlockViewModel
     private void ToggleOutput() => IsOutputExpanded = !IsOutputExpanded;
 
     /// <summary>回合结束时收起工具输出，避免过程内容继续占用正文空间。</summary>
-    public void CollapseOnTurnSettled() => IsExpanded = false;
+    public void CollapseOnTurnSettled()
+    {
+        IsExpanded = false;
+        if (CanCollapseOutput) IsOutputExpanded = false;
+    }
 }

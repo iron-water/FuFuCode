@@ -77,11 +77,15 @@ public sealed record ExtensionPanelSnapshot(
     string? Badge = null,
     IReadOnlyList<SidebarPanelLine>? Lines = null);
 
+/// <summary>扩展的声明式数据/状态面板（默认仅显示在扩展详情页；须显式设置 <see cref="SidebarPanelOptions.ShowInSidebar"/> 为 true 才挂载到侧边栏）。</summary>
 public sealed record ExtensionPanel(
     string PanelId,
     string Title,
     Func<ExtensionPanelSnapshot> BuildSnapshot,
-    SidebarPanelOptions? Sidebar = null);
+    SidebarPanelOptions? Sidebar = null)
+{
+    public bool IsSidebarPanel => Sidebar?.ShowInSidebar == true;
+}
 
 public enum NoticeLevel
 {

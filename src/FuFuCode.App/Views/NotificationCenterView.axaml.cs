@@ -32,6 +32,58 @@ public partial class NotificationCenterView : UserControl
             vm.ActivateCommand.Execute(item);
     }
 
+    private async void ReplyTeam_Click(object? sender, RoutedEventArgs args)
+    {
+        if (DataContext is NotificationCenterViewModel vm && sender is Button { DataContext: NotificationItemViewModel item })
+            await vm.ReplyToTeamAsync(item);
+    }
+
+    private async void ReplyDraft_KeyDown(object? sender, KeyEventArgs args)
+    {
+        if (args.Key != Key.Enter || args.KeyModifiers != KeyModifiers.None) return;
+        if (DataContext is NotificationCenterViewModel vm && sender is TextBox { DataContext: NotificationItemViewModel item })
+        {
+            args.Handled = true;
+            await vm.ReplyToTeamAsync(item);
+        }
+    }
+
+    private async void ApproveTeam_Click(object? sender, RoutedEventArgs args)
+    {
+        if (DataContext is NotificationCenterViewModel vm && sender is Button { DataContext: NotificationItemViewModel item })
+            await vm.DecideTeamApprovalAsync(item, allow: true);
+    }
+
+    private async void DenyTeam_Click(object? sender, RoutedEventArgs args)
+    {
+        if (DataContext is NotificationCenterViewModel vm && sender is Button { DataContext: NotificationItemViewModel item })
+            await vm.DecideTeamApprovalAsync(item, allow: false);
+    }
+
+    private void ReviewPublish_Click(object? sender, RoutedEventArgs args)
+    {
+        if (DataContext is NotificationCenterViewModel vm && sender is Button { DataContext: NotificationItemViewModel item })
+            vm.BeginTeamPublishReview(item);
+    }
+
+    private void CancelPublish_Click(object? sender, RoutedEventArgs args)
+    {
+        if (DataContext is NotificationCenterViewModel vm && sender is Button { DataContext: NotificationItemViewModel item })
+            vm.CancelTeamPublishReview(item);
+    }
+
+    private async void ConfirmPublish_Click(object? sender, RoutedEventArgs args)
+    {
+        if (DataContext is NotificationCenterViewModel vm && sender is Button { DataContext: NotificationItemViewModel item })
+            await vm.ConfirmTeamPublishAsync(item);
+    }
+
+    private async void ResolveConflict_Click(object? sender, RoutedEventArgs args)
+    {
+        if (DataContext is NotificationCenterViewModel vm && sender is Button { DataContext: NotificationItemViewModel item })
+            await vm.ResolveTeamConflictAsync(item);
+    }
+
     /// <summary>卡片进入：淡入并轻微上移。</summary>
     private void Card_Attached(object? sender, Avalonia.VisualTreeAttachmentEventArgs e)
     {

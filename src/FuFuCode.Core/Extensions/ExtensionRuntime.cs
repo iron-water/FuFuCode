@@ -104,7 +104,7 @@ public sealed class ExtensionRuntime : IAsyncDisposable
         var list = new List<SidebarPanelDescriptor>();
         foreach (var (extId, panel) in Panels.Entries)
         {
-            if (panel.Sidebar is { ShowInSidebar: false }) continue;
+            if (!panel.IsSidebarPanel) continue;
             list.Add(SidebarPanelDescriptor.FromExtensionPanel(extId, panel, SidebarPanelSource.LocalExtension));
         }
         SidebarPanels.ReplaceLocalPanels(list);

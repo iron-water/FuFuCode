@@ -127,8 +127,10 @@ public sealed class AssistantMessageViewModel : TimelineEntryViewModel
     private readonly Dictionary<(string MessageId, int Index), BlockViewModel> _blocks = new();
     private readonly List<(string MessageId, int Index)> _blockOrder = new();
     private readonly List<ToolGroupViewModel> _groups = new();
+    private readonly List<ProcessGroupViewModel> _processGroups = new();
     private readonly Dictionary<string, int> _messageOrder = new(StringComparer.Ordinal);
     private bool _restoreProjectionPending;
+    private bool _isDetached;
 
     internal void FlushRestoredProjection()
     {
@@ -373,13 +375,16 @@ public sealed class AssistantMessageViewModel : TimelineEntryViewModel
             var snapshot = message.Blocks[index];
             alive.Add(index);
             var key = (message.Id, index);
-            if (!_blocks.TryGetValue(key, out var vm))
+            var created = !_blocks.TryGetValue(key, out var vm);
+            if (created)
             {
                 vm = CreateBlock(snapshot);
                 _blocks[key] = vm;
                 InsertBlockInOrder(key, vm);
             }
-            ApplySnapshot(vm, snapshot);
+            ApplySnapshot(vm!, snapshot);
+            // 回合已结束后若仍有迟到事件（如最终落盘块），新建的过程块直接保持收起，不再停在流式展开态。
+            if (_isComplete && created) SettleBlock(vm!);
         }
 
         foreach (var key in newMessage ? Array.Empty<(string MessageId, int Index)>() :
@@ -410,7 +415,8 @@ public sealed class AssistantMessageViewModel : TimelineEntryViewModel
     /// </summary>
     private void DetectFinalAnswer(ChatMessage message)
     {
-        if (_finalAnswerStarted || _groups.Count == 0) return;
+        if (_finalAnswerStarted) return;
+        if (_groups.Count == 0 && !Blocks.OfType<ThinkingBlockViewModel>().Any(thinking => thinking.IsExpanded)) return;
         if (_groups.Any(group => group.IsActive)) return;
 
         var hasText = message.Blocks.Any(block => block is TextBlock text && !string.IsNullOrWhiteSpace(text.Text));
@@ -488,53 +494,82 @@ public sealed class AssistantMessageViewModel : TimelineEntryViewModel
         Blocks.Insert(insertAt, vm);
     }
 
-    /// <summary>把相邻工具调用折叠成组；文本/思考/错误会断开分组。</summary>
+    private static bool IsBlankText(BlockViewModel block) =>
+        block is TextBlockViewModel text && string.IsNullOrWhiteSpace(text.Text);
+
+    private static bool IsProcessItem(object item) =>
+        item is ThinkingBlockViewModel or ToolGroupViewModel;
+
+    private static void SettleBlock(BlockViewModel block)
+    {
+        switch (block)
+        {
+            case ThinkingBlockViewModel thinking:
+                thinking.CollapseOnTurnSettled();
+                break;
+            case ToolCallBlockViewModel tool:
+                tool.CollapseOnTurnSettled();
+                break;
+        }
+    }
+
     /// <summary>
     /// 重建渲染投影。
     ///
-    /// 关键是复用已有的 <see cref="ToolGroupViewModel"/> 实例：状态（展开、用户固定）
-    /// 挂在组上，重建时换新实例会让用户刚展开的组在下一个工具结果到达时突然折叠。
+    /// 关键是复用已有的 <see cref="ToolGroupViewModel"/> 与 <see cref="ProcessGroupViewModel"/> 实例：
+    /// 展开状态挂在组上，重建时换新实例会让用户刚展开的组在下一个事件到达时突然折叠。
+    /// 回合结束后把连续的思考块与工具组合并为单个收起的 <see cref="ProcessGroupViewModel"/>，
+    /// 避免交错的思考与工具结果在回答上方仍一行行平铺。
     /// </summary>
     private void RebuildDisplayBlocks()
     {
-        var next = new List<object>();
+        var raw = new List<object>();
         ToolGroupViewModel? openGroup = null;
         var groupIndex = 0;
 
         foreach (var block in Blocks)
         {
+            if (_isComplete && IsBlankText(block)) continue;
+
             if (block is ToolCallBlockViewModel tool)
             {
                 if (openGroup is null)
                 {
                     openGroup = FindOrCreateGroup(tool, groupIndex++);
-                    next.Add(openGroup);
+                    raw.Add(openGroup);
                 }
                 if (!openGroup.Contains(tool)) openGroup.Add(tool, deferSummary: true);
                 continue;
             }
 
             openGroup = null;
-            next.Add(block);
+            raw.Add(block);
         }
 
-        foreach (var group in next.OfType<ToolGroupViewModel>()) group.Recompute();
+        foreach (var group in raw.OfType<ToolGroupViewModel>())
+        {
+            group.Recompute(autoExpandOnIssue: !_isComplete);
+            if (_isDetached) group.Detach();
+        }
 
         // 消息快照可能替换或移除工具块；先按当前 Blocks 清理组内陈旧条目。
         var liveTools = Blocks.OfType<ToolCallBlockViewModel>().ToHashSet();
         foreach (var group in _groups)
         {
             foreach (var stale in group.Tools.Where(tool => !liveTools.Contains(tool)).ToArray())
-                group.Remove(stale);
+                group.Remove(stale, autoExpandOnIssue: !_isComplete);
         }
 
         // 不再出现在投影里的组解除订阅并丢弃。
-        var liveGroups = next.OfType<ToolGroupViewModel>().ToHashSet();
+        var liveGroups = raw.OfType<ToolGroupViewModel>().ToHashSet();
         foreach (var group in _groups.Where(group => !liveGroups.Contains(group)).ToArray())
         {
             group.Detach();
             _groups.Remove(group);
         }
+
+        var next = _isComplete ? FoldProcessRuns(raw) : raw;
+        if (!_isComplete && _processGroups.Count > 0) _processGroups.Clear();
 
         if (DisplayBlocks.SequenceEqual(next)) return;
         for (var index = 0; index < next.Count; index++)
@@ -548,6 +583,57 @@ public sealed class AssistantMessageViewModel : TimelineEntryViewModel
         OnPropertyChanged(nameof(HeaderStatusText));
     }
 
+    private List<object> FoldProcessRuns(List<object> raw)
+    {
+        var folded = new List<object>(raw.Count);
+        var live = new HashSet<ProcessGroupViewModel>();
+        var run = new List<object>();
+        var runOrdinal = 0;
+
+        void FlushRun()
+        {
+            if (run.Count == 0) return;
+            if (run.Count == 1)
+            {
+                folded.Add(run[0]);
+                run.Clear();
+                return;
+            }
+
+            var groupId = run[0] switch
+            {
+                ToolGroupViewModel tg => $"{Id}:process:{runOrdinal}:{tg.GroupId}",
+                BlockViewModel block => $"{Id}:process:{runOrdinal}:b{Blocks.IndexOf(block)}",
+                _ => $"{Id}:process:{runOrdinal}",
+            };
+            runOrdinal++;
+            var process = _processGroups.FirstOrDefault(existing => existing.GroupId == groupId);
+            if (process is null)
+            {
+                process = new ProcessGroupViewModel(groupId);
+                _processGroups.Add(process);
+            }
+            process.UpdateItems(run);
+            live.Add(process);
+            folded.Add(process);
+            run.Clear();
+        }
+
+        foreach (var item in raw)
+        {
+            if (IsProcessItem(item)) run.Add(item);
+            else
+            {
+                FlushRun();
+                folded.Add(item);
+            }
+        }
+        FlushRun();
+
+        _processGroups.RemoveAll(group => !live.Contains(group));
+        return folded;
+    }
+
     /// <summary>按稳定 GroupId 复用已有组；找不到才新建。</summary>
     private ToolGroupViewModel FindOrCreateGroup(ToolCallBlockViewModel tool, int ordinal)
     {
@@ -559,6 +645,7 @@ public sealed class AssistantMessageViewModel : TimelineEntryViewModel
         if (existing is not null) return existing;
 
         var group = new ToolGroupViewModel(groupId);
+        if (_isDetached) group.Detach();
         _groups.Add(group);
         return group;
     }
@@ -570,8 +657,10 @@ public sealed class AssistantMessageViewModel : TimelineEntryViewModel
     /// </summary>
     internal void DetachForRemoval()
     {
+        _isDetached = true;
         foreach (var group in _groups) group.Detach();
         _groups.Clear();
+        _processGroups.Clear();
     }
 
     /// <summary>
@@ -641,13 +730,17 @@ public sealed class AssistantMessageViewModel : TimelineEntryViewModel
 
         if (elapsed > TimeSpan.Zero) DurationMs = (long)elapsed.TotalMilliseconds;
 
+        _restoreProjectionPending = false;
         foreach (var group in _groups) group.CollapseOnTurnSettled();
         foreach (var tool in Blocks.OfType<ToolCallBlockViewModel>()) tool.CollapseOnTurnSettled();
         foreach (var thinking in Blocks.OfType<ThinkingBlockViewModel>()) thinking.CollapseOnTurnSettled();
+        RebuildDisplayBlocks();
+        foreach (var process in _processGroups) process.Collapse();
 
         RefreshReferences();
 
-        var lastText = Blocks.OfType<TextBlockViewModel>().LastOrDefault();
+        var lastText = Blocks.OfType<TextBlockViewModel>().LastOrDefault(text => !IsBlankText(text))
+            ?? Blocks.OfType<TextBlockViewModel>().LastOrDefault();
         foreach (var text in Blocks.OfType<TextBlockViewModel>())
         {
             text.IsFinal = ReferenceEquals(text, lastText);

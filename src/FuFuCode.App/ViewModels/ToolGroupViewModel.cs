@@ -148,7 +148,7 @@ public sealed partial class ToolGroupViewModel : ObservableObject
     }
 
     /// <summary>按子工具状态聚合组状态，并重算摘要。</summary>
-    public void Recompute()
+    public void Recompute(bool autoExpandOnIssue = true)
     {
         var running = _tools.Where(tool => tool.Status is ToolCallStatus.Pending or ToolCallStatus.Running).ToArray();
         var failed = _tools.Any(tool => tool.Status == ToolCallStatus.Failed || tool.IsErrorOutput);
@@ -174,8 +174,8 @@ public sealed partial class ToolGroupViewModel : ObservableObject
             SummaryText = BuildCompletedSummary();
         }
 
-        // 失败或取消需要人看见：强制展开，不能被折叠隐藏。
-        if (State is ToolGroupState.Error or ToolGroupState.Cancelled && !IsExpanded)
+        // 运行中失败或取消需要人看见；回合已结束时不再自动重新撑开。
+        if (autoExpandOnIssue && State is ToolGroupState.Error or ToolGroupState.Cancelled && !IsExpanded)
             IsExpanded = true;
     }
 
@@ -233,14 +233,14 @@ public sealed partial class ToolGroupViewModel : ObservableObject
     public bool Contains(ToolCallBlockViewModel tool) => _toolSet.Contains(tool);
 
     /// <summary>工具块已不在消息里时从组内移除，避免保留陈旧条目。</summary>
-    public void Remove(ToolCallBlockViewModel tool)
+    public void Remove(ToolCallBlockViewModel tool, bool autoExpandOnIssue = true)
     {
         if (!_toolSet.Remove(tool)) return;
         _tools.Remove(tool);
         tool.PropertyChanged -= OnToolChanged;
         Tools.Remove(tool);
         VisibleTools.Remove(tool);
-        Recompute();
+        Recompute(autoExpandOnIssue);
     }
 
     /// <summary>回合结束：统一收起工具组，避免过程内容继续占用正文空间。</summary>

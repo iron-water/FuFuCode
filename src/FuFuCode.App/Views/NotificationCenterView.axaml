@@ -118,6 +118,42 @@
                             <TextBlock Text="需操作"/>
                           </Border>
                         </Grid>
+                        <!-- 团队收件箱内联操作：答复提问、审批、发布核验确认与解除冲突提示均直接在侧栏完成。 -->
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6" IsVisible="{Binding CanReplyToTeam}">
+                          <TextBox PlaceholderText="在此答复" Text="{Binding ReplyDraft, Mode=TwoWay}"
+                                   IsEnabled="{Binding CanAct}" KeyDown="ReplyDraft_KeyDown"/>
+                          <Button Grid.Column="1" Classes="accent" Content="回复" MinHeight="30"
+                                  IsEnabled="{Binding CanAct}" Click="ReplyTeam_Click"/>
+                        </Grid>
+                        <StackPanel Orientation="Horizontal" Spacing="6" IsVisible="{Binding CanApproveTeam}">
+                          <Button Classes="accent" Content="允许一次" MinHeight="30"
+                                  IsEnabled="{Binding CanAct}" Click="ApproveTeam_Click"/>
+                          <Button Classes="subtle" Content="拒绝" MinHeight="30"
+                                  IsEnabled="{Binding CanAct}" Click="DenyTeam_Click"/>
+                        </StackPanel>
+                        <Button Classes="subtle" Content="核对封存版本" HorizontalAlignment="Left" MinHeight="30"
+                                IsVisible="{Binding CanReviewPublish}" IsEnabled="{Binding CanAct}"
+                                Click="ReviewPublish_Click"/>
+                        <Border Classes="card" Padding="8" BorderBrush="{DynamicResource AppAccent}" BorderThickness="1"
+                                IsVisible="{Binding CanConfirmPublish}">
+                          <StackPanel Spacing="6">
+                            <TextBlock Classes="caption" TextWrapping="Wrap"
+                                       Text="仅授权此版本发布到团队分支，不会导出或推送。"/>
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                              <Button Classes="subtle" Content="取消" MinHeight="28"
+                                      IsEnabled="{Binding CanAct}" Click="CancelPublish_Click"/>
+                              <Button Classes="accent" Content="确认核验并发布" MinHeight="28"
+                                      IsEnabled="{Binding CanAct}" Click="ConfirmPublish_Click"/>
+                            </StackPanel>
+                          </StackPanel>
+                        </Border>
+                        <Button Classes="subtle" Content="解除冲突提示" HorizontalAlignment="Left" MinHeight="30"
+                                ToolTip.Tip="仅确认解除这条提示，不会合并文件或更改工作区。"
+                                IsVisible="{Binding CanResolveConflict}" IsEnabled="{Binding CanAct}"
+                                Click="ResolveConflict_Click"/>
+                        <TextBlock Classes="caption" Foreground="{DynamicResource AppCriticalForeground}"
+                                   Text="{Binding ActionError}" TextWrapping="Wrap"
+                                   IsVisible="{Binding HasActionError}"/>
                         <Button Classes="subtle" Content="{Binding RouteLabel}" Click="Activate_Click"
                                 HorizontalAlignment="Left" MinHeight="30"/>
                       </StackPanel>

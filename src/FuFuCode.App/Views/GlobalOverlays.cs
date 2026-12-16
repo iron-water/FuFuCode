@@ -91,7 +91,7 @@ internal sealed class GlobalOverlays(IMainWindowShell shell)
             () => _shell.TerminalPage?.HasRunningTab == true ? null : "没有运行中的终端");
         _shell.Register("terminal.new", "新建终端", "终端", "", "在当前项目新增独立终端", () => { if (_shell.TerminalPage is { } page) { page.CreateTerminal(); _shell.OpenDockPage(page.PageId, DockZone.Bottom); } return Task.CompletedTask; },
             () => _shell.TerminalPage is null ? "未安装或未启用交互终端扩展" : null);
-        _shell.Register("workspace.mode", "切换对话 / 协作拓扑", "Labmen", "F6", "查看团队与收件箱",
+        _shell.Register("workspace.mode", "切换对话 / 协作拓扑", "Labmen", "F6", "在对话与协作拓扑间切换",
             () => _shell.NavigateWorkspaceAsync(_shell.ViewModel?.CurrentPage == AppPage.Topology ? AppPage.Chat : AppPage.Topology),
             SessionUnavailable, hideWhenUnavailable: true);
         _shell.Register("topology", "Labmen 协作拓扑", "Labmen", "", "查看成员与连接",

@@ -183,6 +183,47 @@ public static class TimelineHistorySelfTest
               !settledGroup.IsExpanded &&
               settledTurn.Blocks.OfType<ToolCallBlockViewModel>().Single().IsCollapsed,
             "回合结束同时收起思考、工具组和工具明细");
+        var settledProcess = settledTurn.DisplayBlocks.OfType<ProcessGroupViewModel>().SingleOrDefault();
+        Check(settledProcess is { IsExpanded: false, ThinkingCount: 1, ToolCount: 1 } &&
+              settledProcess.VisibleItems.Count == 0 &&
+              settledTurn.DisplayBlocks.Count == 2,
+            "回合结束后思考与工具合成为单个默认收起的过程摘要行");
+
+        var interleaved = new AssistantMessageViewModel(new RecordingClipboardService()) { Id = "interleaved" };
+        interleaved.MergeMessage(new ChatMessage("m1", MessageRole.Assistant, "fixture-model",
+        [
+            new ThinkingBlock("step 1"),
+            new TextBlock("   \n  "),
+            new ToolCallBlock("t1", "read_file", "{}", ToolCallStatus.Completed, null, "ok", false),
+            new ThinkingBlock("step 2"),
+            new ToolCallBlock("t2", "grep_search", "{}", ToolCallStatus.Failed, null, "err", true),
+            new ToolCallBlock("t3", "read_file", "{}", ToolCallStatus.Completed, null, "ok", false),
+            new TextBlock("final reply"),
+        ], null, true));
+        Check(interleaved.DisplayBlocks.OfType<ProcessGroupViewModel>().Count() == 0,
+            "流式阶段保留逐段思考与工具组便于观察进度");
+        interleaved.FinalizeTurn(SessionOutcome.Completed, TimeSpan.FromMilliseconds(50));
+        interleaved.DetachForRemoval();
+        var folded = interleaved.DisplayBlocks.OfType<ProcessGroupViewModel>().SingleOrDefault();
+        Check(interleaved.DisplayBlocks.Count == 2 &&
+              folded is { IsExpanded: false, ThinkingCount: 2, ToolCount: 3, FailureCount: 1, HasError: true } &&
+              folded.SummaryText == "2 次思考 · 3 个工具 · 1 个失败" &&
+              folded.VisibleItems.Count == 0,
+            "多段交错思考、空白文本与含失败的工具在回合结束折叠为单行并保持收起");
+        folded!.ToggleExpanded();
+        Check(folded.IsExpanded && folded.VisibleItems.Count == 4 &&
+              folded.VisibleItems.OfType<ThinkingBlockViewModel>().All(t => t.IsCollapsed) &&
+              folded.VisibleItems.OfType<ToolGroupViewModel>().All(g => !g.IsExpanded),
+            "展开过程摘要行后按原序显示内部思考与工具组且各自仍为收起态");
+        interleaved.MergeMessage(new ChatMessage("m2", MessageRole.Assistant, "fixture-model",
+        [
+            new ThinkingBlock("late thinking"),
+            new ToolCallBlock("t4", "run_command", "{}", ToolCallStatus.Failed, null, "boom", true),
+        ], null, true));
+        Check(interleaved.Blocks.OfType<ThinkingBlockViewModel>().All(t => !t.IsLive && t.IsCollapsed) &&
+              interleaved.DisplayBlocks.OfType<ToolGroupViewModel>().All(g => !g.IsExpanded) &&
+              interleaved.DisplayBlocks.OfType<ProcessGroupViewModel>().All(p => !p.IsExpanded),
+            "回合结束并解除订阅后迟到的思考块与失败工具块不会重新进入展开态");
 
         var output = new ToolOutputView
         {

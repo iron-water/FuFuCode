@@ -5,23 +5,90 @@ using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Controls;
 using Avalonia.Threading;
+using FuFuCode.App.Infrastructure;
 using FuFuCode.App.Integration;
 using FuFuCode.App.ViewModels;
+using FuFuCode.Core;
 using FuFuCode.Core.Hosting;
 
 namespace FuFuCode.App;
 
 public partial class MainWindow
 {
+    private const string LabmenCommandBarKey = "labmen:command-bar:v1";
     private RemoteTeamClient? _teams;
     private Task? _teamWatch;
     private TeamSnapshot[]? _teamSnapshots;
     private LabmenView? _labmen;
+    private LabmenCommandBarSettings? _labmenCommandBar;
+
+    private LabmenCommandBarSettings LabmenCommandBar
+    {
+        get
+        {
+            if (_labmenCommandBar is not null) return _labmenCommandBar;
+            var layout = Program.SelfTestMode && Program.SelfTestDataRoot is { } root
+                ? new AppDataLayout(root)
+                : _options.CreateAppDataLayout();
+            var settings = LabmenCommandBarSettings.Parse(new DesktopMetadataStore(layout).GetPreference(LabmenCommandBarKey));
+            settings.Changed += () =>
+            {
+                try { new DesktopMetadataStore(layout).SetPreference(LabmenCommandBarKey, settings.Serialize()); }
+                catch (Exception error) { Trace.TraceWarning("Labmen command bar: " + error.Message); }
+            };
+            return _labmenCommandBar = settings;
+        }
+    }
+
+    private void WireTeamInboxHandlers()
+    {
+        if (Overlays.Notifications is not { } notifications) return;
+        notifications.TeamCommandHandler ??= async (command, token) =>
+        {
+            await SendTeamCommandAsync(command, token);
+            var latest = await SendTeamCommandAsync(new("list"), token);
+            AcceptTeams(latest.Teams);
+            _labmen?.ReceiveSnapshot(latest.Teams);
+        };
+        notifications.TeamApprovalHandler ??= async (notice, allow, token) =>
+        {
+            await ApproveTeamNoticeAsync(notice, allow, token);
+            var latest = await SendTeamCommandAsync(new("list"), token);
+            AcceptTeams(latest.Teams);
+            _labmen?.ReceiveSnapshot(latest.Teams);
+        };
+    }
+
+    private async Task<TeamResult> SendTeamCommandAsync(TeamCommand command, CancellationToken token)
+    {
+        if (_host is not { HasLiveSession: true }) throw new InvalidOperationException("请先打开真实对话。");
+        if (_teams is null || _teamWatch?.IsCompleted == true) StartLabmenClient();
+        return await _teams!.TeamAsync(command, token);
+    }
+
+    private async Task ApproveTeamNoticeAsync(TeamNotice notice, bool approve, CancellationToken token)
+    {
+        if (_host is null) throw new InvalidOperationException("请先打开真实对话。");
+        var result = await _host.Host.ApproveAsync(notice.From, notice.Id, approve ? "approve" : "deny", token);
+        if (!result.Accepted) throw new InvalidOperationException(result.Message ?? "审批已失效，请刷新收件箱。");
+        if (approve && !result.Approved) _vm?.Timeline.AddNotification(result.Message ?? "审批未能生效，操作未执行。");
+    }
+
+    private Task OpenSidebarInboxAsync()
+    {
+        if (CanOpenDockPage("notifications"))
+        {
+            OpenDockPage("notifications", DockZone.Right);
+            Overlays.Notifications.Open();
+        }
+        return Task.CompletedTask;
+    }
 
     // 一扇窗口只有一条团队连接。普通会话订阅（包括后台保留的订阅）只读，不充当对话挂钩。
     private void StartLabmenClient()
     {
         if (_closed || _host is not { HasLiveSession: true } host) return;
+        WireTeamInboxHandlers();
         _teams ??= new RemoteTeamClient(new RemoteSessionOptions(host.Manager.Layout, "app")
         {
             ClientId = host.ClientId + "-labmen",
@@ -62,6 +129,7 @@ public partial class MainWindow
         var wasLocal = SessionModelOnly(_teamSnapshots, id);
         _teamSnapshots = teams;
         if (wasLocal != SessionModelOnly(teams, id)) _vm?.Settings.SyncModelScope();
+        WireTeamInboxHandlers();
         Overlays.Notifications.SyncTeamInbox(teams);
     }
 
@@ -107,23 +175,12 @@ public partial class MainWindow
         catch (Exception error) { Trace.TraceWarning("Labmen 连接释放失败：" + error.Message); }
     }
 
-    private LabmenView LabmenPage => _labmen ??= new(async (command, token) =>
-    {
-        if (_host is not { HasLiveSession: true }) throw new InvalidOperationException("请先打开真实对话。");
-        if (_teams is null || _teamWatch?.IsCompleted == true) StartLabmenClient();
-        return await _teams!.TeamAsync(command, token);
-    }, () => CurrentSessionId, async id =>
+    private LabmenView LabmenPage => _labmen ??= new(SendTeamCommandAsync, () => CurrentSessionId, async id =>
     {
         if (id is null) { await Commands.NewChatAsync(); return; }
         if (id != CurrentSessionId) await SwitchSessionAsync(id);
         if (id == CurrentSessionId) await NavigateWorkspaceAsync(AppPage.Chat);
-    }, () => NavigateWorkspaceAsync(AppPage.Chat), AcceptTeams, async (notice, approve, token) =>
-    {
-        if (_host is null) throw new InvalidOperationException("请先打开真实对话。");
-        var result = await _host.Host.ApproveAsync(notice.From, notice.Id, approve ? "approve" : "deny", token);
-        if (!result.Accepted) throw new InvalidOperationException(result.Message ?? "审批已失效，请刷新收件箱。");
-        if (approve && !result.Approved) _vm?.Timeline.AddNotification(result.Message ?? "审批未能生效，操作未执行。");
-    });
+    }, () => NavigateWorkspaceAsync(AppPage.Chat), AcceptTeams, OpenSidebarInboxAsync, LabmenCommandBar);
 
     internal async Task OpenTeamInboxAsync(string teamId, string memberId)
     {

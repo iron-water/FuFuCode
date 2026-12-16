@@ -103,8 +103,7 @@ internal sealed class HostExtensionService(
         var result = new List<HostSidebarPanelDescriptor>();
         foreach (var (extId, panel) in extensions.Panels.Entries)
         {
-            var opt = panel.Sidebar;
-            if (opt is { ShowInSidebar: false }) continue;
+            if (!panel.IsSidebarPanel) continue;
             var desc = SidebarPanelDescriptor.FromExtensionPanel(extId, panel, SidebarPanelSource.HostExtension);
             string? badge = null;
             try { badge = panel.BuildSnapshot().Badge; }

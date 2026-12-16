@@ -433,13 +433,18 @@ internal static class AdditionCheck
             if (status is null) return "未发现夹具扩展";
             if (status.Error is { Length: > 0 } error) return "激活失败：" + error;
             if (!status.IsActive) return $"未激活（phase={status.Phase}）";
+            var hostSidebar = new FuFuCode.Daemon.HostExtensionService(runtime, () => null, new FuFuCode.Daemon.HostLog(new AppDataLayout(root)))
+                .ReadSidebarPanels();
             var visible = mount switch
             {
                 Mount.Tools => runtime.Tools.Capabilities.Any(c => c.Descriptor.Name == FixtureExtension.ToolName),
                 Mount.PromptSection => runtime.ComposePrompt()?.Contains(FixtureExtension.PromptText, StringComparison.Ordinal) == true,
                 Mount.SettingsSection => runtime.Settings.For(id).Count > 0,
-                Mount.DataPanel => runtime.Panels.For(id).Count > 0,
-                Mount.SidebarPanel => runtime.SidebarPanels.Find(FixtureExtension.SidebarPanelId) is not null,
+                Mount.DataPanel => runtime.Panels.For(id).Count > 0
+                    && runtime.SidebarPanels.Find("fixture") is null
+                    && hostSidebar.All(p => !string.Equals(p.PanelId, "fixture", StringComparison.Ordinal)),
+                Mount.SidebarPanel => runtime.SidebarPanels.Find(FixtureExtension.SidebarPanelId) is not null
+                    && hostSidebar.Any(p => string.Equals(p.PanelId, FixtureExtension.SidebarPanelId, StringComparison.Ordinal)),
                 _ => false,
             };
             return visible ? null : "已激活但贡献不可见";

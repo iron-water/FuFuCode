@@ -61,7 +61,7 @@ public sealed partial class AppExtensionHost
 
         foreach (var (extId, panel) in Runtime.Panels.Entries)
         {
-            if (panel.Sidebar?.ShowInSidebar != true) continue;
+            if (!panel.IsSidebarPanel) continue;
             var descriptor = SidebarPanelDescriptor.FromExtensionPanel(extId, panel, SidebarPanelSource.LocalExtension);
             if (!list.Any(existing => string.Equals(existing.Id, descriptor.Id, StringComparison.OrdinalIgnoreCase)))
             {

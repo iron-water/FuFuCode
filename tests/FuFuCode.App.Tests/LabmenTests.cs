@@ -32,28 +32,71 @@ internal static class LabmenTests
             !MainWindow.SessionModelOnly([unrelated], child.Id), "Labmen unknown or member sessions do not edit global model defaults");
         var commands = new List<TeamCommand>();
         string? opened = null;
+        var inboxOpened = 0;
+        var barSettings = new LabmenCommandBarSettings();
         var view = new LabmenView((command, _) =>
         {
             commands.Add(command);
             return Task.FromResult(new TeamResult([snapshot]));
-        }, () => root.Id, id => { opened = id; return Task.CompletedTask; }, () => Task.CompletedTask);
+        }, () => root.Id, id => { opened = id; return Task.CompletedTask; }, () => Task.CompletedTask,
+            openInbox: () => { inboxOpened++; return Task.CompletedTask; }, barSettings: barSettings);
         view.RefreshAsync().GetAwaiter().GetResult();
         IEnumerable<T> Find<T>() => view.GetLogicalDescendants().OfType<T>();
-        void Click(string text) => Find<Button>().Single(b => (b.Content as TextBlock)?.Text == text || Equals(b.Content, text))
+        Button ById(string id) => Find<Button>().Single(b => AutomationProperties.GetAutomationId(b) == id);
+        void Click(string text) => Find<Button>().Single(b =>
+            (b.Content as TextBlock)?.Text == text || Equals(b.Content, text) || AutomationProperties.GetName(b) == text)
             .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        checks.Equal(1, Find<Line>().Count(), "Labmen displays connection");
+        checks.Equal(1, Find<Avalonia.Controls.Shapes.Path>().Count(p => p.Classes.Contains("labmenEdge")),
+            "Labmen displays smooth connection path");
+        checks.Check(!Find<TextBox>().Any(t => t.PlaceholderText == "在此答复") &&
+            !Find<Button>().Any(b => Equals(b.Content, "允许一次") || Equals(b.Content, "核对封存版本") || Equals(b.Content, "解除冲突提示")),
+            "Main topology view no longer embeds inbox controls");
+        checks.Check(!view.IsInspectorOpenForTesting, "Inspector stays hidden until a member node is clicked or focused");
+        checks.Check(Find<Border>().Any(b => AutomationProperties.GetAutomationId(b) == "LabmenToolbar") &&
+            Find<Border>().Count(b => AutomationProperties.GetAutomationId(b)?.StartsWith("LabmenGroup", StringComparison.Ordinal) == true) == 5,
+            "Ribbon toolbar groups team, collaborate, navigate, view and hierarchy controls");
+        checks.Check(Find<TextBlock>().Any(t => t.Text == "收件箱 · 1"), "Toolbar inbox button shows pending human count");
+        LabmenTests.Click(ById("LabmenOpenInbox"));
+        checks.Equal(1, inboxOpened, "Toolbar inbox button routes to sidebar inbox");
+        LabmenTests.Click(ById("LabmenZoomIn"));
+        checks.Check(view.ScaleForTesting > 1.0 && Find<TextBlock>().Single(t => AutomationProperties.GetAutomationId(t) == "LabmenZoomLevel").Text == "120%",
+            "Toolbar zoom updates scale readout");
+        LabmenTests.Click(ById("LabmenZoomOut"));
+        checks.Check(Math.Abs(view.ScaleForTesting - 1.0) < 0.01, "Zoom out returns to 100%");
+        barSettings.Placement = LabmenCommandBarPlacement.Bottom;
+        checks.Equal(2, Grid.GetRow(view.ToolbarForTesting), "Ribbon can dock at bottom");
+        barSettings.IsHidden = true;
+        checks.Check(!view.ToolbarForTesting.IsVisible && ById("LabmenRestoreToolbar").IsVisible, "Hiding ribbon reveals restore button");
+        LabmenTests.Click(ById("LabmenRestoreToolbar"));
+        checks.Check(view.ToolbarForTesting.IsVisible, "Restore button brings ribbon back");
+        var hostWindow = new Window { Width = 1400, Height = 720, Content = new LabmenView((_, _) => Task.FromResult(new TeamResult([snapshot])), () => root.Id, _ => Task.CompletedTask, () => Task.CompletedTask) };
+        hostWindow.Show();
+        var mounted = (LabmenView)hostWindow.Content!;
+        mounted.UpdateLayout();
+        mounted.ToolbarForTesting.ArrangeForWidth(1400);
+        checks.Check(!mounted.ToolbarForTesting.IsGroupCollapsed("LabmenGroupHierarchy"), "Wide bar keeps all ribbon groups expanded");
+        mounted.ToolbarForTesting.ArrangeForWidth(420);
+        checks.Check(mounted.ToolbarForTesting.IsGroupCollapsed("LabmenGroupHierarchy"), "Narrow bar collapses lowest-priority ribbon group");
+        hostWindow.Close();
+        checks.Check(LabmenCommandBarSettings.Parse(barSettings.Serialize()).Placement == LabmenCommandBarPlacement.Bottom,
+            "Command bar placement round-trips");
+
         Click("◌ parser");
-        Click("跟随");
-        checks.Equal(child.Id, opened, "Labmen follows member session");
+        checks.Check(view.IsInspectorOpenForTesting, "Clicking a member node opens the floating inspector card");
+        LabmenTests.Click(ById("labmen-member-follow"));
+        checks.Equal(child.Id, opened, "Labmen follows member session from inspector");
         Find<TextBox>().Single(t => t.PlaceholderText == "给选中的成员发消息").Text = "check";
-        Click("插话");
+        LabmenTests.Click(ById("labmen-member-steer"));
         checks.Check(commands[^2] is { Action: "steer", TeamId: "one", MemberId: "child", Body: "check" }, "Labmen steers selected member");
-        Find<TextBox>().Single(t => t.PlaceholderText == "在此答复").Text = "yes";
-        Click("回复");
-        checks.Check(commands[^2] is { Action: "reply", TeamId: "one", MemberId: "child", InReplyTo: "question", Body: "yes" }, "Labmen correlates reply");
+        LabmenTests.Click(ById("labmen-inspector-close"));
+        checks.Check(!view.IsInspectorOpenForTesting, "Close button dismisses inspector card");
+
+        LabmenTests.Click(ById("LabmenSummon"));
+        checks.Check(view.IsSummonOpenForTesting, "Summon toolbar button opens popover");
         Find<TextBox>().Single(t => t.PlaceholderText?.Contains("调集") == true).Text = "verify";
-        Click("调集");
-        checks.Check(commands[^2] is { Action: "summon", MemberId: "root", Goal: "verify" }, "Labmen summons from current session");
+        LabmenTests.Click(ById("labmen-summon-confirm"));
+        checks.Check(commands[^2] is { Action: "summon", MemberId: "root", Goal: "verify" } && !view.IsSummonOpenForTesting,
+            "Labmen summons from popover and closes it on success");
         var points = LabmenView.Positions(TeamTopology.Project(snapshot with { Members = [child, root, child with { Id = "peer" }] }));
         checks.Check(points["root"].X < points["child"].X && points["peer"].Y != points["child"].Y, "Labmen topology respects depth and sibling rows");
 
@@ -63,23 +106,14 @@ internal static class LabmenTests
             Inbox = [.. snapshot.Inbox, approval, new("report", child.Id, root.Id, "done", "result", now),
                 new("internal", child.Id, root.Id, "private", "ask", now)],
         };
-        (string? Id, bool Allowed) decision = default;
         var routed = new LabmenView((_, _) => Task.FromResult(new TeamResult([unrelated, inbox])), () => null,
-            id => { opened = id; return Task.CompletedTask; }, () => Task.CompletedTask,
-            approve: (notice, allow, _) => { decision = (notice.Id, allow); return Task.CompletedTask; });
+            id => { opened = id; return Task.CompletedTask; }, () => Task.CompletedTask);
         routed.FocusTeam(inbox.Id, child.Id);
         routed.RefreshAsync().GetAwaiter().GetResult();
-        void ClickRouted(string name) => routed.GetLogicalDescendants().OfType<Button>().Single(b => Equals(b.Content, name))
-            .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        checks.Check(routed.IsInspectorOpenForTesting, "Focusing a team member from a notification opens its inspector");
         opened = null;
-        ClickRouted("跟随");
-        checks.Equal(child.Id, opened, "Labmen inbox selects the sender on the requested team");
-        checks.Equal(1, routed.GetLogicalDescendants().OfType<TextBox>().Count(t => t.PlaceholderText == "在此答复"),
-            "Only a human-directed question has a reply editor");
-        ClickRouted("允许一次");
-        checks.Check(decision is ("approval", true), "Labmen approvals use the approval callback");
-        ClickRouted("拒绝");
-        checks.Check(decision is ("approval", false), "Labmen denial is not a textual team reply");
+        LabmenTests.Click(routed.GetLogicalDescendants().OfType<Button>().Single(b => AutomationProperties.GetAutomationId(b) == "labmen-member-follow"));
+        checks.Equal(child.Id, opened, "Labmen focus selects the requested member on the requested team");
         var teamId = Guid.NewGuid().ToString("N");
         var memberId = Guid.NewGuid().ToString("N");
         var link = SessionDeepLink.CreateInbox(teamId, memberId);
@@ -124,16 +158,20 @@ internal static class LabmenTests
         Button? Node(string id) => Find<Button>().SingleOrDefault(b => AutomationProperties.GetAutomationId(b) == "labmen-node-" + id);
         bool Has(string text) => Find<TextBlock>().Any(t => t.Text?.Contains(text, StringComparison.Ordinal) == true);
         void Toggle() => Click(Find<Button>().Single(b => AutomationProperties.GetAutomationId(b) == "labmen-toggle-" + branch.Id));
-        void Follow() => Click(Find<Button>().Single(b => Equals(b.Content, "跟随")));
+        void Follow() => Click(Find<Button>().Single(b => AutomationProperties.GetAutomationId(b) == "labmen-member-follow"));
         var picker = Find<ComboBox>().Single();
         checks.Check(Node(branch.Id) is not null && Node(failed.Id) is null && Has("子团队 ×2 · 活跃 1 · ! 1"),
             "Labmen defaults to a folded subteam, surfacing active descendants and hidden failures");
-        var edges = Find<Line>().Select(l => ToolTip.GetTip(l) as string).ToArray();
+        var edges = Find<Avalonia.Controls.Shapes.Path>().Where(p => p.Classes.Contains("labmenEdge"))
+            .Select(l => ToolTip.GetTip(l) as string).ToArray();
         checks.Check(edges.Count(e => e?.EndsWith("· wait") == true) == 2 &&
             edges.Contains("parser → reviewer · introduction") && edges.Contains("reviewer → parser · wait") &&
             edges.All(e => e?.EndsWith("· peer") != true), "Labmen uses projected waits and folded endpoints but not expired edges");
-        checks.Check(Has("验收条件：green checks") && Has("评估参考：未满足") && Has("发布核验 4") && Has("已核验发布 2") && Has("≥123 tokens"),
-            "Team completion condition and verified bill distinguish unknown usage");
+        Click(Find<Button>().Single(b => AutomationProperties.GetAutomationId(b) == "LabmenStats"));
+        checks.Check(view.IsStatsOpenForTesting && Has("验收条件：green checks") && Has("评估参考：未满足") &&
+            Has("发布核验 4") && Has("已核验发布 2") && Has("≥123 tokens"),
+            "Stats popover surfaces team completion condition and verified bill with unknown usage");
+        Click(Find<Button>().Single(b => AutomationProperties.GetAutomationId(b) == "labmen-stats-close"));
         checks.Check(ToolTip.GetTip(Node(peer.Id)!) is StackPanel card &&
             card.Children.OfType<TextBlock>().Any(t => t.Text == "目标：review") &&
             card.Children.OfType<TextBlock>().Any(t => t.Text == "等待：build failure"),
@@ -141,7 +179,13 @@ internal static class LabmenTests
         checks.Check(Has("? tokens"), "An unknown member total is not reported as zero");
         Toggle();
         Click(Node(worker.Id)!);
-        checks.Check(Has("≥45 tokens") && !Has("tokens tokens"), "A partial member total shows its lower bound with one unit");
+        checks.Check(view.IsInspectorOpenForTesting && Has("≥45 tokens") && !Has("tokens tokens"),
+            "A partial member total shows its lower bound with one unit in inspector");
+        Click(Find<Button>().Single(b => AutomationProperties.GetAutomationId(b) == "LabmenCollapseAll"));
+        checks.Check(Node(worker.Id) is null && Node(failed.Id) is null, "Collapse all folds expanded subteams even when a leaf is selected");
+        Click(Find<Button>().Single(b => AutomationProperties.GetAutomationId(b) == "LabmenExpandAll"));
+        checks.Check(Node(worker.Id) is not null && Node(failed.Id) is not null, "Expand all reveals nested subteams");
+        Click(Node(worker.Id)!);
         alternate = alternate with { Updated = sample.Updated.AddMinutes(1) };
         team = team with { Members = [peer, worker, root, failed, branch] };
         view.RefreshAsync().GetAwaiter().GetResult();
@@ -177,7 +221,8 @@ internal static class LabmenTests
         }, () => origin, _ => { opens++; return Task.CompletedTask; }, () => Task.CompletedTask);
         view.FocusTeam(team.Id, "child");
         view.RefreshAsync().GetAwaiter().GetResult();
-        Button ActionButton(string caption) => view.GetLogicalDescendants().OfType<Button>().Single(b => Equals(b.Content, caption));
+        Button ActionButton(string caption) => view.GetLogicalDescendants().OfType<Button>().Single(b =>
+            Equals(b.Content, caption) || AutomationProperties.GetName(b) == caption);
         Click(ActionButton("接入当前对话"));
         checks.Check(sent.Count == 0 && opens == 0, "Preparing to attach does not send a command or open another conversation");
         origin = "different";
@@ -211,23 +256,6 @@ internal static class LabmenTests
         Click(confirm);
         checks.Check(sent.Count == 2 && sent[^1] == new TeamCommand("delete", team.Id),
             "A confirmed deletion sends exactly one team ID, without the selected member");
-        team = team with { Inbox = [new("fact", "host", "human", "shared path", "conflict", team.Updated)] };
-        view.RefreshAsync().GetAwaiter().GetResult();
-        Click(ActionButton("解除冲突提示"));
-        checks.Equal(new TeamCommand("resolve_conflict", team.Id, Id: "fact"), sent.Last(), "Host conflict acknowledgement targets the fact, not a member");
-        var request = new TeamNotice("check", "host", "human", "核对版本 g2", "publish_check", team.Updated, Refs: ["team", "g1", "g2", "child"]);
-        team = team with { Inbox = [request], Members = team.Members.Select(m => m.Id == "child" ? m with { Workspace = "fork" } : m).ToArray() };
-        view.RefreshAsync().GetAwaiter().GetResult();
-        Click(ActionButton("核对封存版本"));
-        view.ReceiveSnapshot([team with { Inbox = [request with { Id = "replacement" }] }, other]);
-        Click(ActionButton("确认核验并发布"));
-        checks.Check(!sent.Any(c => c.Action == "publish"), "A stale publication review cannot confirm its replacement");
-        view.RefreshAsync().GetAwaiter().GetResult();
-        Click(ActionButton("核对封存版本"));
-        checks.Check(!sent.Any(c => c.Action == "publish"), "Opening a publication review is not a confirmation");
-        Click(ActionButton("确认核验并发布"));
-        checks.Equal(new TeamCommand("publish", team.Id, "child", Id: "check", VerifiedGeneration: "g2"), sent.Last(),
-            "The explicit confirmation identifies the request, member and entire sealed generation");
     }
 
     private static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -259,6 +287,59 @@ internal static class LabmenTests
             center.SyncTeamInbox([snapshot with { Inbox = [] }]);
             checks.Check(center.FilteredItems.Count == 0 && center.PendingActionCount == 0 && center.UnreadCount == 1,
                 "Resolved questions and approvals leave only an unread report");
+
+            // 侧栏收件箱直接承接 ask / approval / conflict / publish_check 四类人工操作。
+            var sent = new List<TeamCommand>();
+            var decisions = new List<(string Id, bool Allow)>();
+            using var actions = new NotificationCenterViewModel(new NotificationPreferencesViewModel(store))
+            {
+                TeamCommandHandler = (cmd, _) => { sent.Add(cmd); return Task.CompletedTask; },
+                TeamApprovalHandler = (notice, allow, _) => { decisions.Add((notice.Id, allow)); return Task.CompletedTask; },
+            };
+            actions.SetWindowFocused(true);
+            var conflictNotice = new TeamNotice("fact", "host", "human", "shared path", "conflict", snapshot.Updated);
+            var publishNotice = new TeamNotice("check", "host", "human", "核对版本 g2", "publish_check", snapshot.Updated, Refs: ["team", "g1", "g2", sender]);
+            var actionTeam = snapshot with
+            {
+                Members = snapshot.Members.Select(m => m.Id == sender ? m with { Workspace = "fork" } : m).ToArray(),
+                Inbox = [.. snapshot.Inbox, conflictNotice, publishNotice],
+            };
+            actions.SyncTeamInbox([actionTeam]);
+            var askRow = actions.Items.Single(i => i.CanReplyToTeam);
+            askRow.ReplyDraft = "yes";
+            actions.ReplyToTeamAsync(askRow).GetAwaiter().GetResult();
+            checks.Equal(new TeamCommand("reply", snapshot.Id, sender, InReplyTo: "question", Body: "yes"), sent.Last(),
+                "Sidebar inbox correlates team reply");
+            checks.Check(!askRow.CanReplyToTeam && askRow.ReplyDraft.Length == 0, "Replied ask clears draft and pending state");
+
+            var approvalRow = actions.Items.Single(i => i.CanApproveTeam);
+            actions.DecideTeamApprovalAsync(approvalRow, true).GetAwaiter().GetResult();
+            checks.Check(decisions.Last() == ("approval", true) && !approvalRow.CanApproveTeam,
+                "Sidebar inbox approves team request via approval callback");
+            var denyNotice = new TeamNotice("approval-deny", sender, "human", "Deny?", "approval", snapshot.Updated);
+            actions.SyncTeamInbox([actionTeam with { Inbox = [denyNotice, conflictNotice, publishNotice] }]);
+            actions.DecideTeamApprovalAsync(actions.Items.Single(i => i.CanApproveTeam), false).GetAwaiter().GetResult();
+            checks.Check(decisions.Last() == ("approval-deny", false), "Sidebar inbox denial routes to approval callback");
+
+            var conflictRow = actions.Items.Single(i => i.CanResolveConflict);
+            actions.ResolveTeamConflictAsync(conflictRow).GetAwaiter().GetResult();
+            checks.Equal(new TeamCommand("resolve_conflict", snapshot.Id, Id: "fact"), sent.Last(),
+                "Sidebar inbox acknowledges host conflict fact");
+            checks.Check(!conflictRow.CanResolveConflict, "Resolved conflict hides action button");
+
+            var publishRow = actions.Items.Single(i => i.CanReviewPublish);
+            actions.BeginTeamPublishReview(publishRow);
+            checks.Check(publishRow.CanConfirmPublish && !sent.Any(c => c.Action == "publish"),
+                "Opening sidebar publication review never submits publish on first click");
+            var replacement = publishNotice with { Id = "replacement" };
+            actions.SyncTeamInbox([actionTeam with { Inbox = [replacement] }]);
+            actions.ConfirmTeamPublishAsync(publishRow).GetAwaiter().GetResult();
+            checks.Check(!sent.Any(c => c.Action == "publish"), "A stale sidebar publication review cannot confirm its replacement");
+            var latestPublishRow = actions.Items.Single(i => i.CanReviewPublish);
+            actions.BeginTeamPublishReview(latestPublishRow);
+            actions.ConfirmTeamPublishAsync(latestPublishRow).GetAwaiter().GetResult();
+            checks.Equal(new TeamCommand("publish", snapshot.Id, sender, Id: "replacement", VerifiedGeneration: "g2"), sent.Last(),
+                "Confirmed sidebar publication targets the exact verified generation");
         }
         finally { root.Delete(true); }
     }

@@ -50,7 +50,13 @@ internal static class SidebarPluginsTests
         await using var registration = await runtime.ProvideAsync<ISidebarSessionStateProvider>(state);
         await runtime.StartAsync(root);
         foreach (var id in new[] { "diagram.drawio", "diagram.plantuml" })
-            checks.Check(runtime.IsActive(id) && runtime.Diagrams.For(id).Count > 0, $"{id}: 开箱注册图表渲染器");
+            checks.Check(runtime.IsActive(id) && runtime.Diagrams.For(id).Count > 0 && runtime.Panels.For(id).Count > 0,
+                $"{id}: 开箱注册图表渲染器与扩展详情状态面板");
+        checks.Check(runtime.SidebarPanels.Find("drawio-status") is null && runtime.SidebarPanels.Find("plantuml-status") is null,
+            "图表渲染器状态面板未声明 ShowInSidebar，不挂载到侧边栏");
+        checks.Check(runtime.SidebarPanels.All.Select(p => p.Id).OrderBy(x => x, StringComparer.Ordinal)
+                .SequenceEqual(["context", "info", "jobs", "plan"]),
+            "侧边栏仅包含显式 opt-in 的四个面板");
 
         foreach (var (panelId, actionIds) in new (string, string[])[]
         {

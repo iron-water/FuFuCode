@@ -1,6 +1,7 @@
 using System;
 using System.Threading.Tasks;
 using Avalonia.Threading;
+using FuFuCode.App.Infrastructure;
 using FuFuCode.App.Integration;
 
 namespace FuFuCode.App.Views;
@@ -42,7 +43,14 @@ internal sealed class ApprovalActions(IMainWindowShell shell)
         {
             if (ApprovalLink.TryParse(payload, out var action)) await HandleApprovalActionAsync(action);
             else if (SessionDeepLink.TryParseInbox(payload, out var team, out var member))
+            {
                 await _shell.OpenTeamInboxAsync(team, member);
+                if (_shell.CanOpenDockPage("notifications"))
+                {
+                    _shell.OpenDockPage("notifications", DockZone.Right);
+                    _shell.Notifications.Open();
+                }
+            }
             else if (payload == "new-session") await _shell.Actions.ExecuteAsync("session.new");
             else if (payload.StartsWith("resume:", StringComparison.Ordinal) && Guid.TryParse(payload[7..], out _))
             {

@@ -12,8 +12,6 @@ namespace FuFuCode.App;
 
 internal sealed partial class LabmenView
 {
-    private readonly Button _attachButton;
-    private readonly Button _deleteButton;
     private readonly Border _confirmation = new() { IsVisible = false };
     private sealed record PendingAction(TeamCommand Command, TeamSnapshot Target, string? Selection, string? Origin);
     private PendingAction? _pending;
@@ -29,13 +27,15 @@ internal sealed partial class LabmenView
         return null;
     }
 
+    private bool CanAttach() => _team is not null && AttachProblem(_snapshots, _origin(), _member) is null;
+    private bool CanDelete() => _team is not null;
+
     private void RefreshTeamActions()
     {
         var reason = AttachProblem(_snapshots, _origin(), _member);
-        _attachButton.IsEnabled = _team is not null && reason is null;
-        _deleteButton.IsEnabled = _team is not null;
-        ToolTip.SetTip(_attachButton, reason ?? $"把当前普通对话接入为团队成员，由「{_member?.Name}」操作。不会打开其他对话。");
-        ToolTip.SetTip(_deleteButton, "删除整个团队而非选中的单个成员。下一步会要求确认。");
+        _toolbar.SetCommandToolTip("LabmenAttach", reason ?? $"把当前普通对话接入为团队成员，由「{_member?.Name}」操作。不会打开其他对话。");
+        _toolbar.SetCommandToolTip("LabmenDelete", "删除整个团队而非选中的单个成员。下一步会要求确认。");
+        _toolbar.RefreshCommandStates();
         if (_pending is { } pending && !Matches(pending, _snapshots)) CancelConfirmation();
     }
 
@@ -60,11 +60,13 @@ internal sealed partial class LabmenView
             $"将永久删除团队日志及调集生成的成员会话（团队共 {_team.Members.Length} 位成员）。原对话与接入的会话保留。请先完成或停止成员，处理待答、审批和发布；此操作无法撤销。");
     }
 
-    private static string Short(string value) => value.Length > 80 ? value[..80].ReplaceLineEndings(" ") + "…" : value.ReplaceLineEndings(" ");
+    private static string Short(string value) => value.Length > 48 ? value[..48].ReplaceLineEndings(" ") + "…" : value.ReplaceLineEndings(" ");
 
     private Task Review(PendingAction pending, string confirmText, string message)
     {
         if (_busy) { _status.Text = "正在同步，请稍后重试。"; return Task.CompletedTask; }
+        _summonCard.IsVisible = false;
+        _statsCard.IsVisible = false;
         _pending = pending;
         var cancel = ButtonFor("取消", () => { CancelConfirmation(); return Task.CompletedTask; });
         var confirm = ButtonFor(confirmText, () => ConfirmAsync(pending));
@@ -73,11 +75,12 @@ internal sealed partial class LabmenView
         confirm.Bind(Button.ForegroundProperty, new DynamicResourceExtension(tone));
 
         var name = $"团队 {pending.Target.Id} · {Short(pending.Target.Goal)}";
-        var body = new StackPanel { Spacing = 6 };
+        var body = new StackPanel { Spacing = 8 };
         body.Children.Add(new TextBlock { Text = name, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap });
         body.Children.Add(new ScrollViewer { MaxHeight = 160, Content = new SelectableTextBlock { Text = message, TextWrapping = TextWrapping.Wrap } });
-        body.Children.Add(new StackPanel { Orientation = Avalonia.Layout.Orientation.Horizontal, Spacing = 14, Children = { cancel, confirm } });
-        var card = new Border { Child = body, Padding = new Thickness(10), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6) };
+        body.Children.Add(new StackPanel { Orientation = Avalonia.Layout.Orientation.Horizontal, Spacing = 10, Children = { cancel, confirm } });
+        var card = new Border { Child = body, BorderThickness = new Thickness(1) };
+        card.Classes.Add("labmenFloatingCard");
         card.Bind(Border.BorderBrushProperty, new DynamicResourceExtension(tone));
         _confirmation.Child = card;
         _confirmation.IsVisible = true;
@@ -89,8 +92,6 @@ internal sealed partial class LabmenView
         if (_team?.Id != pending.Target.Id || _member?.Id != pending.Selection || _origin() != pending.Origin) return false;
         var team = teams.FirstOrDefault(t => t.Id == pending.Target.Id);
         if (team is null || team.Goal != pending.Target.Goal) return false;
-        if (pending.Command.Action == "publish")
-            return team.PublicationConfirmation(team.Inbox.FirstOrDefault(n => n.Id == pending.Command.Id)) == pending.Command;
         if (pending.Command.Action == "delete")
             return team.Members.Select(m => m.Id).ToHashSet(StringComparer.Ordinal).SetEquals(pending.Target.Members.Select(m => m.Id));
         var owner = team.Members.FirstOrDefault(m => m.Id == pending.Selection);
@@ -114,6 +115,7 @@ internal sealed partial class LabmenView
             if (pending.Command.Action != "attach" || _requestedTeam is not null || _team?.Id != pending.Target.Id) return;
             _requestedTeam = pending.Target.Id;
             _requestedMember = pending.Origin;
+            _requestedOpenInspector = true;
         });
     }
 
