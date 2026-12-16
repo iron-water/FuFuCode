@@ -97,6 +97,36 @@ internal static class SettingsAndDiagnosticsTests
         catch (InvalidOperationException) { }
         Check(File.ReadAllText(path).Contains("\"version\":99", StringComparison.Ordinal),
             "M6 newer settings version cannot be overwritten");
+
+        // Connect-only gateway (e.g. Magpie / Chrix sync) omits endpoint.modelId and selectedModel while providing models[].
+        var magpieLayout = new AppDataLayout(Path.Combine(root, "tmp", "m6-core-tests", Guid.NewGuid().ToString("N")));
+        var magpiePath = Path.Combine(magpieLayout.Root, "settings.json");
+        Directory.CreateDirectory(magpieLayout.Root);
+        File.WriteAllText(magpiePath, """
+            {
+              "version": 1,
+              "endpoint": {
+                "providerName": "Magpie",
+                "baseUrl": "http://127.0.0.1:3425/v1",
+                "apiKeyEnvironmentVariable": "MAGPIE_API_KEY",
+                "models": ["group/deepseek-flash", "openai/gpt-5.4"],
+                "api": "openai-completions"
+              }
+            }
+            """);
+        var magpieStore = new AppSettingsStore(magpieLayout);
+        Check(magpieStore.Current.ResolveEffectiveModelId() == "group/deepseek-flash",
+            "connect-only endpoint without modelId/selectedModel resolves first available model");
+        Check((magpieStore.Current with { SelectedModel = "openai/gpt-5.4" }).ResolveEffectiveModelId() == "openai/gpt-5.4",
+            "selectedModel overrides endpoint catalog fallback when endpoint.modelId is omitted");
+        Check((magpieStore.Current with
+        {
+            SelectedModel = "openai/gpt-5.4",
+            Endpoint = magpieStore.Current.Endpoint! with { ModelId = "explicit/model" }
+        }).ResolveEffectiveModelId() == "explicit/model",
+            "explicit endpoint.modelId takes priority over selectedModel and catalog");
+        Check(new AppSettings().ResolveEffectiveModelId() is null,
+            "unconfigured settings resolve no effective model");
         return layout;
     }
 

@@ -50,6 +50,15 @@ public sealed record CompatibleEndpoint(string ProviderName, string BaseUrl, str
     public IReadOnlyList<string> AvailableModels =>
         Models is { Count: > 0 } models ? models :
         string.IsNullOrWhiteSpace(ModelId) ? [] : [ModelId];
+
+    /// <summary>
+    /// 生效的默认模型：优先端点 <see cref="ModelId"/>，其次 <paramref name="selectedModel"/>，
+    /// 最后回退到 <see cref="AvailableModels"/> 首个非空模型（connect-only 网关如 Magpie 未锁定单模型时开箱可用）。
+    /// </summary>
+    public string? ResolveModelId(string? selectedModel = null) =>
+        !string.IsNullOrWhiteSpace(ModelId) ? ModelId :
+        !string.IsNullOrWhiteSpace(selectedModel) ? selectedModel :
+        AvailableModels.FirstOrDefault(static id => !string.IsNullOrWhiteSpace(id));
 }
 
 /// <summary>
@@ -91,7 +100,13 @@ public sealed record AppSettings(int Version = 1, string? SelectedModel = null,
     BoardScribeSettings? BoardScribe = null,
     TeamScheduleSettings? TeamSchedule = null,
     // FUMO 内核高级设置；旧配置没有该字段时全部跟随默认。
-    FumoSettings? Fumo = null);
+    FumoSettings? Fumo = null)
+{
+    /// <summary>生效的模型 id：优先端点 modelId，其次 selectedModel，最后回退端点首个可用模型。</summary>
+    public string? ResolveEffectiveModelId() =>
+        Endpoint is { } endpoint ? endpoint.ResolveModelId(SelectedModel) :
+        string.IsNullOrWhiteSpace(SelectedModel) ? null : SelectedModel;
+}
 
 [JsonSourceGenerationOptions(WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(AppSettings))]

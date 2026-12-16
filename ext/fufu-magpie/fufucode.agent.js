@@ -63,15 +63,15 @@ export function connect({ gateway, models }) {
   const ids = uniqueModelIds(models)
   if (ids.length === 0) throw new Error("Magpie did not provide any models")
 
+  // Use Magpie dotted key paths so Magpie updates only the gateway fields
+  // inside `endpoint` without clobbering the user's `endpoint.modelId`.
   return {
     version: 1,
-    endpoint: {
-      providerName: MAGPIE_PROVIDER,
-      baseUrl,
-      apiKeyEnvironmentVariable: "MAGPIE_API_KEY",
-      models: ids,
-      api: OPENAI_CHAT
-    }
+    "endpoint.providerName": MAGPIE_PROVIDER,
+    "endpoint.baseUrl": baseUrl,
+    "endpoint.apiKeyEnvironmentVariable": "MAGPIE_API_KEY",
+    "endpoint.models": ids,
+    "endpoint.api": OPENAI_CHAT
   }
 }
 

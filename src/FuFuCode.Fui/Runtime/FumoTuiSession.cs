@@ -225,7 +225,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     private static async Task<string?> SyncReusedEmptyDefaultsAsync(AppSettings settings, RemoteSession remote, CancellationToken ct)
     {
         string? startupNotice = null;
-        var desiredModel = string.IsNullOrWhiteSpace(settings.Endpoint?.ModelId) ? settings.SelectedModel : settings.Endpoint.ModelId;
+        var desiredModel = settings.ResolveEffectiveModelId();
         var desiredThinking = string.IsNullOrWhiteSpace(settings.ThinkingLevel) ? "off" : FuiThinkingLevels.Normalize(settings.ThinkingLevel);
         if (!string.IsNullOrWhiteSpace(desiredModel) && !string.Equals(remote.State.Model, desiredModel, StringComparison.Ordinal))
         {

@@ -265,7 +265,7 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
             : ThinkingLevels.KnownOrder.ToArray();
         return JsonSerializer.Serialize(new
         {
-            currentModel = tracked?.Session.Chat.CurrentModel ?? settings.Endpoint?.ModelId ?? settings.SelectedModel,
+            currentModel = tracked?.Session.Chat.CurrentModel ?? settings.ResolveEffectiveModelId(),
             currentThinking = (tracked?.Session.Chat as NativeCSharpChatSession)?.ThinkingLevel ?? settings.ThinkingLevel ?? "off",
             thinkingLevels,
             models

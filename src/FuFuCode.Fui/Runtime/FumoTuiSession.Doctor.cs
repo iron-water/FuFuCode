@@ -22,7 +22,7 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
         _runtime.Settings.ReloadIfChanged();
         var appSettings = _runtime.Settings.Current;
         var endpoint = appSettings.Endpoint;
-        var currentModel = Model ?? endpoint?.ModelId ?? appSettings.SelectedModel;
+        var currentModel = Model ?? appSettings.ResolveEffectiveModelId();
 
         // Run network/host/external probes concurrently with strict per-probe timeouts so /doctor never hangs.
         var endpointProbeTask = ProbeEndpointAndCredentialsAsync(endpoint, currentModel, ct);

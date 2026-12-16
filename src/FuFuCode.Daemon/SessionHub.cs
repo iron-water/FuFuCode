@@ -81,10 +81,12 @@ internal sealed class SessionHub : IAsyncDisposable
         CancellationToken cancellationToken)
     {
         services.Manager.Settings.ReloadIfChanged();
-        var configuredEndpoint = services.Manager.Settings.Current.Endpoint;
+        var configuredSettings = services.Manager.Settings.Current;
+        var configuredEndpoint = configuredSettings.Endpoint;
         HubSession? existing;
         lock (_live) _live.TryGetValue(args.SessionId, out existing);
-        if (existing is not null && configuredEndpoint is { BaseUrl.Length: > 0, ModelId.Length: > 0 } &&
+        if (existing is not null && configuredEndpoint is { BaseUrl.Length: > 0 } &&
+            !string.IsNullOrWhiteSpace(configuredEndpoint.ResolveModelId(configuredSettings.SelectedModel)) &&
             existing.NeedsEndpointSync(configuredEndpoint))
             await existing.SyncEndpointIfIdleAsync(configuredEndpoint, cancellationToken).ConfigureAwait(false);
 

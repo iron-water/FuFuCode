@@ -26,18 +26,13 @@ public static class NativeSessionFactory
         Shell.FumoRuntimeSettings.Use(() => settings.Current.Fumo);
         var current = settings.Current;
         IPureModelClient? client = null;
-        string? modelId = null;
+        var modelId = current.ResolveEffectiveModelId();
         if (current.Endpoint is { } endpoint)
         {
             var key = apiKey ?? Environment.GetEnvironmentVariable(endpoint.ApiKeyEnvironmentVariable);
             // 线协议由端点配置决定；未知协议直接报错，不悄悄退回 Chat Completions。
-            client = ModelApi.CreateClient(endpoint.Api, endpoint.BaseUrl, key, endpoint.ModelId);
-            // 端点模型为空时使用设置页当前选择的模型；空字符串不能覆盖 SelectedModel。
-            modelId = string.IsNullOrWhiteSpace(endpoint.ModelId) ? current.SelectedModel : endpoint.ModelId;
-        }
-        else
-        {
-            modelId = current.SelectedModel;
+            // connect-only 网关（如 Magpie）只写 models 清单而不锁 modelId 时，使用解析后的有效模型初始化客户端。
+            client = ModelApi.CreateClient(endpoint.Api, endpoint.BaseUrl, key, modelId ?? string.Empty);
         }
 
         host ??= new("chat", Path.GetFullPath(workspaceRoot ?? Environment.CurrentDirectory));
@@ -113,7 +108,7 @@ public static class NativeSessionFactory
                 var snapshot = settings.Current;
                 var ep = snapshot.Endpoint;
                 var memberPolicy = evaluator.Store.Current.Dispatch.Intersect(host.Dispatch);
-                var currentModel = activeChat?.CurrentModel ?? modelId ?? snapshot.SelectedModel;
+                var currentModel = activeChat?.CurrentModel ?? modelId ?? snapshot.ResolveEffectiveModelId();
                 var currentLevel = activeChat?.ThinkingLevel ?? snapshot.ThinkingLevel;
                 var available = (ep?.AvailableModels is { Count: > 0 } epModels
                         ? epModels

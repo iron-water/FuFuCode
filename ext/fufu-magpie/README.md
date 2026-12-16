@@ -38,16 +38,16 @@ Start FuFuCode Desktop App, Windows `fui`, or Chrix terminal `fui` normally and 
 - Settings: `thinking` (`thinkingLevel`: `off` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max` / `ultra` / `persistent`)
 - Magpie manifest: `"magpie": { "agent": "./fufucode.agent.js" }` + `"main": "./index.mjs"` (companion runtime returning `{}` so the plugin remains strictly an Agent plugin)
 
-`connect()` writes `endpoint` with:
+`connect()` writes dotted JSON paths under `endpoint` (`endpoint.providerName`, `endpoint.baseUrl`, `endpoint.apiKeyEnvironmentVariable`, `endpoint.models`, `endpoint.api`) plus `version: 1`:
 
 - `version`: `1`, so a newly created FuFuCode settings file is not read as its legacy v0 format
-- `providerName`: `Magpie`
-- `baseUrl`: `gateway.v1`
-- `apiKeyEnvironmentVariable`: `MAGPIE_API_KEY`
-- `models`: every Magpie model id offered to FuFuCode
-- `api`: `openai-completions`
+- `endpoint.providerName`: `Magpie`
+- `endpoint.baseUrl`: `gateway.v1`
+- `endpoint.apiKeyEnvironmentVariable`: `MAGPIE_API_KEY`
+- `endpoint.models`: every Magpie model id offered to FuFuCode
+- `endpoint.api`: `openai-completions`
 
-`connect()` intentionally omits `selectedModel` and `endpoint.modelId`, so Magpie catalog refreshes never overwrite the model you picked inside FuFuCode.
+`connect()` intentionally omits `selectedModel` and `endpoint.modelId`, and uses dotted key paths so Magpie refreshes only the gateway fields without clobbering the model you picked inside FuFuCode.
 
 The plugin has no launch wrapper and never writes API keys into `settings.json`. Start FuFuCode Desktop App or `fui` normally: both read the shared `settings.json`; when it points at a same-machine loopback Magpie gateway (or `http://host.chrix.internal:<port>/v1` on Linux inside Chrix) and no explicit `MAGPIE_API_KEY` is stored, FuFuCode uses Magpie's documented local gateway key (`magpie-fufucode`) so usage from App, Windows FUI, and FUI on Chrix is attributed to `fufucode` without shell wrappers or environment injection.
 

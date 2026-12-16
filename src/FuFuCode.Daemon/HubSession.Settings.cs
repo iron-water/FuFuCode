@@ -231,7 +231,8 @@ internal sealed partial class HubSession
     /// </summary>
     internal async Task SyncEndpointIfIdleAsync(CompatibleEndpoint endpoint, CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(endpoint.BaseUrl) || string.IsNullOrWhiteSpace(endpoint.ModelId)) return;
+        var effectiveModelId = endpoint.ResolveModelId(_services.Manager.Settings.Current.SelectedModel);
+        if (string.IsNullOrWhiteSpace(endpoint.BaseUrl) || string.IsNullOrWhiteSpace(effectiveModelId)) return;
         if (Session.Chat is not NativeCSharpChatSession) return;
         await _operations.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -267,27 +268,28 @@ internal sealed partial class HubSession
         IPureModelClient? client = null;
         try
         {
+            var effectiveModelId = endpoint.ResolveModelId(previous.SelectedModel) ?? string.Empty;
             var key = await _services.Credentials.ResolveAsync(endpoint.ApiKeyEnvironmentVariable, cancellationToken)
                 .ConfigureAwait(false);
-            client = ModelApi.CreateClient(endpoint.Api, endpoint.BaseUrl, key, endpoint.ModelId);
+            client = ModelApi.CreateClient(endpoint.Api, endpoint.BaseUrl, key, effectiveModelId);
             if (persistSettings)
-                settings.Update(s => s with { Endpoint = endpoint, SelectedModel = endpoint.ModelId });
+                settings.Update(s => s with { Endpoint = endpoint, SelectedModel = string.IsNullOrWhiteSpace(effectiveModelId) ? s.SelectedModel : effectiveModelId });
 
             async Task<long?> ContextLength(string? requested, CancellationToken token)
             {
-                var target = string.IsNullOrWhiteSpace(requested) ? endpoint.ModelId : requested;
+                var target = string.IsNullOrWhiteSpace(requested) ? effectiveModelId : requested;
                 using var catalog = new ModelCatalogClient();
                 var entries = await catalog.ListAsync(endpoint.BaseUrl, key, token, endpoint.Api).ConfigureAwait(false);
                 return entries.FirstOrDefault(e => string.Equals(e.Id, target, StringComparison.OrdinalIgnoreCase))?.ContextLength;
             }
 
-            await chat.ReplaceModelClientAsync(client, endpoint.ModelId, ContextLength, supportsImages: true, cancellationToken)
+            await chat.ReplaceModelClientAsync(client, effectiveModelId, ContextLength, supportsImages: true, cancellationToken)
                 .ConfigureAwait(false);
             client = null;
             lock (_imageGate)
             {
                 _endpoint = endpoint;
-                _nativeProbeModel = endpoint.ModelId;
+                _nativeProbeModel = effectiveModelId;
                 _probeModel = null;
                 _probe = null;
                 _contextWindows.Clear();
@@ -355,7 +357,7 @@ internal sealed partial class HubSession
     {
         var settings = _services.Manager.Settings.Current;
         _endpoint = settings.Endpoint;
-        _nativeProbeModel = string.IsNullOrWhiteSpace(_endpoint?.ModelId) ? settings.SelectedModel : _endpoint.ModelId;
+        _nativeProbeModel = settings.ResolveEffectiveModelId();
         native.ConfigureImageCapabilityGate(requested => ImagesAllowed(requested ?? Session.Chat.CurrentModel, startProbe: true));
         native.ConfigureImageNormalizer(FuFuCode.Imaging.ModelImage.Normalize);
     }

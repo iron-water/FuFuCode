@@ -252,9 +252,7 @@ public sealed partial class PersistentSessionManager
                     .ConfigureAwait(false);
             Diagnostics.StartupProbe.Mark("native.credentials.end", apiKey is null ? "no key" : "key resolved");
 
-            var resolvedModel = endpoint is null
-                ? null
-                : string.IsNullOrWhiteSpace(endpoint.ModelId) ? _settings.Current.SelectedModel : endpoint.ModelId;
+            var resolvedModel = endpoint?.ResolveModelId(_settings.Current.SelectedModel);
             // 图片能力探测是可选能力，不是打开会话的前置条件：本地网关未就绪时会白等 2 秒。
             // 先按“支持图片”创建会话，探测在后台完成后再更新能力位。
             var binding = BindKernel(project, session);

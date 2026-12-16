@@ -99,20 +99,19 @@ test("connect writes the Magpie gateway endpoint and model list without locking 
 
   assert.deepEqual(patch, {
     version: 1,
-    endpoint: {
-      providerName: "Magpie",
-      baseUrl: "http://127.0.0.1:3425/v1",
-      apiKeyEnvironmentVariable: "MAGPIE_API_KEY",
-      models: [
-        "anthropic/claude-sonnet-4-6",
-        "openai/gpt-5.4",
-        "group/auto-fast"
-      ],
-      api: "openai-completions"
-    }
+    "endpoint.providerName": "Magpie",
+    "endpoint.baseUrl": "http://127.0.0.1:3425/v1",
+    "endpoint.apiKeyEnvironmentVariable": "MAGPIE_API_KEY",
+    "endpoint.models": [
+      "anthropic/claude-sonnet-4-6",
+      "openai/gpt-5.4",
+      "group/auto-fast"
+    ],
+    "endpoint.api": "openai-completions"
   })
   assert.equal("selectedModel" in patch, false)
-  assert.equal("modelId" in patch.endpoint, false)
+  assert.equal("endpoint" in patch, false)
+  assert.equal("endpoint.modelId" in patch, false)
   assert.equal(JSON.stringify(patch).includes("magpie-fufucode"), false)
 })
 
@@ -128,8 +127,8 @@ test("connect preserves model order, trims values, and removes duplicates or bla
     ]
   })
 
-  assert.equal(patch.endpoint.baseUrl, "http://127.0.0.1:3425/v1")
-  assert.deepEqual(patch.endpoint.models, [
+  assert.equal(patch["endpoint.baseUrl"], "http://127.0.0.1:3425/v1")
+  assert.deepEqual(patch["endpoint.models"], [
     "first/model",
     "second/model"
   ])
