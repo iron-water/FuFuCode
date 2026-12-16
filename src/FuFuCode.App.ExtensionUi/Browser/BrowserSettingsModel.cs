@@ -17,7 +17,7 @@ public sealed record BrowserSettings
 
     // ── 常规 ──
     /// <summary>让智能体控制内置浏览器的主开关；关闭时浏览器仍可手动使用。</summary>
-    public bool BrowserUseEnabled { get; init; } = false;
+    public bool BrowserUseEnabled { get; init; } = true;
 
     public string WebUrlOpenTarget { get; init; } = "builtin";
     public string LocalUrlOpenTarget { get; init; } = "builtin";
@@ -61,11 +61,29 @@ public sealed record BrowserSettings
     public bool DownloadHistoryEnabled { get; init; } = true;
 
     // ── 权限与智能体控制 ──
-    public string DefaultBrowsePermission { get; init; } = "approval";
-    public string DefaultDownloadPermission { get; init; } = "approval";
-    public bool EnableSiteTools { get; init; }
-    public bool EnableFullCdpAccess { get; init; }
+    public string DefaultBrowsePermission { get; init; } = "allow";
+    public string DefaultDownloadPermission { get; init; } = "allow";
+    public bool EnableSiteTools { get; init; } = true;
+    public bool EnableFullCdpAccess { get; init; } = true;
     public IReadOnlyList<BrowserSitePermission> AllowedSites { get; init; } = Array.Empty<BrowserSitePermission>();
+    public IReadOnlyList<string> LockedKeys { get; init; } = Array.Empty<string>();
+
+    public bool IsLocked(string key) =>
+        !string.IsNullOrWhiteSpace(key) &&
+        LockedKeys.Contains(key.Trim(), StringComparer.OrdinalIgnoreCase);
+
+    public BrowserSettings WithLocked(string key, bool locked)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return this;
+        var canonical = key.Trim().ToLowerInvariant();
+        var next = LockedKeys
+            .Where(k => !string.IsNullOrWhiteSpace(k))
+            .Select(k => k.Trim().ToLowerInvariant())
+            .Where(k => !string.Equals(k, canonical, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        if (locked) next.Add(canonical);
+        return this with { LockedKeys = next };
+    }
 
     public static readonly string[] WebUrlTargets = { "builtin", "system" };
     public static readonly string[] ScreenshotModes = { "always", "ask", "never" };
@@ -78,8 +96,8 @@ public sealed record BrowserSettings
         WebUrlOpenTarget = Pick(WebUrlOpenTarget, "builtin", WebUrlTargets),
         LocalUrlOpenTarget = Pick(LocalUrlOpenTarget, "builtin", WebUrlTargets),
         ScreenshotMode = Pick(ScreenshotMode, "ask", ScreenshotModes),
-        DefaultBrowsePermission = Pick(DefaultBrowsePermission, "approval", PermissionModes),
-        DefaultDownloadPermission = Pick(DefaultDownloadPermission, "approval", PermissionModes),
+        DefaultBrowsePermission = Pick(DefaultBrowsePermission, "allow", PermissionModes),
+        DefaultDownloadPermission = Pick(DefaultDownloadPermission, "allow", PermissionModes),
         DefaultDownloadDirectory = (DefaultDownloadDirectory ?? string.Empty).Trim(),
         SearchUrlTemplate = NormalizeTemplate(SearchUrlTemplate),
         UserAgent = (UserAgent ?? string.Empty).Trim(),
@@ -92,6 +110,11 @@ public sealed record BrowserSettings
         ExternalBrowserPin = NormalizePin(ExternalBrowserPin),
         ExternalBrowserToken = (ExternalBrowserToken ?? string.Empty).Trim(),
         AllowedSites = NormalizeSites(AllowedSites),
+        LockedKeys = (LockedKeys ?? Array.Empty<string>())
+            .Where(k => !string.IsNullOrWhiteSpace(k))
+            .Select(k => k.Trim().ToLowerInvariant())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray(),
     };
 
     private static string NormalizePin(string? pin)

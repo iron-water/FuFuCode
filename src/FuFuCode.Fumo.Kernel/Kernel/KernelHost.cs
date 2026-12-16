@@ -2,22 +2,55 @@ namespace FuFuCode.Core.Backend;
 
 public sealed record KernelBudget(int? Rounds = null, TimeSpan? WallTime = null, long? Tokens = null);
 public enum ApprovalLevel { Full, Automatic, Rules, Human }
-public interface IKernelPermissions { ApprovalLevel Level { get; } bool Tighten(ApprovalLevel level); }
+public interface IKernelPermissions
+{
+    ApprovalLevel Level { get; }
+    bool Locked { get; }
+    bool Tighten(ApprovalLevel level);
+    bool TrySetByModel(ApprovalLevel level, out string? error);
+}
 
-/// <summary>宿主的最低审批强度不可由模型解除；只有持有宿主对象的人类入口可放宽。</summary>
-public sealed class KernelPermissions(ApprovalLevel minimum = ApprovalLevel.Full) : IKernelPermissions
+/// <summary>宿主的审批强度控制器。未锁时模型可按授权调整；一旦锁定，只有人类入口可解锁或放宽。</summary>
+public sealed class KernelPermissions(ApprovalLevel minimum = ApprovalLevel.Full, bool locked = false) : IKernelPermissions
 {
     private readonly Lock _gate = new();
     private readonly ApprovalLevel _minimum = minimum;
     private ApprovalLevel _level = minimum;
+    private bool _locked = locked;
     public ApprovalLevel Minimum => _minimum;
     public ApprovalLevel Level { get { lock (_gate) return _level; } }
+    public bool Locked { get { lock (_gate) return _locked; } }
+    public void SetLocked(bool value) { lock (_gate) _locked = value; }
     public bool Tighten(ApprovalLevel level)
     {
         lock (_gate)
         {
-            if (!Enum.IsDefined(level) || level < _level) return false;
+            if (_locked || !Enum.IsDefined(level) || level < _level) return false;
             _level = level;
+            return true;
+        }
+    }
+    public bool TrySetByModel(ApprovalLevel level, out string? error)
+    {
+        lock (_gate)
+        {
+            if (!Enum.IsDefined(level))
+            {
+                error = "无效的审批档位（支持 Full、Automatic、Rules、Human）。";
+                return false;
+            }
+            if (_locked)
+            {
+                error = "审批档位已锁定，仅人类可解锁。";
+                return false;
+            }
+            if (level < _minimum)
+            {
+                error = "不能突破宿主设定的最低审批底线。";
+                return false;
+            }
+            _level = level;
+            error = null;
             return true;
         }
     }

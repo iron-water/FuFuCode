@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
@@ -27,8 +28,8 @@ public sealed partial class WorkbenchSectionsView
         if (Integration.AppExtensionHost.Current?.BrowserHostService is { IsSupported: true })
         {
             Group(rows, "",
-                HostToggleRow("让智能体控制内置浏览器", null,
-                    () => browser.BrowserUseEnabled, value => browser.BrowserUseEnabled = value, "Globe"));
+                WithBrowserLock(HostToggleRow("让智能体控制内置浏览器", null,
+                    () => browser.BrowserUseEnabled, value => browser.BrowserUseEnabled = value, "Globe"), browser, "browser.enabled"));
 
             Group(rows, "常规",
                 HostChoiceRow("网页链接打开位置", null, ["内置浏览器", "系统默认浏览器"],
@@ -65,11 +66,11 @@ public sealed partial class WorkbenchSectionsView
                 BuildBrowserDownloadHistoryRow(browser));
 
             Group(rows, "权限与智能体控制",
-                HostToggleRow("启用站点工具（WebMCP）", null, () => browser.EnableSiteTools, value => browser.EnableSiteTools = value, "PuzzlePiece"),
-                HostChoiceRow("智能体浏览权限", null, ["需要批准", "始终允许", "禁止访问"],
-                    () => browser.DefaultBrowsePermissionIndex, v => browser.DefaultBrowsePermissionIndex = v, "ShieldCheckmark"),
-                HostChoiceRow("智能体下载权限", null, ["需要批准", "始终允许", "禁止下载"],
-                    () => browser.DefaultDownloadPermissionIndex, v => browser.DefaultDownloadPermissionIndex = v, "ArrowDownload"),
+                WithBrowserLock(HostToggleRow("启用站点工具（WebMCP）", null, () => browser.EnableSiteTools, value => browser.EnableSiteTools = value, "PuzzlePiece"), browser, "browser.site-tools"),
+                WithBrowserLock(HostChoiceRow("智能体浏览权限", null, ["需要批准", "始终允许", "禁止访问"],
+                    () => browser.DefaultBrowsePermissionIndex, v => browser.DefaultBrowsePermissionIndex = v, "ShieldCheckmark"), browser, "browser.default-browse"),
+                WithBrowserLock(HostChoiceRow("智能体下载权限", null, ["需要批准", "始终允许", "禁止下载"],
+                    () => browser.DefaultDownloadPermissionIndex, v => browser.DefaultDownloadPermissionIndex = v, "ArrowDownload"), browser, "browser.default-download"),
                 BuildBrowserSitesRow(browser),
                 SettingsLayout.Note("扩展目录：" + browser.ExtensionsDirectory));
 
@@ -136,10 +137,48 @@ public sealed partial class WorkbenchSectionsView
         var host = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center };
         host.Children.Add(state);
         host.Children.Add(toggle);
+        if (browser is not null) host.Children.Add(BrowserLockButton(browser, "browser.full-cdp"));
         var layout = new StackPanel();
         layout.Children.Add(SettingsLayout.Row("启用完整 CDP 访问权限 (Chrome DevTools Protocol)", null, host));
         layout.Children.Add(note);
         return layout;
+    }
+
+    private Control WithBrowserLock(Control control, BrowserSettingsViewModel browser, string key)
+    {
+        if (control is not Border row || row.Child is not Grid grid) return control;
+        var hostBorder = grid.Children.OfType<Border>().FirstOrDefault();
+        if (hostBorder is null) return control;
+        var btn = BrowserLockButton(browser, key);
+        if (hostBorder.Child is StackPanel stack && stack.Orientation == Orientation.Horizontal)
+        {
+            stack.Children.Add(btn);
+            return control;
+        }
+        var existing = hostBorder.Child;
+        hostBorder.Child = null;
+        var wrap = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+        if (existing is not null) wrap.Children.Add(existing);
+        wrap.Children.Add(btn);
+        hostBorder.Child = wrap;
+        return control;
+    }
+
+    private Button BrowserLockButton(BrowserSettingsViewModel browser, string key)
+    {
+        var btn = new Button { Padding = new Thickness(8, 3), VerticalAlignment = VerticalAlignment.Center };
+        btn.Classes.Add("subtle");
+        AutomationProperties.SetAutomationId(btn, "browser-lock-" + key);
+        void Sync()
+        {
+            var locked = browser.IsLocked(key);
+            btn.Content = locked ? "已锁" : "未锁";
+            AutomationProperties.SetName(btn, locked ? $"解锁 {key}" : $"锁定 {key}");
+        }
+        btn.Click += (_, _) => { browser.ToggleLock(key); Sync(); };
+        _bindings.Add(_ => Sync());
+        Sync();
+        return btn;
     }
 
     private Control BuildBrowserClearRow(BrowserSettingsViewModel browser)

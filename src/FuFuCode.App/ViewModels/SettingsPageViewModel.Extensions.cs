@@ -43,6 +43,7 @@ public sealed partial class PluginItemViewModel : ObservableObject
             if (SetProperty(ref _isBusy, value))
             {
                 OnPropertyChanged(nameof(CanToggle));
+                OnPropertyChanged(nameof(CanToggleLock));
                 OnPropertyChanged(nameof(CanAction));
             }
         }
@@ -105,20 +106,36 @@ public sealed partial class PluginItemViewModel : ObservableObject
         }
     }
 
-    public string StatusBadgeText => !IsOffered ? "当前端不可用" : Phase switch
+    private bool _isLocked;
+    public bool IsLocked
+    {
+        get => _isLocked;
+        set
+        {
+            if (SetProperty(ref _isLocked, value))
+            {
+                OnPropertyChanged(nameof(StatusBadgeText));
+                OnPropertyChanged(nameof(LockButtonText));
+            }
+        }
+    }
+
+    public string StatusBadgeText => (!IsOffered ? "当前端不可用" : Phase switch
     {
         ExtensionPhase.Active => "已启用",
         ExtensionPhase.Waiting => "等待依赖",
         ExtensionPhase.Failed => "加载失败",
         _ => IsEnabled ? "已启用" : "已停用",
-    };
+    }) + (IsLocked ? " · 已锁" : "");
 
     public bool CanToggle => IsOffered && !IsBusy;
+    public bool CanToggleLock => IsOffered && !IsBusy;
+    public string LockButtonText => IsLocked ? "已锁" : "未锁";
     public string ActionButtonText => Phase == ExtensionPhase.Failed ? "重试" : "恢复默认";
     public bool CanAction => IsOffered && !IsBusy && (Phase == ExtensionPhase.Failed || ExplicitChoice);
 
     public PluginItemViewModel(ExtensionManifest manifest, bool isOffered, bool isEnabled, bool explicitChoice,
-        ExtensionPhase phase, string? error = null)
+        ExtensionPhase phase, string? error = null, bool isLocked = false)
     {
         Manifest = manifest;
         _isOffered = isOffered;
@@ -126,6 +143,7 @@ public sealed partial class PluginItemViewModel : ObservableObject
         _explicitChoice = explicitChoice;
         _phase = phase;
         _statusMessage = error ?? "";
+        _isLocked = isLocked;
     }
 }
 
@@ -302,13 +320,14 @@ public sealed partial class SettingsPageViewModel
                     item.ExplicitChoice = s.ExplicitChoice;
                     item.Phase = s.Phase;
                     item.StatusMessage = s.Error ?? "";
+                    item.IsLocked = s.Locked;
                 }
             }
             else
             {
                 MarketplacePlugins.Clear();
                 foreach (var s in statuses)
-                    MarketplacePlugins.Add(new PluginItemViewModel(s.Manifest, s.Offered, s.Enabled, s.ExplicitChoice, s.Phase, s.Error));
+                    MarketplacePlugins.Add(new PluginItemViewModel(s.Manifest, s.Offered, s.Enabled, s.ExplicitChoice, s.Phase, s.Error, s.Locked));
             }
         }
         else if (_extensionCatalog is not null)
@@ -328,6 +347,7 @@ public sealed partial class SettingsPageViewModel
                     item.IsEnabled = enabled;
                     item.ExplicitChoice = explicitChoice;
                     item.Phase = !offered ? ExtensionPhase.Unavailable : enabled ? ExtensionPhase.Active : ExtensionPhase.Disabled;
+                    item.IsLocked = _extensionState?.IsLocked(pkg.Id) ?? false;
                 }
             }
             else
@@ -339,7 +359,8 @@ public sealed partial class SettingsPageViewModel
                     var enabled = _extensionState?.IsEnabled(pkg.Manifest) ?? pkg.Manifest.EnabledByDefault;
                     var explicitChoice = _extensionState?.Explicit(pkg.Id) is not null;
                     var phase = !offered ? ExtensionPhase.Unavailable : enabled ? ExtensionPhase.Active : ExtensionPhase.Disabled;
-                    MarketplacePlugins.Add(new PluginItemViewModel(pkg.Manifest, offered, enabled, explicitChoice, phase));
+                    var locked = _extensionState?.IsLocked(pkg.Id) ?? false;
+                    MarketplacePlugins.Add(new PluginItemViewModel(pkg.Manifest, offered, enabled, explicitChoice, phase, isLocked: locked));
                 }
             }
         }
@@ -552,6 +573,47 @@ public sealed partial class SettingsPageViewModel
             }
             item.IsEnabled = next;
             item.StatusMessage = next ? "已启用" : "已停用";
+        }
+        catch (Exception ex)
+        {
+            item.StatusMessage = "操作失败：" + ex.GetBaseException().Message;
+        }
+        finally
+        {
+            item.IsBusy = false;
+            ProjectMarketplace();
+        }
+    }
+
+    [RelayCommand]
+    public async Task TogglePluginLockAsync(PluginItemViewModel? item)
+    {
+        if (item is null || !item.IsOffered || item.IsBusy) return;
+        item.IsBusy = true;
+        var next = !item.IsLocked;
+        var host = ResolveExtensionHost();
+        var runtime = ResolveExtensionRuntime();
+        try
+        {
+            if (host is not null)
+            {
+                await host.SetExtensionLockedAsync(item.Id, next);
+            }
+            else if (runtime is not null)
+            {
+                await runtime.SetLockedAsync(item.Id, next);
+            }
+            else if (_extensionState is not null)
+            {
+                _extensionState.SetLocked(item.Id, next);
+            }
+            else if (_context?.DataRoot is { } root && Directory.Exists(root))
+            {
+                using var state = new ExtensionStateStore(new AppDataLayout(root).Root, watch: false);
+                state.SetLocked(item.Id, next);
+            }
+            item.IsLocked = next;
+            item.StatusMessage = next ? "已锁定" : "已解锁";
         }
         catch (Exception ex)
         {

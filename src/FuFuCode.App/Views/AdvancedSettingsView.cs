@@ -41,6 +41,7 @@ public sealed class AdvancedSettingsView : UserControl
     private readonly TextBlock _effective;
     private readonly TextBlock _status = SettingsLayout.Note(string.Empty, warning: true);
     private readonly StackPanel _policyHost = new() { Spacing = 0 };
+    private readonly List<Action> _lockSyncs = [];
 
     public AdvancedSettingsView()
     {
@@ -117,20 +118,20 @@ public sealed class AdvancedSettingsView : UserControl
         var body = new StackPanel { Spacing = 0 };
         body.Children.Add(SettingsLayout.GroupHeader("FUMO 内核", first: true));
         body.Children.Add(SettingsLayout.Group(
-            shellRow,
-            SettingsLayout.ToggleRow("加载 shell 配置文件", null, _profile, "Code"),
-            SettingsLayout.Row("命令默认超时（秒）", null, _timeout, "History"),
-            SettingsLayout.ToggleRow("允许模型覆写命令超时", null, _allowCommandTimeoutOverride, "Settings"),
-            SettingsLayout.ToggleRow("模型原生联网搜索", null, _nativeWebSearch, "Globe"),
-            SettingsLayout.Row("影子 Git 检查点", null, _checkpoints, "Folder"),
-            SettingsLayout.Row("项目约定字符预算", null, _projectDocMax, "Document"),
-            SettingsLayout.Row("RULES.md 字符预算", null, _rulesMax, "Document"),
+            WithFumoLock(shellRow, "fumo.shell"),
+            WithFumoLock(SettingsLayout.ToggleRow("加载 shell 配置文件", null, _profile, "Code"), "fumo.shell-profile"),
+            WithFumoLock(SettingsLayout.Row("命令默认超时（秒）", null, _timeout, "History"), "fumo.command-timeout"),
+            WithFumoLock(SettingsLayout.ToggleRow("允许模型覆写命令超时", null, _allowCommandTimeoutOverride, "Settings"), "fumo.allow-command-timeout-override"),
+            WithFumoLock(SettingsLayout.ToggleRow("模型原生联网搜索", null, _nativeWebSearch, "Globe"), "fumo.native-web-search"),
+            WithFumoLock(SettingsLayout.Row("影子 Git 检查点", null, _checkpoints, "Folder"), "fumo.checkpoints"),
+            WithFumoLock(SettingsLayout.Row("项目约定字符预算", null, _projectDocMax, "Document"), "fumo.project-doc-max-chars"),
+            WithFumoLock(SettingsLayout.Row("RULES.md 字符预算", null, _rulesMax, "Document"), "fumo.rules-max-chars"),
             SettingsLayout.Row("恢复 FUMO 默认设置", null, reset, "ArrowUndo")));
         body.Children.Add(SettingsLayout.GroupHeader("团队协作回报"));
         body.Children.Add(SettingsLayout.Group(
-            SettingsLayout.Row("子成员完成汇报", null, _teamCompletionDelivery, "Automation"),
-            SettingsLayout.Row("忙碌上级收成员消息", null, _teamBusyOperatorSend, "Chat"),
-            SettingsLayout.Row("空闲主会话收成员消息", null, _teamIdleRootSend, "Alert")));
+            WithTeamLock(SettingsLayout.Row("子成员完成汇报", null, _teamCompletionDelivery, "Automation"), SettingKeys.TeamCompletionDelivery),
+            WithTeamLock(SettingsLayout.Row("忙碌上级收成员消息", null, _teamBusyOperatorSend, "Chat"), SettingKeys.TeamBusyOperatorSend),
+            WithTeamLock(SettingsLayout.Row("空闲主会话收成员消息", null, _teamIdleRootSend, "Alert"), SettingKeys.TeamIdleRootSend)));
         body.Children.Add(_status);
         body.Children.Add(_policyHost);
         Content = body;
@@ -186,6 +187,7 @@ public sealed class AdvancedSettingsView : UserControl
             _status.Text = _model.Status ?? string.Empty;
             _status.IsVisible = _model.HasError;
             IsEnabled = _model.IsAvailable;
+            foreach (var sync in _lockSyncs) sync();
             RenderKernelPolicies();
         }
         finally { _syncing = false; }
@@ -206,9 +208,9 @@ public sealed class AdvancedSettingsView : UserControl
 
         var isoRows = new List<Control>
         {
-            PolicyToggle("Windows 写入隔离", p.WriteIsolation, (x, v) => x with { WriteIsolation = v }, "advanced-isolate-writes", "ShieldCheckmark"),
-            PolicyToggle("完全权限时关闭隔离", p.DisableIsolationInFullMode, (x, v) => x with { DisableIsolationInFullMode = v }, "advanced-isolate-bypass-full"),
-            Panel(Actions(rootInput, addRootBtn))
+            PolicyToggle("Windows 写入隔离", p.WriteIsolation, (x, v) => x with { WriteIsolation = v }, "advanced-isolate-writes", "ShieldCheckmark", SecurityPolicyKeys.WriteIsolation),
+            PolicyToggle("完全权限时关闭隔离", p.DisableIsolationInFullMode, (x, v) => x with { DisableIsolationInFullMode = v }, "advanced-isolate-bypass-full", null, SecurityPolicyKeys.DisableIsolationInFull),
+            Panel(Actions(rootInput, addRootBtn, PolicyLockButton(SecurityPolicyKeys.WritableRoots, "advanced-writable-roots-lock")))
         };
         foreach (var root in p.WritableRoots)
         {
@@ -222,7 +224,7 @@ public sealed class AdvancedSettingsView : UserControl
         var grantRows = ModelAuthority.Labels.Select(pair =>
             (Control)PolicyToggle(pair.Value, p.ModelGrants.HasFlag(pair.Key),
                 (x, enabled) => x with { ModelGrants = enabled ? x.ModelGrants | pair.Key : x.ModelGrants & ~pair.Key },
-                "advanced-grant-" + pair.Key, "Key")).ToList();
+                "advanced-grant-" + pair.Key, "Key", "fumo.model-grant." + pair.Key.ToString().ToLowerInvariant())).ToList();
 
         var projectInput = Input("按项目覆写：完整项目路径", "advanced-project-grant-path");
         var addProjectBtn = Button("添加项目覆写", () =>
@@ -257,7 +259,8 @@ public sealed class AdvancedSettingsView : UserControl
             Button("恢复默认", () => _model.ResetKernelPolicies(), "advanced-kernel-policy-reset"), "ArrowUndo"));
     }
 
-    private Border PolicyToggle(string title, bool value, Func<SecuritySettings, bool, SecuritySettings> change, string id, string? icon = null)
+    private Border PolicyToggle(string title, bool value, Func<SecuritySettings, bool, SecuritySettings> change, string id,
+        string? icon = null, string? lockKey = null)
     {
         var toggle = new ToggleSwitch { IsChecked = value, OnContent = "", OffContent = "" };
         AutomationProperties.SetAutomationId(toggle, id);
@@ -271,7 +274,71 @@ public sealed class AdvancedSettingsView : UserControl
             toggle.IsChecked = !toggle.IsChecked;
             reverting = false;
         };
-        return SettingsLayout.ToggleRow(title, null, toggle, icon);
+        var row = SettingsLayout.ToggleRow(title, null, toggle, icon);
+        if (lockKey is not null && row.Child is Grid grid && grid.Children.OfType<Border>().FirstOrDefault()?.Child is StackPanel host)
+            host.Children.Add(PolicyLockButton(lockKey, id + "-lock"));
+        return row;
+    }
+
+    private Border WithFumoLock(Border row, string key) =>
+        AttachStaticLock(row, key, "advanced-lock-" + key, () => _model?.Current.IsLocked(key) == true, () => _model?.ToggleFumoLock(key));
+
+    private Border WithTeamLock(Border row, string key) =>
+        AttachStaticLock(row, key, "advanced-lock-" + key, () => _model?.TeamReports.IsLocked(key) == true, () => _model?.ToggleTeamReportLock(key));
+
+    private Border AttachStaticLock(Border row, string key, string automationId, Func<bool> readLocked, Action toggleLock)
+    {
+        var btn = CreateLockButton(key, automationId, readLocked, toggleLock);
+        _lockSyncs.Add(() => UpdateLockButton(btn, key, readLocked()));
+        UpdateLockButton(btn, key, readLocked());
+        AppendLockControl(row, btn);
+        return row;
+    }
+
+    private Button PolicyLockButton(string lockKey, string automationId)
+    {
+        var btn = CreateLockButton(lockKey, automationId,
+            () => _model is not null && SecurityPolicyKeys.IsLocked(_model.Policy, lockKey),
+            () => _model?.TogglePolicyLock(lockKey));
+        UpdateLockButton(btn, lockKey, _model is not null && SecurityPolicyKeys.IsLocked(_model.Policy, lockKey));
+        return btn;
+    }
+
+    private static Button CreateLockButton(string key, string automationId, Func<bool> readLocked, Action toggleLock)
+    {
+        var btn = new Button { Padding = new Avalonia.Thickness(8, 3), VerticalAlignment = VerticalAlignment.Center };
+        btn.Classes.Add("subtle");
+        AutomationProperties.SetAutomationId(btn, automationId);
+        btn.Click += (_, _) =>
+        {
+            toggleLock();
+            UpdateLockButton(btn, key, readLocked());
+        };
+        return btn;
+    }
+
+    private static void UpdateLockButton(Button btn, string key, bool locked)
+    {
+        btn.Content = locked ? "已锁" : "未锁";
+        AutomationProperties.SetName(btn, locked ? $"解锁 {key}" : $"锁定 {key}");
+    }
+
+    private static void AppendLockControl(Border row, Control control)
+    {
+        if (row.Child is not Grid grid) return;
+        var hostBorder = grid.Children.OfType<Border>().FirstOrDefault();
+        if (hostBorder is null) return;
+        if (hostBorder.Child is StackPanel stack && stack.Orientation == Orientation.Horizontal)
+        {
+            stack.Children.Add(control);
+            return;
+        }
+        var existing = hostBorder.Child;
+        hostBorder.Child = null;
+        var wrap = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+        if (existing is not null) wrap.Children.Add(existing);
+        wrap.Children.Add(control);
+        hostBorder.Child = wrap;
     }
 
     private static TextBox Input(string placeholder, string id)

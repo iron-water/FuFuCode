@@ -263,6 +263,11 @@ internal sealed partial class HostConnection(HostRuntime runtime, WebSocket sock
                 var enable = Args<HostExtensionEnableArgs>(request);
                 return await runtime.ExtensionService.SetEnabledAsync(enable.Id, enable.Enabled, token).ConfigureAwait(false);
             }
+            case HostProtocol.Ops.ExtensionsSetLocked:
+            {
+                var lockArgs = Args<HostExtensionLockArgs>(request);
+                return await runtime.ExtensionService.SetLockedAsync(lockArgs.Id, lockArgs.Locked, token).ConfigureAwait(false);
+            }
             case HostProtocol.Ops.ExtensionsReset:
                 return await runtime.ExtensionService.ResetAsync(Args<HostExtensionIdArgs>(request).Id, token).ConfigureAwait(false);
             case HostProtocol.Ops.ExtensionsRetry:

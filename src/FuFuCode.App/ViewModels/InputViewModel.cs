@@ -105,7 +105,7 @@ public sealed partial class InputViewModel : ViewModelBase, IDisposable
     public ObservableCollection<AttachedFile> Attachments { get; } = new();
     public bool HasAttachments => Attachments.Count > 0;
     public bool SupportsImages => _session is IChatAttachments { CanSendImages: true };
-    public string ExecutionMode { get; private set; } = "manual";
+    public string ExecutionMode { get; private set; } = "full";
     /// <summary>当前会话是否暴露执行模式控件；不支持的后端不显示死下拉。</summary>
     public bool ShowsExecutionMode => _session is IExecutionModeSession { SupportsExecutionModes: true };
 

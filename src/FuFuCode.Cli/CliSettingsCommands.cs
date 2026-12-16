@@ -17,16 +17,18 @@ public static class CliSettingsCommands
     public const string FumoCommandTimeoutKey = "fumo.command-timeout";
     public const string FumoAllowCommandTimeoutOverrideKey = "fumo.allow-command-timeout-override";
     public const string FumoNativeWebSearchKey = "fumo.native-web-search";
+    public const string FumoProjectDocMaxCharsKey = "fumo.project-doc-max-chars";
+    public const string FumoRulesMaxCharsKey = "fumo.rules-max-chars";
     public const string SecurityResetKey = "security.reset";
     public const string ClearAlwaysAllowKey = "security.clear-always-allow";
 
     public const string SupportedKeys =
         "selectedModel, thinkingLevel, theme, proxyUrl, endpoint, endpointCredential, " +
-        "fumo.checkpoints, fumo.shell, fumo.shell-profile, fumo.command-timeout, fumo.allow-command-timeout-override, fumo.native-web-search, " +
+        "fumo.checkpoints, fumo.shell, fumo.shell-profile, fumo.command-timeout, fumo.allow-command-timeout-override, fumo.native-web-search, fumo.project-doc-max-chars, fumo.rules-max-chars, " +
         "team.completion-delivery, team.busy-operator-send, team.idle-root-send, " +
-        "fumo.write-isolation, fumo.disable-isolation-in-full, fumo.writable-roots, fumo.model-grants, " +
+        "fumo.write-isolation, fumo.disable-isolation-in-full, fumo.writable-roots, fumo.model-grants, fumo.model-grant.<flag>, " +
         "security.enabled, security.high-risk-command, security.injection-protection, " +
-        "security.sensitive-data, security.audit, security.remote-http, security.local-http; " +
+        "security.sensitive-data, security.audit, security.remote-http, security.local-http, <policyKey>.locked; " +
         "endpointCredentialConfigured is read-only";
 
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
@@ -82,6 +84,35 @@ public static class CliSettingsCommands
                 ApprovalRuleStore.Clear(settings.DataRoot);
                 await output.WriteLineAsync(json ? JsonSerializer.Serialize(new { key, updated = true }) : $"{key}=true");
                 return;
+            }
+            if (TryParseLockKey(key, out var lockBaseKey))
+            {
+                var locked = SecurityPolicyKeys.ParseBool(value, key);
+                if (SecurityPolicyKeys.IsKnown(lockBaseKey))
+                {
+                    var policyStore = new SecurityPolicyStore(settings.DataRoot);
+                    var updatedPolicy = policyStore.Update(current => SecurityPolicyKeys.WithLocked(current, lockBaseKey, locked));
+                    var nowLocked = SecurityPolicyKeys.IsLocked(updatedPolicy, lockBaseKey);
+                    if (json) await output.WriteLineAsync(JsonSerializer.Serialize(new { key, updated = true, locked = nowLocked }));
+                    else await output.WriteLineAsync($"{key}={Format(nowLocked)}");
+                    return;
+                }
+                if (IsLockableFumoKey(lockBaseKey))
+                {
+                    var updatedFumo = settings.Update(current => UpdateFumo(current, f => f.WithLocked(lockBaseKey, locked)));
+                    var nowLocked = (updatedFumo.Fumo ?? new FumoSettings()).IsLocked(lockBaseKey);
+                    if (json) await output.WriteLineAsync(JsonSerializer.Serialize(new { key, updated = true, locked = nowLocked }));
+                    else await output.WriteLineAsync($"{key}={Format(nowLocked)}");
+                    return;
+                }
+                if (IsLockableTeamKey(lockBaseKey))
+                {
+                    var updatedTeam = settings.Update(current => UpdateTeamReports(current, r => r.WithLocked(lockBaseKey, locked)));
+                    var nowLocked = updatedTeam.EffectiveTeamReports.IsLocked(lockBaseKey);
+                    if (json) await output.WriteLineAsync(JsonSerializer.Serialize(new { key, updated = true, locked = nowLocked }));
+                    else await output.WriteLineAsync($"{key}={Format(nowLocked)}");
+                    return;
+                }
             }
             if (SecurityPolicyKeys.IsKnown(key))
             {
@@ -153,6 +184,26 @@ public static class CliSettingsCommands
         ICredentialResolver credentials, CancellationToken cancellationToken)
     {
         var settings = store.Current;
+        if (key is not null && TryParseLockKey(key, out var lockBaseKey))
+        {
+            var lockValues = new Dictionary<string, object?>();
+            if (SecurityPolicyKeys.IsKnown(lockBaseKey))
+            {
+                var policy = new SecurityPolicyStore(store.DataRoot).Current;
+                lockValues.Add(key, SecurityPolicyKeys.IsLocked(policy, lockBaseKey));
+                return lockValues;
+            }
+            if (IsLockableFumoKey(lockBaseKey))
+            {
+                lockValues.Add(key, (settings.Fumo ?? new FumoSettings()).IsLocked(lockBaseKey));
+                return lockValues;
+            }
+            if (IsLockableTeamKey(lockBaseKey))
+            {
+                lockValues.Add(key, settings.EffectiveTeamReports.IsLocked(lockBaseKey));
+                return lockValues;
+            }
+        }
         if (key is not null && key is not (CredentialStatusKey or CredentialKey) && !SecurityPolicyKeys.IsKnown(key))
             ValidateWritableKey(key);
         var values = new Dictionary<string, object?>();
@@ -205,6 +256,8 @@ public static class CliSettingsCommands
         FumoCommandTimeoutKey => (settings.Fumo ?? new FumoSettings()).CommandTimeoutSeconds,
         FumoAllowCommandTimeoutOverrideKey => (settings.Fumo ?? new FumoSettings()).AllowCommandTimeoutOverride,
         FumoNativeWebSearchKey => (settings.Fumo ?? new FumoSettings()).NativeWebSearch,
+        FumoProjectDocMaxCharsKey => (settings.Fumo ?? new FumoSettings()).ProjectDocMaxChars,
+        FumoRulesMaxCharsKey => (settings.Fumo ?? new FumoSettings()).RulesMaxChars,
         SettingKeys.TeamCompletionDelivery => settings.EffectiveTeamReports.EffectiveCompletionDelivery,
         SettingKeys.TeamBusyOperatorSend => settings.EffectiveTeamReports.EffectiveBusyOperatorSend,
         SettingKeys.TeamIdleRootSend => settings.EffectiveTeamReports.EffectiveIdleRootSend,
@@ -215,6 +268,7 @@ public static class CliSettingsCommands
     {
         if (key is not (SettingKeys.Model or SettingKeys.ThinkingLevel or SettingKeys.Theme or SettingKeys.ProxyUrl or SettingKeys.Endpoint
             or SettingKeys.FumoCheckpoints or FumoShellKey or FumoShellProfileKey or FumoCommandTimeoutKey or FumoAllowCommandTimeoutOverrideKey or FumoNativeWebSearchKey
+            or FumoProjectDocMaxCharsKey or FumoRulesMaxCharsKey
             or SettingKeys.TeamCompletionDelivery or SettingKeys.TeamBusyOperatorSend or SettingKeys.TeamIdleRootSend))
             throw new ArgumentException("Unsupported or read-only setting key. Supported: " + SupportedKeys);
     }
@@ -235,12 +289,33 @@ public static class CliSettingsCommands
             FumoCommandTimeoutKey => UpdateFumo(current, f => f with { CommandTimeoutSeconds = SecurityPolicyKeys.ParseOptionalPositiveInt(value, key) ?? new FumoSettings().CommandTimeoutSeconds }),
             FumoAllowCommandTimeoutOverrideKey => UpdateFumo(current, f => f with { AllowCommandTimeoutOverride = SecurityPolicyKeys.ParseBool(value, key) }),
             FumoNativeWebSearchKey => UpdateFumo(current, f => f with { NativeWebSearch = SecurityPolicyKeys.ParseBool(value, key) }),
+            FumoProjectDocMaxCharsKey => UpdateFumo(current, f => f with { ProjectDocMaxChars = SecurityPolicyKeys.ParseOptionalPositiveInt(value, key) ?? new FumoSettings().ProjectDocMaxChars }),
+            FumoRulesMaxCharsKey => UpdateFumo(current, f => f with { RulesMaxChars = SecurityPolicyKeys.ParseOptionalPositiveInt(value, key) ?? new FumoSettings().RulesMaxChars }),
             SettingKeys.TeamCompletionDelivery => UpdateTeamReports(current, r => r with { CompletionDelivery = optional is null ? TeamReportSettings.DeliveryPull : TeamReportSettings.NormalizeCompletionDelivery(optional) }),
             SettingKeys.TeamBusyOperatorSend => UpdateTeamReports(current, r => r with { BusyOperatorSend = optional is null ? TeamReportSettings.SendInTurn : TeamReportSettings.NormalizeBusyOperatorSend(optional) }),
             SettingKeys.TeamIdleRootSend => UpdateTeamReports(current, r => r with { IdleRootSend = optional is null ? TeamReportSettings.IdleRootPassive : TeamReportSettings.NormalizeIdleRootSend(optional) }),
             _ => throw new ArgumentException("Unsupported setting key.")
         };
     }
+
+    private static bool TryParseLockKey(string key, out string baseKey)
+    {
+        if (key.EndsWith(".locked", StringComparison.OrdinalIgnoreCase) && key.Length > ".locked".Length)
+        {
+            baseKey = key[..^".locked".Length];
+            return IsLockableFumoKey(baseKey) || IsLockableTeamKey(baseKey) || SecurityPolicyKeys.IsKnown(baseKey);
+        }
+        baseKey = "";
+        return false;
+    }
+
+    private static bool IsLockableFumoKey(string key) => key is
+        SettingKeys.FumoCheckpoints or FumoShellKey or FumoShellProfileKey or FumoCommandTimeoutKey
+        or FumoAllowCommandTimeoutOverrideKey or FumoNativeWebSearchKey
+        or FumoProjectDocMaxCharsKey or FumoRulesMaxCharsKey;
+
+    private static bool IsLockableTeamKey(string key) => key is
+        SettingKeys.TeamCompletionDelivery or SettingKeys.TeamBusyOperatorSend or SettingKeys.TeamIdleRootSend;
 
     private static AppSettings UpdateTeamReports(AppSettings current, Func<TeamReportSettings, TeamReportSettings> change)
     {
@@ -275,6 +350,8 @@ public static class CliSettingsCommands
         [FumoCommandTimeoutKey] = FumoCommandTimeoutKey,
         [FumoAllowCommandTimeoutOverrideKey] = FumoAllowCommandTimeoutOverrideKey,
         [FumoNativeWebSearchKey] = FumoNativeWebSearchKey,
+        [FumoProjectDocMaxCharsKey] = FumoProjectDocMaxCharsKey,
+        [FumoRulesMaxCharsKey] = FumoRulesMaxCharsKey,
         [SettingKeys.TeamCompletionDelivery] = SettingKeys.TeamCompletionDelivery,
         [SettingKeys.TeamBusyOperatorSend] = SettingKeys.TeamBusyOperatorSend,
         [SettingKeys.TeamIdleRootSend] = SettingKeys.TeamIdleRootSend,
@@ -287,10 +364,18 @@ public static class CliSettingsCommands
     private static string CanonicalKey(string raw)
     {
         var trimmed = raw.Trim();
+        if (trimmed.EndsWith(".locked", StringComparison.OrdinalIgnoreCase) && trimmed.Length > ".locked".Length)
+        {
+            var basePart = CanonicalBaseKey(trimmed[..^".locked".Length]);
+            return basePart + ".locked";
+        }
+        return CanonicalBaseKey(trimmed);
+    }
+
+    private static string CanonicalBaseKey(string trimmed)
+    {
         if (CanonicalKeys.TryGetValue(trimmed, out var canonical)) return canonical;
-        foreach (var policyKey in SecurityPolicyKeys.AllKeys)
-            if (string.Equals(policyKey, trimmed, StringComparison.OrdinalIgnoreCase))
-                return policyKey;
+        if (SecurityPolicyKeys.IsKnown(trimmed)) return SecurityPolicyKeys.CanonicalKey(trimmed);
         return trimmed;
     }
 

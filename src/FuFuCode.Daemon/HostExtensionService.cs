@@ -21,6 +21,12 @@ internal sealed class HostExtensionService(
         return Snapshot();
     }
 
+    public async Task<HostExtensionsSnapshot> SetLockedAsync(string id, bool locked, CancellationToken ct)
+    {
+        await extensions.SetLockedAsync(id, locked, ct).ConfigureAwait(false);
+        return Snapshot();
+    }
+
     public async Task<HostExtensionsSnapshot> ResetAsync(string id, CancellationToken ct)
     {
         await extensions.ResetAsync(id, ct).ConfigureAwait(false);

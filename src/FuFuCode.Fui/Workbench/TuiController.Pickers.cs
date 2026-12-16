@@ -102,7 +102,7 @@ internal sealed partial class TuiController
             {
                 if (_pickerAction == "side-panel-tabs")
                 {
-                    OpenSettings(categoryId: "reading", selectedValue: "side-panel-tabs");
+                    OpenSettings(categoryId: FuFuCode.Core.SettingsSections.Appearance, selectedValue: "side-panel-tabs");
                     return true;
                 }
                 if (_pickerAction is { Length: > 0 } soundAct && soundAct.StartsWith("sound-pick:", StringComparison.Ordinal))
@@ -198,6 +198,11 @@ internal sealed partial class TuiController
                       (key.Key == ConsoleKey.Spacebar && _picker.View.Query.Length == 0)))
             {
                 ToggleToolsHubBadge(currentTool.Value);
+            }
+            else if (_pickerAction == "settings" && ctrl && key.Key == ConsoleKey.L &&
+                     _picker.Current is { } lockTarget && ToggleSettingLockInline(lockTarget.Value))
+            {
+                // Toggled human lock state for the selected policy setting.
             }
             else if (_pickerAction is "settings" or "status-segments" or "side-panel-tabs" or "extension-detail" &&
                      _picker.Current is { Control: not null } controlled &&

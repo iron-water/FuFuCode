@@ -174,10 +174,19 @@ public sealed partial class NativeCSharpChatSession
         var planMode = IsPlanMode();
         // 工具不在就不讲：Plan 模式收窄工具集后，shell 指南与写入说明必须跟着消失。
         var hasShell = availableTools is null || availableTools.Contains("run_command");
-        var policy = ((_engine as PureCSharpAgentEngine)?.Primitives as ProductionToolDispatcher)
-            ?.SecurityEvaluator?.Store.Current;
+        var evaluator = ((_engine as PureCSharpAgentEngine)?.Primitives as ProductionToolDispatcher)?.SecurityEvaluator;
+        var policy = evaluator?.Store.Current;
         var isolationOn = policy is { WriteIsolation: true } &&
                           !(policy.DisableIsolationInFullMode && Permissions.Level == ApprovalLevel.Full);
+        var approvalLocked = Governance?.FindEntry("session.approval")?.Locked
+                             ?? Permissions.Locked || IsAgentApprovalLocked();
+        var isolationLocked = Governance?.FindEntry(Security.SecurityPolicyKeys.WriteIsolation)?.Locked
+                              ?? policy?.IsLocked(Security.SecurityPolicyKeys.WriteIsolation)
+                              ?? false;
+        var securityEnabled = policy?.Enabled == true;
+        var securityLocked = Governance?.FindEntry(Security.SecurityPolicyKeys.SecurityEnabled)?.Locked
+                             ?? policy?.IsLocked(Security.SecurityPolicyKeys.SecurityEnabled)
+                             ?? false;
 
         var sb = new StringBuilder();
         sb.AppendLine("你是运行在 FuFuCode 原生内核（FUMO）中的自主编码 Agent。");
@@ -189,11 +198,14 @@ public sealed partial class NativeCSharpChatSession
         sb.AppendLine(planMode
             ? "- 模式：Plan（只读探索。只提供读取与分析工具，没有写入、编辑或命令执行工具）"
             : "- 模式：常规（可读写与执行）");
-        sb.AppendLine($"- 审批：{DescribeApprovalLevel(Permissions.Level)}");
+        sb.AppendLine($"- 审批：{DescribeApprovalLevel(Permissions.Level)}（{(approvalLocked ? "已锁定，仅人类可解锁" : "未锁定")}）");
         sb.AppendLine(isolationOn
-            ? "- 写入隔离：开启。写入落在影子副本，需显式部署才落到工作区"
-            : "- 写入隔离：关闭");
-        sb.AppendLine("- 审批与安全策略只能由人类收紧或放宽；未授予的能力调用会失败，不要反复重试或试图绕过。");
+            ? $"- 写入隔离：开启（{(isolationLocked ? "已锁定" : "未锁定")}）。写入落在影子副本，需显式部署才落到工作区"
+            : $"- 写入隔离：关闭（{(isolationLocked ? "已锁定" : "未锁定")}）");
+        sb.AppendLine($"- 安全策略：{(securityEnabled ? "开启" : "关闭")}（{(securityLocked ? "已锁定" : "未锁定")}）");
+        if (Hosting.HostElevation.IsCurrentProcessElevated())
+            sb.AppendLine("- 宿主机进程权限：管理员/root（命令行调用将继承系统高权限）");
+        sb.AppendLine("- 权限规则（三闸门）：开放权限可通过 `kernel(action=\"permissions\")` 查看当前值、默认值、锁状态（locked）与风险建议等级；未锁项可按建议通过 `kernel(action=\"set_permission\")`（本会话/全局）或 `team(action=\"policy\")`（空闲下属）调整；已锁项仅人类可解锁。");
 
         sb.AppendLine();
         sb.AppendLine("## 工具使用与工程原则");
@@ -209,6 +221,20 @@ public sealed partial class NativeCSharpChatSession
         sb.AppendLine($"{index++}. 修改共享模块后，必须重跑覆盖它的既有测试；不要只验证新增路径，旧行为退化要自己发现。");
 
         return sb.ToString().TrimEnd();
+    }
+
+    private bool IsAgentApprovalLocked()
+    {
+        if (Host is null || Host is { Agent: null, ResolveAgent: null, LabmenCapabilities: null }) return false;
+        try
+        {
+            var agent = Host.ResolveAgent is null ? Host.Agent : Host.ResolveAgent();
+            return agent is not null && agent.Permissions.EffectiveLocks.Has(AgentPolicyField.Approval);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return true;
+        }
     }
 
     private static string DescribeApprovalLevel(ApprovalLevel level) => level switch

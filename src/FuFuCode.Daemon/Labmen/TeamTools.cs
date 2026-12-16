@@ -19,8 +19,8 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
     };
 
     private static readonly Surface Team = new(CapabilityNames.Team,
-        "召集用 summon + goal 或 tasks[]，每项可选 model/effort。list/status 查团队，send/steer 发消息，wait 等待（可设 timeoutSeconds），reply 用 inReplyTo 答复。publish 发布，stop 停止。connect 需 memberId 和 otherId。policy 在宿主授权内调整空闲下属未锁项，未指定项保持，标志用逗号分隔。",
-        ["summon", "send", "steer", "wait", "stop", "status", "list", "read_result", "connect", "observe", "bill", "policy", "reply", "publish"],
+        "召集用 summon + goal 或 tasks[]，每项可选 model/effort。list/status 查团队，send/steer 发消息，wait 等待（可设 timeoutSeconds），reply 用 inReplyTo 答复。publish 发布，stop 停止。connect 需 memberId 和 otherId，attach 将空闲同项目会话接入（需 memberId）。policy 在宿主授权内调整空闲下属未锁项，未指定项保持，标志用逗号分隔。",
+        ["summon", "send", "steer", "wait", "stop", "status", "list", "read_result", "connect", "attach", "observe", "bill", "policy", "reply", "publish"],
         ["memberId", "goal", "tasks", "workspace", "doneWhen", "body", "inReplyTo", "otherId", "timeoutSeconds", "refs", "policy"]);
     private static readonly Surface Msg = new(CapabilityNames.Msg,
         "沿连接边给 memberId 发 body。ask 默认阻塞，可设 blocking=false。reply 用 inReplyTo 关联问题。",

@@ -9,7 +9,8 @@ internal sealed record FuiPickerOptions(
     bool PreserveOrder = false,
     string? Footer = null,
     FuiOverlayKind Kind = FuiOverlayKind.Picker,
-    string? EmptyMessage = null);
+    string? EmptyMessage = null,
+    bool RankQueries = false);
 
 /// <summary>A navigation-only selection model. Acceptance and cancellation belong to the controller.</summary>
 internal sealed class FuiPicker
@@ -20,9 +21,9 @@ internal sealed class FuiPicker
     private const int DetailInitials = 9;
     private const int Subsequence = 10;
     private const int DetailSubsequence = 11;
-    private const int BodyExact = 12;
-    private const int BodyInitials = 13;
-    private const int BodySubsequence = 14;
+    private const int BodyExact = 12; // Direct() 占用 12..15
+    private const int BodyInitials = 16;
+    private const int BodySubsequence = 17;
     private const int CategoryCount = BodySubsequence + 1;
     private const int BreakBucketCount = 8;
     private const int SpreadBucketCount = 4;
@@ -147,7 +148,7 @@ internal sealed class FuiPicker
         // Appending an ASCII suffix to the final token can only remove candidates. Re-rank the
         // preceding matches instead of rescanning a stable catalog of tens of thousands of items.
         List<int>? matchedIndices = null;
-        var ordered = _options.PreserveOrder ? new List<FuiChoice>() : null;
+        var ordered = _options.PreserveOrder && !_options.RankQueries ? new List<FuiChoice>() : null;
         if (CanNarrow(previousQuery, query) && _lastMatchingIndices.Length != 0)
         {
             foreach (var index in _lastMatchingIndices) AddCandidate(index);

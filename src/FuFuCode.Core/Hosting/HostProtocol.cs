@@ -68,6 +68,7 @@ public static class HostProtocol
         public const string Focus = "session.focus";
         public const string ExtensionsList = "extensions.list";
         public const string ExtensionsSetEnabled = "extensions.setEnabled";
+        public const string ExtensionsSetLocked = "extensions.setLocked";
         public const string ExtensionsReset = "extensions.reset";
         public const string ExtensionsRetry = "extensions.retry";
         public const string ExtensionsRescan = "extensions.rescan";

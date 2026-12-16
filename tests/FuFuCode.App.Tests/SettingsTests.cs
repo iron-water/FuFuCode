@@ -364,6 +364,43 @@ internal static class SettingsTests
             KernelTimelineTests.Run(Check);
             AskUserDialogTests.Run(Check);
 
+            // ================= 8. 三闸门开放默认值与锁模型对齐 =================
+            var browserDefaults = BrowserSettings.Default;
+            Check(browserDefaults is
+            {
+                BrowserUseEnabled: true,
+                EnableSiteTools: true,
+                EnableFullCdpAccess: true,
+                DefaultBrowsePermission: "allow",
+                DefaultDownloadPermission: "allow",
+                ExternalBrowserEnabled: false
+            }, "BrowserSettings 默认值遵循开且宽松原则，外部桥仍显式开启");
+            var browserLocked = browserDefaults.WithLocked("browser.default-browse", true);
+            Check(browserLocked.IsLocked("BROWSER.DEFAULT-BROWSE") &&
+                  !browserLocked.WithLocked("browser.default-browse", false).IsLocked("browser.default-browse"),
+                "BrowserSettings LockedKeys 支持规范化读写");
+
+            var inputDefault = new InputViewModel(new ScriptedChatSession());
+            Check(inputDefault.ExecutionMode == "full", "InputViewModel 默认执行模式与内核 Full 一致");
+
+            var advDataRoot = Path.Combine(root, "adv-lock-reset");
+            Directory.CreateDirectory(advDataRoot);
+            var secVm = new SecurityCenterViewModel();
+            secVm.Attach(advDataRoot, _ => { });
+            var advVm = new AdvancedSettingsViewModel();
+            advVm.Attach(new FuFuCode.Core.AppSettingsStore(new FuFuCode.Core.AppDataLayout(advDataRoot)), secVm);
+            advVm.TogglePolicyLock(FuFuCode.Core.Security.SecurityPolicyKeys.ModelGrants);
+            advVm.ToggleFumoLock("fumo.shell");
+            advVm.ToggleTeamReportLock(FuFuCode.Core.SettingKeys.TeamCompletionDelivery);
+            Check(FuFuCode.Core.Security.SecurityPolicyKeys.IsLocked(advVm.Policy, FuFuCode.Core.Security.SecurityPolicyKeys.ModelGrants) &&
+                  advVm.Current.IsLocked("fumo.shell") &&
+                  advVm.TeamReports.IsLocked(FuFuCode.Core.SettingKeys.TeamCompletionDelivery),
+                "AdvancedSettingsViewModel 人类锁切换正确持久化");
+            Check(advVm.ResetKernelPolicies() &&
+                  advVm.Policy.ModelGrants == FuFuCode.Core.Backend.ModelGrant.All &&
+                  advVm.Policy.LockedKeys.Count == 0,
+                "ResetKernelPolicies 恢复 ModelGrant.All 开放默认并清空锁清单");
+
             Console.WriteLine($"\n全部通过：{passed} 项断言");
             return 0;
         }

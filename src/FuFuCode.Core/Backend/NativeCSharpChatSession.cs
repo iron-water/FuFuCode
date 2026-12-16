@@ -115,7 +115,37 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
     }
     private readonly KernelPermissions _localPermissions = new();
     private KernelPermissions Permissions => Host?.Permissions ?? _localPermissions;
+    public IPermissionGovernance? Governance { get; internal set; }
     private IApprover? _approver;
+
+    internal void SyncApprovalFromGovernance(ApprovalLevel level)
+    {
+        var mode = ExecutionMode == "plan" ? "plan" : ModeForApproval(level);
+        bool changed;
+        lock (_gate)
+        {
+            changed = !string.Equals(ExecutionMode, mode, StringComparison.Ordinal);
+            ExecutionMode = mode;
+        }
+        if (_engine is PureCSharpAgentEngine pureEngine)
+        {
+            pureEngine.Mode = ToPermissionMode(mode);
+            if (changed)
+            {
+                _stablePrompt = null;
+                if (Activity is not (SessionActivity.Running or SessionActivity.Cancelling))
+                {
+                    try { pureEngine.ReloadGeneration(); }
+                    catch (InvalidOperationException) { }
+                }
+            }
+        }
+        if (changed)
+        {
+            PersistHistory(persistEmpty: true);
+            ExecutionModeChanged?.Invoke(mode);
+        }
+    }
     public bool TightenApproval(ApprovalLevel minimum)
     {
         if (!Permissions.Tighten(minimum)) return false;

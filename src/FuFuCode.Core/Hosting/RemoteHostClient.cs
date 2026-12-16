@@ -17,6 +17,10 @@ public sealed class RemoteHostClient(RemoteSessionOptions options)
         RemoteSession.QueryAsync<HostExtensionsSnapshot>(Options, HostProtocol.Ops.ExtensionsSetEnabled,
             new HostExtensionEnableArgs(id, enabled), ct);
 
+    public Task<HostExtensionsSnapshot> SetExtensionLockedAsync(string id, bool locked, CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<HostExtensionsSnapshot>(Options, HostProtocol.Ops.ExtensionsSetLocked,
+            new HostExtensionLockArgs(id, locked), ct);
+
     public Task<HostExtensionsSnapshot> ResetExtensionAsync(string id, CancellationToken ct = default) =>
         RemoteSession.QueryAsync<HostExtensionsSnapshot>(Options, HostProtocol.Ops.ExtensionsReset,
             new HostExtensionIdArgs(id), ct);

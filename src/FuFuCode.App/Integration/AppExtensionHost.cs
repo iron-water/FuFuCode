@@ -374,6 +374,16 @@ public sealed partial class AppExtensionHost : IAsyncDisposable
         StateChanged?.Invoke();
     }
 
+    public async Task SetExtensionLockedAsync(string id, bool locked, CancellationToken cancellationToken = default)
+    {
+        var synced = await TryMutateHostAsync(
+            client => client.SetExtensionLockedAsync(id, locked, cancellationToken),
+            cancellationToken).ConfigureAwait(false);
+        if (!synced)
+            await Runtime.SetLockedAsync(id, locked, cancellationToken).ConfigureAwait(false);
+        StateChanged?.Invoke();
+    }
+
     public async Task ResetExtensionAsync(string id, CancellationToken cancellationToken = default)
     {
         var synced = await TryMutateHostAsync(

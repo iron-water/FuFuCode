@@ -123,7 +123,8 @@ public sealed record HostExtension(
     bool Offered,
     ExtensionPhase Phase,
     string? Error,
-    int ToolCount)
+    int ToolCount,
+    bool Locked = false)
 {
     public static IReadOnlyList<HostExtension> From(ExtensionRuntime runtime)
     {
@@ -136,7 +137,7 @@ public sealed record HostExtension(
             return new HostExtension(status.Id, manifest.Name, manifest.Version, manifest.Category, manifest.Description,
                 manifest.Author, manifest.EnabledByDefault, manifest.Requires, manifest.Permissions, status.Package.Directory,
                 status.Enabled, status.ExplicitChoice, status.Offered, status.Phase, status.Error,
-                tools.GetValueOrDefault(status.Id));
+                tools.GetValueOrDefault(status.Id), status.Locked);
         }).ToArray();
     }
 }
@@ -168,6 +169,7 @@ public sealed record HostExtensionsSnapshot(
 
 public sealed record HostExtensionIdArgs(string Id);
 public sealed record HostExtensionEnableArgs(string Id, bool Enabled);
+public sealed record HostExtensionLockArgs(string Id, bool Locked);
 public sealed record HostProjectArgs(string? ProjectPath);
 
 public sealed record HostExtensionSettingField(

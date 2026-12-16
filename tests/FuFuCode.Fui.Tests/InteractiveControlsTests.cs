@@ -205,7 +205,7 @@ internal static class InteractiveControlsTests
             var themeNext = controls.First(c => c.SettingKey == "theme" && c.Kind == PickerControlHitKind.ChoiceNext);
             Click(ui, frame, themeNext.StartCol, themeNext.Row);
             Eq("dark", store.Current.Theme, "clicking inline › chip switches theme immediately");
-            Eq("设置 › 外观与主题", ui.View().Overlay?.Title, "settings submenu stays open after inline control click");
+            Eq("设置 › 外观", ui.View().Overlay?.Title, "settings submenu stays open after inline control click");
 
             // Back to hub (Esc) -> open reading submenu -> click Toggle on show-thinking!
             Key(ui, ConsoleKey.Escape);

@@ -232,9 +232,7 @@ internal sealed partial class TeamRuntime
             AgentPolicyField.MaxConcurrency | AgentPolicyField.MaxTurnsCeiling | AgentPolicyField.DefaultModel | AgentPolicyField.DefaultEffort;
         if ((patch.Restore & ~restorable) != 0) throw new ArgumentException("restore 含不可恢复的字段。");
         bool Restore(AgentPolicyField field) => (patch.Restore & field) != 0;
-        if (!human && (patch.Reset || patch.Locks != null || patch.Transferable != null || patch.NonTransferable != null ||
-            patch.Approval != null && !limit.Dispatch.AllowApprovalOverride ||
-            (patch.MaxDepth != null || Restore(AgentPolicyField.MaxDepth)) && !limit.Dispatch.AllowMaxDepthOverride))
+        if (!human && (patch.Reset || patch.Locks != null || patch.Transferable != null || patch.NonTransferable != null))
             throw new UnauthorizedAccessException("仅人类可重置预填值、修改锁、传递掩码或覆盖受限项。");
         if (patch.Restore != AgentPolicyField.None)
         {
@@ -358,17 +356,21 @@ internal sealed partial class TeamRuntime
         return host with { Agent = agent };
     }
 
-    // MemberId is the existing ordinary session; OtherId optionally selects its operator (default: root).
+    // MemberId is the existing ordinary session; OtherId optionally selects its operator (default: caller or root).
     internal async Task<TeamResult> AttachAsync(TeamCommand command, string? actor, CancellationToken token)
     {
-        if (actor != null) throw new UnauthorizedAccessException("接入已有会话需要人工操作。");
         var id = Require(command.MemberId);
         await _creation.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            var team = Resolve(command.TeamId, null);
+            var team = Resolve(command.TeamId, actor);
             if (_store.ForMember(id) != null) throw new UnauthorizedAccessException("该会话已在团队内。");
-            var owner = Member(team, command.OtherId ?? team.Members.Single(m => m.OperatorId == null).Id);
+            var ownerId = command.OtherId ?? actor ?? team.Members.Single(m => m.OperatorId == null).Id;
+            if (actor != null && ownerId != actor)
+                throw new UnauthorizedAccessException("模型只能将已有会话接入自己名下。");
+            var owner = Member(team, ownerId);
+            if (actor != null && CannotAct(owner))
+                throw new UnauthorizedAccessException("操作者已结束，不能接入新成员。");
             var (parent, pin) = await _hub.AcquireAsync(owner.Id, token).ConfigureAwait(false);
             using var lease = pin;
             var host = CollaborationHost(parent);
@@ -405,14 +407,14 @@ internal sealed partial class TeamRuntime
                     UsageThrough = ((KernelEventLog)((NativeCSharpChatSession)session.Session.Chat).KernelEvents).Count,
                 };
                 attached = InitializeMember(attached, owner, identity.Permissions, settings, incoming: incoming.Agent.Permissions);
-                attached = ApplyPolicy(attached, command.Policy ?? new(), true, owner, settings, _services.Launches.Of(id), readOnly);
+                attached = ApplyPolicy(attached, command.Policy ?? new(), actor == null, owner, settings, _services.Launches.Of(id), readOnly);
                 lock (_gate)
                 {
                     team = Get(team.Id);
                     if (IsTerminated(Member(team, owner.Id))) throw new UnauthorizedAccessException("操作者已结束。");
                     token.ThrowIfCancellationRequested();
                     team = Save(team with { Members = [.. team.Members, attached], Edges = [.. team.Edges, new(owner.Id, id, "operator")] }, "attach");
-                    return new([View(team, null)], Policy: Issued(attached));
+                    return new([View(team, actor)], Policy: Issued(attached));
                 }
             }, token).ConfigureAwait(false);
         }

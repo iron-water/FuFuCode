@@ -394,6 +394,25 @@ internal static class CliTests
                 "settings endpoint round-trip preserves models array");
         }
 
+        // 2b. Settings lock controls across SecuritySettings, FumoSettings, and TeamReportSettings
+        var secLockSet = await RunAsync("settings", "set", "SECURITY.ENABLED.LOCKED", "true", "--app-data", work, "--json");
+        Check(secLockSet.Code == 0, "settings set security.enabled.locked exits 0");
+        var secLockGet = await RunAsync("settings", "get", "security.enabled.locked", "--app-data", work, "--json");
+        using (var secLockDoc = JsonDocument.Parse(secLockGet.Out))
+            Check(secLockDoc.RootElement.GetProperty("security.enabled.locked").GetBoolean(),
+                "settings get security.enabled.locked reflects persisted lock");
+        var fumoLockSet = await RunAsync("settings", "set", "fumo.shell.locked", "true", "--app-data", work, "--json");
+        var teamLockSet = await RunAsync("settings", "set", "team.completion-delivery.locked", "true", "--app-data", work, "--json");
+        Check(fumoLockSet.Code == 0 && teamLockSet.Code == 0,
+            "settings set fumo.*.locked and team.*.locked succeed");
+        var fumoLockGet = await RunAsync("settings", "get", "fumo.shell.locked", "--app-data", work, "--json");
+        var teamLockGet = await RunAsync("settings", "get", "team.completion-delivery.locked", "--app-data", work, "--json");
+        using (var fumoLockDoc = JsonDocument.Parse(fumoLockGet.Out))
+        using (var teamLockDoc = JsonDocument.Parse(teamLockGet.Out))
+            Check(fumoLockDoc.RootElement.GetProperty("fumo.shell.locked").GetBoolean() &&
+                  teamLockDoc.RootElement.GetProperty("team.completion-delivery.locked").GetBoolean(),
+                "settings get fumo.*.locked and team.*.locked reflect persisted locks");
+
         // 3. Empty sessions import-claude JSON consistency & host log --json with open writer lock
         var emptyClaude = Path.Combine(work, "empty-claude");
         Directory.CreateDirectory(emptyClaude);

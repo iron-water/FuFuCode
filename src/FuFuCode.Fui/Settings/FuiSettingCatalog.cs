@@ -76,95 +76,10 @@ internal static class FuiSettingCatalog
     internal static readonly string[] ExitWhileRunningValues = ["ask", "background", "stop"];
     internal static readonly string[] SoundPresetValues = FuiAudioPlayer.PresetIds;
 
-    internal sealed record FuiSettingCategory(
-        string Id,
-        string Icon,
-        string Title,
-        string Description,
-        IReadOnlyList<string> SettingKeys);
-
     internal static readonly IReadOnlyList<FuiSettingDefinition> Definitions = Build();
 
     internal static readonly string[] Groups =
         ["外观", "阅读", "排版与公式", "编辑", "侧栏", "通知与提示音", "终端", "状态栏", "按键"];
-
-    private static readonly IReadOnlyList<FuiSettingCategory> BuiltInCategories =
-    [
-        new("appearance", "🎨", "外观与主题",
-            "主题明暗、TrueColor 框线调色板、输入框样式与欢迎标识",
-            ["theme", "border-color", "composer-shape", "show-welcome"]),
-        new("rendering", "✦", "渲染与能力",
-            "一键解锁全部渲染能力、Sixel 图形协议、公式/TikZ/Typst、Markdown 排版、超链接与图表扩展开关",
-            ["graphics-mode", "tikz-renderer", "inline-math-mode", "math-color-mode", "math-syntax",
-             "math-scale", "math-brightness", "markdown-typographer", "markdown-numbered-headings",
-             "hyperlinks"]),
-        new("reading", "📖", "阅读与侧栏",
-            "思考块、工具卡片展开、紧凑卡片、待办底栏与左右双侧栏默认布局",
-            ["show-thinking", "expand-tools", "compact-cards", "plan-dock", "timeline-page-size",
-             "side-panel-tabs",
-             "left-panel-open", "left-panel-tab", "left-panel-ratio", "left-panel-timeline",
-             "right-panel-open", "right-panel-tab", "right-panel-ratio", "right-panel-timeline"]),
-        new("editing", "✎", "编辑与输入",
-            "Enter 发送/换行方案、Vim 模式、选中自动复制、Emoji 短码、大粘贴与输入框高度",
-            ["enter-scheme", "vim-mode", "copy-on-select", "emoji-autocomplete", "large-paste-lines", "max-draft-rows"]),
-        new("notifications", "♪", "通知与提示音",
-            "桌面通知开关、完成/问答审批/报错崩溃/后台任务的独立提示音与一键试听选色",
-            ["desktop-notifications", "notification-sound", "sound-complete", "sound-attention", "sound-error", "sound-background"]),
-        new("terminal", "▣", "终端与状态栏",
-            "状态栏分段、右下角工具徽标、标签页进度环、键盘协议、鼠标滚轮与会话命名模式",
-            ["status-segments", "status-tools", "mouse-wheel", "wheel-lines", "terminal-progress", "keyboard-protocol",
-             "exit-while-running", "auto-title", "auto-title-interval", "title-model"]),
-        new("keys", "⌨", "快捷键",
-            "全部可自定义安全快捷键（支持直接按键录制与冲突校验）",
-            FuiKeyBindingCatalog.All.Select(a => "key." + a.Id).ToArray())
-    ];
-
-    /// <summary>
-    /// Forward-compatible category resolver: returns all built-in categories and automatically discovers
-    /// any newly added settings/groups so future FUI features surface cleanly without manual hub wiring.
-    /// </summary>
-    internal static IReadOnlyList<FuiSettingCategory> ResolveCategories()
-    {
-        var claimed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var result = new List<FuiSettingCategory>(BuiltInCategories.Count + 2);
-        foreach (var cat in BuiltInCategories)
-        {
-            var keys = cat.SettingKeys.Where(k => Find(k) is not null).ToArray();
-            if (keys.Length == 0) continue;
-            foreach (var k in keys) claimed.Add(k);
-            result.Add(cat with { SettingKeys = keys });
-        }
-        foreach (var orphanGroup in Definitions.Where(d => !claimed.Contains(d.Key)).GroupBy(d => d.Group))
-        {
-            result.Add(new(
-                "group:" + orphanGroup.Key,
-                "◆",
-                orphanGroup.Key,
-                $"{orphanGroup.Key} 相关配置项",
-                orphanGroup.Select(d => d.Key).ToArray()));
-        }
-        return result;
-    }
-
-    internal static FuiSettingCategory? FindCategory(string? idOrAlias)
-    {
-        if (string.IsNullOrWhiteSpace(idOrAlias)) return null;
-        var norm = idOrAlias.Trim().ToLowerInvariant();
-        var aliasTarget = norm switch
-        {
-            "appearance" or "外观" or "外观与主题" => "appearance",
-            "rendering" or "render" or "渲染" or "渲染与能力" or "排版" or "排版与公式" => "rendering",
-            "reading" or "阅读" or "阅读与侧栏" or "侧栏" or "panel" or "sidebar" => "reading",
-            "editing" or "edit" or "编辑" or "编辑与输入" or "输入" => "editing",
-            "notifications" or "notify" or "sound" or "audio" or "通知" or "提示音" or "通知与提示音" or "声音" => "notifications",
-            "terminal" or "终端" or "终端与状态栏" or "状态栏" => "terminal",
-            "keys" or "key" or "keymap" or "快捷键" or "按键" => "keys",
-            _ => norm
-        };
-        return ResolveCategories().FirstOrDefault(c =>
-            string.Equals(c.Id, aliasTarget, StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(c.Title, idOrAlias.Trim(), StringComparison.OrdinalIgnoreCase));
-    }
 
     internal static bool IsRenderMaxEnabled(FuiSettings s) =>
         s.Theme != "mono" &&
@@ -210,19 +125,6 @@ internal static class FuiSettingCatalog
             Hyperlinks = "off"
         },
         _ => throw new ArgumentException($"未知渲染预设：{preset}。可选：max、balanced、minimal。")
-    };
-
-    internal static string CategoryPreview(FuiSettingCategory category, FuiSettings s) => category.Id switch
-    {
-        "appearance" => $"{s.Theme} · {FuiBorderColors.FormatLabel(s.BorderColor)} · {s.ComposerShape}",
-        "rendering" => (IsRenderMaxEnabled(s) ? "全能力已解锁" : $"图形 {s.GraphicsMode} · 公式 {s.InlineMathMode}/{s.MathColorMode}") +
-            $" · TikZ {s.TikzRenderer}",
-        "reading" => $"思考 {(s.ShowThinking ? "开" : "关")} · 工具 {s.ToolDetail} · 侧栏 {(s.SidePanelOpen || s.RightPanelOpen ? "默认开" : "默认关")}",
-        "editing" => $"{(s.EnterScheme == FuiEnterProfiles.IdleSendId ? "Enter发送" : "Enter换行")} · Vim {(s.VimMode ? "开" : "关")} · {s.MaxDraftRows}行",
-        "notifications" => $"声音 {(s.NotificationSound ? "开" : "关")} · 完成 {FuiAudioPlayer.LabelFor(s.SoundOnComplete)} · 确认 {FuiAudioPlayer.LabelFor(s.SoundOnAttention)}",
-        "terminal" => $"滚轮 {(s.MouseWheel ? (s.WheelLines == 0 ? "自动" : $"{s.WheelLines}行") : "关")} · 命名 {AutoTitleModeLabel(s.AutoTitleMode, s.AutoTitleInterval)}",
-        "keys" => $"{category.SettingKeys.Count} 项快捷键",
-        _ => $"{category.SettingKeys.Count} 项配置"
     };
 
     private static readonly IReadOnlyDictionary<string, string> KeyAliases =

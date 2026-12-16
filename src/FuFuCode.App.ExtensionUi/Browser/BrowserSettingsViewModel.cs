@@ -233,13 +233,21 @@ public sealed partial class BrowserSettingsViewModel : ViewModelBase
     public int DefaultBrowsePermissionIndex
     {
         get => IndexOf(BrowserSettings.PermissionModes, Current.DefaultBrowsePermission);
-        set => Set(value, _ => { }, v => Persist(s => s with { DefaultBrowsePermission = Pick(BrowserSettings.PermissionModes, v, "approval") }));
+        set => Set(value, _ => { }, v => Persist(s => s with { DefaultBrowsePermission = Pick(BrowserSettings.PermissionModes, v, "allow") }));
     }
 
     public int DefaultDownloadPermissionIndex
     {
         get => IndexOf(BrowserSettings.PermissionModes, Current.DefaultDownloadPermission);
-        set => Set(value, _ => { }, v => Persist(s => s with { DefaultDownloadPermission = Pick(BrowserSettings.PermissionModes, v, "approval") }));
+        set => Set(value, _ => { }, v => Persist(s => s with { DefaultDownloadPermission = Pick(BrowserSettings.PermissionModes, v, "allow") }));
+    }
+
+    public bool IsLocked(string key) => Current.IsLocked(key);
+
+    public bool ToggleLock(string key)
+    {
+        Persist(s => s.WithLocked(key, !s.IsLocked(key)));
+        return IsLocked(key);
     }
 
     /// <summary>网站白名单/权限例外的可编辑文本：每行 "主机名=权限"，写入前逐行解析并过滤非法项。</summary>

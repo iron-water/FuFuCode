@@ -218,7 +218,9 @@ internal static class TeamPolicyTests
 
     private static async Task CheckRootPolicyAsync(Checks checks, string data)
     {
-        var settings = new SecurityPolicyStore(data).Current;
+        var storeInit = new SecurityPolicyStore(data);
+        var settings = storeInit.Current with { ModelGrants = ModelGrant.Defaults };
+        storeInit.Update(_ => settings);
         var root = new TeamMember("root", "root", "goal", "idle", null, "shared_rw", Identity: new("root", "team"), Project: data);
         TeamMember Issue(TeamMember parent, string id)
         {
@@ -368,5 +370,44 @@ internal static class TeamPolicyTests
         checks.Check(released.Members.Where(m => m.OperatorId != null).All(m => m.Policy is { Tools.Count: 0, MaxDepth: 0 } &&
             m.Policy.NonTransferable == (m.Id == "right" ? deny : deny.Union(local))),
             "loosening an ancestor mask does not silently elevate existing descendants");
+
+        // Single-lock authority: AllowApprovalOverride=false / AllowMaxDepthOverride=false without Locks bits
+        // no longer double-block an unlocked child's Approval / MaxDepth changes inside the host ceiling.
+        var unlockIdentity = new AgentIdentity("unlock-root", "team")
+        {
+            Permissions = new() { Dispatch = new() { MaxDepth = 4 } }
+        };
+        var unlockParent = new TeamMember("unlock-root", "operator", "goal", "idle", null, "shared_rw",
+            Identity: unlockIdentity, Tools: ["read_file"], Project: data);
+        var unlockPolicy = new SecuritySettings
+        {
+            Dispatch = new()
+            {
+                Enabled = true,
+                MaxDepth = 4,
+                AllowApprovalOverride = false,
+                AllowMaxDepthOverride = false,
+            },
+            MemberDefaults = new()
+            {
+                Approval = ApprovalLevel.Rules,
+                Dispatch = new() { MaxDepth = 1 },
+                Locks = default,
+            }
+        };
+        var singleLockChild = TeamRuntime.InitializeMember(
+            new TeamMember("unlock-child", "member", "goal", "idle", "unlock-root", "shared_rw",
+                Identity: unlockIdentity.Delegate("unlock-child", "team", "role"), Tools: unlockParent.Tools, Project: data),
+            unlockParent,
+            unlockIdentity.Permissions.Delegate(),
+            unlockPolicy);
+        var singleLockPatched = TeamRuntime.ApplyPolicy(
+            singleLockChild,
+            new(Approval: ApprovalLevel.Full, MaxDepth: 3),
+            human: false,
+            unlockParent,
+            unlockPolicy);
+        checks.Check(singleLockPatched.Identity!.Permissions is { Approval: ApprovalLevel.Full, Dispatch.MaxDepth: 3 },
+            "single-lock authority allows unlocked Approval and MaxDepth updates even when legacy override flags are false");
     }
 }

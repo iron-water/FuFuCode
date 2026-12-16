@@ -21,9 +21,7 @@ internal sealed record FuiFumoSettingDefinition(
 /// </summary>
 internal static class FuiFumoSettingsCatalog
 {
-    internal const string CategoryId = "fumo";
     internal const string CategoryTitle = "FUMO 内核";
-    internal const string CategoryDescription = "影子 Git 检查点、命令解释器、超时与联网搜索（写入全局 settings.json，与桌面端和 CLI 共享）";
 
     private static readonly IReadOnlyDictionary<string, string> Aliases =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
@@ -45,16 +43,6 @@ internal static class FuiFumoSettingsCatalog
         };
 
     internal static readonly IReadOnlyList<FuiFumoSettingDefinition> Definitions = Build();
-
-    internal static bool IsCategoryAlias(string? idOrAlias)
-    {
-        if (string.IsNullOrWhiteSpace(idOrAlias)) return false;
-        return idOrAlias.Trim().ToLowerInvariant() switch
-        {
-            "fumo" or "kernel" or "fumo 内核" or "内核" or "checkpoints" or "shadow-git" or "检查点" or "影子" => true,
-            _ => false
-        };
-    }
 
     internal static FuiFumoSettingDefinition? Find(string? key)
     {

@@ -168,6 +168,21 @@ public sealed partial class AdvancedSettingsViewModel : ObservableObject
         SaveTeamReports(current => current with { IdleRootSend = normalized });
     }
 
+    public bool ToggleFumoLock(string key)
+    {
+        Save(current => current.WithLocked(key, !current.IsLocked(key)));
+        return !HasError;
+    }
+
+    public bool ToggleTeamReportLock(string key)
+    {
+        SaveTeamReports(current => current.WithLocked(key, !current.IsLocked(key)));
+        return !HasError;
+    }
+
+    public bool TogglePolicyLock(string key) =>
+        SavePolicy(s => SecurityPolicyKeys.WithLocked(s, key, !SecurityPolicyKeys.IsLocked(s, key)));
+
     private void SaveTeamReports(Func<TeamReportSettings, TeamReportSettings> change)
     {
         if (_store is null) return;
@@ -262,7 +277,8 @@ public sealed partial class AdvancedSettingsViewModel : ObservableObject
         WriteIsolation = false,
         DisableIsolationInFullMode = false,
         WritableRoots = [],
-        ModelGrants = ModelGrant.Defaults,
+        ModelGrants = ModelGrant.All,
+        LockedKeys = [],
         ProjectModelGrants = new Dictionary<string, ModelGrant>(),
     });
 

@@ -31,6 +31,7 @@ internal static class FuiExtensionsWorkbench
         internal ExtensionManifest Manifest => Status.Manifest;
         internal string Id => Status.Id;
         internal bool IsEnabled => Status.Enabled;
+        internal bool IsLocked => Status.Locked;
         internal bool IsDesktopOnly => !Status.Offered;
         internal string? Error => Status.Error;
         internal bool CanEnable => !Status.Enabled;
@@ -47,14 +48,14 @@ internal static class FuiExtensionsWorkbench
             _ => ExtensionGroupKind.Disabled
         };
 
-        internal string StatusBadge => Status.Phase switch
+        internal string StatusBadge => (Status.Phase switch
         {
             ExtensionPhase.Failed => "加载异常",
             ExtensionPhase.Active => "已启用",
             ExtensionPhase.Waiting => "等待依赖",
             ExtensionPhase.Unavailable => Status.Enabled ? "已启用 · 仅桌面端" : "已停用 · 仅桌面端",
             _ => "已停用"
-        };
+        }) + (Status.Locked ? " · 已锁" : "");
     }
 
     // 无头部件不会出现在本地 Services 中，以宿主快照为准，不能把已激活的渲染器误报为“等待依赖”。
@@ -66,7 +67,7 @@ internal static class FuiExtensionsWorkbench
             if (local.Manifest.FaceAssembly(ExtensionFaces.Fui) is null &&
                 host?.GetValueOrDefault(local.Id) is { Offered: true } remote)
                 yield return local with { Enabled = remote.Enabled, ExplicitChoice = remote.ExplicitChoice,
-                    Phase = remote.Phase, Error = remote.Error, Offered = true };
+                    Phase = remote.Phase, Error = remote.Error, Offered = true, Locked = remote.Locked };
             else yield return local;
         }
     }
@@ -166,9 +167,12 @@ internal static class FuiExtensionsWorkbench
                 SearchText: entry.Error));
         }
 
-        var actions = new List<FuiChoice>(4);
+        var actions = new List<FuiChoice>(5);
         if (entry.CanEnable) actions.Add(new("action:enable", "▸ 启用", $"启用 {manifest.Name} ({manifest.Id})\n{summary}"));
         if (entry.CanDisable) actions.Add(new("action:disable", "▸ 停用", $"停用 {manifest.Name} ({manifest.Id})\n{summary}"));
+        actions.Add(entry.IsLocked
+            ? new("action:unlock", "▸ 解锁启停", $"解锁 {manifest.Name} ({manifest.Id})，允许模型切换其启停状态")
+            : new("action:lock", "▸ 锁定启停", $"锁定 {manifest.Name} ({manifest.Id})，禁止模型通过工具修改启停状态（人类仍可随时解锁）"));
         if (entry.CanRetry) actions.Add(new("action:retry", "▸ 重试激活", $"重试 {manifest.Name} ({manifest.Id})\n{summary}"));
         if (entry.CanReset) actions.Add(new("action:reset", "▸ 恢复默认", $"撤销显式启停，恢复清单默认 ({(manifest.EnabledByDefault ? "启用" : "停用")})"));
 
@@ -309,6 +313,8 @@ internal static class FuiExtensionsWorkbench
             {
                 "enable" => host.SetExtensionEnabledAsync(id, true, ct),
                 "disable" => host.SetExtensionEnabledAsync(id, false, ct),
+                "lock" => host.SetExtensionLockedAsync(id, true, ct),
+                "unlock" => host.SetExtensionLockedAsync(id, false, ct),
                 "reset" => host.ResetExtensionAsync(id, ct),
                 "retry" => host.RetryExtensionAsync(id, ct),
                 _ => throw new ArgumentException($"未知扩展操作：{verb}")
@@ -334,6 +340,14 @@ internal static class FuiExtensionsWorkbench
                 if (!current.Enabled)
                     return $"扩展已处于停用状态：{manifest.Name} ({manifest.Id})";
                 await runtime.SetEnabledAsync(manifest.Id, false, ct).ConfigureAwait(false);
+                break;
+
+            case "lock":
+                await runtime.SetLockedAsync(manifest.Id, true, ct).ConfigureAwait(false);
+                break;
+
+            case "unlock":
+                await runtime.SetLockedAsync(manifest.Id, false, ct).ConfigureAwait(false);
                 break;
 
             case "reset":
@@ -433,6 +447,7 @@ internal static class FuiExtensionsWorkbench
             $"名称  {manifest.Name}",
             $"标识  {manifest.Id}",
             $"状态  {entry.StatusBadge}{(entry.Status.ExplicitChoice ? "（显式）" : "（默认）")}",
+            $"锁状态  {(entry.IsLocked ? "已锁定（仅人类可解锁）" : "未锁定")}",
             $"版本  {manifest.Version} · 分类 {CategoryLabel(manifest.Category)} · 作者 {author}"
         };
 
@@ -513,6 +528,8 @@ internal static class FuiExtensionsWorkbench
         {
             "enable" => "已启用",
             "disable" => "已停用",
+            "lock" => "已锁定",
+            "unlock" => "已解锁",
             "reset" => "已恢复默认",
             "retry" => "已重试",
             _ => verb

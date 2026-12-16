@@ -101,6 +101,11 @@ internal static class ExtensionRuntimeTests
             Check(runtime.Services.Get<ServiceExtension>() is not null, "activated extension registered its service");
             await runtime.SetEnabledAsync(id, false);
             Check(runtime.Services.Get<ServiceExtension>() is null, "disabled extension withdrew its service");
+            await runtime.SetLockedAsync(id, true);
+            Check(runtime.Status(id)?.Locked == true && runtime.State.IsLocked(id), "SetLockedAsync marks extension locked");
+            Reject(() => runtime.State.SetEnabled(id, true, byModel: true));
+            await runtime.SetLockedAsync(id, false);
+            Check(runtime.Status(id)?.Locked == false, "SetLockedAsync unlocks extension");
         }
 
         static async Task FailedActivation()

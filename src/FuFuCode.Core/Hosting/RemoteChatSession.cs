@@ -67,7 +67,7 @@ public sealed class RemoteChatSession : IChatSession, IQueuedChatSession, IChatA
 
     public bool CanSendImages => _remote.State.CanSendImages;
     public bool SupportsExecutionModes => Backend == Core.BackendId.NativeCSharp;
-    public string ExecutionMode => _remote.State.ExecutionMode ?? "manual";
+    public string ExecutionMode => _remote.State.ExecutionMode ?? (Backend == Core.BackendId.NativeCSharp ? "full" : "manual");
     public string? LastUserPrompt { get { lock (_gate) return _lastUserPrompt; } }
 
     public IReadOnlyList<ExtensionUiRequest> PendingExtensionUiRequests

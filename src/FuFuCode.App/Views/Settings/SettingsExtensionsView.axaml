@@ -67,6 +67,13 @@
                                 Command="{Binding $parent[UserControl].((vm:SettingsPageViewModel)DataContext).TogglePluginEnabledCommand}"
                                 CommandParameter="{Binding}"
                                 IsEnabled="{Binding CanToggle}"/>
+                  <Button Classes="subtle" Padding="10,4"
+                          Content="{Binding LockButtonText}"
+                          AutomationProperties.Name="{Binding Name, StringFormat='锁状态：{0}'}"
+                          AutomationProperties.AutomationId="{Binding Id, StringFormat='extension-lock-{0}'}"
+                          Command="{Binding $parent[UserControl].((vm:SettingsPageViewModel)DataContext).TogglePluginLockCommand}"
+                          CommandParameter="{Binding}"
+                          IsEnabled="{Binding CanToggleLock}"/>
                   <Button Classes="subtle" Padding="12,4"
                           Content="{Binding ActionButtonText}"
                           Command="{Binding $parent[UserControl].((vm:SettingsPageViewModel)DataContext).ResetOrRetryPluginCommand}"

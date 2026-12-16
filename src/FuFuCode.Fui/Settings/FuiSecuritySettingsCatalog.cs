@@ -20,26 +20,15 @@ internal sealed record FuiSecuritySettingDefinition(
 /// </summary>
 internal static class FuiSecuritySettingsCatalog
 {
-    internal const string SecurityCategoryId = "security";
-    internal const string SecurityCategoryTitle = "安全策略";
     internal const string ActionPrefix = "sec-action:";
 
     internal static readonly IReadOnlyList<FuiSecuritySettingDefinition> KernelDefinitions = BuildKernel();
     internal static readonly IReadOnlyList<FuiSecuritySettingDefinition> SecurityDefinitions = BuildSecurity();
+    internal static readonly IReadOnlyList<FuiSecuritySettingDefinition> DispatchDefinitions = BuildDispatch();
     internal static readonly IReadOnlyList<FuiSecuritySettingDefinition> AllDefinitions =
-        KernelDefinitions.Concat(SecurityDefinitions).ToArray();
+        KernelDefinitions.Concat(SecurityDefinitions).Concat(DispatchDefinitions).ToArray();
 
     private static readonly IReadOnlyDictionary<string, string> Aliases = BuildAliases();
-
-    internal static bool IsSecurityCategoryAlias(string? idOrAlias)
-    {
-        if (string.IsNullOrWhiteSpace(idOrAlias)) return false;
-        return idOrAlias.Trim().ToLowerInvariant() switch
-        {
-            "security" or "safety" or "安全" or "安全中心" or "安全策略" => true,
-            _ => false
-        };
-    }
 
     internal static FuiSecuritySettingDefinition? Find(string? key)
     {
@@ -142,6 +131,54 @@ internal static class FuiSecuritySettingsCatalog
 
         return list;
     }
+
+    internal const string DispatchSection = "团队派发边界";
+
+    // 与 PermissionCatalogService 对模型开放的 fumo.dispatch.* 一一对应：模型能看到、能改的，人类这里都能改、能锁。
+    private static IReadOnlyList<FuiSecuritySettingDefinition> BuildDispatch()
+    {
+        (string Key, string Label, bool Bool, string? Hint)[] rows =
+        [
+            (SecurityPolicyKeys.DispatchEnabled, "允许调集团队成员", true, null),
+            (SecurityPolicyKeys.DispatchWorkspaces, "成员工作区形态", false, "all / none / shared_ro / shared_rw / worktree，逗号分隔"),
+            (SecurityPolicyKeys.DispatchEffects, "成员工具效应上限", false, "all / none / read / write / execute / network / device / session / unknown，逗号分隔"),
+            (SecurityPolicyKeys.DispatchMaxConcurrency, "成员最大并发数", false, "正整数；输入 null 不限"),
+            (SecurityPolicyKeys.DispatchMaxDepth, "成员最大嵌套深度", false, "非负整数；输入 null 不限"),
+            (SecurityPolicyKeys.DispatchMaxBatchSize, "单批最大任务数", false, "正整数；输入 null 不限"),
+            (SecurityPolicyKeys.DispatchMaxTurns, "成员轮次上限", false, "正整数；输入 null 不限"),
+            (SecurityPolicyKeys.DispatchAllowAttach, "允许接入已有会话", true, null),
+            (SecurityPolicyKeys.DispatchAllowFork, "允许 fork 工作树", true, null),
+            (SecurityPolicyKeys.DispatchAllowModelOverride, "允许覆写成员模型", true, null),
+            (SecurityPolicyKeys.DispatchDefaultModel, "默认成员模型", false, "模型 ID；输入 null 跟随上级"),
+            (SecurityPolicyKeys.DispatchDefaultEffort, "默认成员推理强度", false, "off / low / medium / high / xhigh / max；输入 null 跟随上级"),
+            (SecurityPolicyKeys.DispatchAllowedModels, "成员允许模型白名单", false, "通配模型，逗号分隔；输入 null 不限"),
+            (SecurityPolicyKeys.DispatchAllowSkills, "成员可使用技能", true, null),
+            (SecurityPolicyKeys.DispatchAllowMcp, "成员可使用 MCP", true, null),
+            (SecurityPolicyKeys.DispatchAllowScripts, "成员可使用动态脚本", true, null),
+            (SecurityPolicyKeys.DispatchAllowExtensions, "成员可使用扩展工具", true, null),
+        ];
+        return rows.Select(row => row.Bool
+            ? new FuiSecuritySettingDefinition(row.Key, DispatchSection, row.Label, FuiSettingKind.Toggle,
+                [new("false", "关"), new("true", "开")],
+                s => SecurityPolicyKeys.Read(s, row.Key) is true ? "true" : "false",
+                (s, raw) => SecurityPolicyKeys.Apply(s, row.Key, raw),
+                s => SecurityPolicyKeys.Read(s, row.Key) is true ? "开" : "关")
+            : new FuiSecuritySettingDefinition(row.Key, DispatchSection, row.Label, FuiSettingKind.Text, [],
+                s => FormatDispatchValue(SecurityPolicyKeys.Read(s, row.Key), raw: true),
+                (s, raw) => SecurityPolicyKeys.Apply(s, row.Key, raw),
+                s => FormatDispatchValue(SecurityPolicyKeys.Read(s, row.Key), raw: false),
+                InputHint: row.Hint)).ToArray();
+    }
+
+    private static string FormatDispatchValue(object? value, bool raw) => value switch
+    {
+        null => raw ? "" : "不限",
+        string text when string.IsNullOrWhiteSpace(text) => raw ? "" : "不限",
+        string text => text,
+        System.Collections.IEnumerable list => string.Join(", ", list.Cast<object?>().Select(v => v?.ToString())) is { Length: > 0 } joined
+            ? joined : (raw ? "" : "不限"),
+        _ => Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture) ?? ""
+    };
 
     private static IReadOnlyList<FuiSecuritySettingDefinition> BuildSecurity()
     {

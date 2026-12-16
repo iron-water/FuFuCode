@@ -449,27 +449,17 @@ internal sealed partial class TuiController
                 ApplyRenderPresetAndNotify("max", reopenCategory: null);
                 return;
             case "render" or "rendering" or "渲染":
-                if (parts.Length == 1) OpenSettings(categoryId: "rendering");
+                if (parts.Length == 1) OpenSettings(categoryId: FuFuCode.Core.SettingsSections.Appearance, selectedValue: RenderPresetPrefix + "max");
                 else ApplyRenderPresetAndNotify(parts[1], reopenCategory: null);
                 return;
             case "checkpoints" or "shadow-git":
-                if (parts.Length == 1) OpenSettings(categoryId: FuiFumoSettingsCatalog.CategoryId);
+                if (parts.Length == 1) OpenSettings(categoryId: FuFuCode.Core.SettingsSections.Advanced, selectedValue: FuFuCode.Core.SettingKeys.FumoCheckpoints);
                 else ApplyConfigSet(FuFuCode.Core.SettingKeys.FumoCheckpoints, parts[1]);
                 return;
             default:
-                if (parts.Length == 1 && FuiFumoSettingsCatalog.IsCategoryAlias(trimmed))
+                if (parts.Length == 1 && FuiSettingsSections.Find(trimmed) is { } section)
                 {
-                    OpenSettings(categoryId: FuiFumoSettingsCatalog.CategoryId);
-                    return;
-                }
-                if (parts.Length == 1 && FuiSecuritySettingsCatalog.IsSecurityCategoryAlias(trimmed))
-                {
-                    OpenSettings(categoryId: FuiSecuritySettingsCatalog.SecurityCategoryId);
-                    return;
-                }
-                if (parts.Length == 1 && FuiSettingCatalog.FindCategory(trimmed) is { } cat)
-                {
-                    OpenSettings(categoryId: cat.Id);
+                    OpenSettings(categoryId: section.Id);
                     return;
                 }
                 OpenSettings(trimmed);
@@ -550,6 +540,7 @@ internal sealed partial class TuiController
             case "path": RunConfigCommand("path"); break;
             case "settings": OpenSettings(); break;
             case "reset": OpenConfigResetConfirmDialog(); break;
+            case "extensions": ClosePicker(); Extensions(""); break;
         }
     }
 
@@ -589,6 +580,9 @@ internal sealed partial class TuiController
             ApplySettings(nextKeys, $"{actionLabel}：{chord.Format()}（已保存）");
             return;
         }
+        if (key.EndsWith(".locked", StringComparison.OrdinalIgnoreCase) &&
+            TrySetSettingLock(key[..^".locked".Length], value))
+            return;
         if (FuiFumoSettingsCatalog.Find(key) is { } fumoDef)
         {
             FuFuCode.Core.FumoSettings preview;
@@ -639,49 +633,27 @@ internal sealed partial class TuiController
 
     private void OpenSettings(string query = "", string? categoryId = null, string? selectedValue = null)
     {
-        var isFumoCategory = FuiFumoSettingsCatalog.IsCategoryAlias(categoryId);
-        var isSecurityCategory = !isFumoCategory && FuiSecuritySettingsCatalog.IsSecurityCategoryAlias(categoryId);
-        var category = !isFumoCategory && !isSecurityCategory && !string.IsNullOrWhiteSpace(categoryId)
-            ? FuiSettingCatalog.FindCategory(categoryId)
-            : null;
-        var resolvedCategoryId = isFumoCategory
-            ? FuiFumoSettingsCatalog.CategoryId
-            : isSecurityCategory
-                ? FuiSecuritySettingsCatalog.SecurityCategoryId
-                : category?.Id;
-        _settingsCategory = resolvedCategoryId;
-
-        var title = isFumoCategory
-            ? $"设置 › {FuiFumoSettingsCatalog.CategoryTitle}"
-            : isSecurityCategory
-                ? $"设置 › {FuiSecuritySettingsCatalog.SecurityCategoryTitle}"
-                : category is not null ? $"设置 › {category.Title}" : "设置";
-        var choices = isFumoCategory
-            ? BuildFumoCategoryChoices()
-            : isSecurityCategory
-                ? BuildSecurityCategoryChoices()
-                : category is not null
-                    ? SettingsCategoryChoices(category)
-                    : string.IsNullOrWhiteSpace(query)
-                        ? SettingsHubChoices()
-                        : SettingsSearchChoices();
-        var footer = resolvedCategoryId is not null
-            ? "←→ 滑条/选项微调 · Space 开关 · Esc/Backspace 返回设置主页"
-            : $"Enter 进入二级菜单 · 直接输入关键词跨分类搜索全部配置 · 再点{FuiGlyphs.Settings}收起";
+        var section = FuiSettingsSections.Find(categoryId);
+        _settingsCategory = section?.Id;
+        var title = section is not null ? $"设置 › {section.Title}" : "设置";
+        var choices = section is not null
+            ? SectionChoices(section)
+            : string.IsNullOrWhiteSpace(query) ? SettingsHubChoices() : SettingsSearchChoices();
+        var footer = section is not null
+            ? "←→ 滑条/选项微调 · Space 开关 · Ctrl+L 锁/解锁 · Esc/Backspace 返回设置主页"
+            : $"Enter 进入分区 · Ctrl+L 锁/解锁 · 直接输入关键词跨分区搜索 · 再点{FuiGlyphs.Settings}收起";
 
         OpenPicker("settings", title, choices, query,
             new FuiPickerOptions(
-                Detail: choice => choice.Detail ??
-                    (FuiSettingCatalog.Find(choice.Value) is { } definition
-                        ? FuiSettingCatalog.Description(definition)
-                        : FuiFumoSettingsCatalog.Find(choice.Value)?.Detail ??
-                          FuiTeamSettingsCatalog.Find(choice.Value)?.Detail),
+                Detail: choice => choice.Detail,
                 GroupHeader: choice => choice.Value.StartsWith(SettingsGroupPrefix, StringComparison.Ordinal),
                 PreserveOrder: true,
+                // 主页保持分层顺序；一旦输入关键词即跨分区按匹配度排序。
+                RankQueries: section is null,
                 Footer: footer),
             selectedValue: selectedValue);
-        // OpenPicker does not know _settingsCategory; preserve it after OpenPicker's CloseCompletion/setup.
-        _settingsCategory = resolvedCategoryId;
+        // OpenPicker 会重置 _settingsCategory；打开后补回。
+        _settingsCategory = section?.Id;
     }
 
     private void RefreshSettingsRootChoices()
@@ -694,187 +666,358 @@ internal sealed partial class TuiController
 
     private IReadOnlyList<FuiChoice> CurrentSettingsChoices()
     {
-        if (_settingsCategory == FuiFumoSettingsCatalog.CategoryId)
-            return BuildFumoCategoryChoices();
-        if (_settingsCategory == FuiSecuritySettingsCatalog.SecurityCategoryId)
-            return BuildSecurityCategoryChoices();
-        if (_settingsCategory is { Length: > 0 } catId && FuiSettingCatalog.FindCategory(catId) is { } cat)
-            return SettingsCategoryChoices(cat);
+        if (FuiSettingsSections.Find(_settingsCategory) is { } section)
+            return SectionChoices(section);
         if (_picker is not null && !string.IsNullOrWhiteSpace(_picker.View.Query))
             return SettingsSearchChoices();
         return SettingsHubChoices();
     }
 
+    /// <summary>设置主页：按 Core 的三级骨架（基础类 / 大功能 / 其他）列出分区，与桌面端同构。</summary>
     private IReadOnlyList<FuiChoice> SettingsHubChoices()
     {
-        var categories = FuiSettingCatalog.ResolveCategories();
-        var choices = new List<FuiChoice>(categories.Count + 8)
+        var permissions = PermissionIndex();
+        var choices = new List<FuiChoice>(FuiSettingsSections.All.Count + 6);
+        foreach (var tier in FuFuCode.Core.SettingsSections.TierOrder)
         {
-            new(SettingsGroupPrefix + "分类", "设置分类")
-        };
-        var fumoInserted = false;
-        void AddFumoAndSecurityCategories()
-        {
-            if (fumoInserted) return;
-            fumoInserted = true;
-            var secCurrent = CurrentSecuritySettings();
-            var preview = $"{FuiFumoSettingsCatalog.CategoryPreview(CurrentFumoSettings())} · {FuiSecuritySettingsCatalog.KernelExtrasPreview(secCurrent)}";
-            choices.Add(new(
-                SettingsCategoryPrefix + FuiFumoSettingsCatalog.CategoryId,
-                FuiFumoSettingsCatalog.CategoryTitle,
-                preview,
-                SearchText: "fumo kernel 内核 影子 git 检查点 checkpoints shell 超时 联网搜索 写入隔离 沙箱 模型授权"));
-            var alwaysAllowCount = EffectiveDataRoot() is { Length: > 0 } r ? FuFuCode.Core.Security.ApprovalRuleStore.List(r).Count : 0;
-            choices.Add(new(
-                SettingsCategoryPrefix + FuiSecuritySettingsCatalog.SecurityCategoryId,
-                FuiSecuritySettingsCatalog.SecurityCategoryTitle,
-                FuiSecuritySettingsCatalog.SecurityCategoryPreview(secCurrent, alwaysAllowCount),
-                SearchText: "security safety 安全 安全中心 安全策略 拦截 脱敏 注入 审计 放行"));
+            var sections = FuiSettingsSections.All.Where(s => s.Tier == tier).ToArray();
+            if (sections.Length == 0) continue;
+            var tierTitle = FuFuCode.Core.SettingsSections.TierTitle(tier);
+            choices.Add(new(SettingsGroupPrefix + tierTitle, tierTitle));
+            foreach (var section in sections)
+            {
+                var lockedCount = section.Items.Count(item => IsItemLocked(item, permissions));
+                var preview = SectionPreview(section);
+                if (lockedCount > 0) preview += $" · 已锁 {lockedCount} 项";
+                choices.Add(new(
+                    SettingsCategoryPrefix + section.Id,
+                    section.Title,
+                    preview,
+                    SearchText: $"{section.Id} {section.Title} {string.Join(' ', section.Items.Select(i => i.Value))}"));
+            }
         }
-        foreach (var cat in categories)
-        {
-            if (cat.Id == "keys") AddFumoAndSecurityCategories();
-            var preview = FuiSettingCatalog.CategoryPreview(cat, _settings);
-            choices.Add(new(
-                SettingsCategoryPrefix + cat.Id,
-                cat.Title,
-                $"{cat.Description}\n当前：{preview}\n包含 {cat.SettingKeys.Count} 项配置 · Enter 进入二级菜单，或直接打字跨分类搜索",
-                SearchText: $"{cat.Id} {cat.Title} {cat.Description}"));
-        }
-        AddFumoAndSecurityCategories();
-        choices.Add(new(SettingsGroupPrefix + "配置管理", "配置管理"));
-        choices.Add(new(SettingsMetaPrefix + "show", "查看全部生效配置", $"配置文件：{_settingsStore.Path}"));
-        choices.Add(new(SettingsMetaPrefix + "reload", "从磁盘热重载配置", "外部编辑 fui/settings.json 与 settings.json 后立即热加载"));
-        choices.Add(new(SettingsMetaPrefix + "reset", "恢复全部默认配置", "打开确认对话框，将全部设置与快捷键恢复默认"));
         return choices;
     }
 
-    private IReadOnlyList<FuiChoice> BuildFumoCategoryChoices()
+    private IReadOnlyList<FuiChoice> SectionChoices(FuiSettingsSection section)
     {
-        var current = CurrentFumoSettings();
-        var sec = CurrentSecuritySettings();
-        var choices = new List<FuiChoice>(FuiFumoSettingsCatalog.Definitions.Count + FuiSecuritySettingsCatalog.KernelDefinitions.Count + 8)
+        var permissions = PermissionIndex();
+        var choices = new List<FuiChoice>(section.Items.Count + 4)
         {
-            new(SettingsBackValue, "← 返回设置主菜单"),
-            new(SettingsGroupPrefix + "运行与检查点", "运行与检查点")
+            new(SettingsBackValue, "← 返回设置主页")
         };
-        foreach (var def in FuiFumoSettingsCatalog.Definitions)
-            choices.Add(FuiFumoSettingsCatalog.BuildChoice(current, def));
-        var teamReports = CurrentTeamReportSettings();
-        choices.Add(new(SettingsGroupPrefix + FuiTeamSettingsCatalog.SectionTitle, FuiTeamSettingsCatalog.SectionTitle));
-        foreach (var def in FuiTeamSettingsCatalog.Definitions)
-            choices.Add(FuiTeamSettingsCatalog.BuildChoice(teamReports, def));
-        string? lastSection = null;
-        foreach (var def in FuiSecuritySettingsCatalog.KernelDefinitions)
-        {
-            if (!string.Equals(lastSection, def.Section, StringComparison.Ordinal))
-            {
-                choices.Add(new(SettingsGroupPrefix + def.Section, def.Section));
-                lastSection = def.Section;
-            }
-            choices.Add(FuiSecuritySettingsCatalog.BuildChoice(sec, def));
-        }
+        AppendSectionItems(choices, section, permissions);
         return choices;
     }
 
-    private IReadOnlyList<FuiChoice> BuildSecurityCategoryChoices()
-    {
-        var sec = CurrentSecuritySettings();
-        var alwaysAllowCount = EffectiveDataRoot() is { Length: > 0 } r ? FuFuCode.Core.Security.ApprovalRuleStore.List(r).Count : 0;
-        var choices = new List<FuiChoice>(FuiSecuritySettingsCatalog.SecurityDefinitions.Count + 10)
-        {
-            new(SettingsBackValue, "← 返回设置主菜单")
-        };
-        string? lastSection = null;
-        foreach (var def in FuiSecuritySettingsCatalog.SecurityDefinitions)
-        {
-            if (!string.Equals(lastSection, def.Section, StringComparison.Ordinal))
-            {
-                choices.Add(new(SettingsGroupPrefix + def.Section, def.Section));
-                lastSection = def.Section;
-            }
-            choices.Add(FuiSecuritySettingsCatalog.BuildChoice(sec, def));
-        }
-        choices.Add(new(SettingsGroupPrefix + "规则与放行", "规则与放行"));
-        choices.Add(new(FuiSecuritySettingsCatalog.ActionPrefix + "load-presets",
-            $"载入常用敏感路径预设  当前 {sec.FileRules.Count} 条"));
-        choices.Add(new(FuiSecuritySettingsCatalog.ActionPrefix + "clear-always-allow",
-            $"清空始终允许放行表  当前 {alwaysAllowCount} 条"));
-        choices.Add(new(FuiSecuritySettingsCatalog.ActionPrefix + "reset-security",
-            "重置安全策略为默认"));
-        return choices;
-    }
-
-    private IReadOnlyList<FuiChoice> SettingsCategoryChoices(FuiSettingCatalog.FuiSettingCategory category)
-    {
-        var choices = new List<FuiChoice>(category.SettingKeys.Count + 12)
-        {
-            new(SettingsBackValue, "← 返回设置主菜单", "按 Esc 或空搜索时按 Backspace 返回设置首页")
-        };
-
-        if (category.Id == "rendering")
-        {
-            choices.Add(new(SettingsGroupPrefix + "渲染预设", "渲染能力一键预设"));
-            choices.AddRange(BuildRenderPresetChoices());
-
-            choices.Add(new(SettingsGroupPrefix + "本机引擎与图表扩展", "本机引擎与图表扩展"));
-            choices.AddRange(BuildRenderExtensionAndProbeChoices());
-
-            choices.Add(new(SettingsGroupPrefix + "渲染参数", "渲染参数细调"));
-            foreach (var key in category.SettingKeys)
-            {
-                if (FuiSettingCatalog.Find(key) is { } def)
-                    choices.Add(BuildSettingChoice(def));
-            }
-            return choices;
-        }
-
-        string? lastGroup = null;
-        foreach (var key in category.SettingKeys)
-        {
-            if (FuiSettingCatalog.Find(key) is not { } def) continue;
-            if (!string.Equals(lastGroup, def.Group, StringComparison.Ordinal))
-            {
-                choices.Add(new(SettingsGroupPrefix + def.Group, def.Group));
-                lastGroup = def.Group;
-            }
-            choices.Add(BuildSettingChoice(def));
-        }
-        return choices;
-    }
-
+    /// <summary>跨分区搜索：全部分区平铺，分区名作为分组标题。</summary>
     private IReadOnlyList<FuiChoice> SettingsSearchChoices()
     {
-        var choices = new List<FuiChoice>(FuiSettingCatalog.Definitions.Count + FuiSettingCatalog.Groups.Length + 6)
+        var permissions = PermissionIndex();
+        var choices = new List<FuiChoice>(256);
+        foreach (var section in FuiSettingsSections.All)
         {
-            new(SettingsGroupPrefix + "渲染预设", "渲染能力一键预设")
-        };
-        choices.AddRange(BuildRenderPresetChoices());
-        foreach (var group in FuiSettingCatalog.Groups)
-        {
-            var definitions = FuiSettingCatalog.Definitions.Where(item => item.Group == group).ToArray();
-            if (definitions.Length == 0) continue;
-            choices.Add(new(SettingsGroupPrefix + group, group));
-            foreach (var definition in definitions)
-                choices.Add(BuildSettingChoice(definition));
+            choices.Add(new(SettingsGroupPrefix + section.Title, section.Title));
+            AppendSectionItems(choices, section, permissions, groupsAsSearchText: true);
         }
-        foreach (var extra in FuiSettingCatalog.Definitions.Where(item => !FuiSettingCatalog.Groups.Contains(item.Group, StringComparer.Ordinal)))
-            choices.Add(BuildSettingChoice(extra));
-        var fumoCurrent = CurrentFumoSettings();
-        choices.Add(new(SettingsGroupPrefix + FuiFumoSettingsCatalog.CategoryTitle, "FUMO 内核"));
-        foreach (var def in FuiFumoSettingsCatalog.Definitions)
-            choices.Add(FuiFumoSettingsCatalog.BuildChoice(fumoCurrent, def));
-        var teamCurrent = CurrentTeamReportSettings();
-        choices.Add(new(SettingsGroupPrefix + FuiTeamSettingsCatalog.SectionTitle, FuiTeamSettingsCatalog.SectionTitle));
-        foreach (var def in FuiTeamSettingsCatalog.Definitions)
-            choices.Add(FuiTeamSettingsCatalog.BuildChoice(teamCurrent, def));
-        var secCurrent = CurrentSecuritySettings();
-        foreach (var def in FuiSecuritySettingsCatalog.KernelDefinitions)
-            choices.Add(FuiSecuritySettingsCatalog.BuildChoice(secCurrent, def));
-        choices.Add(new(SettingsGroupPrefix + FuiSecuritySettingsCatalog.SecurityCategoryTitle, FuiSecuritySettingsCatalog.SecurityCategoryTitle));
-        foreach (var def in FuiSecuritySettingsCatalog.SecurityDefinitions)
-            choices.Add(FuiSecuritySettingsCatalog.BuildChoice(secCurrent, def));
         return choices;
+    }
+
+    private void AppendSectionItems(List<FuiChoice> choices, FuiSettingsSection section,
+        IReadOnlyDictionary<string, FuFuCode.Core.Backend.PolicyEntry> permissions, bool groupsAsSearchText = false)
+    {
+        string? group = null;
+        foreach (var item in section.Items)
+        {
+            switch (item.Kind)
+            {
+                case FuiSectionItemKind.Group:
+                    group = item.Value;
+                    // 搜索视图里分区名已是分组标题，小分组只并入搜索词，避免两级标题叠在一起。
+                    if (!groupsAsSearchText)
+                        choices.Add(new(SettingsGroupPrefix + section.Id + ":" + item.Value, item.Value));
+                    break;
+                case FuiSectionItemKind.Block:
+                    choices.AddRange(BuildSectionBlock(item.Value));
+                    break;
+                default:
+                    if (BuildSectionRow(item, permissions) is { } row)
+                        choices.Add(groupsAsSearchText && group is not null
+                            ? row with { SearchText = $"{row.SearchText} {section.Title} {group}" }
+                            : row);
+                    break;
+            }
+        }
+    }
+
+    private FuiChoice? BuildSectionRow(FuiSectionItem item, IReadOnlyDictionary<string, FuFuCode.Core.Backend.PolicyEntry> permissions)
+    {
+        switch (item.Kind)
+        {
+            case FuiSectionItemKind.Ui when FuiSettingCatalog.Find(item.Value) is { } def:
+            {
+                var choice = BuildSettingChoice(def);
+                var defaultValue = FuiSettingCatalog.GroupValue(new FuiSettings(), def);
+                return WithPermissionMetadata(choice, entry: null, locked: false, lockable: false, defaultValue);
+            }
+            case FuiSectionItemKind.Fumo when FuiFumoSettingsCatalog.Find(item.Value) is { } def:
+            {
+                var current = CurrentFumoSettings();
+                var choice = FuiFumoSettingsCatalog.BuildChoice(current, def);
+                choice = choice with { Detail = choice.Detail ?? def.Detail };
+                permissions.TryGetValue(def.Key, out var entry);
+                return WithPermissionMetadata(choice, entry, current.IsLocked(def.Key), lockable: true,
+                    def.FormatValue(new FuFuCode.Core.FumoSettings()));
+            }
+            case FuiSectionItemKind.Team when FuiTeamSettingsCatalog.Find(item.Value) is { } def:
+            {
+                var current = CurrentTeamReportSettings();
+                var choice = FuiTeamSettingsCatalog.BuildChoice(current, def);
+                choice = choice with { Detail = choice.Detail ?? def.Detail };
+                permissions.TryGetValue(def.Key, out var entry);
+                return WithPermissionMetadata(choice, entry, current.IsLocked(def.Key), lockable: true,
+                    def.FormatValue(new FuFuCode.Core.TeamReportSettings()));
+            }
+            case FuiSectionItemKind.Security when FuiSecuritySettingsCatalog.Find(item.Value) is { } def:
+            {
+                var current = CurrentSecuritySettings();
+                var choice = FuiSecuritySettingsCatalog.BuildChoice(current, def);
+                permissions.TryGetValue(def.Key, out var entry);
+                return WithPermissionMetadata(choice, entry,
+                    FuFuCode.Core.Security.SecurityPolicyKeys.IsLocked(current, def.Key), lockable: true,
+                    def.FormatValue(new FuFuCode.Core.Security.SecuritySettings()));
+            }
+            default:
+                return null;
+        }
+    }
+
+    private IEnumerable<FuiChoice> BuildSectionBlock(string block)
+    {
+        switch (block)
+        {
+            case FuiSettingsSections.BlockRenderPresets:
+                return BuildRenderPresetChoices();
+            case FuiSettingsSections.BlockRenderExtensions:
+                return BuildRenderExtensionAndProbeChoices();
+            case FuiSettingsSections.BlockSecurityActions:
+            {
+                var sec = CurrentSecuritySettings();
+                var alwaysAllowCount = EffectiveDataRoot() is { Length: > 0 } r ? FuFuCode.Core.Security.ApprovalRuleStore.List(r).Count : 0;
+                return
+                [
+                    new(FuiSecuritySettingsCatalog.ActionPrefix + "load-presets", $"载入常用敏感路径预设  当前 {sec.FileRules.Count} 条"),
+                    new(FuiSecuritySettingsCatalog.ActionPrefix + "clear-always-allow", $"清空始终允许放行表  当前 {alwaysAllowCount} 条"),
+                    new(FuiSecuritySettingsCatalog.ActionPrefix + "reset-security", "重置安全策略为默认"),
+                ];
+            }
+            case FuiSettingsSections.BlockConfigMeta:
+                return
+                [
+                    new(SettingsMetaPrefix + "show", "查看全部生效配置", $"配置文件：{_settingsStore.Path}"),
+                    new(SettingsMetaPrefix + "reload", "从磁盘热重载配置", "外部编辑 fui/settings.json 与 settings.json 后立即热加载"),
+                    new(SettingsMetaPrefix + "export", "导出带注释的配置模板", "写出 settings.example.jsonc 并复制路径"),
+                    new(SettingsMetaPrefix + "reset", "恢复全部默认配置", "打开确认对话框，将全部设置与快捷键恢复默认"),
+                ];
+            case FuiSettingsSections.BlockExtensionsLink:
+            {
+                var summary = ExtensionCounts() is var (enabled, total)
+                    ? total > 0 ? $"已启用 {enabled}/{total} · 启停、锁定与详情在扩展管理中操作" : "未发现已安装扩展"
+                    : "当前会话未挂载扩展运行时";
+                return [new(SettingsMetaPrefix + "extensions", "打开扩展管理  /extensions", summary)];
+            }
+            default:
+                return [];
+        }
+    }
+
+    private (int Enabled, int Total)? ExtensionCounts()
+    {
+        if (_active is not IFuiExtensionSession ext) return null;
+        var all = FuiExtensionsWorkbench.Statuses(ext).ToArray();
+        return (all.Count(e => e.Enabled), all.Length);
+    }
+
+    private string SectionPreview(FuiSettingsSection section)
+    {
+        var s = _settings;
+        switch (section.Id)
+        {
+            case FuFuCode.Core.SettingsSections.Appearance:
+                return $"{s.Theme} · {FuiBorderColors.FormatLabel(s.BorderColor)} · {s.ComposerShape} · " +
+                       (FuiSettingCatalog.IsRenderMaxEnabled(s) ? "渲染全开" : $"图形 {s.GraphicsMode} · 公式 {s.InlineMathMode}");
+            case FuFuCode.Core.SettingsSections.Shortcuts:
+                return $"{FuiKeyBindingCatalog.All.Count()} 项快捷键";
+            case FuFuCode.Core.SettingsSections.Security:
+            {
+                var alwaysAllowCount = EffectiveDataRoot() is { Length: > 0 } r ? FuFuCode.Core.Security.ApprovalRuleStore.List(r).Count : 0;
+                return FuiSecuritySettingsCatalog.SecurityCategoryPreview(CurrentSecuritySettings(), alwaysAllowCount);
+            }
+            case FuFuCode.Core.SettingsSections.Advanced:
+                return $"{FuiFumoSettingsCatalog.CategoryPreview(CurrentFumoSettings())} · {FuiSecuritySettingsCatalog.KernelExtrasPreview(CurrentSecuritySettings())}";
+            case FuFuCode.Core.SettingsSections.Extensions:
+                return ExtensionCounts() is var (enabled, total) && total > 0 ? $"已启用 {enabled}/{total}" : "扩展管理";
+            case FuFuCode.Core.SettingsSections.Terminal:
+                return $"滚轮 {(s.MouseWheel ? (s.WheelLines == 0 ? "自动" : $"{s.WheelLines}行") : "关")} · 键盘 {s.KeyboardProtocol} · 状态栏 {s.StatusSegments.Count} 段";
+            case FuFuCode.Core.SettingsSections.Notifications:
+                return $"声音 {(s.NotificationSound ? "开" : "关")} · 完成 {FuiAudioPlayer.LabelFor(s.SoundOnComplete)} · 确认 {FuiAudioPlayer.LabelFor(s.SoundOnAttention)}";
+            case FuFuCode.Core.SettingsSections.Background:
+                return FuiSettingCatalog.Find("exit-while-running") is { } exitDef ? FuiSettingCatalog.GroupValue(s, exitDef) : "";
+            case FuFuCode.Core.SettingsSections.Config:
+                return _settingsStore.Path;
+            case FuFuCode.Core.SettingsSections.Functions:
+                return $"思考 {(s.ShowThinking ? "开" : "关")} · 工具 {s.ToolDetail} · " +
+                       $"{(s.EnterScheme == FuiEnterProfiles.IdleSendId ? "Enter发送" : "Enter换行")} · 命名 {FuiSettingCatalog.AutoTitleModeLabel(s.AutoTitleMode, s.AutoTitleInterval)}";
+            default:
+                return $"{section.Items.Count(i => i.Kind is not (FuiSectionItemKind.Group or FuiSectionItemKind.Block))} 项";
+        }
+    }
+
+    private bool IsItemLocked(FuiSectionItem item, IReadOnlyDictionary<string, FuFuCode.Core.Backend.PolicyEntry> permissions) =>
+        item.Kind switch
+        {
+            FuiSectionItemKind.Fumo => CurrentFumoSettings().IsLocked(item.Value),
+            FuiSectionItemKind.Team => CurrentTeamReportSettings().IsLocked(item.Value),
+            FuiSectionItemKind.Security => FuFuCode.Core.Security.SecurityPolicyKeys.IsLocked(CurrentSecuritySettings(), item.Value),
+            _ => false
+        };
+
+    /// <summary>
+    /// 与模型经 kernel(permissions) 看到的同一份权限投影（前哨 + 三闸门 + 后哨）。
+    /// 设置页不持有运行中会话，因此以“人类视图”构造：不含会话审批与成员身份项。
+    /// </summary>
+    private IReadOnlyDictionary<string, FuFuCode.Core.Backend.PolicyEntry> PermissionIndex()
+    {
+        try
+        {
+            if (TryGetAppSettingsStore() is not { } app || TryGetSecurityPolicyStore() is not { } security)
+                return new Dictionary<string, FuFuCode.Core.Backend.PolicyEntry>();
+            var project = _active?.Project is { Length: > 0 } p ? p : Directory.GetCurrentDirectory();
+            var view = new FuFuCode.Core.Backend.PermissionCatalogService(app, security, host: null, project);
+            return view.ListEntries()
+                .GroupBy(e => e.Key, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
+        {
+            return new Dictionary<string, FuFuCode.Core.Backend.PolicyEntry>();
+        }
+    }
+
+    /// <summary>
+    /// 每一行统一附上权限模型的四个事实：模型可见性（闸门 1/2）、锁（闸门 3）、改动建议（后哨）与默认值（预填）。
+    /// 纯界面偏好不对模型开放，因此只有默认值，没有锁。
+    /// </summary>
+    private static FuiChoice WithPermissionMetadata(FuiChoice choice, FuFuCode.Core.Backend.PolicyEntry? entry,
+        bool locked, bool lockable, string? defaultValue)
+    {
+        var lines = new List<string>(4);
+        if (!string.IsNullOrWhiteSpace(choice.Detail)) lines.Add(choice.Detail!);
+        if (entry is { ModelExposed: true })
+        {
+            lines.Add(entry.PromptVisible ? "模型：开放 · 首轮提示词直接告知" : "模型：开放 · 按需经 kernel(permissions) 拉取");
+            if (AdvisoryLabel(entry.Advisory) is { } advisory) lines.Add($"改动建议：{advisory}");
+        }
+        else
+        {
+            lines.Add("模型：不开放（仅人类可改）");
+        }
+        if (!string.IsNullOrWhiteSpace(defaultValue)) lines.Add($"默认：{defaultValue}");
+        if (lockable)
+            lines.Add(locked ? "锁：已锁定（模型不可改 · Ctrl+L 解锁）" : "锁：未锁定（模型可改 · Ctrl+L 锁定）");
+        var search = locked
+            ? (choice.SearchText ?? choice.Label) + " 已锁 锁定 lock locked"
+            : choice.SearchText;
+        return choice with
+        {
+            Label = locked ? $"{choice.Label} [锁]" : choice.Label,
+            Detail = string.Join("\n", lines),
+            SearchText = search,
+        };
+    }
+
+    private static string? AdvisoryLabel(FuFuCode.Core.Backend.PolicyAdvisory advisory) => advisory switch
+    {
+        FuFuCode.Core.Backend.PolicyAdvisory.Safe => "无风险",
+        FuFuCode.Core.Backend.PolicyAdvisory.Risky => "有风险，改动需审慎",
+        FuFuCode.Core.Backend.PolicyAdvisory.AskHuman => "建议先征求人类意见",
+        FuFuCode.Core.Backend.PolicyAdvisory.ExplicitInstructionOnly => "仅在人类或项目明确要求时修改",
+        _ => null
+    };
+
+    private bool ToggleSettingLockInline(string key)
+    {
+        if (FuiFumoSettingsCatalog.Find(key) is { } fumoDef)
+        {
+            var locked = !CurrentFumoSettings().IsLocked(fumoDef.Key);
+            if (!ApplyFumoSettings(s => s.WithLocked(fumoDef.Key, locked),
+                $"{(locked ? "已锁定" : "已解锁")}：{fumoDef.Label}", statusOnly: true))
+                return false;
+            RefreshSettingsPickerInPlace();
+            return true;
+        }
+        if (FuiTeamSettingsCatalog.Find(key) is { } teamDef)
+        {
+            var locked = !CurrentTeamReportSettings().IsLocked(teamDef.Key);
+            if (!ApplyTeamReportSettings(r => r.WithLocked(teamDef.Key, locked),
+                $"{(locked ? "已锁定" : "已解锁")}：{teamDef.Label}", statusOnly: true))
+                return false;
+            RefreshSettingsPickerInPlace();
+            return true;
+        }
+        if (FuiSecuritySettingsCatalog.Find(key) is { } secDef && FuFuCode.Core.Security.SecurityPolicyKeys.IsKnown(secDef.Key))
+        {
+            var locked = !FuFuCode.Core.Security.SecurityPolicyKeys.IsLocked(CurrentSecuritySettings(), secDef.Key);
+            if (!ApplySecuritySettings(s => FuFuCode.Core.Security.SecurityPolicyKeys.WithLocked(s, secDef.Key, locked),
+                $"{(locked ? "已锁定" : "已解锁")}：{secDef.Label}", statusOnly: true))
+                return false;
+            RefreshSettingsPickerInPlace();
+            return true;
+        }
+        return false;
+    }
+
+    private bool TrySetSettingLock(string key, string rawValue)
+    {
+        bool locked;
+        if (FuiFumoSettingsCatalog.Find(key) is { } fumoDef)
+        {
+            try { locked = FuFuCode.Core.Security.SecurityPolicyKeys.ParseBool(rawValue, key + ".locked"); }
+            catch (ArgumentException ex) { Error(ex.Message); return true; }
+            ApplyFumoSettings(s => s.WithLocked(fumoDef.Key, locked), $"{(locked ? "已锁定" : "已解锁")}：{fumoDef.Label}");
+            return true;
+        }
+        if (FuiTeamSettingsCatalog.Find(key) is { } teamDef)
+        {
+            try { locked = FuFuCode.Core.Security.SecurityPolicyKeys.ParseBool(rawValue, key + ".locked"); }
+            catch (ArgumentException ex) { Error(ex.Message); return true; }
+            ApplyTeamReportSettings(r => r.WithLocked(teamDef.Key, locked), $"{(locked ? "已锁定" : "已解锁")}：{teamDef.Label}");
+            return true;
+        }
+        if (FuiSecuritySettingsCatalog.Find(key) is { } secDef && FuFuCode.Core.Security.SecurityPolicyKeys.IsKnown(secDef.Key))
+        {
+            try { locked = FuFuCode.Core.Security.SecurityPolicyKeys.ParseBool(rawValue, key + ".locked"); }
+            catch (ArgumentException ex) { Error(ex.Message); return true; }
+            ApplySecuritySettings(s => FuFuCode.Core.Security.SecurityPolicyKeys.WithLocked(s, secDef.Key, locked),
+                $"{(locked ? "已锁定" : "已解锁")}：{secDef.Label}");
+            return true;
+        }
+        if (FuFuCode.Core.Security.SecurityPolicyKeys.IsKnown(key))
+        {
+            try { locked = FuFuCode.Core.Security.SecurityPolicyKeys.ParseBool(rawValue, key + ".locked"); }
+            catch (ArgumentException ex) { Error(ex.Message); return true; }
+            ApplySecuritySettings(s => FuFuCode.Core.Security.SecurityPolicyKeys.WithLocked(s, key, locked),
+                $"{(locked ? "已锁定" : "已解锁")}：{key}");
+            return true;
+        }
+        return false;
+    }
+
+    private void RefreshSettingsPickerInPlace()
+    {
+        if (_picker is not null && _pickerAction == "settings")
+            _picker.ReplaceChoices(CurrentSettingsChoices());
+        Dirty = true;
     }
 
     private FuiChoice BuildSettingChoice(FuiSettingDefinition definition)
@@ -1553,12 +1696,12 @@ internal sealed partial class TuiController
         }
         if (key.StartsWith(RenderPresetPrefix, StringComparison.Ordinal))
         {
-            ApplyRenderPresetAndNotify(key[RenderPresetPrefix.Length..], reopenCategory: categoryId ?? "rendering");
+            ApplyRenderPresetAndNotify(key[RenderPresetPrefix.Length..], reopenCategory: categoryId ?? FuFuCode.Core.SettingsSections.Appearance);
             return;
         }
         if (key.StartsWith(RenderExtPrefix, StringComparison.Ordinal))
         {
-            ToggleRenderExtension(key[RenderExtPrefix.Length..], reopenCategory: categoryId ?? "rendering");
+            ToggleRenderExtension(key[RenderExtPrefix.Length..], reopenCategory: categoryId ?? FuFuCode.Core.SettingsSections.Appearance);
             return;
         }
         if (key == RenderProbeDoctorValue)

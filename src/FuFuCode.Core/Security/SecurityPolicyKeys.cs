@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Numerics;
 using FuFuCode.Core.Backend;
 
 namespace FuFuCode.Core.Security;
@@ -57,9 +58,50 @@ public static class SecurityPolicyKeys
 
     private static readonly HashSet<string> KeySet = new(AllKeys, StringComparer.OrdinalIgnoreCase);
 
-    public static bool IsKnown(string key) => !string.IsNullOrWhiteSpace(key) && KeySet.Contains(key.Trim());
+    public static bool IsKnown(string key) => !string.IsNullOrWhiteSpace(key) &&
+        (KeySet.Contains(key.Trim()) || TryParseModelGrantKey(key.Trim(), out _));
 
-    public static object? Read(SecuritySettings s, string key) => key.Trim().ToLowerInvariant() switch
+    public static bool TryParseModelGrantKey(string key, out ModelGrant flag)
+    {
+        flag = ModelGrant.None;
+        const string prefix = "fumo.model-grant.";
+        if (string.IsNullOrWhiteSpace(key)) return false;
+        var trimmed = key.Trim();
+        if (!trimmed.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
+        var suffix = trimmed[prefix.Length..];
+        if (Enum.TryParse<ModelGrant>(suffix, ignoreCase: true, out var parsed) &&
+            parsed != ModelGrant.None && parsed != ModelGrant.All && (parsed & ~ModelGrant.All) == 0 &&
+            BitOperations.PopCount((uint)parsed) == 1)
+        {
+            flag = parsed;
+            return true;
+        }
+        return false;
+    }
+
+    public static string CanonicalKey(string key)
+    {
+        var trimmed = key.Trim();
+        if (TryParseModelGrantKey(trimmed, out var flag))
+            return "fumo.model-grant." + flag.ToString().ToLowerInvariant();
+        return AllKeys.FirstOrDefault(k => string.Equals(k, trimmed, StringComparison.OrdinalIgnoreCase))
+            ?? trimmed.ToLowerInvariant();
+    }
+
+    public static bool IsLocked(SecuritySettings s, string key) => s.IsLocked(CanonicalKey(key));
+
+    public static SecuritySettings WithLocked(SecuritySettings s, string key, bool locked)
+    {
+        var canonical = CanonicalKey(key);
+        if (!IsKnown(canonical)) throw new ArgumentException($"未知策略键：{key}");
+        return s.WithLocked(canonical, locked);
+    }
+
+    public static object? Read(SecuritySettings s, string key)
+    {
+        if (TryParseModelGrantKey(key, out var grantFlag))
+            return s.ModelGrants.HasFlag(grantFlag);
+        return key.Trim().ToLowerInvariant() switch
     {
         WriteIsolation => s.WriteIsolation,
         DisableIsolationInFull => s.DisableIsolationInFullMode,
@@ -93,11 +135,20 @@ public static class SecurityPolicyKeys
         SecurityLocalHttp => s.LocalHttpAction.ToString().ToLowerInvariant(),
         _ => throw new ArgumentException($"未知策略键：{key}")
     };
+    }
 
     /// <summary>OS 写入隔离（fumo.write-isolation）当前仅支持 Windows；Linux 3.0 暂时标记不支持。</summary>
     public static bool IsWriteIsolationSupported => OperatingSystem.IsWindows();
 
-    public static SecuritySettings Apply(SecuritySettings s, string key, string rawValue) => key.Trim().ToLowerInvariant() switch
+    public static SecuritySettings Apply(SecuritySettings s, string key, string rawValue)
+    {
+        if (TryParseModelGrantKey(key, out var grantFlag))
+        {
+            var enabled = ParseBool(rawValue, key);
+            var nextGrants = enabled ? (s.ModelGrants | grantFlag) : (s.ModelGrants & ~grantFlag);
+            return s with { ModelGrants = nextGrants };
+        }
+        return key.Trim().ToLowerInvariant() switch
     {
         WriteIsolation => ApplyWriteIsolation(s, rawValue, key),
         DisableIsolationInFull => s with { DisableIsolationInFullMode = ParseBool(rawValue, key) },
@@ -131,6 +182,7 @@ public static class SecurityPolicyKeys
         SecurityLocalHttp => s with { LocalHttpAction = ParseAction(rawValue, key) },
         _ => throw new ArgumentException($"未知策略键：{key}")
     };
+    }
 
     private static SecuritySettings ApplyWriteIsolation(SecuritySettings s, string rawValue, string key)
     {

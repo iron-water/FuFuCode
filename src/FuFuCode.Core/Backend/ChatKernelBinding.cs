@@ -10,4 +10,7 @@ public sealed record ChatKernelBinding(KernelHost Host, Func<IEnumerable<Capabil
 {
     /// <summary>仅逻辑 fork 会话使用。每次通过宿主绑定取得短租约，由调用方释放。</summary>
     public Func<WorkspaceBranch.Lease>? LogicalLeaseFactory { get; init; }
+
+    /// <summary>宿主或组合根注入的扩展运行时，供统一权限治理读写启停与锁状态。</summary>
+    public Extensions.ExtensionRuntime? Extensions { get; init; }
 }

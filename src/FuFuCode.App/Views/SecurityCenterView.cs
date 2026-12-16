@@ -153,7 +153,8 @@ public sealed class SecurityCenterView : UserControl
         return box;
     }
 
-    private Border Toggle(string title, bool value, Func<SecuritySettings, bool, SecuritySettings> change, string id, string? icon = null)
+    private Border Toggle(string title, bool value, Func<SecuritySettings, bool, SecuritySettings> change, string id,
+        string? icon = null, string? lockKey = null)
     {
         var toggle = new ToggleSwitch { IsChecked = value, OnContent = "", OffContent = "" };
         AutomationProperties.SetAutomationId(toggle, id);
@@ -167,7 +168,31 @@ public sealed class SecurityCenterView : UserControl
             toggle.IsChecked = !toggle.IsChecked;
             reverting = false;
         };
-        return SettingsLayout.ToggleRow(title, null, toggle, icon);
+        var row = SettingsLayout.ToggleRow(title, null, toggle, icon);
+        if (lockKey is not null && row.Child is Grid grid && grid.Children.OfType<Border>().FirstOrDefault()?.Child is StackPanel host)
+            host.Children.Add(PolicyLockButton(lockKey, id + "-lock"));
+        return row;
+    }
+
+    private Button PolicyLockButton(string lockKey, string id)
+    {
+        var button = new Button { Padding = new Thickness(8, 3), VerticalAlignment = VerticalAlignment.Center };
+        button.Classes.Add("subtle");
+        AutomationProperties.SetAutomationId(button, id);
+        void Sync()
+        {
+            var locked = _model is not null && SecurityPolicyKeys.IsLocked(_model.Settings, lockKey);
+            button.Content = locked ? "已锁" : "未锁";
+            AutomationProperties.SetName(button, locked ? $"解锁 {lockKey}" : $"锁定 {lockKey}");
+        }
+        button.Click += (_, _) =>
+        {
+            if (_model is null) return;
+            var nextLocked = !SecurityPolicyKeys.IsLocked(_model.Settings, lockKey);
+            if (_model.Save(s => SecurityPolicyKeys.WithLocked(s, lockKey, nextLocked))) Sync();
+        };
+        Sync();
+        return button;
     }
 
     private Border Link(string title, string? summary, string page, string icon) =>
@@ -182,7 +207,7 @@ public sealed class SecurityCenterView : UserControl
             Button("取消", () => resetConfirm.IsVisible = false)));
 
         Group("安全策略",
-            Toggle("启用安全策略", s.Enabled, (x, v) => x with { Enabled = v }, "security-enabled", "ShieldCheckmark"),
+            Toggle("启用安全策略", s.Enabled, (x, v) => x with { Enabled = v }, "security-enabled", "ShieldCheckmark", SecurityPolicyKeys.SecurityEnabled),
             SettingsLayout.Row("重置安全策略", null, Button("重置为默认", () => resetConfirm.IsVisible = true, "security-reset"), "ArrowUndo"));
         _body.Children.Add(resetConfirm);
 
@@ -193,7 +218,7 @@ public sealed class SecurityCenterView : UserControl
 
         Group("内容与约束",
             Link("敏感信息保护", $"{(s.SensitiveDataProtectionEnabled ? "开" : "关")} · {s.SecretRules.Count(r => r.Enabled)} 条规则", "security.sensitive", "Key"),
-            Toggle("注入特征拦截", s.InjectionProtectionEnabled, (x, v) => x with { InjectionProtectionEnabled = v }, "security-injection", "ShieldError"),
+            Toggle("注入特征拦截", s.InjectionProtectionEnabled, (x, v) => x with { InjectionProtectionEnabled = v }, "security-injection", "ShieldError", SecurityPolicyKeys.SecurityInjectionProtection),
             Link("系统提示约束", $"{s.ReviewInstructions.Count} 条", "security.prompts", "Document"));
 
         var allowCount = _model.ApprovalRules().Count;
@@ -270,7 +295,7 @@ public sealed class SecurityCenterView : UserControl
     {
         Group("高危命令检测",
             Toggle("高危命令风险检测", _model!.Settings.BehaviorReviewEnabled,
-                (s, v) => s with { BehaviorReviewEnabled = v }, "security-high-risk-command", "Terminal"));
+                (s, v) => s with { BehaviorReviewEnabled = v }, "security-high-risk-command", "Terminal", SecurityPolicyKeys.SecurityHighRiskCommand));
 
         var program = Input("程序名，例如 diskpart", "security-blocked-program");
         var blockedRows = new List<Control>
@@ -295,10 +320,12 @@ public sealed class SecurityCenterView : UserControl
     private void Network()
     {
         Group("明文 HTTP 策略",
-            SettingsLayout.Row("明文 HTTP 远程连接", null, Choice(_model!.Settings.RemoteHttpAction,
-                value => _model.Save(s => s with { RemoteHttpAction = value }), "明文 HTTP 远程连接")),
-            SettingsLayout.Row("明文 HTTP 本地连接", null, Choice(_model.Settings.LocalHttpAction,
-                value => _model.Save(s => s with { LocalHttpAction = value }), "明文 HTTP 本地连接")));
+            SettingsLayout.Row("明文 HTTP 远程连接", null, Actions(
+                Choice(_model!.Settings.RemoteHttpAction, value => _model.Save(s => s with { RemoteHttpAction = value }), "明文 HTTP 远程连接"),
+                PolicyLockButton(SecurityPolicyKeys.SecurityRemoteHttp, "security-remote-http-lock"))),
+            SettingsLayout.Row("明文 HTTP 本地连接", null, Actions(
+                Choice(_model.Settings.LocalHttpAction, value => _model.Save(s => s with { LocalHttpAction = value }), "明文 HTTP 本地连接"),
+                PolicyLockButton(SecurityPolicyKeys.SecurityLocalHttp, "security-local-http-lock"))));
         RuleEditor("域名规则", "域名，例如 api.example.com 或 *.example.com", "network", s => s.NetworkRules, (s, x) => s with { NetworkRules = x });
     }
 
@@ -333,7 +360,7 @@ public sealed class SecurityCenterView : UserControl
         var s = _model!.Settings;
         Group("敏感信息保护",
             Toggle("敏感信息保护", s.SensitiveDataProtectionEnabled,
-                (x, v) => x with { SensitiveDataProtectionEnabled = v }, "security-sensitive-switch", "Key"));
+                (x, v) => x with { SensitiveDataProtectionEnabled = v }, "security-sensitive-switch", "Key", SecurityPolicyKeys.SecuritySensitiveData));
 
         var name = Input("规则名称", "security-secret-name", 100);
         var pattern = Input("正则表达式", "security-secret-pattern", 2048);
@@ -419,7 +446,7 @@ public sealed class SecurityCenterView : UserControl
 
         Group("安全审计",
             Toggle("记录安全事件", _model!.Settings.AuditEnabled,
-                (x, v) => x with { AuditEnabled = v }, "security-audit-enabled", "History"),
+                (x, v) => x with { AuditEnabled = v }, "security-audit-enabled", "History", SecurityPolicyKeys.SecurityAudit),
             SettingsLayout.Row("最近 100 条", null, Actions(
                 Button("刷新", () => { _model.Refresh(); Render(); }, "security-refresh-audit"),
                 Button("导出", ExportAudit, "security-export-audit"),

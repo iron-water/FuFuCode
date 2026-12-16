@@ -38,7 +38,8 @@ public sealed record ExtensionStatus(
     bool ExplicitChoice,
     bool Offered,
     ExtensionPhase Phase,
-    string? Error)
+    string? Error,
+    bool Locked = false)
 {
     public string Id => Package.Id;
     public ExtensionManifest Manifest => Package.Manifest;
@@ -154,6 +155,14 @@ public sealed class ExtensionRuntime : IAsyncDisposable
         await ConvergeAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>锁定或解锁单个扩展的启停开关（锁定时禁止模型通过工具修改）。</summary>
+    public async Task SetLockedAsync(string id, bool locked, CancellationToken cancellationToken = default)
+    {
+        if (_catalog.Find(id) is null) throw new ArgumentException($"没有找到扩展 '{id}'。", nameof(id));
+        State.SetLocked(id, locked);
+        await ConvergeAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     /// <summary>清除显式启停覆写并回到清单默认值。</summary>
     public async Task ResetAsync(string id, CancellationToken cancellationToken = default)
     {
@@ -195,13 +204,17 @@ public sealed class ExtensionRuntime : IAsyncDisposable
                 : !enabled ? ExtensionPhase.Disabled
                 : status.TryGetValue(ModuleId(package.Id), out var node) && node.State == ModuleState.Active ? ExtensionPhase.Active
                 : ExtensionPhase.Waiting;
-            return new ExtensionStatus(package, enabled, State.Explicit(package.Id) is not null, offered, phase, error);
+            return new ExtensionStatus(package, enabled, State.Explicit(package.Id) is not null, offered, phase, error,
+                State.IsLocked(package.Id));
         }).ToArray();
     }
 
     /// <summary>会话绑定：宿主服务即本运行时的服务表，扩展工具与扩展 System 段实时拉取。</summary>
     public ChatKernelBinding Bind(KernelHost host) =>
-        new(host with { ApplicationServices = Services }, () => Tools.Capabilities, ComposePrompt);
+        new(host with { ApplicationServices = Services }, () => Tools.Capabilities, ComposePrompt)
+        {
+            Extensions = this
+        };
 
     public ExtensionStatus? Status(string id) => List().FirstOrDefault(s => string.Equals(s.Id, id, StringComparison.OrdinalIgnoreCase));
 

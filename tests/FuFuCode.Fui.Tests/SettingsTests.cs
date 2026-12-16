@@ -122,16 +122,16 @@ internal static class SettingsTests
             Key(ui, ConsoleKey.Enter, ctrl: true);
             var overlay = ui.View().Overlay!;
             Eq("设置", overlay.Title, "settings picker title");
-            Require(overlay.Items.Any(item => item.Value == "settings-cat:appearance" && item.Label == "外观与主题" &&
-                        item.Detail?.Contains("当前：", StringComparison.Ordinal) == true) &&
-                    overlay.Items.Any(item => item.Value == "settings-cat:rendering" && item.Label == "渲染与能力") &&
-                    overlay.Items.Any(item => item.Value == "settings-cat:keys" && item.Label == "快捷键") &&
-                    overlay.Items.Any(item => item.Value == "settings-meta:show" && item.Label == "查看全部生效配置") &&
-                    overlay.Items.Count <= 14,
+            Require(overlay.Items.Any(item => item.Value == "settings-cat:appearance" && item.Label == "外观" &&
+                        !string.IsNullOrWhiteSpace(item.Detail)) &&
+                    overlay.Items.Any(item => item.Value == "settings-cat:advanced" && item.Label == "高级") &&
+                    overlay.Items.Any(item => item.Value == "settings-cat:shortcuts" && item.Label == "键盘快捷键") &&
+                    overlay.Items.Any(item => item.Value == "settings-cat:config" && item.Label == "配置文件") &&
+                    overlay.Items.Count <= 20,
                 "settings root presents clean left-column titles without mixed emojis or inline clutter");
             // Entering a category opens its level-2 submenu; Esc pops back to level-1 hub.
             Key(ui, ConsoleKey.Enter);
-            Eq("设置 › 外观与主题", ui.View().Overlay?.Title, "entering first category opens level-2 submenu");
+            Eq("设置 › 外观", ui.View().Overlay?.Title, "entering first category opens level-2 submenu");
             Require(ui.View().Overlay!.Items.Any(item => item.Value == "theme" && item.Label.Contains("auto")),
                 "level-2 submenu shows current setting values");
             Key(ui, ConsoleKey.Escape);
@@ -472,7 +472,7 @@ internal static class SettingsTests
                 var renderUi = new TuiController(new Session(), CancellationToken.None, renderRoot.FullName, renderStore);
                 Type(renderUi, "/settings rendering");
                 Key(renderUi, ConsoleKey.Enter, ctrl: true);
-                Eq("设置 › 渲染与能力", renderUi.View().Overlay?.Title, "/settings rendering opens rendering submenu directly");
+                Eq("设置 › 外观", renderUi.View().Overlay?.Title, "/settings rendering opens rendering submenu directly");
                 Require(renderUi.View().Overlay!.Items.Any(i => i.Value == "render-preset:max") &&
                         renderUi.View().Overlay!.Items.Any(i => i.Value == "graphics-mode") &&
                         renderUi.View().Overlay!.Items.Any(i => i.Value == "render-probe:doctor"),
@@ -884,7 +884,7 @@ internal static class SettingsTests
             Type(ui, "/settings");
             Key(ui, ConsoleKey.Enter, ctrl: true);
             var hub = ui.View().Overlay!;
-            Require(hub.Items.Any(item => item.Value == "settings-cat:fumo" && item.Label == "FUMO 内核"),
+            Require(hub.Items.Any(item => item.Value == "settings-cat:advanced" && item.Label == "高级"),
                 "settings hub lists FUMO 内核 category");
             Require(!File.Exists(Path.Combine(root.FullName, "settings.json")),
                 "merely viewing /settings hub does not create global settings.json");
@@ -894,7 +894,7 @@ internal static class SettingsTests
             Type(ui, "/settings fumo");
             Key(ui, ConsoleKey.Enter, ctrl: true);
             var sub = ui.View().Overlay!;
-            Eq("设置 › FUMO 内核", sub.Title, "/settings fumo opens FUMO 内核 submenu");
+            Eq("设置 › 高级", sub.Title, "/settings fumo opens FUMO 内核 submenu");
             var cpIdx = sub.Items.ToList().FindIndex(i => i.Value == "fumo.checkpoints");
             Require(cpIdx >= 0, "FUMO 内核 submenu contains fumo.checkpoints");
             // Move selection to fumo.checkpoints (skip back + group header -> first setting).
@@ -962,6 +962,39 @@ internal static class SettingsTests
             Key(ui, ConsoleKey.Enter, ctrl: true);
             Eq(null, new FuFuCode.Core.AppSettingsStore(new FuFuCode.Core.AppDataLayout(root.FullName)).Current.TeamReports,
                 "resetting team report settings to defaults clears TeamReports block");
+
+            // Three-gate lock controls via /settings set <key>.locked & Ctrl+L inside picker
+            Type(ui, "/settings set fumo.native-web-search.locked true");
+            Key(ui, ConsoleKey.Enter, ctrl: true);
+            Type(ui, "/settings set team.completion-delivery.locked true");
+            Key(ui, ConsoleKey.Enter, ctrl: true);
+            Type(ui, "/settings set security.enabled.locked true");
+            Key(ui, ConsoleKey.Enter, ctrl: true);
+            var lockedApp = new FuFuCode.Core.AppSettingsStore(new FuFuCode.Core.AppDataLayout(root.FullName)).Current;
+            var lockedSec = new FuFuCode.Core.Security.SecurityPolicyStore(root.FullName).Current;
+            Require((lockedApp.Fumo ?? new FuFuCode.Core.FumoSettings()).IsLocked("fumo.native-web-search") &&
+                    lockedApp.EffectiveTeamReports.IsLocked(FuFuCode.Core.SettingKeys.TeamCompletionDelivery) &&
+                    lockedSec.IsLocked(FuFuCode.Core.Security.SecurityPolicyKeys.SecurityEnabled),
+                "FUI /settings set *.locked persists locks across Fumo, TeamReports and SecuritySettings");
+
+            Type(ui, "/settings fumo");
+            Key(ui, ConsoleKey.Enter, ctrl: true);
+            var lockedItem = ui.View().Overlay!.Items.First(i => i.Value == "fumo.native-web-search");
+            Require(lockedItem.Label.Contains("[锁]", StringComparison.Ordinal) &&
+                    (lockedItem.Detail?.Contains("已锁定", StringComparison.Ordinal) == true),
+                "FUI /settings submenu renders [锁] badge and lock detail");
+            Key(ui, ConsoleKey.Escape);
+            Key(ui, ConsoleKey.Escape);
+
+            Type(ui, "/settings fumo");
+            Key(ui, ConsoleKey.Enter, ctrl: true);
+            while (ui.View().Overlay!.Items[ui.View().Overlay!.Selected].Value != "fumo.native-web-search")
+                Key(ui, ConsoleKey.DownArrow);
+            Key(ui, ConsoleKey.L, ctrl: true);
+            Require(!(new FuFuCode.Core.AppSettingsStore(new FuFuCode.Core.AppDataLayout(root.FullName)).Current.Fumo?.IsLocked("fumo.native-web-search") ?? false),
+                "Ctrl+L inside FUI /settings toggles lock state cleanly");
+            Key(ui, ConsoleKey.Escape);
+            Key(ui, ConsoleKey.Escape);
 
             // FUI CLI flags
             Eq("off", TuiOptions.Parse(["--no-checkpoints"]).CheckpointsMode, "fui --no-checkpoints parses off");

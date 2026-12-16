@@ -402,7 +402,7 @@ internal sealed partial class TuiController
                 });
                 return;
 
-            case "enable" or "disable" or "reset" or "retry" or "info":
+            case "enable" or "disable" or "lock" or "unlock" or "reset" or "retry" or "info":
                 if (rest.Length == 0)
                 {
                     Error($"用法：/extensions {verb} <扩展 ID>");
@@ -436,7 +436,7 @@ internal sealed partial class TuiController
     {
         var sep = trimmed.IndexOfAny([' ', '\t']);
         var verb = (sep < 0 ? trimmed : trimmed[..sep]).ToLowerInvariant();
-        return verb is "enable" or "disable" or "reset" or "retry" or "rescan" or "info";
+        return verb is "enable" or "disable" or "lock" or "unlock" or "reset" or "retry" or "rescan" or "info";
     }
 
     private void OpenExtensionsPicker(IFuiExtensionSession extSession, string query = "", string? selectedValue = null)

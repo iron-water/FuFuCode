@@ -28,7 +28,8 @@ public static class NativeSessionFactory
         Func<IEnumerable<Capability>>? extensionTools = null, Func<string?>? extensionPrompt = null,
         string? persistFilePath = null, string? apiKey = null,
         bool supportsImages = true, SkillRegistry? skills = null, McpManager? mcp = null,
-        KernelHost? host = null, Func<bool>? projectTrusted = null)
+        KernelHost? host = null, Func<bool>? projectTrusted = null,
+        Extensions.ExtensionRuntime? extensions = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
         // run_command 的默认 shell、超时等高级设置按存储实时读取。
@@ -105,6 +106,18 @@ public static class NativeSessionFactory
             projectTrusted: projectTrusted) { AgentGrantsProvider = CurrentGrants, TeamIdProvider = SharedScriptTeam };
         PureCSharpAgentEngine? activeEngine = null;
         NativeCSharpChatSession? activeChat = null;
+        var governance = new PermissionCatalogService(
+            settings,
+            evaluator.Store,
+            host,
+            projectRoot,
+            extensions,
+            projectTrusted,
+            level =>
+            {
+                activeChat?.SyncApprovalFromGovernance(level);
+                return null;
+            });
         var kernelTool = KernelCapability.For(
             log,
             permissions: host.Permissions,
@@ -143,7 +156,8 @@ public static class NativeSessionFactory
                     MemberDefaultModel: memberPolicy.DefaultModel,
                     MemberDefaultEffort: memberPolicy.DefaultEffort,
                     MemberAllowedModels: memberPolicy.AllowedModels);
-            });
+            },
+            governance: governance);
         var builtin = new ProductionToolDispatcher(workspaceRoot) { SecurityEvaluator = evaluator, CommandServices = host.ApplicationServices,
             ProcessEnvironment = host.ProcessEnvironment,
             LogicalLeaseFactory = logicalLeaseFactory,
@@ -301,7 +315,10 @@ public static class NativeSessionFactory
             projectInstructionsMaxChars: parameters.ProjectDocMaxChars
                 ?? current.Fumo?.ProjectDocMaxChars ?? FumoSettings.DefaultProjectDocMaxChars,
             rulesMaxChars: parameters.RulesMaxChars
-                ?? current.Fumo?.RulesMaxChars ?? FumoSettings.DefaultRulesMaxChars);
+                ?? current.Fumo?.RulesMaxChars ?? FumoSettings.DefaultRulesMaxChars)
+        {
+            Governance = governance
+        };
 
         chat.RefreshSources = async token =>
         {

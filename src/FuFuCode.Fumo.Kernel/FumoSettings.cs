@@ -19,7 +19,9 @@ public sealed record FumoSettings(
     // RULES.md 恒定生效规则正文的总字符预算；项目 .fumo/kernel.json 可覆盖。
     int RulesMaxChars = FumoSettings.DefaultRulesMaxChars,
     // 允许模型在 run_command 中显式传入 timeout_seconds 覆写单次命令超时；关闭后从工具 schema 移除并在运行时拒绝。
-    bool AllowCommandTimeoutOverride = true)
+    bool AllowCommandTimeoutOverride = true,
+    // 三闸门权限锁：被锁定的 fumo.* 键仅人类可解锁，未锁项模型可按建议等级修改。
+    IReadOnlyList<string>? LockedKeys = null)
 {
     public const int DefaultCommandTimeoutSeconds = 300;
     public const int MaxCommandTimeoutSeconds = 3600;
@@ -36,6 +38,20 @@ public sealed record FumoSettings(
 
     public string EffectiveCheckpoints =>
         string.IsNullOrWhiteSpace(Checkpoints) ? CheckpointsAuto : Checkpoints;
+
+    public bool IsLocked(string key) =>
+        !string.IsNullOrWhiteSpace(key) && LockedKeys is { Count: > 0 } &&
+        LockedKeys.Any(k => string.Equals(k, key.Trim(), StringComparison.OrdinalIgnoreCase));
+
+    public FumoSettings WithLocked(string key, bool locked)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(key);
+        var trimmed = key.Trim();
+        var set = new HashSet<string>(LockedKeys ?? [], StringComparer.OrdinalIgnoreCase);
+        if (locked) set.Add(trimmed);
+        else set.Remove(trimmed);
+        return this with { LockedKeys = set.Count == 0 ? null : set.Order(StringComparer.OrdinalIgnoreCase).ToArray() };
+    }
 
     public static bool IsValidCheckpointsMode(string? value) =>
         value is CheckpointsAuto or CheckpointsOn or CheckpointsOff;

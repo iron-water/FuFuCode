@@ -87,7 +87,7 @@ internal static class InteractiveAskAudioAndTitleTests
             Type(ui, "/settings notifications");
             Submit(ui);
             var view = ui.View();
-            Require(view.Overlay is { Title: var title } && title.Contains("通知与提示音", StringComparison.Ordinal),
+            Require(view.Overlay is { Title: var title } && title.Contains("通知", StringComparison.Ordinal),
                 $"/settings notifications opens dedicated notification & audio submenu (got overlay={view.Overlay?.Title ?? "<null>"}, draft={view.Draft})");
 
             // Select "sound-complete" and press Enter to open 1-click audition picker.
