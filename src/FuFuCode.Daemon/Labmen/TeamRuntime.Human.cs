@@ -18,7 +18,7 @@ internal sealed partial class TeamRuntime
                 if (_store.ForMember(info.Id) is { } existing)
                 {
                     var member = Member(existing, info.Id);
-                    if (member.Identity?.MemberId != info.Id || member.State is "ended" or "failed" or "canceled")
+                    if (member.Identity?.MemberId != info.Id || CannotAct(member))
                         throw new InvalidOperationException("成员已结束或没有有效身份。");
                     return existing.Id;
                 }
@@ -54,7 +54,7 @@ internal sealed partial class TeamRuntime
         {
             if (_shutdown.IsCancellationRequested) return;
             var team = Get(teamId);
-            if (Member(team, session).State is "ended" or "failed" or "canceled" ||
+            if (CannotAct(Member(team, session)) ||
                 team.Inbox.Any(n => n.Delivery == "approval" && n.From == session && n.Id == id)) return;
             var notice = new TeamNotice(id, session, "human", message, "approval", time);
             Save(team with { Inbox = [.. team.Inbox, notice] }, "approval");

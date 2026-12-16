@@ -328,7 +328,7 @@ internal sealed partial class TeamRuntime
                 lock (_gate)
                 {
                     team = Get(team.Id);
-                    if (actor != null && Member(team, actor).State is "ended" or "canceled")
+                    if (actor != null && IsTerminated(Member(team, actor)))
                         throw new UnauthorizedAccessException("操作者已结束。");
                     var upper = EffectiveIssuer(team, MemberIdentity(target).OperatorChain, settings);
                     var updated = team.Members.ToDictionary(m => m.Id, StringComparer.Ordinal);
@@ -409,7 +409,7 @@ internal sealed partial class TeamRuntime
                 lock (_gate)
                 {
                     team = Get(team.Id);
-                    if (Member(team, owner.Id).State is "ended" or "canceled") throw new UnauthorizedAccessException("操作者已结束。");
+                    if (IsTerminated(Member(team, owner.Id))) throw new UnauthorizedAccessException("操作者已结束。");
                     token.ThrowIfCancellationRequested();
                     team = Save(team with { Members = [.. team.Members, attached], Edges = [.. team.Edges, new(owner.Id, id, "operator")] }, "attach");
                     return new([View(team, null)], Policy: Issued(attached));

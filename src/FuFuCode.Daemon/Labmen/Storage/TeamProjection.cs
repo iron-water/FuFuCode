@@ -153,11 +153,12 @@ internal sealed class TeamProjection
                 if (n.Delivery == "ask") questions++;
             }
         }
-        // A canceled or failed receiver no longer has a deliverable intent. Derive this from the
-        // same transition on replay, without inventing a successful receipt or incrementing Messages.
-        if (e.Members != null && _pending.Count > 0)
+        // A canceled or failed receiver (or an explicitly stopped root) no longer has a deliverable intent.
+        // Derive this from the same transition on replay, without inventing a successful receipt or incrementing Messages.
+        if ((e.Members != null || e.Kind == "root-stopped") && _pending.Count > 0)
         {
-            var terminal = members.Where(m => m.State is "ended" or "canceled" or "failed").Select(m => m.Id).ToHashSet();
+            var terminal = members.Where(m => m.State is "ended" or "canceled" or "failed" ||
+                e.Kind == "root-stopped" && m.OperatorId == null).Select(m => m.Id).ToHashSet();
             foreach (var item in _pending.Values.Where(n => terminal.Contains(n.To) ||
                          n.Delivery == "ask" && terminal.Contains(n.From)).ToArray()) _pending.Remove(item.DeliveryId);
         }

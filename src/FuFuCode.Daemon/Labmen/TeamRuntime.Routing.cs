@@ -37,7 +37,7 @@ internal sealed partial class TeamRuntime
                 to = upstream;
             var target = to == "human" ? null : Member(team, to);
             if (from == to) throw new InvalidOperationException("不能向自己发送消息。");
-            if (sender?.State is "ended" or "canceled" or "failed" || target?.State is "ended" or "canceled" or "failed")
+            if (sender != null && CannotAct(sender) || target != null && CannotAct(target))
                 throw new InvalidOperationException("成员已结束。");
             if (sender != null && !CanRoute(team, sender, target))
                 throw new UnauthorizedAccessException("没有有效的通讯连接。");

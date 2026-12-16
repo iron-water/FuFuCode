@@ -25,8 +25,15 @@ internal sealed partial class TeamRuntime : IDisposable
         Hooks = new(this, _creation);
         services.Teams = this;
         foreach (var team in List())
-            if (team.Members.Any(m => m.State == "running"))
-                Save(team with { Members = team.Members.Select(m => m.State == "running" ? m with { State = "suspended" } : m).ToArray() }, "suspended");
+        {
+            var current = team;
+            if (current.Members.Any(m => m.State == "running"))
+                current = Save(current with { Members = current.Members.Select(m => m.State == "running" ? m with { State = "suspended" } : m).ToArray() }, "suspended");
+            // Older journals could leave the human-owned root conversation stuck in "canceled" after a turn interrupt or team stop.
+            if (current.Members.Any(m => IsRoot(m) && m.State == "canceled"))
+                Save(current with { Members = current.Members.Select(m => IsRoot(m) && m.State == "canceled"
+                    ? m with { State = "idle", WaitingFor = null, WaitCall = null, WaitDeadline = null } : m).ToArray() }, "root-restored");
+        }
         StartConflictWatch();
     }
 
@@ -43,6 +50,10 @@ internal sealed partial class TeamRuntime : IDisposable
     private TeamSnapshot Get(string id) => _store.Get(id) ?? throw new KeyNotFoundException("未知团队。");
     private static TeamMember Member(TeamSnapshot team, string? id) => team.Members.FirstOrDefault(m => m.Id == id)
         ?? throw new UnauthorizedAccessException("目标不在团队内。");
+    private static bool IsRoot(TeamMember member) => member.OperatorId == null;
+    // The root conversation belongs to the human and stays reusable across turn interrupts and team stops.
+    private static bool IsTerminated(TeamMember member) => member.State == "ended" || !IsRoot(member) && member.State == "canceled";
+    private static bool CannotAct(TeamMember member) => IsTerminated(member) || !IsRoot(member) && member.State == "failed";
     private static TeamSnapshot Replace(TeamSnapshot team, TeamMember member) =>
         team with { Members = team.Members.Select(m => m.Id == member.Id ? member : m).ToArray() };
     private static string Key() => Guid.NewGuid().ToString("N");

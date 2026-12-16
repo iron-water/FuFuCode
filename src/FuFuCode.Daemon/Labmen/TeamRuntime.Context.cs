@@ -45,7 +45,7 @@ internal sealed partial class TeamRuntime
         {
             if (_shutdown.IsCancellationRequested || _store.ForMember(session.Info.Id) is not { } team) return;
             var member = Member(team, session.Info.Id);
-            if (member.State is "ended" or "canceled") return;
+            if (IsTerminated(member)) return;
             var changed = member.BoardCursor < team.Board.Length;
             if (changed)
             {
@@ -68,9 +68,12 @@ internal sealed partial class TeamRuntime
         {
             if (_shutdown.IsCancellationRequested || _store.ForMember(session.Info.Id) is not { } team) return;
             var member = Member(team, session.Info.Id);
-            if (member.State is not ("ended" or "canceled") && member.WaitCall == null && session.State.Busy &&
+            if (!IsTerminated(member) && member.WaitCall == null &&
                 session.Session.Chat is NativeCSharpChatSession { KernelEvents: KernelEventLog { IsBlocked: false } })
-                member = member with { State = "running" };
+            {
+                if (session.State.Busy) member = member with { State = "running" };
+                else if (IsRoot(member) && member.State is "canceled" or "failed") member = member with { State = "idle" };
+            }
             Save(Replace(team, member), "human-input");
         }
     }

@@ -59,7 +59,7 @@ internal sealed partial class TeamRuntime
                 if (!targets.Any(Unsettled)) return new([View(team, actor)]);
                 if (waiter != null)
                 {
-                    if (waiter.WaitCall != null || waiter.WaitingFor != null || waiter.State is "ended" or "canceled")
+                    if (waiter.WaitCall != null || waiter.WaitingFor != null || IsTerminated(waiter))
                         throw new InvalidOperationException("成员已结束或已有等待中的调用。");
                     if (WouldDeadlock(team, waiter.Id, targets.Where(Unsettled).Select(t => t.Id)))
                         throw Deadlock(team.Id, waiter.Id, command.MemberId ?? "所有下属");
@@ -110,10 +110,10 @@ internal sealed partial class TeamRuntime
         {
             SessionOutcome.Completed => "idle",
             SessionOutcome.Suspended => "suspended",
-            SessionOutcome.Interrupted => "canceled",
+            SessionOutcome.Interrupted => IsRoot(member) ? "idle" : "canceled",
             _ => "failed"
         };
-        var canCheckpoint = !blocked && member.State != "canceled" && member.ForkKey != null;
+        var canCheckpoint = !blocked && !IsTerminated(member) && member.ForkKey != null;
         if (canCheckpoint)
         {
             lock (_gate)
@@ -137,7 +137,7 @@ internal sealed partial class TeamRuntime
         if (outputWarning != null && member.SchemaMode == MemberSchemaMode.Strict) status = "failed";
         var notices = new List<TeamNotice>();
         TeamSnapshot settled;
-        var wake = !blocked && member.State != "canceled" && _services.Manager.Settings.Current.TeamSchedule?.WakeSource != null &&
+        var wake = !blocked && !IsTerminated(member) && _services.Manager.Settings.Current.TeamSchedule?.WakeSource != null &&
             await RequestWakeAsync(snapshot, ChargeUsage(member, recent, terminalSequence) with
                 { State = status, Result = result, OutputWarning = outputWarning }).ConfigureAwait(false);
         lock (_gate)
@@ -149,7 +149,7 @@ internal sealed partial class TeamRuntime
             if (recovered != null && (member.State != "suspended" || log!.IsBlocked ||
                 log.Read(terminalSequence).Any(IsNewWork))) return;
             member = ChargeUsage(member, recent, terminalSequence) with { SettledThrough = terminalSequence };
-            if (member.State == "canceled") status = "canceled";
+            if (!IsRoot(member) && member.State == "canceled") status = "canceled";
             else if (blocked)
             {
                 // A reply may already have unblocked the batch while we were reading the log.
@@ -176,7 +176,7 @@ internal sealed partial class TeamRuntime
                 team = team with { Inbox = [.. team.Inbox, report] };
                 var owner = Member(team, parent);
                 // A passive report is available on the next turn without starting a model request.
-                if (owner.State is not ("canceled" or "ended" or "failed") && owner.WaitCall == null)
+                if (!CannotAct(owner) && owner.WaitCall == null)
                 {
                     var followup = wake && MayWake(team, member, owner);
                     if (followup) team = Replace(team, owner with { State = "running" });

@@ -101,7 +101,7 @@ internal sealed partial class TeamRuntime
             team = current ?? new(id, root.Goal, DateTimeOffset.UtcNow, [root], [], [], [], new(0,0,0,0,0,0,0,0,0), command.DoneWhen, headless);
             var owner = Member(team, origin);
             var running = team.Members.Count(m => m.OperatorId == origin && OccupiesSlot(m));
-            if (owner.State is "ended" or "canceled" or "failed" || running + tasks.Length > policy.MaxConcurrency)
+            if (CannotAct(owner) || running + tasks.Length > policy.MaxConcurrency)
                 throw new UnauthorizedAccessException("操作者已结束或超出并发授权。");
             schedule = await TeamSchedule.PlanAsync(_services.Manager.Settings.Current.TeamSchedule, tasks, running, token).ConfigureAwait(false);
             if (running + tasks.Length > schedule.MaxRunning) throw new UnauthorizedAccessException("调集超出本机调度策略的并发上限。");
@@ -218,8 +218,12 @@ internal sealed partial class TeamRuntime
                 lock (_gate)
                 {
                     team = _store.Get(id) ?? team;
-                    if (Member(team, origin).State is "ended" or "canceled" or "failed")
+                    var latestOwner = Member(team, origin);
+                    if (CannotAct(latestOwner))
                         throw new InvalidOperationException("操作者已结束。");
+                    if (IsRoot(latestOwner) && latestOwner.State is "canceled" or "failed")
+                        team = Replace(team, latestOwner with { State = parent.State.Busy ? "running" : "idle",
+                            WaitingFor = null, WaitCall = null, WaitDeadline = null });
                     team = Save(team with { Members = [.. team.Members, .. created.Select(c => c.Member)],
                         Edges = [.. team.Edges, .. created.Select(c => new TeamEdge(origin, c.Member.Id, "operator"))] },
                         "summon", intents: created.Select(c => c.Initial).ToArray());

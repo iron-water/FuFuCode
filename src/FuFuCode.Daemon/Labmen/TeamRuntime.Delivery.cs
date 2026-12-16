@@ -110,7 +110,7 @@ internal sealed partial class TeamRuntime
         try
         {
             var target = Member(Get(teamId), notice.To);
-            if (target.State is "canceled" or "ended" or "failed") return;
+            if (CannotAct(target)) return;
             var authority = notice.From switch
             {
                 "human" => InboundAuthority.Human,
@@ -141,7 +141,7 @@ internal sealed partial class TeamRuntime
             await _handoff.WaitAsync(token).ConfigureAwait(false);
             try
             {
-                if (Member(Get(teamId), target.Id).State is "canceled" or "ended" or "failed" ||
+                if (CannotAct(Member(Get(teamId), target.Id)) ||
                     !_store.IsPending(teamId, notice.DeliveryId)) return;
                 // A window may have closed after the intent was committed but before the K1
                 // handoff. Keep the same pending delivery ID for resume, without touching asks.
@@ -180,7 +180,7 @@ internal sealed partial class TeamRuntime
             {
                 if (_store.Get(teamId) is not { } team) return;
                 var member = Member(team, notice.To);
-                if (member.State is "canceled" or "ended" || !_store.IsPending(teamId, notice.DeliveryId)) return;
+                if (IsTerminated(member) || !_store.IsPending(teamId, notice.DeliveryId)) return;
                 team = Save(Replace(team, member with { State = "failed", Result = ex.Message,
                     WaitingFor = null, WaitCall = null, WaitDeadline = null }), "failed", notice);
                 DisarmWaitLocked(member.Id);
@@ -221,13 +221,16 @@ internal sealed partial class TeamRuntime
                     foreach (var m in team.Members)
                         if (subtree.Contains(m.Id) && (m.WaitCall != null || pendingReplies.Contains(m.Id)))
                             suspendedWaitersToUnblock.Add(m.Id);
+                    var stoppedRoot = IsRoot(target);
                     team = team with
                     {
                         Inbox = team.Inbox.Where(n => !(n.Delivery is "ask" or "approval" && subtree.Contains(n.From))).ToArray(),
-                        Members = team.Members.Select(m => subtree.Contains(m.Id) && m.State is not ("ended" or "failed")
-                            ? m with { State = "canceled", WaitingFor = null, WaitCall = null, WaitDeadline = null } : m).ToArray(),
+                        Members = team.Members.Select(m => !subtree.Contains(m.Id) ? m
+                            : IsRoot(m) ? (m.State == "ended" ? m : m with { State = "idle", WaitingFor = null, WaitCall = null, WaitDeadline = null })
+                            : m.State is not ("ended" or "failed")
+                                ? m with { State = "canceled", WaitingFor = null, WaitCall = null, WaitDeadline = null } : m).ToArray(),
                     };
-                    team = Save(team, "canceled");
+                    team = Save(team, stoppedRoot ? "root-stopped" : "canceled");
                     foreach (var canceled in subtree) DisarmWaitLocked(canceled);
                     WakeWaitersLocked(team, wakeups, id);
                 }

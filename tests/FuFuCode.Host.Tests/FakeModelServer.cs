@@ -46,6 +46,9 @@ internal sealed class FakeModelServer : IAsyncDisposable
     /// <summary>收到的流式请求体，按到达顺序。</summary>
     public ConcurrentQueue<string> Requests { get; } = new();
 
+    /// <summary>非空时，下一个流式请求直接返回指定 HTTP 错误码以触发真实失败终态。</summary>
+    public ConcurrentQueue<int> ErrorStatuses { get; } = new();
+
     /// <summary>自定义 /v1/models 响应体（默认只返回 main-chat-model）。</summary>
     public string? ModelsJsonOverride { get; set; }
 
@@ -84,6 +87,14 @@ internal sealed class FakeModelServer : IAsyncDisposable
             }
             Interlocked.Increment(ref _requests);
             Requests.Enqueue(body);
+            if (ErrorStatuses.TryDequeue(out var errorStatus))
+            {
+                response.StatusCode = errorStatus;
+                response.ContentType = "application/json";
+                await response.OutputStream.WriteAsync("""{"error":{"message":"injected failure"}}"""u8.ToArray());
+                response.Close();
+                return;
+            }
             response.StatusCode = 200;
             response.ContentType = "text/event-stream";
             response.SendChunked = true;

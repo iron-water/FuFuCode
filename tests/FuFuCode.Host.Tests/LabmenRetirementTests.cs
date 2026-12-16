@@ -3,6 +3,7 @@ using FuFuCode.App.Abstractions;
 using FuFuCode.Core.Backend;
 using FuFuCode.Core.Hosting;
 using FuFuCode.Core.Security;
+using FuFuCode.Daemon;
 
 namespace FuFuCode.Host.Tests;
 
@@ -13,6 +14,7 @@ internal static class LabmenRetirementTests
         var checks = new Checks();
         await DeleteAfterStopAsync(checks);
         await WaitAndCloseWindowAsync(checks);
+        await RootRemainsReusableAfterInterruptStopFailureAndLegacyReplayAsync(checks);
     }
 
     private static async Task UntilAsync(Func<bool> condition, CancellationToken token)
@@ -180,5 +182,146 @@ internal static class LabmenRetirementTests
         await UntilAsync(() => !hub.AnyBusy, token);
         checks.Check(hub.FindLive(root)!.State.LastOutcome == SessionOutcome.Completed,
             "the original operator turn completes normally after window cancellation");
+    }
+
+    private static async Task RootRemainsReusableAfterInterruptStopFailureAndLegacyReplayAsync(Checks checks)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+        var token = deadline.Token;
+        string root, attachable, id;
+        await using (var client = await fixture.ConnectAsync("root-lifecycle"))
+        {
+            var hub = fixture.Runtime.Hub;
+            root = (await CreateAsync(fixture, client, token)).Id;
+            attachable = (await CreateAsync(fixture, client, token)).Id;
+            var initial = (await client.TeamAsync(new("summon", MemberId: root, Goal: "seed worker", Workspace: "shared_ro"), token)).Teams.Single();
+            id = initial.Id;
+            var seedChild = initial.Members.Single(m => m.OperatorId == root).Id;
+            await client.TeamAsync(new("wait", id), token);
+            await UntilAsync(() => !hub.AnyBusy, token);
+
+            // 1. Interrupting an active root chat turn (Esc/Ctrl+C -> SessionOutcome.Interrupted) must leave root idle, never canceled.
+            var rootHold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            fixture.Model.ResetFirstChunk();
+            fixture.Model.Hold = rootHold.Task;
+            try
+            {
+                await client.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(root, "turn to interrupt"), token);
+                await fixture.Model.FirstChunkSent.Task.WaitAsync(token);
+                await client.RequestAsync(HostProtocol.Ops.Stop, new HostSessionArgs(root), token);
+            }
+            finally
+            {
+                fixture.Model.Hold = null;
+                rootHold.TrySetResult();
+            }
+            await UntilAsync(() => !hub.AnyBusy, token);
+            var afterInterrupt = (await client.TeamAsync(new("status", id), token)).Teams.Single();
+            checks.Check(hub.FindLive(root)!.State.LastOutcome == SessionOutcome.Interrupted &&
+                afterInterrupt.Members.Single(m => m.Id == root).State == "idle",
+                "interrupting the root conversation settles root to idle instead of permanent canceled");
+
+            // Model-driven summon on the next root turn must succeed (reproduces FUI screenshot regression).
+            fixture.Model.ToolCalls.Enqueue(("team", """{"action":"summon","goal":"after-interrupt","tasks":[{"prompt":"work after interrupt","name":"after-interrupt","workspace":"shared_ro"}]}"""));
+            await client.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(root, "summon after interrupt"), token);
+            await UntilAsync(() => !hub.AnyBusy &&
+                hub.Teams.List().Single().Members.Any(m => m.Name == "after-interrupt" && m.State == "idle"), token);
+
+            // Interrupting a subordinate session directly still cancels that subordinate.
+            var childHold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            fixture.Model.ResetFirstChunk();
+            fixture.Model.Hold = childHold.Task;
+            try
+            {
+                await client.TeamAsync(new("send", id, seedChild, Body: "child turn to interrupt"), token);
+                await fixture.Model.FirstChunkSent.Task.WaitAsync(token);
+                await client.RequestAsync(HostProtocol.Ops.Stop, new HostSessionArgs(seedChild), token);
+            }
+            finally
+            {
+                fixture.Model.Hold = null;
+                childHold.TrySetResult();
+            }
+            await UntilAsync(() => !hub.AnyBusy, token);
+            checks.Equal("canceled", (await client.TeamAsync(new("status", id), token)).Teams.Single()
+                .Members.Single(m => m.Id == seedChild).State,
+                "interrupting a subordinate session still cancels the subordinate");
+
+            // 2. Explicit team stop on root stops the root turn and cancels children, while keeping root idle and reusable.
+            var stopHold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            fixture.Model.ResetFirstChunk();
+            fixture.Model.Hold = stopHold.Task;
+            string activeChild;
+            try
+            {
+                var runningTeam = (await client.TeamAsync(new("summon", id, root, Goal: "active child", Workspace: "shared_ro"), token)).Teams.Single();
+                activeChild = runningTeam.Members.Single(m => m.OperatorId == root && m.State == "running").Id;
+                await fixture.Model.FirstChunkSent.Task.WaitAsync(token);
+                await client.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(root, "root running during team stop"), token);
+                await UntilAsync(() => hub.FindLive(root)!.State.Busy, token);
+                var stopped = (await client.TeamAsync(new("stop", id, root), token)).Teams.Single();
+                checks.Check(stopped.Members.Single(m => m.Id == root).State == "idle" &&
+                    stopped.Members.Single(m => m.Id == activeChild).State == "canceled",
+                    "explicit team stop on root cancels descendants while returning root to idle");
+            }
+            finally
+            {
+                fixture.Model.Hold = null;
+                stopHold.TrySetResult();
+            }
+            await UntilAsync(() => !hub.AnyBusy, token);
+            checks.Equal("idle", (await client.TeamAsync(new("status", id), token)).Teams.Single()
+                .Members.Single(m => m.Id == root).State,
+                "root stays idle after its stopped turn finishes settling");
+
+            await client.TeamAsync(new("attach", id, attachable), token);
+            await client.TeamAsync(new("summon", id, root, Goal: "after root stop", Workspace: "shared_ro"), token);
+            await client.TeamAsync(new("wait", id), token);
+            await UntilAsync(() => !hub.AnyBusy, token);
+
+            // 3. A transient failed root turn (e.g. HTTP 400) must not lock root out of summoning.
+            fixture.Model.ErrorStatuses.Enqueue(400);
+            await client.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(root, "transient failure"), token);
+            await UntilAsync(() => !hub.AnyBusy &&
+                hub.Teams.List().Single().Members.Single(m => m.Id == root).State == "failed", token);
+            var afterFailureSummon = (await client.TeamAsync(new("summon", id, root, Goal: "after root failure", Workspace: "shared_ro"), token)).Teams.Single();
+            checks.Equal("idle", afterFailureSummon.Members.Single(m => m.Id == root).State,
+                "summoning from a failed root succeeds and restores root to idle");
+            await client.TeamAsync(new("wait", id), token);
+            await UntilAsync(() => !hub.AnyBusy, token);
+        }
+
+        // 4. Legacy team.jsonl on disk where root was persisted as "canceled" self-heals on daemon startup without reviving canceled children.
+        string teamLogPath = "";
+        await fixture.RestartAsync(() =>
+        {
+            teamLogPath = Directory.GetFiles(Path.Combine(fixture.Layout.Root, "teams"), "team.jsonl", SearchOption.AllDirectories).Single();
+            using var store = new TeamStore(fixture.Layout.Root);
+            var snapshot = store.Get(id)!;
+            var poisoned = snapshot with
+            {
+                Members = snapshot.Members.Select(m => m.Id == root ? m with { State = "canceled" } : m).ToArray(),
+            };
+            store.Append(id, "canceled", poisoned);
+        });
+        await using (var reopened = await fixture.ConnectAsync("root-repaired"))
+        {
+            var hub = fixture.Runtime.Hub;
+            var repaired = (await reopened.TeamAsync(new("status", id), token)).Teams.Single();
+            checks.Check(repaired.Members.Single(m => m.Id == root).State == "idle" &&
+                repaired.Members.Any(m => m.OperatorId == root && m.State == "canceled"),
+                "startup repairs a legacy canceled root to idle while leaving canceled subordinates canceled");
+            fixture.Model.ToolCalls.Enqueue(("team", """{"action":"summon","goal":"after-repair","tasks":[{"prompt":"work after repair","name":"after-repair","workspace":"shared_ro"}]}"""));
+            await reopened.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(root, "summon after legacy repair"), token);
+            await UntilAsync(() => !hub.AnyBusy &&
+                hub.Teams.List().Single().Members.Any(m => m.Name == "after-repair" && m.State == "idle"), token);
+        }
+
+        // Idempotent second restart must not append another root-restored event.
+        var restoredBefore = File.ReadLines(teamLogPath).Count(line => line.Contains("\"Kind\":\"root-restored\"", StringComparison.Ordinal));
+        await fixture.RestartAsync();
+        var restoredAfter = File.ReadLines(teamLogPath).Count(line => line.Contains("\"Kind\":\"root-restored\"", StringComparison.Ordinal));
+        checks.Check(restoredBefore == 1 && restoredAfter == 1, "legacy root repair appends once and stays idempotent across restarts");
     }
 }

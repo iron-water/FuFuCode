@@ -24,7 +24,7 @@ internal sealed partial class LabmenView
         if (string.IsNullOrWhiteSpace(origin)) return "请先打开同项目的普通对话。";
         if (teams.Any(t => t.Members.Any(m => m.Id == origin))) return "当前对话已在团队中，不能重复接入。";
         if (owner is null) return "请先选中要担任操作者的成员。";
-        if (owner.ForkKey is not null || owner.Workspace == "fork" || owner.State is ("ended" or "canceled") || owner.Policy?.AllowAttach == false)
+        if (owner.ForkKey is not null || owner.Workspace == "fork" || owner.State == "ended" || owner.OperatorId is not null && owner.State == "canceled" || owner.Policy?.AllowAttach == false)
             return "该成员当前不能接入对话，请选择其他操作者。";
         return null;
     }

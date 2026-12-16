@@ -62,7 +62,7 @@ internal sealed class TeamActivity
             {
                 "review_done" => true,
                 "review_pending" => false,
-                "summon" or "attach" or "settled" or "publish" or "human-input" or "workspace_conflict" or "publish_conflict" => null,
+                "summon" or "attach" or "settled" or "publish" or "human-input" or "workspace_conflict" or "publish_conflict" or "root-stopped" or "root-restored" => null,
                 _ when change.Board != null || change.DoneWhenChanged || totals.Failures != previous.Failures ||
                     totals.Cancellations != previous.Cancellations => null,
                 _ when members.Any(m => m.State is "running" or "waiting" or "suspended") => null,

@@ -84,7 +84,7 @@ internal sealed partial record LabmenView(TeamSnapshot[] Teams, string? TeamId =
         if (key != ConsoleKey.A || Member is not { } owner) return view;
         if (string.IsNullOrWhiteSpace(conversationId) || Teams.Any(t => t.Members.Any(m => m.Id == conversationId)))
             return view with { Message = "接入需要当前对话是尚未加入团队的普通会话。" };
-        if (owner.ForkKey != null || owner.Workspace == "fork" || owner.Policy?.AllowAttach == false || owner.State is "ended" or "canceled")
+        if (owner.ForkKey != null || owner.Workspace == "fork" || owner.Policy?.AllowAttach == false || owner.State == "ended" || owner.OperatorId != null && owner.State == "canceled")
             return view with { Message = "所选成员不能接入新会话，请选择其他操作者。" };
         return view with { Pending = new("attach", team.Id, MemberId: conversationId, OtherId: owner.Id) };
     }

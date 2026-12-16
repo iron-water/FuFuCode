@@ -103,11 +103,37 @@ internal static class TeamStoreTests
             }
             using (var store = new TeamStore(root))
                 check.Check(store.List().All(t => t.Id != "team9"), "Labmen deleted team stays deleted after restart");
+            CheckRootStoppedPurgesPendingIntents(check, Path.Combine(root, "root-stopped"), initial);
             CheckIndex(check, Path.Combine(root, "projection"), initial);
             File.AppendAllText(log, "broken\n");
             check.Throws<InvalidDataException>(() => new TeamStore(root).Dispose(), "Labmen refuses to skip malformed committed events");
         }
         finally { Directory.Delete(root, true); }
+    }
+
+    private static void CheckRootStoppedPurgesPendingIntents(Checks check, string root, TeamSnapshot initial)
+    {
+        var start = initial.Updated;
+        var idleTeam = initial with
+        {
+            Members = [initial.Members[0] with { State = "idle" }, initial.Members[1] with { State = "canceled" }],
+            Inbox = [],
+            Edges = [new("a", "b", "operator")]
+        };
+        var toRoot = new TeamNotice("to-root", "b", "a", "late followup", "followup", start.AddSeconds(1));
+        var fromRoot = new TeamNotice("from-root", "a", "human", "pending ask", "ask", start.AddSeconds(2));
+        using (var store = new TeamStore(root))
+        {
+            var created = store.Append("t", "created", idleTeam);
+            created = store.Append("t", "intent", created with { Updated = toRoot.Time }, toRoot);
+            created = store.Append("t", "intent", created with { Updated = fromRoot.Time, Inbox = [fromRoot] }, fromRoot);
+            check.Equal(2, store.Pending("t").Length, "pending intents to and from idle root exist before root-stopped");
+            // Root is already idle and child is already canceled: Members diff is null, yet root-stopped must still purge root intents.
+            store.Append("t", "root-stopped", created with { Updated = start.AddSeconds(3), Inbox = [] });
+            check.Equal(0, store.Pending("t").Length, "root-stopped immediately purges pending intents for root even when Members did not change");
+        }
+        using (var replay = new TeamStore(root))
+            check.Equal(0, replay.Pending("t").Length, "replaying root-stopped keeps root intents purged across restart");
     }
 
     private static void CheckIndex(Checks check, string root, TeamSnapshot initial)
