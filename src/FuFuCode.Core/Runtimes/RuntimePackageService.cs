@@ -150,15 +150,56 @@ public sealed class RuntimePackageService
     private static async Task ExtractSafelyAsync(string archivePath, string destination, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var root = Path.GetFullPath(destination) + Path.DirectorySeparatorChar;
+        var root = Path.GetFullPath(destination).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
         Directory.CreateDirectory(destination);
+
+        if (archivePath.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase) ||
+            archivePath.EndsWith(".tgz", StringComparison.OrdinalIgnoreCase))
+        {
+            await using var fs = File.OpenRead(archivePath);
+            await using var gz = new System.IO.Compression.GZipStream(fs, System.IO.Compression.CompressionMode.Decompress);
+            using var tar = new System.Formats.Tar.TarReader(gz);
+            while (await tar.GetNextEntryAsync(copyData: false, cancellationToken).ConfigureAwait(false) is { } entry)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (entry.EntryType is System.Formats.Tar.TarEntryType.SymbolicLink or System.Formats.Tar.TarEntryType.HardLink)
+                    throw new InvalidDataException($"Runtime package contains a disallowed link: {entry.Name}");
+                var normalized = (entry.Name ?? string.Empty).Replace('\\', '/');
+                while (normalized.StartsWith("./", StringComparison.Ordinal)) normalized = normalized[2..];
+                if (string.IsNullOrWhiteSpace(normalized) || normalized == ".") continue;
+                if (normalized.StartsWith('/') || normalized.Contains(':'))
+                    throw new InvalidDataException($"Runtime package contains an unsafe path: {entry.Name}");
+                var segments = normalized.Split('/', StringSplitOptions.RemoveEmptyEntries);
+                if (segments.Any(s => s == ".."))
+                    throw new InvalidDataException($"Runtime package contains an unsafe path: {entry.Name}");
+                var target = Path.GetFullPath(Path.Combine(destination, Path.Combine(segments)));
+                if (!target.StartsWith(root, PlatformFs.PathComparison))
+                    throw new InvalidDataException($"Runtime package contains an unsafe path: {entry.Name}");
+                if (entry.EntryType == System.Formats.Tar.TarEntryType.Directory)
+                {
+                    Directory.CreateDirectory(target);
+                }
+                else if (entry.EntryType is System.Formats.Tar.TarEntryType.RegularFile or System.Formats.Tar.TarEntryType.V7RegularFile)
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                    await entry.ExtractToFileAsync(target, overwrite: true, cancellationToken).ConfigureAwait(false);
+                    if (!OperatingSystem.IsWindows() && entry.Mode != 0)
+                    {
+#pragma warning disable CA1416
+                        try { File.SetUnixFileMode(target, entry.Mode & ~(UnixFileMode.SetUser | UnixFileMode.SetGroup)); } catch { }
+#pragma warning restore CA1416
+                    }
+                }
+            }
+            return;
+        }
+
         using var archive = ZipFile.OpenRead(archivePath);
         foreach (var entry in archive.Entries)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var target = Path.GetFullPath(Path.Combine(destination, entry.FullName));
-            if (!target.StartsWith(root, OperatingSystem.IsWindows()
-                    ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+            if (!target.StartsWith(root, PlatformFs.PathComparison))
                 throw new InvalidDataException($"Runtime package contains an unsafe path: {entry.FullName}");
             if (entry.Name.Length == 0)
             {
@@ -167,6 +208,16 @@ public sealed class RuntimePackageService
             }
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             await entry.ExtractToFileAsync(target, overwrite: true, cancellationToken).ConfigureAwait(false);
+            if (!OperatingSystem.IsWindows())
+            {
+                var unixMode = (entry.ExternalAttributes >> 16) & 0x0FFF;
+                if (unixMode != 0)
+                {
+#pragma warning disable CA1416
+                    try { File.SetUnixFileMode(target, (UnixFileMode)unixMode & ~(UnixFileMode.SetUser | UnixFileMode.SetGroup)); } catch { }
+#pragma warning restore CA1416
+                }
+            }
         }
     }
 

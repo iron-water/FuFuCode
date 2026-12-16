@@ -24,7 +24,14 @@ desktop=$data_home/applications/fufucode.desktop
 icon=$data_home/icons/hicolor/256x256/apps/fufucode.png
 
 # Only a directory this installer created may be replaced or removed.
-ours() { [ -f "$1/integrity-native.sha256.json" ] && [ -f "$1/bin/fufucode" ] && [ -f "$1/app/FuFuCode.App" ]; }
+# Accepts both 3.0 CLI+FUI+Host packages and legacy 2.x packages that also contained app/.
+ours() {
+    [ -f "$1/integrity-native.sha256.json" ] &&
+    [ -f "$1/bin/fufucode" ] &&
+    [ -f "$1/cli/FuFuCode.Cli" ] &&
+    [ -f "$1/fui/fui" ] &&
+    [ -f "$1/host/FumoHost" ]
+}
 
 unlink_ours() {
     for name in fufucode ffc fui; do
@@ -53,31 +60,46 @@ if [ "$src" != "$prefix" ]; then
     mkdir -p "$(dirname "$prefix")"
     staging=$prefix.new.$$
     cp -a "$src" "$staging"
-    # A running app keeps its open files; the directory swap only changes what the next launch uses.
+    # A running process keeps its open files; the directory swap only changes what the next launch uses.
     if [ -e "$prefix" ]; then mv "$prefix" "$prefix.old.$$"; fi
     mv "$staging" "$prefix"
     rm -rf "$prefix.old.$$"
 fi
-chmod +x "$prefix/bin/fufucode" "$prefix/bin/ffc" "$prefix/bin/fui" "$prefix/app/FuFuCode.App" "$prefix/cli/FuFuCode.Cli" "$prefix/fui/fui" "$prefix/host/FumoHost"
 
-mkdir -p "$bin_dir" "$(dirname "$desktop")" "$(dirname "$icon")"
+chmod +x "$prefix/bin/fufucode" "$prefix/bin/ffc" "$prefix/bin/fui" "$prefix/cli/FuFuCode.Cli" "$prefix/fui/fui" "$prefix/host/FumoHost"
+if [ -f "$prefix/app/FuFuCode.App" ]; then
+    chmod +x "$prefix/app/FuFuCode.App"
+fi
+
+mkdir -p "$bin_dir"
 for name in fufucode ffc fui; do
     link=$bin_dir/$name
     if [ -e "$link" ] && [ ! -L "$link" ]; then echo "Skipped $link: a file that is not a link already exists." >&2; continue; fi
     ln -sfn "$prefix/bin/$name" "$link"
 done
-cp "$prefix/share/fufucode.png" "$icon"
-cat > "$desktop" <<EOF
-[Desktop Entry]
-Type=Application
-Name=FuFuCode
-Exec="$prefix/bin/fufucode"
-Icon=fufucode
-Terminal=false
-Categories=Development;IDE;
-StartupWMClass=FuFuCode.App
-EOF
-command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$(dirname "$desktop")" >/dev/null 2>&1 || true
 
-echo "Installed FuFuCode $(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$prefix/app/build-info.json" | head -1) to $prefix"
+# Linux 3.0 ships CLI + FUI + FumoHost; desktop App is temporarily unsupported on Linux,
+# so remove any stale .desktop launcher left by an older installation.
+rm -f "$desktop" "$icon"
+if [ -d "$(dirname "$desktop")" ] && command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database "$(dirname "$desktop")" >/dev/null 2>&1 || true
+fi
+
+ver=""
+if [ -f "$prefix/cli/build-info.json" ]; then
+    ver=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$prefix/cli/build-info.json" | head -1)
+fi
+echo "Installed FuFuCode ${ver:-3.0} (CLI + FUI + FumoHost) to $prefix"
+echo "Run 'fui' for the terminal workbench or 'fufucode' / 'ffc' for the CLI."
+
+has_fontconfig=0
+if command -v ldconfig >/dev/null 2>&1 && ldconfig -p 2>/dev/null | grep -q 'libfontconfig\.so\.1'; then
+    has_fontconfig=1
+elif [ -e /usr/lib/libfontconfig.so.1 ] || [ -e /usr/lib64/libfontconfig.so.1 ] || [ -e /usr/lib/x86_64-linux-gnu/libfontconfig.so.1 ] || [ -e /usr/lib/aarch64-linux-gnu/libfontconfig.so.1 ]; then
+    has_fontconfig=1
+fi
+if [ "$has_fontconfig" -eq 0 ]; then
+    echo "Note: libfontconfig.so.1 was not detected; install fontconfig (e.g. 'sudo apt install libfontconfig1') for FUI image/diagram rendering." >&2
+fi
+
 case ":$PATH:" in *":$bin_dir:"*) ;; *) echo "Add $bin_dir to PATH to run fufucode, ffc and fui from a terminal." ;; esac

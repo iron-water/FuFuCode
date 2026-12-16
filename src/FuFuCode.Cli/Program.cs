@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using FuFuCode.Core;
 using FuFuCode.Core.Backend;
@@ -29,6 +30,13 @@ public static class Program
         using var cancellation = new CancellationTokenSource();
         ConsoleCancelEventHandler cancel = (_, eventArgs) => { eventArgs.Cancel = true; cancellation.Cancel(); };
         Console.CancelKeyPress += cancel;
+        using var sigterm = !OperatingSystem.IsWindows()
+            ? PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx =>
+            {
+                ctx.Cancel = true;
+                cancellation.Cancel();
+            })
+            : null;
         try
         {
             var options = CliOptions.Parse(args);
@@ -687,6 +695,9 @@ public static class Program
     {
         if (options.Arguments.Count > 1)
             throw new ArgumentException("Usage: fufucode open [path] [--session ID] [--json].");
+        if (!OperatingSystem.IsWindows())
+            throw new PlatformNotSupportedException(
+                "FuFuCode Linux 3.0 暂不支持桌面 App（Avalonia GUI）；请运行 `fui` 启动终端工作台，或直接使用 `fufucode` / `ffc` CLI。");
         string targetPath;
         if (options.Arguments.Count == 1)
         {

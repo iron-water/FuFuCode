@@ -81,6 +81,10 @@ internal static partial class SmartPasteRouter
     [GeneratedRegex(@"(?<![A-Za-z0-9_.-])/(?:mnt/[a-zA-Z]|[a-zA-Z])/[^\s""'<>()（）【】《》」\r\n]+")]
     private static partial Regex UnixDrivePathRegex();
 
+    // Matches POSIX absolute (/dir/file) or home-relative (~/file) paths in prose on Linux/macOS.
+    [GeneratedRegex(@"(?<![A-Za-z0-9_.-])(?:~/|/[^\s/""'<>()（）【】《》」]+/)[^\s""'<>()（）【】《》」\r\n]*")]
+    private static partial Regex PosixProsePathRegex();
+
     // Matches PowerShell call syntax dropped by Windows Terminal: & 'C:\path with spaces\a.png' or & "C:\..."
     [GeneratedRegex(@"(?:^|(?<=[\s,;(（【《「]))&\s*(?:""([^""\r\n]+)""|'([^'\r\n]+)')")]
     private static partial Regex PowerShellDropRegex();
@@ -527,11 +531,14 @@ internal static partial class SmartPasteRouter
         if (TryProbeFs(val, projectRoot, allowRelative, out fullPath, out isDirectory))
             return true;
 
-        // Handle shell backslash-escaped spaces (e.g. C:\My\ Docs/file\ 1.png or ~/my\ shot.png).
-        if (val.Contains("\\ ", StringComparison.Ordinal))
+        // Handle shell backslash-escaped characters from terminal drag-and-drop (e.g. /tmp/my\ file\ \(1\).png).
+        if (val.Contains('\\'))
         {
-            var unescaped = val.Replace("\\ ", " ", StringComparison.Ordinal);
-            if (TryProbeFs(unescaped, projectRoot, allowRelative, out fullPath, out isDirectory))
+            var unescaped = OperatingSystem.IsWindows()
+                ? val.Replace("\\ ", " ", StringComparison.Ordinal)
+                : UnescapePosixShellPath(val);
+            if (!string.Equals(unescaped, val, StringComparison.Ordinal) &&
+                TryProbeFs(unescaped, projectRoot, allowRelative, out fullPath, out isDirectory))
                 return true;
         }
 
@@ -549,6 +556,26 @@ internal static partial class SmartPasteRouter
         }
 
         return false;
+    }
+
+    private static string UnescapePosixShellPath(string value)
+    {
+        var sb = new StringBuilder(value.Length);
+        for (var i = 0; i < value.Length; i++)
+        {
+            if (value[i] == '\\' && i + 1 < value.Length)
+            {
+                var next = value[i + 1];
+                if (next is ' ' or '\'' or '"' or '\\' or '(' or ')' or '[' or ']' or '{' or '}' or '&' or ';' or '$' or '#' or '~' or '*' or '?' or '!')
+                {
+                    sb.Append(next);
+                    i++;
+                    continue;
+                }
+            }
+            sb.Append(value[i]);
+        }
+        return sb.ToString();
     }
 
     internal static string ConvertWindowsForeignPath(string value)
@@ -630,9 +657,10 @@ internal static partial class SmartPasteRouter
         if (trimmed.Length == 0 || maxEntities <= 0)
             return new(normalized, [new(PasteSegmentKind.Text, normalized)], stripped, false, formatBadge);
 
-        // Do not auto-hijack explicit slash/shell commands entered cleanly as whole pastes (unless /mnt/c or /c).
+        // Do not auto-hijack explicit slash/shell commands entered cleanly as whole pastes.
+        // On Linux/macOS, absolute paths like /home/user/a.png contain a second '/' (or exist on disk) and must NOT be treated as slash commands.
         if ((trimmed.StartsWith('!') && !trimmed.StartsWith("![", StringComparison.Ordinal)) ||
-            (trimmed.StartsWith('/') && !(OperatingSystem.IsWindows() && ConvertWindowsForeignPath(trimmed) != trimmed)))
+            LooksLikeSlashCommandPaste(trimmed))
         {
             return new(normalized, [new(PasteSegmentKind.Text, normalized)], stripped, false, formatBadge);
         }
@@ -776,10 +804,11 @@ internal static partial class SmartPasteRouter
                 }
             }
 
-            // 7. WSL (/mnt/c/...) & MSYS (/c/...) paths on Windows
-            if (OperatingSystem.IsWindows() && normalized.Contains('/'))
+            // 7. WSL (/mnt/c/...) & MSYS (/c/...) paths on Windows; POSIX (/dir/file, ~/file) paths on Linux/macOS.
+            if (normalized.Contains('/'))
             {
-                foreach (Match m in UnixDrivePathRegex().Matches(normalized))
+                var unixRegex = OperatingSystem.IsWindows() ? UnixDrivePathRegex() : PosixProsePathRegex();
+                foreach (Match m in unixRegex.Matches(normalized))
                 {
                     if (matches.Count >= maxEntities) break;
                     var candidateEnd = TrimTrailingPathPunctuation(normalized, m.Index, m.Index + m.Length);
@@ -1073,6 +1102,18 @@ internal static partial class SmartPasteRouter
         }
 
         return "文本";
+    }
+
+    private static bool LooksLikeSlashCommandPaste(string trimmed)
+    {
+        if (!trimmed.StartsWith('/')) return false;
+        if (OperatingSystem.IsWindows())
+            return ConvertWindowsForeignPath(trimmed) == trimmed;
+        if (trimmed.Contains('\n')) return false;
+        var ws = trimmed.IndexOfAny([' ', '\t']);
+        var first = ws < 0 ? trimmed : trimmed[..ws];
+        if (first.IndexOf('/', 1) >= 0) return false;
+        return !File.Exists(first) && !Directory.Exists(first);
     }
 
     private static int CountLines(string text)

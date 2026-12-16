@@ -525,30 +525,41 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
     private static string FormatDiskSummary(string dataPath, string projectPath)
     {
         var entries = new List<string>(2);
-        string? dataRoot = null;
-        if (TryFormatDrive(dataPath, "数据卷", out var dataLine, out dataRoot))
+        string? dataMount = null;
+        if (TryFormatDrive(dataPath, "数据卷", out var dataLine, out dataMount))
             entries.Add(dataLine);
-        var projRoot = Path.GetPathRoot(projectPath);
-        if (!string.IsNullOrWhiteSpace(projRoot) &&
-            !string.Equals(projRoot, dataRoot, StringComparison.OrdinalIgnoreCase) &&
-            TryFormatDrive(projectPath, "项目卷", out var projLine, out _))
+        if (TryFormatDrive(projectPath, "项目卷", out var projLine, out var projMount) &&
+            !string.Equals(projMount, dataMount, FuFuCode.Core.PlatformFs.PathComparison))
         {
             entries.Add(projLine);
         }
         return entries.Count == 0 ? "未知" : string.Join(" · ", entries);
     }
 
-    private static bool TryFormatDrive(string path, string label, out string formatted, out string? root)
+    private static bool TryFormatDrive(string path, string label, out string formatted, out string? mountId)
     {
         formatted = "";
-        root = null;
+        mountId = null;
         try
         {
-            root = Path.GetPathRoot(path);
-            if (string.IsNullOrWhiteSpace(root)) return false;
-            var drive = new DriveInfo(root);
+            string? probe = OperatingSystem.IsWindows() ? Path.GetPathRoot(path) : null;
+            if (probe is null)
+            {
+                for (var dir = Path.GetFullPath(path); !string.IsNullOrEmpty(dir); dir = Path.GetDirectoryName(dir))
+                {
+                    if (Directory.Exists(dir)) { probe = dir; break; }
+                }
+                probe ??= Path.GetPathRoot(path);
+            }
+            if (string.IsNullOrWhiteSpace(probe)) return false;
+            var drive = new DriveInfo(probe);
             if (!drive.IsReady) return false;
-            var driveName = root.TrimEnd('\\', '/');
+            var driveName = OperatingSystem.IsWindows()
+                ? probe.TrimEnd('\\', '/')
+                : (drive.RootDirectory.FullName is { Length: > 0 } rn ? rn : "/");
+            if (!OperatingSystem.IsWindows())
+                driveName = ResolveLinuxMountPoint(probe) ?? driveName;
+            mountId = driveName;
             formatted = $"{label} {driveName} 剩余 {FuiDoctor.FormatBytes(drive.AvailableFreeSpace)} / {FuiDoctor.FormatBytes(drive.TotalSize)} ({drive.DriveFormat})";
             return true;
         }
@@ -556,6 +567,28 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
         {
             return false;
         }
+    }
+
+    private static string? ResolveLinuxMountPoint(string probeDir)
+    {
+        if (!OperatingSystem.IsLinux()) return null;
+        try
+        {
+            var full = Path.GetFullPath(probeDir);
+            string? best = null;
+            foreach (var d in DriveInfo.GetDrives())
+            {
+                var mp = d.Name;
+                if (string.IsNullOrEmpty(mp)) continue;
+                var matches = mp == "/" ||
+                              full.Equals(mp, StringComparison.Ordinal) ||
+                              full.StartsWith(mp.TrimEnd('/') + "/", StringComparison.Ordinal);
+                if (matches && (best is null || mp.Length > best.Length))
+                    best = mp;
+            }
+            return best;
+        }
+        catch { return null; }
     }
 
     private sealed record CapabilityStats(

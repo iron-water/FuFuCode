@@ -309,7 +309,13 @@ internal static partial class ComposerInputExtractor
                 return (pwsh, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command]);
             return ("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command]);
         }
-        return ("/bin/sh", ["-lc", command]);
+        var userShell = Environment.GetEnvironmentVariable("SHELL");
+        if (!string.IsNullOrWhiteSpace(userShell) && FuFuCode.Core.PlatformFs.IsExecutableFile(userShell))
+            return (userShell, ["-c", command]);
+        var resolved = FuFuCode.Core.Shell.CommandShells.Resolve(null, out _);
+        if (resolved is not null)
+            return (resolved.Executable, ["-c", command]);
+        return ("/bin/sh", ["-c", command]);
     }
 
     private static async Task<FileAttachment?> TryReadProjectAttachmentAsync(ProjectFiles files, string relPath,

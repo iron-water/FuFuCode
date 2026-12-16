@@ -61,7 +61,7 @@ public static class HostEndpointFile
         HostEndpointInfo? info;
         try { info = JsonSerializer.Deserialize<HostEndpointInfo>(File.ReadAllBytes(PathOf(layout)), HostProtocol.Json); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { return null; }
-        if (info is null || info.Port <= 0 || string.IsNullOrEmpty(info.Token) || !IsAlive(info.Pid)) return null;
+        if (info is null || info.Port <= 0 || string.IsNullOrEmpty(info.Token) || !IsAlive(info)) return null;
         return info;
     }
 
@@ -77,12 +77,34 @@ public static class HostEndpointFile
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { }
     }
 
-    private static bool IsAlive(int pid)
+    private static bool IsAlive(HostEndpointInfo info)
     {
+        if (info.Pid <= 0) return false;
+        if (info.Pid == Environment.ProcessId) return true;
         try
         {
-            using var process = Process.GetProcessById(pid);
-            return !process.HasExited;
+            using var process = Process.GetProcessById(info.Pid);
+            if (process.HasExited) return false;
+            if (OperatingSystem.IsLinux())
+            {
+                // 独立守护进程为 FumoHost / dotnet，进程内嵌入式宿主（如 CLI / App / 测试可执行文件）为 FuFuCode*；
+                // 同时结合启动时间，防止内核 PID 复用把无关进程误判为旧宿主。
+                var nameMatches =
+                    PlatformFs.IsLinuxProcessMatchingName(info.Pid, "FumoHost") ||
+                    PlatformFs.IsLinuxProcessMatchingName(info.Pid, "FuFuCode") ||
+                    PlatformFs.IsLinuxProcessMatchingName(info.Pid, "dotnet");
+                if (!nameMatches) return false;
+                if (info.StartedAtUtc != default)
+                {
+                    try
+                    {
+                        if (process.StartTime.ToUniversalTime() > info.StartedAtUtc.AddSeconds(5))
+                            return false;
+                    }
+                    catch (Exception e) when (e is IOException or InvalidOperationException or NotSupportedException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { }
+                }
+            }
+            return true;
         }
         catch (Exception e) when (e is ArgumentException or InvalidOperationException) { return false; }
     }

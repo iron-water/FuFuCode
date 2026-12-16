@@ -678,9 +678,12 @@ internal static class NavigationPanelTests
         ui.Key(new('\u000c', ConsoleKey.L, false, false, true), 20, 0); // open & focus left sidebar
         var frame = layout.Arrange(ui.View(), 120, 22);
         ui.UpdateLayoutMetrics(120, frame.Mouse!.SidebarWidth, frame.Mouse.SidebarMaxScroll, 0, 0, frame);
-        // Open timeline preview via Ctrl+Alt+T (ToggleTimelinePreview).
-        ui.Key(new('t', ConsoleKey.T, false, true, true), 20, 0);
-        Require(ui.SidePanelTimelinePreview && ui.SidePanelFocused, "Ctrl+Alt+T opens focused timeline preview");
+        // Open timeline preview via Ctrl+Alt+T (Windows) / Alt+K (Linux) (ToggleTimelinePreview).
+        if (OperatingSystem.IsWindows())
+            ui.Key(new('t', ConsoleKey.T, false, true, true), 20, 0);
+        else
+            ui.Key(new('k', ConsoleKey.K, false, true, false), 20, 0);
+        Require(ui.SidePanelTimelinePreview && ui.SidePanelFocused, "ToggleTimelinePreview shortcut opens focused timeline preview");
         frame = layout.Arrange(ui.View(), 120, 22);
         ui.UpdateLayoutMetrics(120, frame.Mouse!.SidebarWidth, frame.Mouse.SidebarMaxScroll, 0, 0, frame);
         // Press DownArrow -> selects turn #1 (index 0), then Enter -> scrolls transcript up to turn #1!

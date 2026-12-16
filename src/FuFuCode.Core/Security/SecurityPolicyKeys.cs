@@ -94,9 +94,12 @@ public static class SecurityPolicyKeys
         _ => throw new ArgumentException($"未知策略键：{key}")
     };
 
+    /// <summary>OS 写入隔离（fumo.write-isolation）当前仅支持 Windows；Linux 3.0 暂时标记不支持。</summary>
+    public static bool IsWriteIsolationSupported => OperatingSystem.IsWindows();
+
     public static SecuritySettings Apply(SecuritySettings s, string key, string rawValue) => key.Trim().ToLowerInvariant() switch
     {
-        WriteIsolation => s with { WriteIsolation = ParseBool(rawValue, key) },
+        WriteIsolation => ApplyWriteIsolation(s, rawValue, key),
         DisableIsolationInFull => s with { DisableIsolationInFullMode = ParseBool(rawValue, key) },
         WritableRoots => s with { WritableRoots = ParseWritableRoots(rawValue) },
         ModelGrants => s with { ModelGrants = ParseModelGrants(rawValue) },
@@ -128,6 +131,14 @@ public static class SecurityPolicyKeys
         SecurityLocalHttp => s with { LocalHttpAction = ParseAction(rawValue, key) },
         _ => throw new ArgumentException($"未知策略键：{key}")
     };
+
+    private static SecuritySettings ApplyWriteIsolation(SecuritySettings s, string rawValue, string key)
+    {
+        var enabled = ParseBool(rawValue, key);
+        if (enabled && !IsWriteIsolationSupported)
+            throw new ArgumentException("Linux 3.0 暂不支持写入隔离（fumo.write-isolation 仅支持 Windows）。");
+        return s with { WriteIsolation = enabled };
+    }
 
     public static string FormatModelGrants(ModelGrant grants)
     {

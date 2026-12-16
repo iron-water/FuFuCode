@@ -213,12 +213,14 @@ public static class ChangeRangeQuery
     {
         try
         {
+            var normRoot = PlatformFs.TrimEndSeparators(Path.GetFullPath(root));
             for (var current = file; current is not null; current = Path.GetDirectoryName(current))
             {
-                if ((File.Exists(current) || Directory.Exists(current)) && (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0) return null;
-                if (PathComparer.Equals(current, root)) break;
+                if (string.Equals(PlatformFs.TrimEndSeparators(Path.GetFullPath(current)), normRoot, PlatformFs.PathComparison))
+                    break;
+                if (PlatformFs.IsSymlinkOrReparsePoint(current)) return null;
             }
-            if (!File.Exists(file)) return null;
+            if (!File.Exists(file) || PlatformFs.TryGetNonRegularFileKind(file, out _)) return null;
             using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             var buffer = new byte[8000]; var count = stream.Read(buffer);
             return buffer.AsSpan(0, count).Contains((byte)0);

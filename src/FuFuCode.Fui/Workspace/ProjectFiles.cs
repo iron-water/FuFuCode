@@ -185,7 +185,7 @@ internal sealed class ProjectFiles
         try
         {
             if (string.IsNullOrWhiteSpace(relativePath) || Path.IsPathRooted(relativePath) ||
-                relativePath.Any(char.IsControl) || relativePath.Contains(':'))
+                relativePath.Any(char.IsControl) || (OperatingSystem.IsWindows() && relativePath.Contains(':')))
                 return false;
             var candidate = Path.GetFullPath(relativePath, _root);
             if (!Directory.Exists(candidate)) return false;
@@ -759,7 +759,8 @@ internal sealed class ProjectFiles
 
     private string Resolve(string path, bool directory = false, bool allowDeleted = false)
     {
-        if (string.IsNullOrWhiteSpace(path) || Path.IsPathRooted(path) || path.Any(char.IsControl) || path.Contains(':'))
+        if (string.IsNullOrWhiteSpace(path) || Path.IsPathRooted(path) || path.Any(char.IsControl) ||
+            (OperatingSystem.IsWindows() && path.Contains(':')))
             throw new ArgumentException("请输入项目内的相对路径。");
         var full = Path.GetFullPath(path, _root);
         var rel = Path.GetRelativePath(_root, full);
@@ -770,7 +771,7 @@ internal sealed class ProjectFiles
         foreach (var part in parts)
         {
             if (part == ".") continue;
-            if (part.Equals(".git", StringComparison.OrdinalIgnoreCase)) throw new UnauthorizedAccessException("不能读取 Git 内部目录。");
+            if (part.Equals(".git", FuFuCode.Core.PlatformFs.PathComparison)) throw new UnauthorizedAccessException("不能读取 Git 内部目录。");
             current = Path.Combine(current, part);
             try { if (File.GetAttributes(current).HasFlag(FileAttributes.ReparsePoint)) throw new UnauthorizedAccessException("不能读取链接或联接路径。"); }
             catch (FileNotFoundException) when (allowDeleted) { }

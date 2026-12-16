@@ -327,10 +327,12 @@ internal static class SettingsTests
                                                           item.Label.Contains("alt+", StringComparison.Ordinal) ||
                                                           item.Label.Contains("f", StringComparison.Ordinal)),
                 "keys panel shows current chords");
-            Require(store.Current.Keybindings[FuiKeyBindingCatalog.ToggleLeftPanel] == "ctrl+alt+l" &&
-                    store.Current.Keybindings[FuiKeyBindingCatalog.ToggleRightPanel] == "ctrl+alt+r" &&
+            var expectedLeft = OperatingSystem.IsWindows() ? "ctrl+alt+l" : "alt+l";
+            var expectedRight = OperatingSystem.IsWindows() ? "ctrl+alt+r" : "alt+r";
+            Require(store.Current.Keybindings[FuiKeyBindingCatalog.ToggleLeftPanel] == expectedLeft &&
+                    store.Current.Keybindings[FuiKeyBindingCatalog.ToggleRightPanel] == expectedRight &&
                     store.Current.Keybindings[FuiKeyBindingCatalog.CopySelection] == "ctrl+shift+c",
-                "default keybindings include Ctrl+Alt+L/R sidebars and Ctrl+Shift+C copy");
+                "default keybindings match platform sidebar chords and Ctrl+Shift+C copy");
             Require(FuiKeyChord.TryParse("f12", out var f12, out _) && f12.Key == ConsoleKey.F12 &&
                     FuiKeyChord.TryParse("ctrl+alt+r", out var ctrlAltR, out _) &&
                     ctrlAltR.Modifiers == (ConsoleModifiers.Control | ConsoleModifiers.Alt) &&
@@ -575,16 +577,17 @@ internal static class SettingsTests
             Require(Math.Abs(ui.SidePanelRatio - 0.32) < 0.001, "ratio live-syncs to sidebar controller");
             Key(ui, ConsoleKey.Escape);
 
-            // Ctrl+Alt+L / Ctrl+Alt+R toggle left and right sidebars directly.
+            // Ctrl+Alt+L / Ctrl+Alt+R (Windows) or Alt+L / Alt+R (Linux) toggle left and right sidebars directly.
+            var useCtrl = OperatingSystem.IsWindows();
             ui.UpdateLayoutMetrics(130, 0, 0);
-            ui.Key(new('\0', ConsoleKey.L, false, true, true), 20, 0);
-            Eq(true, ui.SidePanelOpen, "Ctrl+Alt+L opens left sidebar");
-            ui.Key(new('\0', ConsoleKey.R, false, true, true), 20, 0);
-            Eq(true, ui.RightPanelOpen, "Ctrl+Alt+R opens right sidebar");
-            ui.Key(new('\0', ConsoleKey.R, false, true, true), 20, 0);
-            Eq(false, ui.RightPanelOpen, "second Ctrl+Alt+R closes right sidebar");
-            ui.Key(new('\0', ConsoleKey.L, false, true, true), 20, 0);
-            Eq(false, ui.SidePanelOpen, "second Ctrl+Alt+L closes left sidebar");
+            ui.Key(new('\0', ConsoleKey.L, false, true, useCtrl), 20, 0);
+            Eq(true, ui.SidePanelOpen, "left sidebar shortcut opens left sidebar");
+            ui.Key(new('\0', ConsoleKey.R, false, true, useCtrl), 20, 0);
+            Eq(true, ui.RightPanelOpen, "right sidebar shortcut opens right sidebar");
+            ui.Key(new('\0', ConsoleKey.R, false, true, useCtrl), 20, 0);
+            Eq(false, ui.RightPanelOpen, "second right sidebar shortcut closes right sidebar");
+            ui.Key(new('\0', ConsoleKey.L, false, true, useCtrl), 20, 0);
+            Eq(false, ui.SidePanelOpen, "second left sidebar shortcut closes left sidebar");
 
             // /settings reset confirm restores all defaults.
             ui.Key(new('\0', ConsoleKey.A, false, false, true), 20, 0);

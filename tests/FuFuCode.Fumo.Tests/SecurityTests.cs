@@ -337,11 +337,69 @@ internal static class SecurityTests
             checks.Check(ApprovalRuleStore.Add(rulesRoot, workspace, "run_command") && ApprovalRuleStore.List(rulesRoot).Count == 1, "approval rule store adds and lists");
             checks.Check(ApprovalRuleStore.Remove(rulesRoot, workspace, "run_command") && ApprovalRuleStore.List(rulesRoot).Count == 0, "approval rule store removes rule");
             checks.Check(ApprovalRuleStore.Add(rulesRoot, workspace, "write_file") && ApprovalRuleStore.Clear(rulesRoot) && ApprovalRuleStore.List(rulesRoot).Count == 0, "approval rule store clears");
-            var keyed = SecurityPolicyKeys.Apply(new SecuritySettings(), SecurityPolicyKeys.WriteIsolation, "true");
-            keyed = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SecurityRemoteHttp, "deny");
-            checks.Check(keyed.WriteIsolation && keyed.RemoteHttpAction == SecurityAction.Deny &&
-                         Equals(SecurityPolicyKeys.Read(keyed, SecurityPolicyKeys.WriteIsolation), true),
-                "shared security policy keys still apply and read back independently of dispatch");
+            if (SecurityPolicyKeys.IsWriteIsolationSupported)
+            {
+                var keyed = SecurityPolicyKeys.Apply(new SecuritySettings(), SecurityPolicyKeys.WriteIsolation, "true");
+                keyed = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SecurityRemoteHttp, "deny");
+                checks.Check(keyed.WriteIsolation && keyed.RemoteHttpAction == SecurityAction.Deny &&
+                             Equals(SecurityPolicyKeys.Read(keyed, SecurityPolicyKeys.WriteIsolation), true),
+                    "shared security policy keys still apply and read back independently of dispatch");
+            }
+            else
+            {
+                var rejected = false;
+                try { _ = SecurityPolicyKeys.Apply(new SecuritySettings(), SecurityPolicyKeys.WriteIsolation, "true"); }
+                catch (ArgumentException) { rejected = true; }
+                var disabled = SecurityPolicyKeys.Apply(new SecuritySettings { WriteIsolation = true }, SecurityPolicyKeys.WriteIsolation, "false");
+                var remote = SecurityPolicyKeys.Apply(disabled, SecurityPolicyKeys.SecurityRemoteHttp, "deny");
+                checks.Check(rejected && !disabled.WriteIsolation && remote.RemoteHttpAction == SecurityAction.Deny,
+                    "Linux 3.0 rejects enabling write-isolation while allowing disabling and other policy keys");
+            }
+            // POSIX 语义与 Linux 安全回归：悬空软链解析、锚点内软链拦截、含悬空/目录软链删除、FIFO 检测与命令护栏。
+            var posixRoot = Directory.CreateDirectory(Path.Combine(root, "posix-checks")).FullName;
+            var strictCmd = new SecuritySettings { Enabled = true, BehaviorReviewEnabled = true, CommandRules = [new("rm *", SecurityAction.Allow), new("env *", SecurityAction.Allow)] };
+            checks.Check(SecurityPolicyEvaluator.EvaluateCommand("rm -fr /tmp/x", strictCmd).Action == SecurityAction.Ask, "rm -fr triggers behavior review");
+            checks.Check(SecurityPolicyEvaluator.EvaluateCommand("dd if=/dev/zero of=/tmp/x", strictCmd).Action == SecurityAction.Ask, "dd triggers behavior review");
+            checks.Check(SecurityPolicyEvaluator.EvaluateCommand("env cat /etc/passwd", strictCmd).Action == SecurityAction.Ask, "env wrapper cannot bypass prefix allow");
+            if (!OperatingSystem.IsWindows())
+            {
+                var realBase = Directory.CreateDirectory(Path.Combine(posixRoot, "real-home")).FullName;
+                var linkBase = Path.Combine(posixRoot, "home-link");
+                Directory.CreateSymbolicLink(linkBase, realBase);
+                var childFile = Path.Combine(realBase, "ok.txt");
+                File.WriteAllText(childFile, "ok");
+                var ancestorOk = true;
+                try { PlatformFs.EnsureNoSymlinkBelowAnchor(linkBase, Path.Combine(linkBase, "ok.txt")); }
+                catch { ancestorOk = false; }
+                checks.Check(ancestorOk, "EnsureNoSymlinkBelowAnchor allows OS-level ancestor symlink (/home -> /var/home)");
+
+                var dangling = Path.Combine(realBase, "dangling");
+                var missingTarget = Path.Combine(posixRoot, "never-created", "secret");
+                File.CreateSymbolicLink(dangling, missingTarget);
+                checks.Equal(Path.GetFullPath(missingTarget), PlatformFs.ResolveRealPath(dangling), "ResolveRealPath resolves dangling symlink target");
+
+                var childBlocked = false;
+                try { PlatformFs.EnsureNoSymlinkBelowAnchor(linkBase, Path.Combine(linkBase, "dangling")); }
+                catch { childBlocked = true; }
+                checks.Check(childBlocked, "EnsureNoSymlinkBelowAnchor rejects symlink below anchor");
+
+                var dirLink = Path.Combine(realBase, "dir-link");
+                File.CreateSymbolicLink(dirLink, realBase);
+                PlatformFs.DeleteEntryIncludingSymlinks(dangling);
+                PlatformFs.DeleteEntryIncludingSymlinks(dirLink);
+                checks.Check(PlatformFs.TryReadLinkTarget(dangling) is null && PlatformFs.TryReadLinkTarget(dirLink) is null,
+                    "DeleteEntryIncludingSymlinks deletes dangling and directory symlinks without following target");
+
+                if (OperatingSystem.IsLinux())
+                {
+                    var fifo = Path.Combine(posixRoot, "pipe.fifo");
+                    using var mk = System.Diagnostics.Process.Start("mkfifo", fifo);
+                    mk?.WaitForExit(2000);
+                    checks.Check(PlatformFs.TryGetNonRegularFileKind(fifo, out var fifoKind) && fifoKind is not null,
+                        "TryGetNonRegularFileKind detects Linux FIFO without blocking");
+                    File.Delete(fifo);
+                }
+            }
             CheckLegacyDispatch(checks, Path.Combine(root, "legacy-dispatch"));
             var saved = store.Update(s => s with
             {

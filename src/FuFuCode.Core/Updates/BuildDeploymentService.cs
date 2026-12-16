@@ -145,7 +145,7 @@ public sealed class BuildDeploymentService
 
             try
             {
-                File.Copy(source, target, overwrite: true);
+                CopyFileReplacingSafely(source, target);
                 copied++;
             }
             catch (IOException)
@@ -252,7 +252,7 @@ public sealed class BuildDeploymentService
             {
                 var dir = Path.GetDirectoryName(target);
                 if (dir is not null) Directory.CreateDirectory(dir);
-                File.Copy(source, target, overwrite: true);
+                CopyFileReplacingSafely(source, target);
             }
             catch (Exception)
             {
@@ -263,6 +263,26 @@ public sealed class BuildDeploymentService
 
         TryDeleteFile(pendingPath);
         return true;
+    }
+
+    private static void CopyFileReplacingSafely(string source, string target)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            File.Copy(source, target, overwrite: true);
+            return;
+        }
+        var tmp = target + "." + Guid.NewGuid().ToString("N")[..8] + ".tmp";
+        try
+        {
+            File.Copy(source, tmp, overwrite: true);
+            PlatformFs.ApplyPreservedMode(tmp, PlatformFs.ReadPreservableMode(source));
+            File.Move(tmp, target, overwrite: true);
+        }
+        finally
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+        }
     }
 
     private static bool IsNewer(BuildInfo candidate, BuildInfo current) =>

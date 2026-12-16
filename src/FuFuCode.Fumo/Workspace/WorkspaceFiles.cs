@@ -21,15 +21,28 @@ internal static class WorkspaceFiles
         !Path.IsPathRooted(r) && r != ".." && !r.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
     internal static void NoLinks(string path)
     {
-        for (var p = new DirectoryInfo(Full(path)); p is not null; p = p.Parent)
+        var full = Full(path);
+        if (!OperatingSystem.IsWindows())
+        {
+            // 非 Windows 不向根目录 `/` 无限追溯，避免误杀 Fedora Silverblue（/home -> /var/home）等系统级祖先软链；
+            // 仅校验路径自身是否为符号链接（含悬空软链）。
+            if (PlatformFs.IsSymlinkOrReparsePoint(full))
+                throw new IOException("托管路径不能经过链接：" + full);
+            return;
+        }
+        for (var p = new DirectoryInfo(full); p is not null; p = p.Parent)
             if (p.LinkTarget is not null || (p.Exists || File.Exists(p.FullName)) && File.GetAttributes(p.FullName).HasFlag(FileAttributes.ReparsePoint))
                 throw new IOException("托管路径不能经过链接：" + p.FullName);
+    }
+    internal static void NoLinksBelow(string anchorRoot, string path)
+    {
+        PlatformFs.EnsureNoSymlinkBelowAnchor(anchorRoot, path, "托管路径");
     }
     internal static void Direct(string path, string parent)
     {
         if (!Comparer.Equals(Path.GetDirectoryName(Full(path)), Full(parent)) || !ShortId(Path.GetFileName(path)))
             throw new IOException("拒绝处理非托管目录：" + path);
-        NoLinks(path);
+        NoLinksBelow(parent, path);
     }
     internal static T Read<T>(string path) { NoLinks(path); return JsonSerializer.Deserialize<T>(File.ReadAllBytes(path), Json) ?? throw new InvalidDataException(path); }
     internal static void Save<T>(string path, T value)
@@ -48,7 +61,12 @@ internal static class WorkspaceFiles
         }
     }
     // Do not follow or chmod link targets (including external junctions) during reclamation.
-    internal static void DeleteTree(string path) => ReFS.DeleteDirectory(path);
+    // Linux 下由 PlatformFs.DeleteEntryIncludingSymlinks 处理悬空软链、目录软链与只读父目录。
+    internal static void DeleteTree(string path)
+    {
+        if (OperatingSystem.IsWindows()) ReFS.DeleteDirectory(path);
+        else PlatformFs.DeleteEntryIncludingSymlinks(path);
+    }
 
     internal static bool Clone(string source, string target, WorkspacePool pool, CancellationToken ct,
         LinkMapping? links = null, bool physical = false)

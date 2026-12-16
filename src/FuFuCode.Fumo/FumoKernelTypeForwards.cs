@@ -151,6 +151,7 @@ using System.Runtime.CompilerServices;
 [assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Diagnostics.PerfTracer))]
 [assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Diagnostics.StartupProbe))]
 [assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.FumoDataRoot))]
+[assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.PlatformFs))]
 [assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.FumoSettings))]
 [assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Services.KernelEventBus))]
 [assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Services.KernelServices))]

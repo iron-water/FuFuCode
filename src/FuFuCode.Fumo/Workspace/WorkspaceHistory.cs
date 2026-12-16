@@ -50,6 +50,14 @@ internal static class WorkspaceGit
             start.ArgumentList.Add("--git-dir=" + git);
             start.ArgumentList.Add("--work-tree=" + tree);
         }
+        var fullTree = Path.GetFullPath(worktree);
+        start.ArgumentList.Add("-c");
+        start.ArgumentList.Add("safe.directory=" + fullTree);
+        if (gitDirectory is not null)
+        {
+            start.ArgumentList.Add("-c");
+            start.ArgumentList.Add("safe.directory=" + Path.GetFullPath(gitDirectory));
+        }
         foreach (var arg in new[] { "-c", "core.hooksPath=" + (OperatingSystem.IsWindows() ? "NUL" : "/dev/null"),
             "-c", "core.longpaths=true", "-c", "user.name=FUMO", "-c", "user.email=fumo@localhost", "-c", "commit.gpgSign=false", "-c", "gc.auto=0" }.Concat(arguments))
             start.ArgumentList.Add(arg);

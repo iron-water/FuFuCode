@@ -32,7 +32,7 @@ public sealed class BrowserRelayDeviceStore
     {
         ArgumentNullException.ThrowIfNull(layout);
         var dir = Path.Combine(layout.Root, "browser-relay");
-        Directory.CreateDirectory(dir);
+        PlatformFs.EnsurePrivateDirectory(dir);
         _ledgerPath = Path.Combine(dir, "devices.json");
         Load();
     }
@@ -201,12 +201,8 @@ public sealed class BrowserRelayDeviceStore
 
     private void SaveLocked()
     {
-        var dir = Path.GetDirectoryName(_ledgerPath)!;
-        Directory.CreateDirectory(dir);
-        var tmp = Path.Combine(dir, $".devices.{Guid.NewGuid():N}.tmp");
         var json = JsonSerializer.Serialize(new PersistedLedger(1, [.. _devices]), JsonOptions);
-        File.WriteAllText(tmp, json, Encoding.UTF8);
-        File.Move(tmp, _ledgerPath, overwrite: true);
+        PlatformFs.WritePrivateTextAtomic(_ledgerPath, json, new UTF8Encoding(false));
     }
 
     public static string HashToken(string token) =>

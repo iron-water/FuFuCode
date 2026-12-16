@@ -159,7 +159,7 @@ public static class NativeSessionFactory
                         : string.Empty;
                     if (prefixGrants.Permits(call, cmd)) return null;
                 }
-                if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("当前平台不支持 Windows 写入隔离。");
+                if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Linux 3.0 暂不支持写入隔离（fumo.write-isolation 仅支持 Windows）。");
                 return new WindowsWriteSandbox(workspaceRoot, settings.DataRoot, policy.WritableRoots);
             } };
         builtin.HostExecutionAudit = (call, state, pid) =>

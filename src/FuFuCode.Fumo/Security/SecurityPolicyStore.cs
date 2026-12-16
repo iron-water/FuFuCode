@@ -74,18 +74,8 @@ public sealed class SecurityPolicyStore
     }
     private void Save(SecuritySettings value)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-        var temp = FilePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                JsonSerializer.Serialize(stream, value, Json);
-                stream.Flush(true);
-            }
-            File.Move(temp, FilePath, true);
-        }
-        finally { if (File.Exists(temp)) File.Delete(temp); }
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(value, Json);
+        PlatformFs.WritePrivateBytesAtomic(FilePath, bytes);
     }
 }
 

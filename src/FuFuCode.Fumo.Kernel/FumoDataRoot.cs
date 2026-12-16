@@ -11,8 +11,24 @@ public static class FumoDataRoot
     public static string Default()
     {
         var overridden = Environment.GetEnvironmentVariable(EnvironmentVariable);
-        return string.IsNullOrWhiteSpace(overridden)
-            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FuFuCode")
-            : overridden;
+        if (!string.IsNullOrWhiteSpace(overridden)) return overridden;
+
+        if (!OperatingSystem.IsWindows())
+        {
+            var xdg = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
+            if (!string.IsNullOrWhiteSpace(xdg))
+                return Path.Combine(xdg, "FuFuCode");
+        }
+
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (!string.IsNullOrWhiteSpace(local))
+            return Path.Combine(local, "FuFuCode");
+
+        var home = Environment.GetEnvironmentVariable("HOME");
+        if (!string.IsNullOrWhiteSpace(home))
+            return Path.Combine(home, ".local", "share", "FuFuCode");
+
+        throw new InvalidOperationException(
+            $"无法确定 FuFuCode 数据根目录：请设置 {EnvironmentVariable} 或 HOME / XDG_DATA_HOME。");
     }
 }

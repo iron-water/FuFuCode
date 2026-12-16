@@ -196,39 +196,7 @@ public static class KernelPathResolver
         return string.IsNullOrWhiteSpace(path) ? (raw, null) : (path, match.Groups["sel"].Value);
     }
 
-    public static string ResolveRealPath(string path)
-    {
-        var full = Path.GetFullPath(path);
-        var root = Path.GetPathRoot(full);
-        if (string.IsNullOrEmpty(root)) return full;
-
-        var relative = full[root.Length..]
-            .Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
-                StringSplitOptions.RemoveEmptyEntries);
-        var current = root;
-        var index = 0;
-        for (; index < relative.Length; index++)
-        {
-            var next = Path.Combine(current, relative[index]);
-            if (!File.Exists(next) && !Directory.Exists(next)) break;
-            current = ResolveOne(next);
-        }
-        for (; index < relative.Length; index++) current = Path.Combine(current, relative[index]);
-        return Path.GetFullPath(current);
-    }
-
-    private static string ResolveOne(string path)
-    {
-        try
-        {
-            FileSystemInfo info = Directory.Exists(path) ? new DirectoryInfo(path) : new FileInfo(path);
-            return info.ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? path;
-        }
-        catch
-        {
-            return path;
-        }
-    }
+    public static string ResolveRealPath(string path) => PlatformFs.ResolveRealPath(path);
 }
 
 /// <summary>

@@ -68,7 +68,7 @@ public sealed class SidebarInfoExtension : IExtension
             var usedText = used is >= 0 ? FormatTokens(used.Value) : "-";
             var limitText = window is > 0 ? FormatTokens(window.Value) : "?";
             var pctText = used is >= 0 && window is > 0
-                ? $" ({used.Value * 100.0 / window.Value:0.#}%)"
+                ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $" ({used.Value * 100.0 / window.Value:0.#}%)")
                 : "";
             Line($"上下文：{usedText}/{limitText}{pctText}", SidebarPanelTone.Info, "context");
             metrics.Add(new("上下文", $"{usedText}/{limitText}{pctText}"));

@@ -11,7 +11,7 @@ namespace FuFuCode.Core;
 /// without shell wrappers or environment injection. Remote endpoints never receive
 /// the local fallback key.
 /// </summary>
-public sealed class LocalMagpieCredentialResolver : ICredentialResolver
+public sealed class LocalMagpieCredentialResolver : ICredentialStore
 {
     public const string MagpieEnvironmentVariable = "MAGPIE_API_KEY";
     public const string ChrixHostGateway = "host.chrix.internal";
@@ -24,13 +24,32 @@ public sealed class LocalMagpieCredentialResolver : ICredentialResolver
     {
         ArgumentNullException.ThrowIfNull(layout);
         _settingsPath = Path.Combine(layout.Root, "settings.json");
-        _primary = primary ?? CreateDefaultPrimary();
+        _primary = primary ?? CreateDefaultPrimary(layout);
     }
 
-    public static ICredentialResolver CreateDefaultPrimary() =>
+    public static ICredentialResolver CreateDefaultPrimary(AppDataLayout? layout = null) =>
         OperatingSystem.IsWindows()
             ? new WindowsPasswordVaultCredentialResolver()
-            : new EnvironmentCredentialResolver();
+            : new LinuxCredentialStore(layout);
+
+    public static string DescribeStorageBackend() =>
+        OperatingSystem.IsWindows()
+            ? "Windows 凭据库"
+            : LinuxCredentialStore.DescribeActiveBackend();
+
+    public void Save(string environmentVariable, string password)
+    {
+        if (_primary is not ICredentialStore store)
+            throw new PlatformNotSupportedException("当前凭据解析器不支持持久化保存。");
+        store.Save(environmentVariable, password);
+    }
+
+    public void Delete(string environmentVariable)
+    {
+        if (_primary is not ICredentialStore store)
+            throw new PlatformNotSupportedException("当前凭据解析器不支持删除凭据。");
+        store.Delete(environmentVariable);
+    }
 
     public async ValueTask<string?> ResolveAsync(string environmentVariable, CancellationToken cancellationToken = default)
     {
@@ -51,9 +70,10 @@ public sealed class LocalMagpieCredentialResolver : ICredentialResolver
         string? baseUrl,
         string environmentVariable,
         ICredentialResolver? primary = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        AppDataLayout? layout = null)
     {
-        var resolver = primary ?? CreateDefaultPrimary();
+        var resolver = primary ?? CreateDefaultPrimary(layout);
         var explicitKey = await resolver.ResolveAsync(environmentVariable, cancellationToken).ConfigureAwait(false);
         if (!string.IsNullOrWhiteSpace(explicitKey)) return explicitKey;
         if (!string.Equals(environmentVariable, MagpieEnvironmentVariable, StringComparison.Ordinal)) return null;

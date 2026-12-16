@@ -84,7 +84,10 @@ internal static partial class WorkbenchFlowTests
                 Type("/settings set security.enabled true"); Key(ConsoleKey.Enter, ctrl: true);
                 Check(new SecurityPolicyStore(data).Current.Enabled, "FUI /settings set writes security.enabled directly to security.json");
                 Type("/settings set fumo.write-isolation true"); Key(ConsoleKey.Enter, ctrl: true);
-                Check(new SecurityPolicyStore(data).Current.WriteIsolation, "FUI /settings set writes fumo.write-isolation directly to security.json");
+                if (SecurityPolicyKeys.IsWriteIsolationSupported)
+                    Check(new SecurityPolicyStore(data).Current.WriteIsolation, "FUI /settings set writes fumo.write-isolation directly to security.json");
+                else
+                    Check(!new SecurityPolicyStore(data).Current.WriteIsolation, "FUI /settings set blocks enabling fumo.write-isolation on Linux 3.0");
                 Type("/settings set security.enabled false"); Key(ConsoleKey.Enter, ctrl: true);
                 Type("/settings set fumo.write-isolation false"); Key(ConsoleKey.Enter, ctrl: true);
                 Type("/transcript model-effort=second"); Key(ConsoleKey.Enter, ctrl: true);

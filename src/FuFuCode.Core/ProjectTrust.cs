@@ -108,11 +108,13 @@ internal static class ProjectTrustResources
 
         var home = Environment.GetEnvironmentVariable("HOME");
         if (string.IsNullOrWhiteSpace(home)) home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        var userSkills = Path.GetFullPath(Path.Combine(home, ".agents", "skills"));
+        var userSkillsKey = string.IsNullOrWhiteSpace(home)
+            ? null
+            : PathKey(Path.Combine(home, ".agents", "skills"));
         for (var directory = projectPath; directory is not null; directory = Directory.GetParent(directory)?.FullName)
         {
             var skills = Path.Combine(directory, ".agents", "skills");
-            if (!PathKey(skills).Equals(PathKey(userSkills), StringComparison.Ordinal) && Exists(skills))
+            if ((userSkillsKey is null || !PathKey(skills).Equals(userSkillsKey, StringComparison.Ordinal)) && Exists(skills))
                 result.Add(skills);
         }
         return result.ToArray();

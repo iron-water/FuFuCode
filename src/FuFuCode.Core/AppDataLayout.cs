@@ -42,7 +42,8 @@ public sealed class AppDataLayout
 
     public void EnsureCreated()
     {
-        foreach (var path in new[] { Root, RuntimeDirectory, AgentDirectory,
+        PlatformFs.EnsurePrivateDirectory(Root);
+        foreach (var path in new[] { RuntimeDirectory, AgentDirectory,
             SessionsDirectory, LogsDirectory, ExportsDirectory, UpdatesDirectory }) Directory.CreateDirectory(path);
     }
 

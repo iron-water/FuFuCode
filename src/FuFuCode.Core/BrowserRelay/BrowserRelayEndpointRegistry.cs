@@ -27,11 +27,10 @@ public static class BrowserRelayEndpointRegistry
         ArgumentNullException.ThrowIfNull(layout);
         ArgumentNullException.ThrowIfNull(endpoint);
         var dir = EndpointsDirectory(layout);
-        Directory.CreateDirectory(dir);
+        PlatformFs.EnsurePrivateDirectory(Path.Combine(layout.Root, "browser-relay"));
+        PlatformFs.EnsurePrivateDirectory(dir);
         var path = EndpointFilePath(layout, endpoint.Pid, endpoint.Port);
-        var tmp = Path.Combine(dir, $".ep.{Guid.NewGuid():N}.tmp");
-        File.WriteAllText(tmp, JsonSerializer.Serialize(endpoint, JsonOptions), Encoding.UTF8);
-        File.Move(tmp, path, overwrite: true);
+        PlatformFs.WritePrivateTextAtomic(path, JsonSerializer.Serialize(endpoint, JsonOptions), new UTF8Encoding(false));
         return path;
     }
 

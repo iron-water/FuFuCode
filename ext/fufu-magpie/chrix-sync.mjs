@@ -152,7 +152,7 @@ export function writeChrixSyncFile(dataDir, payload) {
   }
 
   try {
-    const current = JSON.parse(readFileSync(target, "utf8"))
+    const current = JSON.parse(readFileSync(target, "utf8").replace(/^\uFEFF/, ""))
     if (JSON.stringify(comparableSyncProjection(current)) === JSON.stringify(comparableSyncProjection(payload))) {
       return { action: "unchanged", path: target }
     }
@@ -340,7 +340,7 @@ export function pushSyncToRunningChrixEnvs(
     try {
       execFileSync(
         chrixExe,
-        ["run", name, "--stdin", "--timeout", "10", "--", "/usr/bin/python3", "-c", script],
+        ["run", name, "--stdin", "--timeout", "10", "--", "python3", "-c", script],
         {
           input: stdinJson,
           encoding: "utf8",
@@ -361,6 +361,9 @@ export function pushSyncToRunningChrixEnvs(
 }
 
 export function resolveHostDataDir(env = process.env) {
+  if (typeof env.FUFUCODE_DATA_ROOT === "string" && env.FUFUCODE_DATA_ROOT.trim()) {
+    return env.FUFUCODE_DATA_ROOT.trim()
+  }
   if (typeof env.LOCALAPPDATA === "string" && env.LOCALAPPDATA.trim()) {
     return join(env.LOCALAPPDATA.trim(), "FuFuCode")
   }
@@ -382,7 +385,7 @@ export function syncOnce({
   const settingsPath = join(resolvedDir, "settings.json")
   let hostSettings = null
   try {
-    hostSettings = JSON.parse(readFileSync(settingsPath, "utf8"))
+    hostSettings = JSON.parse(readFileSync(settingsPath, "utf8").replace(/^\uFEFF/, ""))
   } catch (err) {
     if (err?.code === "ENOENT") {
       const fileResult = writeChrixSyncFile(resolvedDir, null)

@@ -117,7 +117,10 @@ internal static class CommandShellTests
                 checks.Check(cmdlet.Success && cmdlet.ExitCode == 1 && cmdlet.Content.StartsWith("ExitCode: 1", StringComparison.Ordinal) &&
                              cmdlet.Content.Contains("definitely-missing-file"),
                     $"{kind.Id}：cmdlet 出错时退出码 1、错误进入输出且不标为工具失败");
-                var recovered = await Run("cmd.exe /c exit 3; Write-Output after");
+                var recoveredCmd = OperatingSystem.IsWindows()
+                    ? "cmd.exe /c exit 3; Write-Output after"
+                    : "/bin/sh -c 'exit 3'; Write-Output after";
+                var recovered = await Run(recoveredCmd);
                 checks.Check(recovered.Success && recovered.Content.Contains("after"),
                     $"{kind.Id}：退出码取最后一条语句");
                 var profile = await Run("Write-Output ([Environment]::CommandLine)");
@@ -125,7 +128,9 @@ internal static class CommandShellTests
                     $"{kind.Id}：默认不加载用户配置文件");
                 var longScript = "$x = 0\n" + string.Concat(Enumerable.Repeat("$x++\n", 3000)) + "Write-Output \"count=$x 长脚本\"";
                 checks.Check(longScript.Length > 10_000, "长脚本超过 EncodedCommand 阈值");
-                var tempDir = Path.Combine(Path.GetTempPath(), "fufucode-shell");
+                var userTag = string.Concat((Environment.UserName ?? "user").Where(char.IsAsciiLetterOrDigit));
+                if (userTag.Length == 0) userTag = "user";
+                var tempDir = Path.Combine(Path.GetTempPath(), OperatingSystem.IsWindows() ? "fufucode-shell" : "fufucode-shell-" + userTag);
                 var before = Directory.Exists(tempDir) ? Directory.GetFiles(tempDir).Length : 0;
                 var longRun = await Run(longScript);
                 checks.Check(longRun.Success && longRun.Content.Contains("count=3000 长脚本"),

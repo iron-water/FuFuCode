@@ -766,6 +766,28 @@ internal static class TerminalTests
             "iTerm2 never receives WT-specific OSC 9;9");
         Eq("", TerminalSurface.ResolveWorkingDirectorySyncSequence(muxWt, @"C:\Projects\FuFuCode", ref nonWtCwd),
             "multiplexed WT skips direct OSC 9;9");
+        string? linuxCwd = null;
+        var osc7 = TerminalSurface.ResolveWorkingDirectorySyncSequence(wt, "/home/sushi/my proj", ref linuxCwd);
+        Eq(true, osc7.StartsWith("\x1b]7;file://", StringComparison.Ordinal) && osc7.EndsWith("/home/sushi/my%20proj\a", StringComparison.Ordinal),
+            "POSIX absolute path emits standard OSC 7 instead of Windows-only OSC 9;9");
+
+        // 2b. Linux Console.ReadKey Alt+[ and Alt+\ folding regressions (P0-13, P0-14, P1-20).
+        string? osc11 = null;
+        var linuxParser = new PasteKeys(colorReply: r => osc11 = r);
+        var lt = 0L;
+        // Kitty Esc = ESC [ 27u where Linux Console.ReadKey folds ESC [ into Alt+[
+        linuxParser.Feed(new('[', ConsoleKey.Oem4, false, true, false), ++lt);
+        foreach (var ch in "27u") linuxParser.Feed(new(ch, (ConsoleKey)0, false, false, false), ++lt);
+        Eq(ConsoleKey.Escape, linuxParser.Read()?.Key, "Alt+[ + 27u decodes as Kitty Escape after FlushCandidate count>=2");
+        // Shift+Space keeps ' ' KeyChar
+        foreach (var ch in "\x1b[32;2u") linuxParser.Feed(new(ch, (ConsoleKey)0, false, false, false), ++lt);
+        var shiftSpace = linuxParser.Read();
+        Eq(true, shiftSpace is { Key: ConsoleKey.Spacebar, KeyChar: ' ' }, "Kitty Shift+Space preserves space KeyChar");
+        // OSC 11 terminated by Alt+\ (folded ST)
+        linuxParser.Feed(new(']', ConsoleKey.Oem6, false, true, false), ++lt);
+        foreach (var ch in "11;rgb:1111/2222/3333") linuxParser.Feed(new(ch, (ConsoleKey)0, false, false, false), ++lt);
+        linuxParser.Feed(new('\\', ConsoleKey.Oem5, false, true, false), ++lt);
+        Eq("11;rgb:1111/2222/3333", osc11, "OSC reply terminated by folded Alt+\\ ST completes immediately");
 
         // 3. Kitty keyboard protocol bugfixes (CapsLock/NumLock, colon subfields, F4..F12, PUA keypad keys).
         var parser = new PasteKeys();

@@ -151,6 +151,8 @@ public static class BrowserRelayInstaller
             return Path.GetFullPath(explicitPath);
 
         var candidates = new List<string>();
+        if (Hosting.BundledRuntimeEnvironment.TryResolveBundledCliLauncher() is { } bundledCli)
+            candidates.Add(bundledCli);
         var baseDir = AppContext.BaseDirectory;
         var exeNames = OperatingSystem.IsWindows()
             ? new[] { "ffc.exe", "fufucode.exe", "FuFuCode.Cli.exe", "FuFuCode.Cli.dll" }
@@ -161,7 +163,7 @@ public static class BrowserRelayInstaller
 
         if (Environment.ProcessPath is { Length: > 0 } proc &&
             Path.GetFileName(proc).Contains("Cli", StringComparison.OrdinalIgnoreCase))
-            candidates.Insert(0, proc);
+            candidates.Add(proc);
 
         var dir = new DirectoryInfo(baseDir);
         for (var i = 0; i < 8 && dir is not null; i++, dir = dir.Parent)
@@ -214,14 +216,29 @@ public static class BrowserRelayInstaller
         else
         {
             var shPath = Path.Combine(relayRoot, "native-host.sh");
+            var envPrefix = new StringBuilder();
+            if (cliTarget is not null &&
+                !Path.GetFileName(cliTarget).Equals("fufucode", StringComparison.Ordinal) &&
+                !Path.GetFileName(cliTarget).Equals("ffc", StringComparison.Ordinal))
+            {
+                var runtimeRoot = Hosting.BundledRuntimeEnvironment.ResolveSharedRuntimeRoot(baseDirectory: Path.GetDirectoryName(cliTarget));
+                if (!string.IsNullOrWhiteSpace(runtimeRoot))
+                {
+                    envPrefix.Append($"export DOTNET_ROOT={QuotePosixShell(runtimeRoot)}\n");
+                    envPrefix.Append("export DOTNET_MULTILEVEL_LOOKUP=0\n");
+                    if (Hosting.BundledRuntimeEnvironment.ArchitectureDotnetRootVariable() is { } archVar)
+                        envPrefix.Append($"export {archVar}={QuotePosixShell(runtimeRoot)}\n");
+                }
+            }
+            var dataArg = QuotePosixShell(layout.Root);
             var invoke = cliTarget is null
-                ? $"exec fufucode browser-relay native-host --data-root \"{EscapeShell(layout.Root)}\" \"$@\""
+                ? $"exec fufucode browser-relay native-host --data-root {dataArg} \"$@\""
                 : cliTarget.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
-                    ? $"exec dotnet \"{EscapeShell(cliTarget)}\" browser-relay native-host --data-root \"{EscapeShell(layout.Root)}\" \"$@\""
-                    : $"exec \"{EscapeShell(cliTarget)}\" browser-relay native-host --data-root \"{EscapeShell(layout.Root)}\" \"$@\"";
-            var content = $"#!/usr/bin/env sh\n{invoke}\n";
-            File.WriteAllText(shPath, content, new UTF8Encoding(false));
-            TryChmodExecutable(shPath);
+                    ? $"exec dotnet {QuotePosixShell(cliTarget)} browser-relay native-host --data-root {dataArg} \"$@\""
+                    : $"exec {QuotePosixShell(cliTarget)} browser-relay native-host --data-root {dataArg} \"$@\"";
+            var content = $"#!/bin/sh\n{envPrefix}{invoke}\n";
+            PlatformFs.WritePrivateTextAtomic(shPath, content, new UTF8Encoding(false));
+            SetExecutableUserMode(shPath);
             return shPath;
         }
     }
@@ -295,26 +312,32 @@ public static class BrowserRelayInstaller
         }
 
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        if (string.IsNullOrWhiteSpace(home)) return registered;
+        var xdgConfig = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
+        var configBase = !string.IsNullOrWhiteSpace(xdgConfig)
+            ? xdgConfig
+            : (!string.IsNullOrWhiteSpace(home) ? Path.Combine(home, ".config") : null);
+        if (string.IsNullOrWhiteSpace(home) && string.IsNullOrWhiteSpace(configBase)) return registered;
 
         var dirs = OperatingSystem.IsMacOS()
-            ? new (string Browser, string Dir)[]
+            ? new (string Browser, string BrowserRoot, string Dir)[]
             {
-                ("Chrome", Path.Combine(home, "Library", "Application Support", "Google", "Chrome", "NativeMessagingHosts")),
-                ("Edge", Path.Combine(home, "Library", "Application Support", "Microsoft Edge", "NativeMessagingHosts")),
-                ("Chromium", Path.Combine(home, "Library", "Application Support", "Chromium", "NativeMessagingHosts"))
+                ("Chrome", Path.Combine(home, "Library", "Application Support", "Google", "Chrome"), Path.Combine(home, "Library", "Application Support", "Google", "Chrome", "NativeMessagingHosts")),
+                ("Edge", Path.Combine(home, "Library", "Application Support", "Microsoft Edge"), Path.Combine(home, "Library", "Application Support", "Microsoft Edge", "NativeMessagingHosts")),
+                ("Chromium", Path.Combine(home, "Library", "Application Support", "Chromium"), Path.Combine(home, "Library", "Application Support", "Chromium", "NativeMessagingHosts"))
             }
-            : new (string Browser, string Dir)[]
+            : new (string Browser, string BrowserRoot, string Dir)[]
             {
-                ("Chrome", Path.Combine(home, ".config", "google-chrome", "NativeMessagingHosts")),
-                ("Edge", Path.Combine(home, ".config", "microsoft-edge", "NativeMessagingHosts")),
-                ("Brave", Path.Combine(home, ".config", "BraveSoftware", "Brave-Browser", "NativeMessagingHosts")),
-                ("Chromium", Path.Combine(home, ".config", "chromium", "NativeMessagingHosts"))
+                ("Chrome", Path.Combine(configBase!, "google-chrome"), Path.Combine(configBase!, "google-chrome", "NativeMessagingHosts")),
+                ("Edge", Path.Combine(configBase!, "microsoft-edge"), Path.Combine(configBase!, "microsoft-edge", "NativeMessagingHosts")),
+                ("Brave", Path.Combine(configBase!, "BraveSoftware", "Brave-Browser"), Path.Combine(configBase!, "BraveSoftware", "Brave-Browser", "NativeMessagingHosts")),
+                ("Chromium", Path.Combine(configBase!, "chromium"), Path.Combine(configBase!, "chromium", "NativeMessagingHosts"))
             };
 
         var manifestJson = File.ReadAllText(manifestPath, Encoding.UTF8);
-        foreach (var (browser, dir) in dirs)
+        var installedAny = dirs.Any(d => Directory.Exists(d.BrowserRoot));
+        foreach (var (browser, browserRoot, dir) in dirs)
         {
+            if (installedAny && !Directory.Exists(browserRoot)) continue;
             try
             {
                 Directory.CreateDirectory(dir);
@@ -376,19 +399,17 @@ public static class BrowserRelayInstaller
         File.Move(tmp, path, overwrite: true);
     }
 
-    private static string EscapeShell(string s) =>
-        s.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal);
+    private static string QuotePosixShell(string s) =>
+        "'" + s.Replace("'", "'\\''", StringComparison.Ordinal) + "'";
 
-    private static void TryChmodExecutable(string path)
+    private static void SetExecutableUserMode(string path)
     {
+        if (OperatingSystem.IsWindows()) return;
         try
         {
-            using var proc = Process.Start(new ProcessStartInfo("chmod", $"+x \"{path}\"")
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true
-            });
-            proc?.WaitForExit(1500);
+#pragma warning disable CA1416
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+#pragma warning restore CA1416
         }
         catch { }
     }

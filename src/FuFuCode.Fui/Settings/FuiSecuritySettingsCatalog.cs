@@ -55,8 +55,10 @@ internal static class FuiSecuritySettingsCatalog
         return $"总开关 {state} · 规则 {s.FileRules.Count + s.CommandRules.Count + s.NetworkRules.Count} · 放行表 {alwaysAllowCount}";
     }
 
-    internal static string KernelExtrasPreview(SecuritySettings s)
-        => s.WriteIsolation ? "写入隔离开" : "写入隔离关";
+    internal static string KernelExtrasPreview(SecuritySettings s) =>
+        !SecurityPolicyKeys.IsWriteIsolationSupported
+            ? "写入隔离（Linux 暂不支持）"
+            : (s.WriteIsolation ? "写入隔离开" : "写入隔离关");
 
     internal static FuiChoice BuildChoice(SecuritySettings current, FuiSecuritySettingDefinition def)
     {
@@ -111,8 +113,15 @@ internal static class FuiSecuritySettingsCatalog
     {
         var list = new List<FuiSecuritySettingDefinition>
         {
-            Toggle(SecurityPolicyKeys.WriteIsolation, "写入隔离", "Windows 写入隔离",
-                s => s.WriteIsolation, (s, v) => s with { WriteIsolation = v }),
+            new(SecurityPolicyKeys.WriteIsolation, "写入隔离",
+                SecurityPolicyKeys.IsWriteIsolationSupported ? "Windows 写入隔离" : "写入隔离（仅 Windows，Linux 暂不支持）",
+                FuiSettingKind.Toggle,
+                [new("false", "关"), new("true", "开")],
+                s => s.WriteIsolation ? "true" : "false",
+                (s, raw) => SecurityPolicyKeys.Apply(s, SecurityPolicyKeys.WriteIsolation, raw),
+                s => !SecurityPolicyKeys.IsWriteIsolationSupported
+                    ? (s.WriteIsolation ? "不支持（请关闭）" : "不支持")
+                    : (s.WriteIsolation ? "开" : "关")),
             Toggle(SecurityPolicyKeys.DisableIsolationInFull, "写入隔离", "完全权限时关闭隔离",
                 s => s.DisableIsolationInFullMode, (s, v) => s with { DisableIsolationInFullMode = v }),
             new(SecurityPolicyKeys.WritableRoots, "写入隔离", "额外可写目录", FuiSettingKind.Text, [],

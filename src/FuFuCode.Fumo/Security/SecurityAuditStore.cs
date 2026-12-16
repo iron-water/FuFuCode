@@ -45,12 +45,16 @@ public sealed class SecurityAuditStore
         if (!settings.AuditEnabled) return;
         lock (_gate)
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+            PlatformFs.EnsurePrivateDirectory(Path.GetDirectoryName(_path)!);
             // Bound the log. Summaries are fixed internal reason codes, never arguments or paths.
             if (File.Exists(_path) && new FileInfo(_path).Length > 4 * 1024 * 1024) File.Delete(_path);
             var entry = new SecurityAuditEntry(DateTimeOffset.UtcNow, category, action.ToString(),
                 SecurityContentScanner.Redact(SecurityContentScanner.Redact(summary, settings)));
-            File.AppendAllText(_path, JsonSerializer.Serialize(entry) + Environment.NewLine);
+            var line = System.Text.Encoding.UTF8.GetBytes(JsonSerializer.Serialize(entry) + Environment.NewLine);
+            var options = new FileStreamOptions { Mode = FileMode.Append, Access = FileAccess.Write, Share = FileShare.Read };
+            if (!OperatingSystem.IsWindows()) options.UnixCreateMode = PlatformFs.PrivateFileMode;
+            using var stream = new FileStream(_path, options);
+            stream.Write(line);
         }
     }
 }

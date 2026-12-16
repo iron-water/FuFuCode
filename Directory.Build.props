@@ -10,8 +10,12 @@
   <Import Project="$(MSBuildThisFileDirectory)build/Version.props"
           Condition="!$([System.String]::Copy('$(MSBuildProjectFullPath)').StartsWith('$(_FuFuCodeReferencePrefix)'))" />
   <!-- 本机叠加层仅供本地构建；公开发布不得嵌入开发机的许可票据和配置。 -->
-  <Import Project="$(USERPROFILE)\Directory.Build.props"
-          Condition="'$(FUFUCODE_BUILD_CHANNEL)' != 'github' and Exists('$(USERPROFILE)\Directory.Build.props')" />
+  <PropertyGroup>
+    <_FuFuCodeUserHome Condition="'$(USERPROFILE)' != ''">$(USERPROFILE)</_FuFuCodeUserHome>
+    <_FuFuCodeUserHome Condition="'$(_FuFuCodeUserHome)' == ''">$(HOME)</_FuFuCodeUserHome>
+  </PropertyGroup>
+  <Import Project="$(_FuFuCodeUserHome)/Directory.Build.props"
+          Condition="'$(FUFUCODE_BUILD_CHANNEL)' != 'github' and '$(_FuFuCodeUserHome)' != '' and Exists('$(_FuFuCodeUserHome)/Directory.Build.props')" />
 
   <!--
     开发期热重载开关：本机用户级配置的 LocalPreviewFeatures 显式开启，默认关闭，只影响 Debug。

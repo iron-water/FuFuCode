@@ -45,11 +45,16 @@ if (-not [IO.Path]::GetFullPath($packageRoot).StartsWith($root + [IO.Path]::Dire
 if (Test-Path -LiteralPath $packageRoot) { Remove-Item -LiteralPath $packageRoot -Recurse -Force }
 New-Item -ItemType Directory -Force $packageRoot | Out-Null
 
-# --- 1. 分层发布：CLI 为最底层并托管唯一共享 .NET 11 运行时（cli/dotnet），App、FUI 与 FumoHost 独立且共享运行时 ---
+# --- 1. 分层发布：CLI 为最底层并托管唯一共享 .NET 11 运行时（cli/dotnet），FUI 与 FumoHost（Windows 另含 App）独立且共享运行时 ---
+# Linux 3.0 交付 CLI + FUI + FumoHost + 随包扩展；桌面 App（Avalonia GUI）在 Linux 3.0 暂时标记不支持，不打入 Linux 包。
 $appDir = Join-Path $packageRoot 'app'
 $appPayload = if ($isWindowsTarget) { Join-Path $appDir "versions/$AppVersion" } else { $appDir }
 $cliDir = Join-Path $packageRoot 'cli'
-New-Item -ItemType Directory -Force $appDir, $appPayload, $cliDir | Out-Null
+if ($isWindowsTarget) {
+    New-Item -ItemType Directory -Force $appDir, $appPayload, $cliDir | Out-Null
+} else {
+    New-Item -ItemType Directory -Force $cliDir | Out-Null
+}
 
 Write-Host "Publishing FuFuCode.Cli $RuntimeIdentifier (shared-runtime, framework-dependent=$FrameworkDependent)..."
 dotnet publish (Join-Path $root 'src/FuFuCode.Cli/FuFuCode.Cli.csproj') -c Release -r $RuntimeIdentifier --artifacts-path $ArtifactsPath --self-contained false "-p:Version=$AppVersion" -o $cliDir
@@ -60,12 +65,14 @@ if (-not $FrameworkDependent) {
     if ($LASTEXITCODE -ne 0) { throw 'Failed to assemble shared .NET runtime under cli/dotnet.' }
 }
 
-Write-Host "Publishing FuFuCode.App $RuntimeIdentifier (shared-runtime, decoupled from CLI)..."
-dotnet publish (Join-Path $root 'src/FuFuCode.App/FuFuCode.App.csproj') -c Release -r $RuntimeIdentifier --artifacts-path $ArtifactsPath --self-contained false "-p:Version=$AppVersion" -o $appPayload
-if ($LASTEXITCODE -ne 0) { throw 'FuFuCode.App publish failed.' }
 if ($isWindowsTarget) {
+    Write-Host "Publishing FuFuCode.App $RuntimeIdentifier (shared-runtime, decoupled from CLI)..."
+    dotnet publish (Join-Path $root 'src/FuFuCode.App/FuFuCode.App.csproj') -c Release -r $RuntimeIdentifier --artifacts-path $ArtifactsPath --self-contained false "-p:Version=$AppVersion" -o $appPayload
+    if ($LASTEXITCODE -ne 0) { throw 'FuFuCode.App publish failed.' }
     $publishedAppHost = Join-Path $appPayload 'FuFuCode.App.exe'
     if (Test-Path -LiteralPath $publishedAppHost) { Remove-Item -LiteralPath $publishedAppHost -Force }
+} else {
+    Write-Host "Skipping FuFuCode.App for $RuntimeIdentifier (desktop GUI temporarily unsupported on Linux 3.0; shipping CLI + FUI + FumoHost)."
 }
 
 # 只构建一次标准插件图；本步取默认随包载荷，步骤 7 从同一输出映射取独立分发包。
@@ -104,12 +111,14 @@ if ($RuntimeIdentifier -like 'win-*') {
     if ($LASTEXITCODE -ne 0) { throw 'FuFuCode launcher build failed.' }
 }
 
-# 解耦硬守卫：app/ 不得包含任何 CLI 入口或 coreclr，cli/ 不得混入 App/Avalonia。
-foreach ($forbiddenInApp in @('FuFuCode.Cli.exe', 'FuFuCode.Cli', 'FuFuCode.Cli.dll', 'FuFuCode.Cli.deps.json',
-        'FuFuCode.Cli.runtimeconfig.json', 'coreclr.dll', 'libcoreclr.so')) {
-    if ((Test-Path -LiteralPath (Join-Path $appDir $forbiddenInApp)) -or
-        (Test-Path -LiteralPath (Join-Path $appPayload $forbiddenInApp))) {
-        throw "Decoupled app/ must not contain '$forbiddenInApp'."
+# 解耦硬守卫：app/（若存在）不得包含任何 CLI 入口或 coreclr，cli/ 不得混入 App/Avalonia。
+if (Test-Path -LiteralPath $appDir) {
+    foreach ($forbiddenInApp in @('FuFuCode.Cli.exe', 'FuFuCode.Cli', 'FuFuCode.Cli.dll', 'FuFuCode.Cli.deps.json',
+            'FuFuCode.Cli.runtimeconfig.json', 'coreclr.dll', 'libcoreclr.so')) {
+        if ((Test-Path -LiteralPath (Join-Path $appDir $forbiddenInApp)) -or
+            (Test-Path -LiteralPath (Join-Path $appPayload $forbiddenInApp))) {
+            throw "Decoupled app/ must not contain '$forbiddenInApp'."
+        }
     }
 }
 foreach ($forbiddenInCli in @('FuFuCode.App.exe', 'FuFuCode.App', 'FuFuCode.App.dll', 'Avalonia.Base.dll')) {
@@ -167,21 +176,54 @@ if ($isWindowsTarget) {
     Set-Content -LiteralPath (Join-Path $hostRoot 'current.txt') -Value "versions/$AppVersion/FumoHost.dll" -Encoding Ascii
 }
 
-# 非 Windows 包额外携带 sh 入口与用户级安装脚本。
+# 非 Windows 包额外携带 sh 入口与用户级安装脚本，并做污染 DOTNET_ROOT_X64 的真实冒烟。
 if (-not $isWindowsTarget) {
     $linux = Join-Path $PSScriptRoot 'linux'
     $binDir = Join-Path $packageRoot 'bin'
-    $shareDir = Join-Path $packageRoot 'share'
-    New-Item -ItemType Directory -Force $binDir, $shareDir | Out-Null
+    New-Item -ItemType Directory -Force $binDir | Out-Null
     Copy-Item -LiteralPath (Join-Path $linux 'fufucode'), (Join-Path $linux 'fui') -Destination $binDir -Force
     # ffc：Linux 端的 CLI 短名，与 fufucode 同一 sh 入口。
     Copy-Item -LiteralPath (Join-Path $linux 'fufucode') -Destination (Join-Path $binDir 'ffc') -Force
     Copy-Item -LiteralPath (Join-Path $linux 'install.sh') -Destination $packageRoot -Force
-    Copy-Item -LiteralPath (Join-Path $root 'assets/icon/icon-256.png') -Destination (Join-Path $shareDir 'fufucode.png') -Force
     & chmod +x (Join-Path $binDir 'fufucode') (Join-Path $binDir 'ffc') (Join-Path $binDir 'fui') (Join-Path $packageRoot 'install.sh') `
-        (Join-Path $appDir 'FuFuCode.App') (Join-Path $cliDir 'FuFuCode.Cli') (Join-Path $packageRoot 'fui/fui') `
-        (Join-Path $packageRoot 'host/FumoHost')
+        (Join-Path $cliDir 'FuFuCode.Cli') (Join-Path $packageRoot 'fui/fui') (Join-Path $packageRoot 'host/FumoHost')
     if ($LASTEXITCODE -ne 0) { throw 'chmod failed.' }
+
+    # 污染宿主 DOTNET_ROOT / DOTNET_ROOT_X64 / DOTNET_ROOT_ARM64，验证 bin/* 入口不依赖外部 .NET 运行时。
+    $linuxProbeData = Join-Path ([IO.Path]::GetTempPath()) ('fufucode-linux-bin-probe-' + [Guid]::NewGuid().ToString('N'))
+    $prevData = $env:FUFUCODE_DATA_ROOT
+    $prevRoot = $env:DOTNET_ROOT
+    $prevX64 = $env:DOTNET_ROOT_X64
+    $prevArm64 = $env:DOTNET_ROOT_ARM64
+    try {
+        $env:FUFUCODE_DATA_ROOT = $linuxProbeData
+        if (-not $FrameworkDependent) {
+            $env:DOTNET_ROOT = '/fufucode-nonexistent-dotnet-probe'
+            $env:DOTNET_ROOT_X64 = '/fufucode-nonexistent-dotnet-probe'
+            $env:DOTNET_ROOT_ARM64 = '/fufucode-nonexistent-dotnet-probe'
+        }
+        foreach ($entry in @(@('bin/fufucode', '--help'), @('bin/ffc', '--help'), @('bin/fui', '--help'))) {
+            $out = & (Join-Path $packageRoot $entry[0]) $entry[1] 2>&1
+            if ($LASTEXITCODE -ne 0) {
+                throw "Packaged Linux entry '$($entry[0]) $($entry[1])' failed under poisoned DOTNET_ROOT_X64: $($out -join [Environment]::NewLine)"
+            }
+        }
+        if (-not $FrameworkDependent) {
+            $env:DOTNET_ROOT = Join-Path $cliDir 'dotnet'
+            $env:DOTNET_ROOT_X64 = Join-Path $cliDir 'dotnet'
+            $env:DOTNET_ROOT_ARM64 = Join-Path $cliDir 'dotnet'
+        }
+        $hostOut = & (Join-Path $packageRoot 'host/FumoHost') --help 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            throw "Packaged Linux FumoHost failed on shared cli/dotnet runtime: $($hostOut -join [Environment]::NewLine)"
+        }
+    } finally {
+        $env:FUFUCODE_DATA_ROOT = $prevData
+        $env:DOTNET_ROOT = $prevRoot
+        $env:DOTNET_ROOT_X64 = $prevX64
+        $env:DOTNET_ROOT_ARM64 = $prevArm64
+        if (Test-Path -LiteralPath $linuxProbeData) { Remove-Item -LiteralPath $linuxProbeData -Recurse -Force -ErrorAction SilentlyContinue }
+    }
 }
 
 # --- 分离符号文件（PDB），不随用户默认安装包发布 ---
@@ -269,35 +311,36 @@ exit $LASTEXITCODE
 
 if (-not $isWindowsTarget) {
 Set-Content -Path (Join-Path $packageRoot 'README.txt') -Value @"
-FuFuCode native package ($RuntimeIdentifier)
+FuFuCode native package ($RuntimeIdentifier, v$AppVersion)
+
+Linux 3.0 ships CLI + FUI + FumoHost (plus bundled extensions).
+Temporarily unsupported on Linux in 3.0 (Windows-only):
+  - Desktop GUI (Avalonia App)
+  - FuFuReFS checkpoint backend (Linux uses shadow-git checkpoints)
+  - OS write isolation (fumo.write-isolation)
 
 Install for the current user (no root needed):
-  ./install.sh                  copies this folder to ~/.local/lib/fufucode, links fufucode/ffc and fui
-                                into ~/.local/bin and adds a desktop menu entry
+  ./install.sh                  copies this folder to ~/.local/lib/fufucode and links
+                                fufucode, ffc and fui into ~/.local/bin
   ./install.sh --prefix DIR     install somewhere else
   ./install.sh --uninstall      remove the installation; user data is kept
 
 Run:
-  fufucode                  start the desktop app (detached from the terminal)
-  ffc <command>             run the CLI (same entry as fufucode, shorter to type)
-  fufucode <command>        run the CLI (for example: fufucode status)
-  fufucode open [path]      open a project in the desktop app
-  fui                       terminal UI
+  fui                       full-screen terminal workbench
+  fufucode [command]        run the CLI (interactive REPL if no arguments)
+  ffc [command]             CLI short alias (same entry as fufucode)
 
 Layout:
   cli/              lowest layer: FuFuCode.Cli$(if (-not $FrameworkDependent) { ' + shared .NET 11 runtime (cli/dotnet)' } else { ' (framework-dependent)' })
-  app/              desktop GUI (FuFuCode.App, decoupled from CLI, shares cli/dotnet)
   fui/              terminal UI (fui, shares cli/dotnet)
   host/             persistent FumoHost daemon (FumoHost, shares cli/dotnet)
-  ext/              bundled plugin payloads shared by the hosts
-  bin/              sh entries used by the links in ~/.local/bin
-  share/            desktop icon
+  ext/              bundled extension payloads shared by the hosts
+  bin/              sh entries used by the links in ~/.local/bin (reads optional data-root.txt)
   integrity-native.sha256.json   SHA256 manifest of every shipped file
 
-Data is written to ~/.local/share/FuFuCode (or `$XDG_DATA_HOME/FuFuCode); set FUFUCODE_DATA_ROOT to use
-another folder. The desktop app needs an X11 or Wayland (XWayland) session.
-Upgrading from 1.x? Back up the data directory first. FUMO 2.x starts a new event log;
-it does not migrate old FUMO .json session snapshots. Install Git for workspace checkpoints.
+Data is written to ~/.local/share/FuFuCode (or `$XDG_DATA_HOME/FuFuCode); set FUFUCODE_DATA_ROOT or place
+a data-root.txt file in the install root to use another folder.
+Install Git for shadow-git workspace checkpoints, and libfontconfig1 for FUI image/diagram rendering.
 "@
 } else {
 Set-Content -Path (Join-Path $packageRoot 'README.txt') -Value @"
@@ -359,7 +402,9 @@ $buildInfo = [ordered]@{
 }
 if ($buildCommit) { $buildInfo.commit = $buildCommit.Trim() }
 if (-not [string]::IsNullOrWhiteSpace($githubRepo)) { $buildInfo.githubRepository = $githubRepo }
-$buildInfo | ConvertTo-Json -Depth 3 | Set-Content -Path (Join-Path $appPayload 'build-info.json') -Encoding Utf8
+if ($isWindowsTarget -and (Test-Path -LiteralPath $appPayload)) {
+    $buildInfo | ConvertTo-Json -Depth 3 | Set-Content -Path (Join-Path $appPayload 'build-info.json') -Encoding Utf8
+}
 if (Test-Path -LiteralPath $cliDir) { $buildInfo | ConvertTo-Json -Depth 3 | Set-Content -Path (Join-Path $cliDir 'build-info.json') -Encoding Utf8 }
 $buildInfo | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $fuiPayload 'build-info.json') -Encoding Utf8
 $buildInfo | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $hostPayload 'build-info.json') -Encoding Utf8
@@ -367,7 +412,8 @@ Write-Host "Build marker: channel=$buildChannel version=$AppVersion"
 
 Copy-Item -LiteralPath (Join-Path $root 'LICENSE'), (Join-Path $root 'THIRD-PARTY-NOTICES.md') -Destination $packageRoot
 $noticeRoot = Join-Path $packageRoot 'licenses'
-$assetFiles = @('FuFuCode.App','FuFuCode.Cli','FuFuCode.Fui','FuFuCode.Daemon') | ForEach-Object { Join-Path $ArtifactsPath "obj/$_/project.assets.json" }
+$noticeProjects = if ($isWindowsTarget) { @('FuFuCode.App','FuFuCode.Cli','FuFuCode.Fui','FuFuCode.Daemon') } else { @('FuFuCode.Cli','FuFuCode.Fui','FuFuCode.Daemon') }
+$assetFiles = $noticeProjects | ForEach-Object { Join-Path $ArtifactsPath "obj/$_/project.assets.json" }
 & (Join-Path $PSScriptRoot 'collect-notices.ps1') -Destination $noticeRoot -AssetsFiles $assetFiles -RuntimeIdentifier $RuntimeIdentifier
 Copy-Item -LiteralPath (Join-Path $root 'assets/licenses/FUMO-RUNTIMES.txt') -Destination $noticeRoot
 

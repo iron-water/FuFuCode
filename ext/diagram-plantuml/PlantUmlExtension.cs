@@ -2317,7 +2317,7 @@ public static partial class PlantUmlRenderer
                 try
                 {
                     var candidate = Path.Combine(dir, command + ext);
-                    if (File.Exists(candidate))
+                    if (File.Exists(candidate) && IsExecutable(candidate))
                     {
                         fullPath = candidate;
                         return true;
@@ -2327,6 +2327,19 @@ public static partial class PlantUmlRenderer
             }
         }
         return false;
+    }
+
+    private static bool IsExecutable(string path)
+    {
+        if (OperatingSystem.IsWindows()) return true;
+        try
+        {
+#pragma warning disable CA1416
+            var mode = File.GetUnixFileMode(path);
+            return (mode & (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) != 0;
+#pragma warning restore CA1416
+        }
+        catch { return false; }
     }
 
     // ───────────────────────── String & Metric Utilities ─────────────────────────

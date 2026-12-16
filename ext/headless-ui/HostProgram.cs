@@ -79,10 +79,15 @@ internal static class HostProgram
             var path = Path.Combine(directory, name.Name + ".dll");
             return File.Exists(path) ? context.LoadFromAssemblyPath(path) : null;
         };
+        var arch = RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant();
+        var genericRid = OperatingSystem.IsWindows() ? $"win-{arch}"
+            : OperatingSystem.IsMacOS() ? $"osx-{arch}"
+            : $"linux-{arch}";
         var nativeDirectories = new[]
         {
             directory,
             Path.Combine(directory, "runtimes", RuntimeInformation.RuntimeIdentifier, "native"),
+            Path.Combine(directory, "runtimes", genericRid, "native"),
         };
         AssemblyLoadContext.Default.ResolvingUnmanagedDll += (_, name) =>
         {

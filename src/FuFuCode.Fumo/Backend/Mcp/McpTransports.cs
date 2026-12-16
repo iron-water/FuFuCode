@@ -59,6 +59,7 @@ internal static class McpJson
 public sealed class StdioMcpTransport : IMcpTransport
 {
     private readonly Process _process;
+    private readonly int _processGroupId;
     private readonly McpServerConfig _config;
     private readonly ConcurrentDictionary<string, TaskCompletionSource<JsonElement>> _pending = new();
     private readonly SemaphoreSlim _writeGate = new(1, 1);
@@ -69,9 +70,10 @@ public sealed class StdioMcpTransport : IMcpTransport
     public StdioMcpTransport(McpServerConfig config)
     {
         _config = config;
+        var setsid = !OperatingSystem.IsWindows() ? LocalCommandProcess.FindSetsid() : null;
         var psi = new ProcessStartInfo
         {
-            FileName = config.Command!,
+            FileName = setsid ?? config.Command!,
             WorkingDirectory = ResolveWorkingDirectory(config),
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
@@ -82,11 +84,13 @@ public sealed class StdioMcpTransport : IMcpTransport
             StandardOutputEncoding = new UTF8Encoding(false),
             StandardErrorEncoding = new UTF8Encoding(false)
         };
+        if (setsid is not null) psi.ArgumentList.Add(config.Command!);
         foreach (var argument in config.Args ?? []) psi.ArgumentList.Add(argument);
         foreach (var (name, value) in config.Env ?? new Dictionary<string, string>()) psi.Environment[name] = value;
 
         _process = new Process { StartInfo = psi, EnableRaisingEvents = true };
         _process.Start();
+        _processGroupId = setsid is not null ? _process.Id : 0;
         _process.Exited += (_, _) => FailPending(new McpException(
             $"MCP 服务器 '{config.Name}' 已退出（exit {SafeExitCode()}）：{StderrTail}"));
         _readTask = ReadLoopAsync(_lifetime.Token);
@@ -250,6 +254,7 @@ public sealed class StdioMcpTransport : IMcpTransport
         }
         catch
         {
+            if (_processGroupId > 1) LocalCommandProcess.KillProcessGroup(_processGroupId);
             try { if (!_process.HasExited) _process.Kill(entireProcessTree: true); } catch { }
         }
         try { if (_readTask is not null) await _readTask.ConfigureAwait(false); } catch { }

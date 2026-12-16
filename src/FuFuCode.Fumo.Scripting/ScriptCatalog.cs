@@ -124,7 +124,7 @@ public sealed partial class ScriptCatalog(string project, string data, ModelAuth
         try
         {
             DemandTeam(scope);
-            EnsureLocal(file);
+            EnsureLocalBelow(Path.GetDirectoryName(file)!, file);
             if (new FileInfo(file).Length > MaxManifestBytes) throw new InvalidDataException("脚本清单过大。");
             var bytes = await File.ReadAllBytesAsync(file, ct).ConfigureAwait(false);
             DemandScopeTrust(scope);
@@ -153,9 +153,23 @@ public sealed partial class ScriptCatalog(string project, string data, ModelAuth
 
     private static void EnsureLocal(string path)
     {
-        for (FileSystemInfo? file = new FileInfo(path); file is not null; file = file is FileInfo f ? f.Directory : ((DirectoryInfo)file).Parent)
+        var full = Path.GetFullPath(path);
+        if (!OperatingSystem.IsWindows())
+        {
+            // 非 Windows 不越过脚本根目录追溯到 `/`，兼容 Silverblue `/home -> /var/home` 等系统级祖先软链。
+            if (PlatformFs.IsSymlinkOrReparsePoint(full))
+                throw new IOException("脚本目录不接受链接：" + full);
+            return;
+        }
+        for (FileSystemInfo? file = new FileInfo(full); file is not null; file = file is FileInfo f ? f.Directory : ((DirectoryInfo)file).Parent)
             if (File.Exists(file.FullName) || Directory.Exists(file.FullName))
                 if ((File.GetAttributes(file.FullName) & FileAttributes.ReparsePoint) != 0) throw new IOException("脚本目录不接受链接：" + file.FullName);
+    }
+
+    private static void EnsureLocalBelow(string anchorRoot, string path)
+    {
+        PlatformFs.EnsureNoSymlinkBelowAnchor(anchorRoot, path, "脚本路径");
+        EnsureLocal(anchorRoot);
     }
     // 裸内核加载编码底座后可能新增原语；不能让先前注册的脚本继续冒用保留名。
     private static bool IsReserved(string name) => CapabilityNames.IsMeta(name) || KernelToolDefaults.BuiltinDefinitions.ContainsKey(name);

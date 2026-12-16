@@ -861,8 +861,7 @@ public sealed class SkillRegistry : IPureToolDispatcher
         {
             if (part == ".") continue;
             current = Path.Combine(current, part);
-            if ((File.Exists(current) || Directory.Exists(current)) &&
-                (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+            if (PlatformFs.IsSymlinkOrReparsePoint(current))
                 throw new IOException("技能目录不接受符号链接或联接点：" + current);
         }
     }

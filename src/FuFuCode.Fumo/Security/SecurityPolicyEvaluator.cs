@@ -260,7 +260,7 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
                 var relative = Path.GetRelativePath(managed, candidate);
                 return !Path.IsPathRooted(relative) && relative != ".." &&
                     !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) &&
-                    !relative.Split(Path.DirectorySeparatorChar).Contains(".git", StringComparer.OrdinalIgnoreCase);
+                    !relative.Split(Path.DirectorySeparatorChar).Contains(".git", PlatformFs.PathComparer);
             }
             if (!IsManagedSource(full) || !IsManagedSource(real)) return SecurityAction.Deny;
         }
@@ -341,7 +341,7 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
                     var relative = Path.GetRelativePath(managed, candidate);
                     return !Path.IsPathRooted(relative) && relative != ".." &&
                         !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) &&
-                        !relative.Split(Path.DirectorySeparatorChar).Contains(".git", StringComparer.OrdinalIgnoreCase);
+                        !relative.Split(Path.DirectorySeparatorChar).Contains(".git", PlatformFs.PathComparer);
                 }
                 if (!InManaged(full) || !InManaged(real))
                     return new(SecurityAction.Deny, "file", "受管工作树会话仅限访问工作树内文件。");
@@ -357,8 +357,8 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
         var full = resolvedFull ?? Path.GetFullPath(path, workspaceRoot);
         var real = resolvedReal ?? RealPath(full);
         var dataRoot = RealPath(Path.GetDirectoryName(store.FilePath)!);
-        bool IsPrivate(string candidate) => string.Equals(candidate, dataRoot, StringComparison.OrdinalIgnoreCase) ||
-            candidate.StartsWith(Path.TrimEndingDirectorySeparator(dataRoot) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+        bool IsPrivate(string candidate) => string.Equals(candidate, dataRoot, PlatformFs.PathComparison) ||
+            candidate.StartsWith(Path.TrimEndingDirectorySeparator(dataRoot) + Path.DirectorySeparatorChar, PlatformFs.PathComparison);
         return IsPrivate(full) || IsPrivate(real);
     }
 
@@ -369,26 +369,11 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
         return Path.IsPathRooted(expanded) || expanded == "~" || expanded.StartsWith("~/", StringComparison.Ordinal);
     }
 
-    public static string RealPath(string path)
-    {
-        var full = Path.GetFullPath(path);
-        var root = Path.GetPathRoot(full)!;
-        var current = root;
-        foreach (var part in full[root.Length..].Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries))
-        {
-            current = Path.Combine(current, part);
-            if (File.Exists(current) || Directory.Exists(current))
-            {
-                FileSystemInfo info = Directory.Exists(current) ? new DirectoryInfo(current) : new FileInfo(current);
-                current = info.ResolveLinkTarget(true)?.FullName ?? current;
-            }
-        }
-        return current;
-    }
+    public static string RealPath(string path) => PlatformFs.ResolveRealPath(path);
     internal static bool Glob(string value, string pattern)
     {
         pattern = Environment.ExpandEnvironmentVariables(pattern);
-        if (pattern == "~" || pattern.StartsWith("~/", StringComparison.Ordinal) || pattern.StartsWith("~\\\\", StringComparison.Ordinal))
+        if (pattern == "~" || pattern.StartsWith("~/", StringComparison.Ordinal) || pattern.StartsWith("~\\", StringComparison.Ordinal))
             pattern = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) + pattern[1..];
         pattern = pattern.Replace('\\', '/');
         if (pattern.EndsWith('/')) pattern += "**";
@@ -418,7 +403,10 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
         if (!settings.Enabled) return new(SecurityAction.Allow, "policy", "安全策略未启用。");
         // Prefix rules apply to individual simple commands; composition and interpreter syntax always require review.
         var pieces = Regex.Split(command, @"[;&|\r\n]+|\$\(|`").Where(x => !string.IsNullOrWhiteSpace(x)).ToArray();
-        var compound = pieces.Length != 1 || Regex.IsMatch(command, @"[;&|<>`\r\n]|\$\(|\^|%|\$\{|\b(?:cmd|powershell|pwsh|sh|bash|python|node)\b", RegexOptions.IgnoreCase);
+        var compound = pieces.Length != 1 || Regex.IsMatch(command,
+            @"[;&|<>`\r\n]|\$\(|\^|%|\$\{|\b(?:cmd|powershell|pwsh|sh|bash|dash|ash|ksh|zsh|fish|env|xargs|sudo|su|doas|pkexec|python|python3|perl|ruby|node|eval|exec|source)\b" +
+            (OperatingSystem.IsWindows() ? string.Empty : @"|\\|\$[A-Za-z_]|~(?:/|\s|$)"),
+            RegexOptions.IgnoreCase);
         SecurityDecision result = new(SecurityAction.Ask, "shell", "shell 可访问当前用户权限下的文件和网络，需要确认；不提供进程隔离。");
         foreach (var piece in pieces)
         {
@@ -450,7 +438,7 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
             }
         }
         if (settings.BehaviorReviewEnabled && Regex.IsMatch(command,
-                @"(?i)\b(?:rm|del|rmdir|format|diskpart|sudo|reg|schtasks|curl|wget|invoke-expression|iex|remove-item|start-process)\b|(?:-rf|-recurse|--force|reset\s+--hard|push\s+--force)"))
+                @"(?i)\b(?:rm|del|rmdir|format|diskpart|sudo|su|doas|pkexec|dd|mkfs(?:\.[a-z0-9]+)?|shred|wipefs|chmod|chown|chattr|crontab|systemctl|fdisk|parted|killall|pkill|reg|schtasks|curl|wget|invoke-expression|iex|remove-item|start-process)\b|(?:-[a-z]*[rf]{2}|-recurse|--force|reset\s+--hard|push\s+--force)"))
             return result.Action == SecurityAction.Deny ? result : new(SecurityAction.Ask, "behavior", "本地行为规则发现删除、提权、下载或破坏性命令，需要人工确认。");
         return result;
     }

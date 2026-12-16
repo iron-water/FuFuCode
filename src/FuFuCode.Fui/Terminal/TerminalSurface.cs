@@ -37,6 +37,8 @@ internal sealed class TerminalSurface : IDisposable
     private readonly Encoder _utf8Encoder = Utf8NoBom.GetEncoder();
     private Encoding? _encoding;
     private WindowsModes? _modes;
+    private LinuxTerminalModes? _linuxModes;
+    private PosixSignalRegistration? _sigTstp, _sigCont, _sigWinch;
     private TerminalFrame? _previous;
     private TuiTheme? _paintedTheme;
     private bool? _paintedHyperlinks;
@@ -112,6 +114,12 @@ internal sealed class TerminalSurface : IDisposable
                 _oldCursorVisible = Console.CursorVisible;
                 try { _originalConsoleTitle = Console.Title; } catch { }
             }
+            else if (OperatingSystem.IsLinux())
+            {
+                _linuxModes = new LinuxTerminalModes();
+                _linuxModes.Enable();
+                RegisterLinuxSignals();
+            }
             if (Console.OutputEncoding.CodePage != Encoding.UTF8.CodePage)
             {
                 _originalCodePage = Console.OutputEncoding.CodePage;
@@ -128,7 +136,7 @@ internal sealed class TerminalSurface : IDisposable
             AppDomain.CurrentDomain.ProcessExit += Exit;
             AppDomain.CurrentDomain.UnhandledException += Crash;
             _alt = true;
-            Write(FuiTerminalTitle.PushTitleSequence + "\x1b[?25s\x1b[?2004s\x1b[?1049h\x1b[?2004h\x1b[?25l" + MouseOnSequence +
+            Write(FuiTerminalTitle.PushTitleSequence + "\x1b[?25s\x1b[?2004s\x1b[?1049h\x1b[?2004h\x1b[?1004h\x1b[?25l" + MouseOnSequence +
                 KeyboardEnableSequence(_keyboardProtocols));
             if (_graphics.Probe) Write(SixelSupport.Query);
             else if (_theme.NeedsBackgroundProbe) Write(TuiTheme.BackgroundQuery);
@@ -147,10 +155,61 @@ internal sealed class TerminalSurface : IDisposable
         _inputThread.Start();
     }
 
+    [System.Runtime.Versioning.SupportedOSPlatform("linux")]
+    private void RegisterLinuxSignals()
+    {
+        try
+        {
+            _sigWinch = PosixSignalRegistration.Create(PosixSignal.SIGWINCH, _ =>
+            {
+                if (!_disposed) _onInput?.Invoke();
+            });
+            _sigTstp = PosixSignalRegistration.Create(PosixSignal.SIGTSTP, _ =>
+            {
+                lock (_gate)
+                {
+                    if (_disposed) return;
+                    if (_alt)
+                        TryRestore(() => Write(RestoreSequence(_oldCursorVisible, _theme, _keyboardProtocols)));
+                    _linuxModes?.Restore();
+                }
+            });
+            _sigCont = PosixSignalRegistration.Create(PosixSignal.SIGCONT, _ =>
+            {
+                lock (_gate)
+                {
+                    if (_disposed) return;
+                    _linuxModes?.Enable();
+                    if (_alt)
+                    {
+                        TryRestore(() => Write("\x1b[?1049h\x1b[?2004h\x1b[?1004h\x1b[?25l" + MouseOnSequence +
+                            KeyboardEnableSequence(_keyboardProtocols)));
+                    }
+                    _previous = null;
+                }
+                _onInput?.Invoke();
+            });
+        }
+        catch (Exception ex) when (ex is PlatformNotSupportedException or IOException or InvalidOperationException) { }
+    }
+
     private void ReadInputLoop()
     {
         while (!_disposed)
         {
+            if (OperatingSystem.IsLinux())
+            {
+                var hasBuffered = false;
+                try { hasBuffered = Console.KeyAvailable; }
+                catch (Exception ex) when (ex is InvalidOperationException or IOException or ObjectDisposedException) { break; }
+                if (!hasBuffered)
+                {
+                    var poll = LinuxTerminalModes.PollStdin(50);
+                    if (poll == StdinPollResult.Timeout) continue;
+                    if (poll == StdinPollResult.Closed) break;
+                }
+            }
+            if (_disposed) break;
             ConsoleKeyInfo key;
             try
             {
@@ -254,10 +313,19 @@ internal sealed class TerminalSurface : IDisposable
     internal static string ResolveWorkingDirectorySyncSequence(FuiTerminalDetection terminal, string? project,
         ref string? lastReportedDirectory)
     {
-        if (!FuiTerminalDetector.WorkingDirectorySyncEnabled(terminal) || string.IsNullOrWhiteSpace(project))
+        if (string.IsNullOrWhiteSpace(project) || terminal.Multiplexers.Count != 0)
             return "";
         var clean = FuiTerminalTitle.SanitizeOscPayload(project).Trim();
         if (clean.Length == 0 || string.Equals(lastReportedDirectory, clean, StringComparison.Ordinal))
+            return "";
+        // POSIX 绝对路径（Linux / WSL / Chrix）统一发标准 OSC 7，避免向 Linux/Chrix 发送 Windows 专有 OSC 9;9。
+        if (clean.StartsWith('/'))
+        {
+            if (!FuiTerminalDetector.Osc7Supported(terminal)) return "";
+            lastReportedDirectory = clean;
+            return FuiTerminalWorkingDirectory.Osc7Sequence(clean);
+        }
+        if (!FuiTerminalDetector.WorkingDirectorySyncEnabled(terminal))
             return "";
         lastReportedDirectory = clean;
         return FuiTerminalWorkingDirectory.Osc99Sequence(clean);
@@ -769,7 +837,7 @@ internal sealed class TerminalSurface : IDisposable
     internal static string RestoreSequence(bool cursorVisible, TuiTheme theme,
         TerminalKeyboardProtocols keyboardProtocols) =>
         "\x1b]8;;\x1b\\" + "\x1b[?2026l" + theme.Reset + KeyboardRestoreSequence(keyboardProtocols) +
-        "\x1b[?2004l" + MouseOffSequence + "\x1b[?1049l" +
+        "\x1b[?1004l\x1b[?2004l" + MouseOffSequence + "\x1b[?1049l" +
         (cursorVisible ? "\x1b[?25h" : "\x1b[?25l") + "\x1b[?25r\x1b[?2004r";
 
     internal static string RestoreSequence(bool cursorVisible) => RestoreSequence(cursorVisible, TuiTheme.Unstyled);
@@ -860,10 +928,15 @@ internal sealed class TerminalSurface : IDisposable
 
     public void Dispose()
     {
+        Thread? inputThread = null;
         lock (_gate)
         {
             if (_disposed) return;
             _disposed = true;
+            inputThread = _inputThread;
+            _sigWinch?.Dispose(); _sigWinch = null;
+            _sigTstp?.Dispose(); _sigTstp = null;
+            _sigCont?.Dispose(); _sigCont = null;
             AppDomain.CurrentDomain.ProcessExit -= Exit;
             AppDomain.CurrentDomain.UnhandledException -= Crash;
             // Each restoration is independent: a disconnected stdout must not leave input modes changed.
@@ -884,6 +957,12 @@ internal sealed class TerminalSurface : IDisposable
                 TryRestore(raw.Dispose);
             }
             _modes?.Restore();
+            _linuxModes?.Restore();
+        }
+        // Linux 上输入线程由 poll(50ms) 驱动，在退出/execv 前等待其干净终止，防止残留线程抢占 TTY fd 0。
+        if (OperatingSystem.IsLinux() && inputThread is not null && !ReferenceEquals(inputThread, Thread.CurrentThread))
+        {
+            try { inputThread.Join(300); } catch { }
         }
     }
 

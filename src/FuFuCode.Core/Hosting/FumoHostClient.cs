@@ -433,6 +433,7 @@ public static class HostLauncher
         info.ArgumentList.Add("--app-data");
         info.ArgumentList.Add(layout.Root);
         info.ArgumentList.Add("--background");
+        BundledRuntimeEnvironment.ApplyToProcessStartInfo(info, baseDirectory: Path.GetDirectoryName(executable));
         return Process.Start(info) ?? throw new HostUnavailableException("无法启动 FumoHost。");
     }
 
@@ -440,7 +441,20 @@ public static class HostLauncher
     {
         foreach (var candidate in new[] { "/usr/bin/setsid", "/bin/setsid" })
         {
-            if (File.Exists(candidate)) return candidate;
+            if (PlatformFs.IsExecutableFile(candidate)) return candidate;
+        }
+        var pathVar = Environment.GetEnvironmentVariable("PATH");
+        if (!string.IsNullOrWhiteSpace(pathVar))
+        {
+            foreach (var dir in pathVar.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+            {
+                try
+                {
+                    var candidate = Path.Combine(dir.Trim(), "setsid");
+                    if (PlatformFs.IsExecutableFile(candidate)) return candidate;
+                }
+                catch (ArgumentException) { }
+            }
         }
         return null;
     }

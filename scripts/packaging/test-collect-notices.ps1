@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $root = Join-Path $repo ('tmp/notices-test-' + [Guid]::NewGuid().ToString('N'))
 try {
@@ -38,7 +38,35 @@ if (-not $rejected) { throw 'Escaping package path accepted.' }
 $cacheWriteRejected = $false
 try { & (Join-Path $PSScriptRoot 'collect-notices.ps1') -Destination (Join-Path $cache 'forbidden-output') -AssetsFiles @($assetsFile) } catch { $cacheWriteRejected = $_.Exception.Message -match 'read-only' }
 if (-not $cacheWriteRejected -or (Test-Path -LiteralPath (Join-Path $cache 'forbidden-output'))) { throw 'Cache output was not rejected before writing.' }
-Write-Output 'PASS: runtime-only selection, deduplication, exact bytes, missing notices, escaping-path and source-write rejection'
+
+# 验证 linux-x64 正确选中 linux-x64/linux/unix 依赖并排除 win/win-x64 依赖。
+New-Item -ItemType Directory -Force -Path (Join-Path $cache 'linuxnative/1.0'), (Join-Path $cache 'unixpkg/1.0'), (Join-Path $cache 'winonly/1.0') | Out-Null
+Set-Content -LiteralPath (Join-Path $cache 'linuxnative/1.0/LICENSE') -Value 'linux native license' -Encoding UTF8
+Set-Content -LiteralPath (Join-Path $cache 'unixpkg/1.0/NOTICE') -Value 'unix shared license' -Encoding UTF8
+Set-Content -LiteralPath (Join-Path $cache 'winonly/1.0/LICENSE') -Value 'windows only license' -Encoding UTF8
+$linuxAssets = @{
+    targets=@{'net11.0/linux-x64'=@{
+        'LinuxNative/1.0'=@{type='package';runtimeTargets=@{'runtimes/linux-x64/native/liba.so'=@{rid='linux-x64'}}}
+        'UnixPkg/1.0'=@{type='package';runtimeTargets=@{'runtimes/unix/lib/u.dll'=@{rid='unix'}}}
+        'WinOnly/1.0'=@{type='package';runtimeTargets=@{'runtimes/win/lib/w.dll'=@{rid='win'}}}
+    }}
+    libraries=@{
+        'LinuxNative/1.0'=@{type='package';path='linuxnative/1.0';files=@('LICENSE')}
+        'UnixPkg/1.0'=@{type='package';path='unixpkg/1.0';files=@('NOTICE')}
+        'WinOnly/1.0'=@{type='package';path='winonly/1.0';files=@('LICENSE')}
+    }
+    packageFolders=@{$cache=@{}}
+}
+$linuxAssetsFile = Join-Path $root 'linux-assets.json'
+$linuxAssets | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $linuxAssetsFile -Encoding UTF8
+$linuxDest = Join-Path $root 'collected-linux'
+& (Join-Path $PSScriptRoot 'collect-notices.ps1') -Destination $linuxDest -AssetsFiles @($linuxAssetsFile) -RuntimeIdentifier 'linux-x64'
+$linuxReport = Get-Content -LiteralPath (Join-Path $linuxDest 'report.json') -Raw | ConvertFrom-Json
+if ($linuxReport.nugetPackages -ne 2 -or $linuxReport.copiedTexts -ne 2) { throw 'Linux RID notice selection failed.' }
+if (Test-Path -LiteralPath (Join-Path $linuxDest 'nuget/WinOnly/1.0')) { throw 'Windows-only package leaked into linux-x64 notices.' }
+if (-not (Test-Path -LiteralPath (Join-Path $linuxDest 'nuget/UnixPkg/1.0/NOTICE'))) { throw 'Unix runtimeTarget package missing from linux-x64 notices.' }
+
+Write-Output 'PASS: runtime-only selection (win-x64 + linux-x64), deduplication, exact bytes, missing notices, escaping-path and source-write rejection'
 } finally {
     if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
 }

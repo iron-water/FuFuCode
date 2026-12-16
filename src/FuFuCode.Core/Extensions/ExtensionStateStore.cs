@@ -21,15 +21,24 @@ public sealed class ExtensionStateStore : IDisposable
         _path = Path.Combine(dataRoot, "extensions.json");
         _explicit = Read();
         if (!watch) return;
-        _watcher = new FileSystemWatcher(dataRoot, "extensions.json")
+        try
         {
-            NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.Size,
-        };
-        _watcher.Changed += (_, _) => Reload();
-        _watcher.Created += (_, _) => Reload();
-        _watcher.Renamed += (_, _) => Reload();
-        _watcher.Deleted += (_, _) => Reload();
-        _watcher.EnableRaisingEvents = true;
+            _watcher = new FileSystemWatcher(dataRoot, "extensions.json")
+            {
+                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.Size,
+            };
+            _watcher.Changed += (_, _) => Reload();
+            _watcher.Created += (_, _) => Reload();
+            _watcher.Renamed += (_, _) => Reload();
+            _watcher.Deleted += (_, _) => Reload();
+            _watcher.EnableRaisingEvents = true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+        {
+            // Linux inotify 实例耗尽等环境下退化为按需重读，不带崩 FumoHost。
+            _watcher?.Dispose();
+            _watcher = null;
+        }
     }
 
     /// <summary>显式状态发生变化（本进程写入或其他进程写入后重读）。可能在后台线程触发。</summary>

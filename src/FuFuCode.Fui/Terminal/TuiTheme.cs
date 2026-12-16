@@ -531,7 +531,9 @@ internal sealed class TuiTheme
         var termValue = term?.Trim().ToLowerInvariant() ?? "";
         if (termValue.Contains("truecolor", StringComparison.Ordinal) ||
             termValue.Contains("24bit", StringComparison.Ordinal) ||
-            termValue.Contains("direct", StringComparison.Ordinal)) return TuiColorDepth.TrueColor;
+            termValue.Contains("direct", StringComparison.Ordinal) ||
+            termValue is "xterm-kitty" or "xterm-ghostty" or "wezterm" or "alacritty" or "foot" or "foot-extra")
+            return TuiColorDepth.TrueColor;
         if (termValue.Contains("256color", StringComparison.Ordinal) ||
             termValue.Contains("256-colour", StringComparison.Ordinal)) return TuiColorDepth.Ansi256;
         return TuiColorDepth.Ansi16;

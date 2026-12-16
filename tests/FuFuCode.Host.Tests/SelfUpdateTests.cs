@@ -162,6 +162,11 @@ internal static class SelfUpdateTests
         checks.Equal(UpdateCheckStatus.UpdateAvailable, linuxUpgrade.Status, "Linux 1.9.0 发现可用的 2.0.0 大版本归档");
         checks.Equal("FuFuCode-2.0.0-linux-x64.tar.gz", linuxUpgrade.Archive?.Name, "Linux 选中 linux-x64.tar.gz 归档");
         checks.Equal(linuxTarSha, linuxUpgrade.Archive?.Sha256, "Linux 归档携带 digest SHA-256");
+
+        // Linux ARM64 严禁回落下载 linux-x64.tar.gz（防止覆盖变砖）。
+        var arm64Check = await service.CheckPackageAsync("1.9.0", "iron-water/FuFuCode", runtimeIdentifier: "linux-arm64");
+        checks.Check(arm64Check.Status != UpdateCheckStatus.UpdateAvailable && arm64Check.Archive is null,
+            "Linux ARM64 缺少对应架构归档时绝不静默回落 linux-x64");
     }
 
     private static async Task TestApplyZipHotSwitchAndSafetyAsync(Checks checks)
@@ -372,6 +377,48 @@ internal static class SelfUpdateTests
             checks.Check(tamperedFailed, "归档内容与 integrity-native.sha256.json 不符时拒绝应用");
             checks.Check((await File.ReadAllTextAsync(Path.Combine(installRoot, "cli", "FuFuCode.Cli.dll"))) != "TAMPERED-CONTENT",
                 "完整性校验失败时安装目录一字节未改");
+
+            // 验证 Linux 自更新安全边界：ResolveAppLauncherPath 不误返 bin/fufucode，tar.gz 拒绝 ../ 与符号链接。
+            if (!OperatingSystem.IsWindows())
+            {
+                var cliOnlyRoot = Path.Combine(root, "cli-only");
+                Directory.CreateDirectory(Path.Combine(cliOnlyRoot, "bin"));
+                await File.WriteAllTextAsync(Path.Combine(cliOnlyRoot, "bin", "fufucode"), "#!/bin/sh\n");
+                checks.Check(SelfUpdateInstaller.ResolveAppLauncherPath(cliOnlyRoot) is null,
+                    "Linux ResolveAppLauncherPath 缺少 app/FuFuCode.App 时绝不误返 bin/fufucode");
+            }
+            var traversalTar = Path.Combine(root, "traversal.tar.gz");
+            await using (var fs = File.Create(traversalTar))
+            await using (var gz = new GZipStream(fs, CompressionLevel.Fastest))
+            await using (var tar = new TarWriter(gz, TarEntryFormat.Pax))
+            {
+                var entry = new PaxTarEntry(TarEntryType.RegularFile, "../escape.txt")
+                {
+                    DataStream = new MemoryStream(Encoding.UTF8.GetBytes("bad"))
+                };
+                tar.WriteEntry(entry);
+            }
+            var rejectedTraversal = false;
+            try { SelfUpdateInstaller.ApplyArchive(traversalTar, installRoot, stagingParentDir: Path.Combine(root, "staging")); }
+            catch (InvalidDataException) { rejectedTraversal = true; }
+            checks.Check(rejectedTraversal, "tar.gz 拒绝 ../ 路径穿越条目（不被 TrimStart 抹平）");
+
+            // 验证 LinuxCredentialStore 本地 0600 凭据存储与 LocalMagpieCredentialResolver ICredentialStore 转发。
+            var credDir = Path.Combine(root, "creds");
+            var credLayout = new FuFuCode.Core.AppDataLayout(credDir);
+            var linuxCred = new FuFuCode.Core.LinuxCredentialStore(credLayout, allowSecretService: false);
+            var resolver = new FuFuCode.Core.LocalMagpieCredentialResolver(credLayout, linuxCred);
+            resolver.Save("OPENAI_API_KEY", "sk-test-linux-30");
+            checks.Equal("sk-test-linux-30", await resolver.ResolveAsync("OPENAI_API_KEY"), "LinuxCredentialStore 保存并回读 API Key");
+            if (!OperatingSystem.IsWindows())
+            {
+#pragma warning disable CA1416
+                var mode = File.GetUnixFileMode(Path.Combine(credDir, "credentials.json"));
+                checks.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, mode, "Linux credentials.json 严格以 0600 落盘");
+#pragma warning restore CA1416
+            }
+            resolver.Delete("OPENAI_API_KEY");
+            checks.Check(await resolver.ResolveAsync("OPENAI_API_KEY") is null, "LinuxCredentialStore 删除后不可再读");
         }
         finally
         {
@@ -433,6 +480,7 @@ internal static class SelfUpdateTests
             build.Write(Path.Combine(dir, "fui"));
             build.Write(Path.Combine(dir, "host"));
             File.WriteAllText(Path.Combine(dir, "app", "FuFuCode.App.dll"), $"app-{version}");
+            File.WriteAllText(Path.Combine(dir, "app", "FuFuCode.App"), $"app-bin-{version}");
             File.WriteAllText(Path.Combine(dir, "fui", "fui.dll"), $"fui-{version}");
             File.WriteAllText(Path.Combine(dir, "fui", "fui"), $"fui-bin-{version}");
             File.WriteAllText(Path.Combine(dir, "host", "FumoHost.dll"), $"host-{version}");

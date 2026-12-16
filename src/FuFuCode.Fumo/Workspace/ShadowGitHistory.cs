@@ -193,7 +193,12 @@ public sealed class ShadowGitHistory : IWorkspaceHistory
                    IsExactSpecialDirectory(fullRoot, Environment.SpecialFolder.ProgramFilesX86) ||
                    IsExactSpecialDirectory(fullRoot, Environment.SpecialFolder.CommonApplicationData);
         }
-        return fullRoot is "/etc" or "/usr" or "/var" or "/proc" or "/sys" or "/dev" or "/bin" or "/sbin" or "/lib" or "/boot";
+        if (fullRoot is "/" or "/etc" or "/usr" or "/var" or "/proc" or "/sys" or "/dev" or "/bin" or "/sbin"
+            or "/lib" or "/lib64" or "/boot" or "/run" or "/root" or "/opt" or "/srv" or "/snap")
+            return true;
+        return WorkspaceFiles.Within(fullRoot, "/proc") ||
+               WorkspaceFiles.Within(fullRoot, "/sys") ||
+               WorkspaceFiles.Within(fullRoot, "/dev");
     }
     private Task<string> Git(CancellationToken ct, params string[] args) => WorkspaceGit.Text(Repository, Root, args, ct);
 

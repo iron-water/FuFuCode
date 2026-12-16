@@ -43,12 +43,7 @@ public sealed class OAuthTokenProvider
         {
             Timeout = Timeout.InfiniteTimeSpan
         };
-        _openBrowser = openBrowser ?? (url =>
-        {
-            // 启动失败必须立即交回调用方，否则根本不会有回调。
-            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true })?.Dispose();
-            return Task.CompletedTask;
-        });
+        _openBrowser = openBrowser ?? OpenAuthorizationUrlAsync;
     }
 
     private static string SafeName(string name) =>
@@ -266,12 +261,47 @@ public sealed class OAuthTokenProvider
         }
     }
 
+    private static Task OpenAuthorizationUrlAsync(string url)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true })?.Dispose();
+            return Task.CompletedTask;
+        }
+        var hasDisplay = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DISPLAY")) ||
+                         !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"));
+        if (hasDisplay)
+        {
+            try
+            {
+                var opener = OperatingSystem.IsMacOS() ? "open" : "xdg-open";
+                var psi = new ProcessStartInfo(opener)
+                {
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardInput = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                };
+                psi.ArgumentList.Add(url);
+                var proc = Process.Start(psi);
+                if (proc is not null)
+                {
+                    try { proc.StandardInput.Close(); } catch { }
+                    proc.Dispose();
+                    return Task.CompletedTask;
+                }
+            }
+            catch { }
+        }
+        Console.Error.WriteLine($"请在浏览器中打开以下地址完成 MCP OAuth 授权：\n{url}");
+        return Task.CompletedTask;
+    }
+
     private void SaveCache(CachedToken token)
     {
         try
         {
-            var directory = Path.GetDirectoryName(_cachePath)!;
-            Directory.CreateDirectory(directory);
             var json = JsonSerializer.Serialize(new
             {
                 server = _serverName,
@@ -279,9 +309,7 @@ public sealed class OAuthTokenProvider
                 refreshToken = token.RefreshToken,
                 expiresAt = token.ExpiresAt.ToString("O")
             }, new JsonSerializerOptions { WriteIndented = true });
-            var temp = _cachePath + ".tmp";
-            File.WriteAllText(temp, json);
-            File.Move(temp, _cachePath, overwrite: true);
+            PlatformFs.WritePrivateTextAtomic(_cachePath, json);
         }
         catch
         {

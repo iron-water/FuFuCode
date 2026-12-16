@@ -336,7 +336,8 @@ internal sealed partial class TuiController
         setup.Step = FuiProviderStep.Credential;
         _status = "连接 · 凭据";
         var inference = string.IsNullOrWhiteSpace(setup.Inference) ? "" : setup.Inference + "\n";
-        Info(inference + $"输入 API Key，或 env:NAME 引用环境变量。Enter 使用 {setup.EnvironmentVariable}；直接粘贴 Key 会写入 Windows 凭据库。");
+        var storageDesc = LocalMagpieCredentialResolver.DescribeStorageBackend();
+        Info(inference + $"输入 API Key，或 env:NAME 引用环境变量。Enter 使用 {setup.EnvironmentVariable}；直接粘贴 Key 会写入 {storageDesc}。");
         _composer.Replace("env:" + setup.EnvironmentVariable);
         _composer.SelectAll();
         Dirty = true;
@@ -361,14 +362,10 @@ internal sealed partial class TuiController
         }
         else
         {
-            if (!OperatingSystem.IsWindows())
-            {
-                Error("当前平台没有 FUI 凭据库。请输入 env:NAME，由环境变量提供密钥。");
-                return;
-            }
             try
             {
-                var credentials = new WindowsPasswordVaultCredentialResolver();
+                var layout = new AppDataLayout(_dataRoot);
+                var credentials = new LocalMagpieCredentialResolver(layout);
                 credentials.Save(setup.EnvironmentVariable, credential);
                 setup.SecretStored = true;
             }
@@ -394,13 +391,14 @@ internal sealed partial class TuiController
         var baseUrl = setup.BaseUrl;
         var api = setup.Api;
         var environmentVariable = setup.EnvironmentVariable;
+        var dataRoot = _dataRoot;
         Begin("connect", async ct =>
         {
             string? key;
             try
             {
                 key = await LocalMagpieCredentialResolver.ResolveForEndpointAsync(
-                    providerName, baseUrl, environmentVariable, cancellationToken: ct);
+                    providerName, baseUrl, environmentVariable, cancellationToken: ct, layout: new AppDataLayout(dataRoot));
             }
             catch (Exception error) when (error is not OperationCanceledException)
             {

@@ -29,6 +29,17 @@ function Assert-ReadOnlySource([string]$Root) {
         throw 'Destination cannot be inside a read-only dependency source.'
     }
 }
+$allowedRids = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+[void]$allowedRids.Add($RuntimeIdentifier)
+if ($RuntimeIdentifier -like 'win-*') {
+    [void]$allowedRids.Add('win')
+} elseif ($RuntimeIdentifier -like 'linux-*') {
+    [void]$allowedRids.Add('linux')
+    [void]$allowedRids.Add('unix')
+} elseif ($RuntimeIdentifier -like 'osx-*') {
+    [void]$allowedRids.Add('osx')
+    [void]$allowedRids.Add('unix')
+}
 foreach ($assetsPath in $AssetsFiles) {
     $assets = Get-Content -LiteralPath $assetsPath -Raw | ConvertFrom-Json
     foreach ($folder in $assets.packageFolders.PSObject.Properties) { Assert-ReadOnlySource $folder.Name }
@@ -41,7 +52,7 @@ foreach ($assetsPath in $AssetsFiles) {
             $hasRuntime = $null -ne $entry.runtime -and @($entry.runtime.PSObject.Properties | Where-Object { $_.Name -notmatch '(^|/)_\._$' }).Count -gt 0
             $hasNative = $null -ne $entry.native -and @($entry.native.PSObject.Properties | Where-Object { $_.Name -notmatch '(^|/)_\._$' }).Count -gt 0
             $hasRuntimeTarget = $null -ne $entry.runtimeTargets -and @($entry.runtimeTargets.PSObject.Properties | Where-Object {
-                $_.Name -notmatch '/_\._$' -and ($_.Value.rid -eq $RuntimeIdentifier -or $_.Value.rid -eq 'win')
+                $_.Name -notmatch '/_\._$' -and $allowedRids.Contains([string]$_.Value.rid)
             }).Count -gt 0
             if ($hasRuntime -or $hasNative -or $hasRuntimeTarget) { $runtimeKeys[$dependency.Name] = $true }
         }

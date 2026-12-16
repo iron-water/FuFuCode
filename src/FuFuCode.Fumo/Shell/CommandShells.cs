@@ -55,12 +55,12 @@ public static class CommandShells
     /// <summary>当前平台支持的解释器，按展示顺序排列。</summary>
     public static IReadOnlyList<CommandShellKind> All => OperatingSystem.IsWindows() ? WindowsKinds : UnixKinds;
 
-    /// <summary>未显式设置时使用的解释器：Windows 为 PowerShell 7，其余平台为 sh。</summary>
-    public static string DefaultId => OperatingSystem.IsWindows() ? Pwsh : Sh;
+    /// <summary>未显式设置时使用的解释器：Windows 为 PowerShell 7，Unix 优先 bash（缺失时回退 sh）。</summary>
+    public static string DefaultId => OperatingSystem.IsWindows() ? Pwsh : Bash;
 
     /// <summary>默认解释器不存在时依次尝试的顺序（只用于“未显式设置”）。</summary>
     private static IEnumerable<string> DefaultChain =>
-        OperatingSystem.IsWindows() ? [Pwsh, WindowsPowerShell, Cmd] : [Sh, Bash];
+        OperatingSystem.IsWindows() ? [Pwsh, WindowsPowerShell, Cmd] : [Bash, Sh];
 
     public static CommandShellKind? Find(string? id) =>
         string.IsNullOrWhiteSpace(id) ? null :
@@ -152,7 +152,7 @@ public static class CommandShells
         {
             // 未展开的环境变量（变量不存在）不是有效路径。
             if (string.IsNullOrWhiteSpace(candidate) || candidate.Contains('%')) continue;
-            if (File.Exists(candidate)) return candidate;
+            if (PlatformFs.IsExecutableFile(candidate)) return candidate;
         }
         return null;
     }
@@ -166,7 +166,7 @@ public static class CommandShells
             try
             {
                 var candidate = Path.Combine(Environment.ExpandEnvironmentVariables(directory.Trim('"')), fileName);
-                if (File.Exists(candidate)) return candidate;
+                if (PlatformFs.IsExecutableFile(candidate)) return candidate;
             }
             catch (ArgumentException) { }
         }
@@ -213,8 +213,12 @@ public static class CommandShells
                 psi.Arguments = $"{(options.LoadProfile ? "" : "/d ")}/s /c \"chcp 65001>nul & {command}\"";
                 break;
             default:
-                // Git Bash 的 MSYS 程序默认按 UTF-8 输出；sh 不认识 --noprofile，只有 bash 系才加。
-                if (shell.Kind.Id != Sh)
+                // Git Bash 的 MSYS 程序默认按 UTF-8 输出；sh 不认识 --noprofile，仅在 LoadProfile 时传 -l。
+                if (shell.Kind.Id == Sh)
+                {
+                    if (options.LoadProfile) psi.ArgumentList.Add("-l");
+                }
+                else
                 {
                     if (options.LoadProfile) psi.ArgumentList.Add("--login");
                     else
@@ -255,11 +259,15 @@ public static class CommandShells
             return null;
         }
 
-        var directory = Path.Combine(Path.GetTempPath(), "fufucode-shell");
-        Directory.CreateDirectory(directory);
+        var userTag = string.Concat((Environment.UserName ?? "user").Where(char.IsAsciiLetterOrDigit));
+        if (userTag.Length == 0) userTag = "user";
+        var directory = OperatingSystem.IsWindows()
+            ? Path.Combine(Path.GetTempPath(), "fufucode-shell")
+            : Path.Combine(Path.GetTempPath(), "fufucode-shell-" + userTag);
+        PlatformFs.EnsurePrivateDirectory(directory);
         var path = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".ps1");
-        // 带 BOM：Windows PowerShell 5.1 只有看到 BOM 才按 UTF-8 读取脚本。
-        File.WriteAllText(path, script, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+        // 带 BOM：Windows PowerShell 5.1 只有看到 BOM 才按 UTF-8 读取脚本；非 Windows 以 0600 落盘。
+        PlatformFs.WritePrivateTextAtomic(path, script, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
         psi.ArgumentList.Add("-File");
         psi.ArgumentList.Add(path);
         return path;

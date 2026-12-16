@@ -179,7 +179,20 @@ public sealed partial class ProductionToolDispatcher
         ResolvedCommandShell shell, string workingDirectory, int timeoutSeconds,
         string? description, bool escalate, string? justification, CancellationToken ct)
     {
-        if (WriteIsolation?.Invoke(call) is { } isolated)
+        ISandboxExecutionService? isolated;
+        try
+        {
+            isolated = WriteIsolation?.Invoke(call);
+        }
+        catch (PlatformNotSupportedException) when (!OperatingSystem.IsWindows())
+        {
+            return Task.FromResult(new PureToolResult(
+                call.Id,
+                false,
+                "错误：Linux 3.0 暂不支持写入隔离（fumo.write-isolation 仅支持 Windows）。" +
+                "为防止静默跳过沙箱保护，本次未执行命令；请先运行 `fufucode settings set fumo.write-isolation false` 关闭写入隔离后再重试。"));
+        }
+        if (isolated is not null)
             return Isolated();
         if (CommandServices is { } registry && registry.Get<ISandboxExecutionService>() is not null)
             return registry.Call<ISandboxExecutionService, PureToolResult>((provider, token) => new(

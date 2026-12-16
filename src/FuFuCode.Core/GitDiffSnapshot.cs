@@ -218,11 +218,12 @@ public static partial class GitDiffSnapshot
     {
         try
         {
+            var normRoot = PlatformFs.TrimEndSeparators(Path.GetFullPath(root));
             for (var current = file; current is not null; current = Path.GetDirectoryName(current))
             {
-                if ((File.Exists(current) || Directory.Exists(current)) &&
-                    (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0) return true;
-                if (string.Equals(Path.GetFullPath(current), root, StringComparison.OrdinalIgnoreCase)) break;
+                if (string.Equals(PlatformFs.TrimEndSeparators(Path.GetFullPath(current)), normRoot, PlatformFs.PathComparison))
+                    break;
+                if (PlatformFs.IsSymlinkOrReparsePoint(current)) return true;
             }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return true; }

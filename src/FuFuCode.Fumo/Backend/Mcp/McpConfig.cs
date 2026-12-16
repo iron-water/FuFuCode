@@ -290,8 +290,8 @@ public static class McpConfigLoader
             transport = config.Transport,
             command = config.Command,
             args = config.Args,
-            env = config.Env?.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
-                .Select(kv => new[] { kv.Key.ToLowerInvariant(), kv.Value }).ToArray(),
+            env = config.Env?.OrderBy(kv => kv.Key, PlatformFs.PathComparer)
+                .Select(kv => new[] { OperatingSystem.IsWindows() ? kv.Key.ToLowerInvariant() : kv.Key, kv.Value }).ToArray(),
             cwd = config.WorkingDirectory,
             url = config.Url,
             headers = config.Headers?.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
@@ -470,28 +470,16 @@ public static class McpConfigLoader
         {
             if (part == ".") continue;
             current = Path.Combine(current, part);
-            if ((File.Exists(current) || Directory.Exists(current)) &&
-                (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+            if (PlatformFs.IsSymlinkOrReparsePoint(current))
                 throw new IOException("MCP 配置路径不接受符号链接或联接点：" + current);
         }
     }
 
     private static void WriteAtomic(string filePath, JsonObject root)
     {
-        var dir = Path.GetDirectoryName(filePath);
-        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
         var bytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)
             .GetBytes(root.ToJsonString(WriteOptions) + "\n");
-        var temp = filePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            File.WriteAllBytes(temp, bytes);
-            File.Move(temp, filePath, overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(temp)) File.Delete(temp);
-        }
+        PlatformFs.WritePrivateBytesAtomic(filePath, bytes);
     }
 
     private static McpServerConfig? ParseServer(string name, JsonElement element, string source)

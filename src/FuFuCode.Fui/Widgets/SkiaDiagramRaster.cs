@@ -190,10 +190,10 @@ internal static class SkiaDiagramRaster
         var uiHasCjk = SupportsCjk(uiReg);
         var monoHasCjk = SupportsCjk(monoReg);
 
-        var cjkReg = uiHasCjk ? uiReg
+        var cjkReg = (uiHasCjk ? uiReg
             : SKFontManager.Default.MatchCharacter('中')
             ?? MatchFirst(uiCandidates, SKFontStyle.Normal, preferCjk: true)
-            ?? uiReg;
+            ?? uiReg) ?? SKTypeface.Default;
         var cjkBold = uiHasCjk ? uiBold
             : SKFontManager.Default.MatchFamily(cjkReg.FamilyName, SKFontStyle.Bold)
             ?? cjkReg;

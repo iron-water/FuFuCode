@@ -252,7 +252,7 @@ public sealed class UpdateService : IDisposable
         }
     }
 
-    /// <summary>解析当前进程的默认打包 RID（win-x64 / linux-x64 等）。</summary>
+    /// <summary>解析当前进程的默认打包 RID（win-x64 / linux-x64 / linux-arm64 等），绝不将非 x64 架构伪装为 x64。</summary>
     public static string DefaultRuntimeIdentifier()
     {
         var os = OperatingSystem.IsWindows() ? "win"
@@ -260,8 +260,13 @@ public sealed class UpdateService : IDisposable
             : "linux";
         var arch = RuntimeInformation.ProcessArchitecture switch
         {
+            Architecture.X64 => "x64",
             Architecture.Arm64 => "arm64",
-            _ => "x64",
+            Architecture.X86 => "x86",
+            Architecture.Arm => "arm",
+            Architecture.RiscV64 => "riscv64",
+            Architecture.LoongArch64 => "loongarch64",
+            var other => other.ToString().ToLowerInvariant(),
         };
         return $"{os}-{arch}";
     }
@@ -357,23 +362,15 @@ public sealed class UpdateService : IDisposable
             });
         }
 
-        var direct = assets.FirstOrDefault(a =>
-        {
-            var name = GetString(a, "name") ?? string.Empty;
-            return name.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase) &&
-                   name.Contains(rid, StringComparison.OrdinalIgnoreCase) &&
-                   !name.Contains("-slim", StringComparison.OrdinalIgnoreCase);
-        });
-        if (direct.ValueKind == JsonValueKind.Object) return direct;
-
-        // 兜底：同 OS 的 x64 归档（例如 linux-x64）。
-        var osPrefix = rid.Split('-')[0];
+        // 仅接受与当前 OS+Arch 精确匹配的归档；严禁将 linux-arm64 静默回落为 linux-x64 导致覆盖变砖。
         return assets.FirstOrDefault(a =>
         {
             var name = GetString(a, "name") ?? string.Empty;
             return name.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase) &&
-                   name.Contains($"{osPrefix}-x64", StringComparison.OrdinalIgnoreCase) &&
-                   !name.Contains("-slim", StringComparison.OrdinalIgnoreCase);
+                   name.Contains($"-{rid}.", StringComparison.OrdinalIgnoreCase) &&
+                   !name.Contains("-slim", StringComparison.OrdinalIgnoreCase) &&
+                   !name.Contains("symbol", StringComparison.OrdinalIgnoreCase) &&
+                   !name.Contains("plugin", StringComparison.OrdinalIgnoreCase);
         });
     }
 

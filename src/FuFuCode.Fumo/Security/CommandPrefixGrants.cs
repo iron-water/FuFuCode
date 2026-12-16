@@ -45,12 +45,13 @@ public sealed class CommandPrefixGrants
     private const int MaxDescriptionChars = 300;
 
     private static readonly Regex CompoundSyntax = new(
-        @"[;&|<>`\r\n]|\$\(|\$\{|%|\^",
+        @"[;&|<>`\r\n]|\$\(|\$\{|%|\^" + (OperatingSystem.IsWindows() ? string.Empty : @"|\\|\$[A-Za-z_]"),
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private static readonly HashSet<string> DisallowedInterpreters = new(StringComparer.OrdinalIgnoreCase)
     {
-        "cmd", "powershell", "pwsh", "sh", "bash", "zsh", "fish",
+        "cmd", "powershell", "pwsh", "sh", "bash", "dash", "ash", "ksh", "zsh", "fish",
+        "env", "xargs", "sudo", "su", "doas", "pkexec", "eval", "exec", "source",
         "python", "python3", "py", "node", "perl", "ruby", "wscript", "cscript", "mshta"
     };
 

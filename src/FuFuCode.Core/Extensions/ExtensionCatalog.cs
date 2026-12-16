@@ -44,18 +44,19 @@ public sealed class ExtensionCatalog
     public static ExtensionCatalog Scan(IEnumerable<string> roots)
     {
         var rootList = roots.Where(r => !string.IsNullOrWhiteSpace(r)).Select(Path.GetFullPath)
-            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            .Distinct(PlatformFs.PathComparer).ToArray();
         var packages = new List<ExtensionPackage>();
         var errors = new List<ExtensionScanError>();
         foreach (var root in rootList.Where(Directory.Exists))
         {
-            foreach (var directory in Directory.GetDirectories(root).Order(StringComparer.OrdinalIgnoreCase))
+            foreach (var directory in Directory.GetDirectories(root).Order(PlatformFs.PathComparer))
             {
                 var manifestPath = Path.Combine(directory, "manifest.json");
                 if (!File.Exists(manifestPath)) continue;
                 try
                 {
-                    ExtensionPathGuard.RejectLinks(directory);
+                    ExtensionPathGuard.RejectLinks(root, directory);
+                    ExtensionPathGuard.RejectLinks(root, manifestPath);
                     var manifest = ExtensionManifest.Load(manifestPath);
                     if (packages.Any(p => string.Equals(p.Id, manifest.Id, StringComparison.OrdinalIgnoreCase))) continue;
                     packages.Add(new(manifest, directory));
@@ -74,7 +75,10 @@ public sealed class ExtensionCatalog
     public static IReadOnlyList<string> DefaultRoots(string baseDirectory)
     {
         if (Environment.GetEnvironmentVariable(RootVariable) is { Length: > 0 } configured)
-            return configured.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        {
+            var separators = OperatingSystem.IsWindows() ? new[] { ';' } : new[] { Path.PathSeparator, ';' };
+            return configured.Split(separators, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        }
         // 源码树根（有 FuFuCode.sln）里的 ext/ 是源码不是载荷，只认它的构建输出 out/ext。
         var roots = new List<string>();
         if (FindUpward(baseDirectory, "ext", 5, sourceTree: false) is { } installed) roots.Add(installed);

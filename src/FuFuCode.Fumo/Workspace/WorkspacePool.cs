@@ -14,7 +14,19 @@ public sealed partial class WorkspacePool
     private readonly Lazy<string?> symbolicLinkIssue;
     public string? SymbolicLinkIssue => symbolicLinkIssue.Value;
     public string Status => Support.Supported ? "Dev Drive 已启用" : "退回 git worktree：" + Support.Reason;
-    public long BudgetBytes => Options.BudgetBytes ?? Math.Min(new DriveInfo(Path.GetPathRoot(Root)!).TotalSize / 2, 25L << 30);
+    public long BudgetBytes => Options.BudgetBytes ?? Math.Min(ResolveMountTotalSize(Root) / 2, 25L << 30);
+
+    private static long ResolveMountTotalSize(string path)
+    {
+        if (OperatingSystem.IsWindows())
+            return new DriveInfo(Path.GetPathRoot(path)!).TotalSize;
+        for (var dir = Path.GetFullPath(path); !string.IsNullOrEmpty(dir); dir = Path.GetDirectoryName(dir))
+        {
+            if (Directory.Exists(dir))
+                return new DriveInfo(dir).TotalSize;
+        }
+        return new DriveInfo(Path.GetPathRoot(path)!).TotalSize;
+    }
     public string Bases => Path.Combine(Root, "b"); public string Dependencies => Path.Combine(Root, "d");
     public string Views => Path.Combine(Root, "v"); public string Trash => Path.Combine(Root, "t");
     internal string Staging => Path.Combine(Root, "s"); internal string Warm => Path.Combine(Root, "w");
@@ -31,18 +43,20 @@ public sealed partial class WorkspacePool
         if (Options.Root is { } explicitRoot)
         {
             Root = WorkspaceFiles.Full(explicitRoot); Support = DevDriveSupport.Probe(Root);
-            if (Support.Supported) ValidateRoot(Root, data, Support); else Root = Fallback(key);
+            if (Support.Supported) ValidateRoot(Root, data, Support); else Root = Fallback(key, data);
         }
         else
         {
             var drives = OperatingSystem.IsWindows() ? DriveInfo.GetDrives().Where(d => d.DriveType == DriveType.Fixed && d.IsReady) : [];
             var dev = drives.Select(d => (d, caps: DevDriveSupport.Probe(d.RootDirectory.FullName))).FirstOrDefault(p => p.caps.Supported);
-            Root = dev.d is null ? Fallback(key) : Path.Combine(dev.d.RootDirectory.FullName, "Fumo", key); Support = dev.caps ?? DevDriveSupport.Probe(Path.GetDirectoryName(Path.GetDirectoryName(Root)!)!);
+            Root = dev.d is null ? Fallback(key, data) : Path.Combine(dev.d.RootDirectory.FullName, "Fumo", key); Support = dev.caps ?? DevDriveSupport.Probe(Path.GetDirectoryName(Path.GetDirectoryName(Root)!)!);
         }
         symbolicLinkIssue = new Lazy<string?>(() => ProbeLinks());
         WorkspaceFiles.NoLinks(Root);
     }
-    private static string Fallback(string key) => Path.Combine(OperatingSystem.IsWindows() ? Environment.GetFolderPath(Environment.SpecialFolder.CommonDocuments) : Path.GetTempPath(), "Fumo", key);
+    private static string Fallback(string key, string dataRoot) => OperatingSystem.IsWindows()
+        ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonDocuments), "Fumo", key)
+        : Path.Combine(dataRoot, "workspaces");
     public static void Configure(string data, WorkspaceOptions options)
     {
         data = WorkspaceFiles.Full(data);
@@ -82,7 +96,7 @@ public sealed partial class WorkspacePool
     }
     internal async Task<FileStream> Enter(CancellationToken ct)
     {
-        WorkspaceFiles.NoLinks(Root); Directory.CreateDirectory(Root);
+        WorkspaceFiles.NoLinks(Root); PlatformFs.EnsurePrivateDirectory(Root);
         var lease = await WorkspaceFiles.LockAsync(Path.Combine(Root, "workspace.lock"), ct);
         try
         {

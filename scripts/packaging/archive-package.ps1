@@ -28,7 +28,7 @@ try {
     $archive = New-Object IO.Compression.ZipArchive($output, [IO.Compression.ZipArchiveMode]::Create, $true)
     foreach ($file in Get-ChildItem -LiteralPath $root -File -Recurse -Force) {
         if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Package link rejected: $($file.FullName)" }
-        $relative = $file.FullName.Substring($root.TrimEnd('\').Length + 1).Replace('\', '/')
+        $relative = $file.FullName.Substring($root.TrimEnd('\', '/').Length + 1).Replace('\', '/')
         if ($relative -ne $ManifestName -and -not $expected.ContainsKey($relative)) { throw "Unmanifested file: $relative" }
         $input = $null; $entryStream = $null; $hasher = $null
         try {

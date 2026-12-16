@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using FuFuCode.Core;
 using FuFuCode.Core.Extensions;
+using FuFuCode.Core.Hosting;
 
 namespace FuFuCode.Cli;
 
@@ -148,18 +149,13 @@ public static class CliUiCommands
             "Headless UI is unavailable: no installed extension provides `fufucode ui`. Supply --ui-host PATH to use a build.");
     }
 
-    /// <summary>安装版宿主只带自身程序：告诉它 App 目录（支持 current.txt 热更新指针），并沿用本进程的 .NET 运行时根。</summary>
+    /// <summary>安装版宿主只带自身程序：告诉它 App 目录（支持 current.txt 热更新指针），并注入完整的私有 .NET 运行时环境。</summary>
     private static void ConfigureHostEnvironment(ProcessStartInfo start)
     {
         if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable(AppDirectoryVariable)) &&
             TryResolveAppPayloadDirectory() is { } appDir)
             start.Environment[AppDirectoryVariable] = appDir;
-        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DOTNET_ROOT")))
-        {
-            var runtime = new DirectoryInfo(System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory());
-            if (runtime.Parent?.Parent?.Parent is { } root && Directory.Exists(Path.Combine(root.FullName, "host", "fxr")))
-                start.Environment["DOTNET_ROOT"] = root.FullName;
-        }
+        BundledRuntimeEnvironment.ApplyToProcessStartInfo(start);
     }
 
     internal static string ResolveApp() =>

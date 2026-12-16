@@ -127,11 +127,17 @@ TaskScheduler.UnobservedTaskException += (_, e) =>
     e.SetObserved();
 };
 
-Console.CancelKeyPress += (_, e) =>
+if (!background)
 {
-    e.Cancel = true;
-    runtime.RequestShutdown(force: true);
-};
+    Console.CancelKeyPress += (_, e) =>
+    {
+        e.Cancel = true;
+        runtime.RequestShutdown(force: true);
+    };
+}
+using var sigintBackgroundGuard = background && !OperatingSystem.IsWindows()
+    ? PosixSignalRegistration.Create(PosixSignal.SIGINT, ctx => ctx.Cancel = true)
+    : null;
 using var sigtermRegistration = !OperatingSystem.IsWindows()
     ? PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx =>
     {
@@ -177,19 +183,35 @@ return 0;
 
 file static class UnixBackgroundStdio
 {
+    private const int Eintr = 4;
+
     [DllImport("libc", EntryPoint = "dup2", SetLastError = true)]
     private static extern int Dup2(int oldfd, int newfd);
+
+    [DllImport("libc", EntryPoint = "setsid", SetLastError = true)]
+    private static extern int SetSid();
 
     public static void RedirectToDevNull()
     {
         try
         {
+            // 若父进程未通过 setsid 命令启动（例如 NixOS 或最小容器），尽力自行脱离控制终端会话。
+            _ = SetSid();
+
             using var nullHandle = File.OpenHandle("/dev/null", FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
             var fd = (int)nullHandle.DangerousGetHandle();
             if (fd < 0) return;
-            Dup2(fd, 0);
-            Dup2(fd, 1);
-            Dup2(fd, 2);
+
+            for (var target = 0; target <= 2; target++)
+            {
+                if (target == fd) continue;
+                while (Dup2(fd, target) < 0 && Marshal.GetLastPInvokeError() == Eintr) { }
+            }
+
+            // 关键：若父进程此前关闭了 fd 0/1/2，OpenHandle 拿到的 fd 本身就落在 0..2。
+            // 此时绝不能让 SafeFileHandle.Dispose() 把它 close() 掉，否则后续打开的 SQLite/锁/socket 会复用标准 FD。
+            if (fd <= 2)
+                nullHandle.SetHandleAsInvalid();
         }
         catch
         {

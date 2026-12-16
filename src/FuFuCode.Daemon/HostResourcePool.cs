@@ -20,7 +20,7 @@ internal sealed class HostResourcePool : IAsyncDisposable
     private readonly SemaphoreSlim? _turnGate;
     private readonly SemaphoreSlim _workspaceGate = new(1, 1);
     private readonly ConcurrentDictionary<string, ActiveLease> _activeLeases = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, Stack<PooledWorkspace>> _idleWorkspaces = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Stack<PooledWorkspace>> _idleWorkspaces = new(PlatformFs.PathComparer);
     private readonly ConcurrentDictionary<string, UsageSnapshot> _sessionUsage = new(StringComparer.Ordinal);
     private readonly Lock _statsGate = new();
     private int _activeTurns;

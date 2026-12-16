@@ -49,7 +49,10 @@ internal static class FuiTerminalDetector
         new("vscode", "VS Code", true, FuiNotifyProtocol.Bell),
         new("alacritty", "Alacritty", true, FuiNotifyProtocol.Bell),
         new("warp", "Warp", false, FuiNotifyProtocol.Osc9),
-        new("vte", "VTE", null, FuiNotifyProtocol.Bell),
+        new("vte", "VTE", true, FuiNotifyProtocol.Osc777),
+        new("konsole", "Konsole", true, FuiNotifyProtocol.Osc777),
+        new("foot", "foot", true, FuiNotifyProtocol.Osc777),
+        new("xterm", "xterm", null, FuiNotifyProtocol.Bell),
         new("conpty", "Windows Console", null, FuiNotifyProtocol.Bell),
         new("unknown", "未知终端", null, FuiNotifyProtocol.Bell)
     ];
@@ -195,6 +198,11 @@ internal static class FuiTerminalDetector
     internal static bool WorkingDirectorySyncEnabled(FuiTerminalDetection detection) =>
         detection.Multiplexers.Count == 0 && detection.Profile.Id == "windows-terminal";
 
+    internal static bool Osc7Supported(FuiTerminalDetection detection) =>
+        detection.Multiplexers.Count == 0 &&
+        detection.Profile.Id is "windows-terminal" or "kitty" or "ghostty" or "wezterm" or "iterm2" or
+            "vte" or "konsole" or "foot" or "alacritty" or "vscode";
+
     internal static string WorkingDirectorySyncDecision(FuiTerminalDetection detection)
     {
         if (WorkingDirectorySyncEnabled(detection))
@@ -233,9 +241,15 @@ internal static class FuiTerminalDetector
         var term = Get(environment, "TERM").Trim().ToLowerInvariant();
         if (term.Contains("kitty", StringComparison.Ordinal)) return Profile("kitty");
         if (term.Contains("ghostty", StringComparison.Ordinal)) return Profile("ghostty");
-        if (windows && windowsConsole) return Profile("conpty");
-        if (term.Contains("vte", StringComparison.Ordinal) || program is "gnome-terminal" or "tilix" or "terminator" or "ptyxis")
+        if (term.Contains("wezterm", StringComparison.Ordinal)) return Profile("wezterm");
+        if (term.Contains("alacritty", StringComparison.Ordinal)) return Profile("alacritty");
+        if (term == "foot" || term.StartsWith("foot-", StringComparison.Ordinal)) return Profile("foot");
+        if (Has(environment, "KONSOLE_VERSION") || program == "konsole") return Profile("konsole");
+        if (Has(environment, "VTE_VERSION") || Has(environment, "GNOME_TERMINAL_SCREEN") ||
+            term.Contains("vte", StringComparison.Ordinal) || program is "gnome-terminal" or "tilix" or "terminator" or "ptyxis" or "kgx")
             return Profile("vte");
+        if (Has(environment, "XTERM_VERSION")) return Profile("xterm");
+        if (windows && windowsConsole) return Profile("conpty");
         return Profile("unknown");
 
         static ProfileDefinition Profile(string id) => Profiles.First(item => item.Id == id);

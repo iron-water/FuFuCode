@@ -19,10 +19,12 @@ internal static class CheckpointBackendTests
                 CheckpointBackends.Create(root, root, storage ?? data, "on", null, null,
                     backendOverride: mode, currentCheckpoint: checkpoint);
 
-            check.Check(CheckpointBackends.Default == "refs" &&
-                CheckpointBackends.TryParse(" ", out var parsed, out _) && parsed == CheckpointBackend.Refs &&
-                CheckpointBackends.Resolve(root, root, null, out var notice) == CheckpointBackend.Refs && notice is null,
-                "未配置时默认请求 refs；实际后端由 Store 可用性决定");
+            var expectedDefault = CheckpointBackends.IsRefsSupported ? CheckpointBackend.Refs : CheckpointBackend.ShadowGit;
+            var expectedDefaultName = CheckpointBackends.IsRefsSupported ? "refs" : "shadow-git";
+            check.Check(CheckpointBackends.Default == expectedDefaultName &&
+                CheckpointBackends.TryParse(" ", out var parsed, out _) && parsed == expectedDefault &&
+                CheckpointBackends.Resolve(root, root, null, out var notice) == expectedDefault && notice is null,
+                "未配置时默认后端符合当前平台（Windows=refs，Linux 3.0=shadow-git）");
             var disabled = CheckpointBackends.Create(root, root, data, "off", null, null);
             var disabledGit = CheckpointBackends.Create(root, root, data, "on", "off", null,
                 currentCheckpoint: new string('a', 40));
@@ -30,14 +32,16 @@ internal static class CheckpointBackendTests
                 disabledGit is { History: null, Backend: "shadow-git", Notice: null } && !Directory.Exists(data),
                 "检查点关闭时仍保留原后端且不初始化任何历史库");
 
-            // Store 的 Auto 模式支持普通卷；测试不依赖 Dev Drive，也不强引用可选程序集。
-            var hasStore = typeof(CheckpointBackends).Assembly.GetType("FuFuCode.Core.Backend.RefsCheckpointHistory") != null &&
+            // Store 的 Auto 模式仅在 Windows 启用；Linux 3.0 暂时只支持影子 Git。
+            var hasStore = CheckpointBackends.IsRefsSupported &&
+                typeof(CheckpointBackends).Assembly.GetType("FuFuCode.Core.Backend.RefsCheckpointHistory") != null &&
                 Type.GetType("FuFuReFS.Store.SnapshotStore, FuFuReFS.Store") != null;
             var fresh = Open();
             check.Check(hasStore
                 ? fresh is { Backend: "refs", History: ICheckpointForkHistory, Shadow: null, Notice: null }
-                : fresh is { Backend: "shadow-git", History: ShadowGitHistory, Notice.Length: > 0 },
-                "新会话使用可用的 Store，否则自动回退影子 Git：" + fresh.Notice);
+                : fresh is { Backend: "shadow-git", History: ShadowGitHistory } &&
+                  (!CheckpointBackends.IsRefsSupported || fresh.Notice is { Length: > 0 }),
+                "新会话使用可用的 Store，Linux 3.0 默认直接用影子 Git：" + fresh.Notice);
             var id = await fresh.History!.CheckpointAsync(default);
             check.Check(hasStore ? Guid.TryParseExact(id, "N", out _) : id.Length is 40 or 64,
                 "实际检查点标识与所选后端一致");
@@ -60,7 +64,7 @@ internal static class CheckpointBackendTests
             // 即使编译时包含 Store，也要实际走一次无法创建存储目录的路径。
             var blocked = Directory.CreateDirectory(Path.Combine(temp, "blocked")).FullName;
             File.WriteAllText(Path.Combine(blocked, "workspace-history-refs"), "occupied");
-            var fallback = Open(storage: blocked);
+            var fallback = Open(mode: "refs", storage: blocked);
             check.Check(fallback is { Backend: "shadow-git", History: ShadowGitHistory, Notice.Length: > 0 } &&
                 (await fallback.History.CheckpointAsync(default)).Length is 40 or 64,
                 "Store 无法打开时新会话仍可拍摄 Git 检查点");

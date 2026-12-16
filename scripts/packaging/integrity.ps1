@@ -12,7 +12,7 @@ function Get-PackageFiles {
 }
 if($Mode -eq 'Write') {
   $files=@(Get-PackageFiles | ForEach-Object {
-    @{path=$_.FullName.Substring($root.TrimEnd('\').Length + 1).Replace('\','/'); sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()}
+    @{path=$_.FullName.Substring($root.TrimEnd('\', '/').Length + 1).Replace('\','/'); sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()}
   } | Sort-Object path)
   @{format=1;files=$files}|ConvertTo-Json -Depth 4|Set-Content -LiteralPath $manifest -Encoding utf8
   return
@@ -32,7 +32,7 @@ foreach($item in $expected){
   if((Get-Item -LiteralPath $path).Attributes -band [IO.FileAttributes]::ReparsePoint){throw "Package contains a file link: $rel"}
   if((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $item.sha256){$changed+= $rel}
 }
-$extra=@(Get-PackageFiles|ForEach-Object {$_.FullName.Substring($root.TrimEnd('\').Length + 1).Replace('\','/')}|Where-Object {-not $known.Contains($_)})
+$extra=@(Get-PackageFiles|ForEach-Object {$_.FullName.Substring($root.TrimEnd('\', '/').Length + 1).Replace('\','/')}|Where-Object {-not $known.Contains($_)})
 $result=[pscustomobject]@{ok=($missing.Count -eq 0 -and $changed.Count -eq 0 -and $extra.Count -eq 0);checked=$expected.Count;missing=$missing;changed=$changed;extra=$extra}
 $result|ConvertTo-Json -Depth 4
 if(-not $result.ok){exit 1}

@@ -26,8 +26,16 @@ public static class CommandShellPrompt
                 sb.AppendLine(shell.Kind.Id == CommandShells.Pwsh
                     ? "   - 用 ';' 或换行分隔语句；'&&' / '||' 可按外部程序成败串联。"
                     : "   - 用 ';' 或换行分隔语句；Windows PowerShell 5.1 不支持 '&&' / '||'，用 `if ($LASTEXITCODE -eq 0) { ... }`。");
-                sb.AppendLine("   - 环境变量写 $env:NAME；含空格的路径用引号并以 '&' 调用，如 & \"C:\\Program Files\\x\\x.exe\" arg。");
-                sb.AppendLine("   - ls、cat、rm 等是 PowerShell 别名，参数与 Unix 不同；grep、head、sed 不存在，用 Select-String、Select-Object -First/-Last 等代替。");
+                if (OperatingSystem.IsWindows())
+                {
+                    sb.AppendLine("   - 环境变量写 $env:NAME；含空格的路径用引号并以 '&' 调用，如 & \"C:\\Program Files\\x\\x.exe\" arg。");
+                    sb.AppendLine("   - ls、cat、rm 等是 PowerShell 别名，参数与 Unix 不同；grep、head、sed 不存在，用 Select-String、Select-Object -First/-Last 等代替。");
+                }
+                else
+                {
+                    sb.AppendLine("   - 环境变量写 $env:NAME；含空格的路径用引号并以 '&' 调用，如 & \"/opt/my tool/app\" arg。");
+                    sb.AppendLine("   - Linux 上的 PowerShell 7 已移除与 Unix 冲突的别名，ls、cat、rm、grep、sed 等直接调用系统原生命令。");
+                }
                 sb.AppendLine("   - 退出码取最后一条语句：外部程序失败时为其退出码，cmdlet 出错为 1。");
                 break;
             case CommandShellFamily.Cmd:

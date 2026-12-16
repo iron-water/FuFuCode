@@ -38,20 +38,49 @@ internal sealed class ExtensionLoadContext(string id, string directory) : Assemb
         return File.Exists(shared) ? Default.LoadFromAssemblyPath(shared) : null;
     }
 
-    /// <summary>扩展自带的原生库：目录根，再 runtimes/&lt;rid&gt;/native。</summary>
+    /// <summary>扩展自带的原生库：目录根，再 runtimes/&lt;rid&gt;/native（跨平台支持 .dll / lib*.so / lib*.dylib）。</summary>
     protected override IntPtr LoadUnmanagedDll(string unmanagedDllName)
     {
-        var file = unmanagedDllName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ? unmanagedDllName : unmanagedDllName + ".dll";
-        foreach (var candidate in new[]
-                 {
-                     Path.Combine(directory, file),
-                     Path.Combine(directory, "runtimes", RuntimeInformation.RuntimeIdentifier, "native", file),
-                     Path.Combine(directory, "runtimes", "win-" + RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant(), "native", file),
-                 })
+        var arch = RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant();
+        var genericRid = OperatingSystem.IsWindows() ? $"win-{arch}"
+            : OperatingSystem.IsMacOS() ? $"osx-{arch}"
+            : $"linux-{arch}";
+
+        var rids = new[] { RuntimeInformation.RuntimeIdentifier, genericRid }
+            .Where(r => !string.IsNullOrWhiteSpace(r))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        foreach (var file in NativeLibraryFileNames(unmanagedDllName))
         {
-            if (File.Exists(candidate)) return LoadUnmanagedDllFromPath(candidate);
+            var direct = Path.Combine(directory, file);
+            if (File.Exists(direct)) return LoadUnmanagedDllFromPath(direct);
+            foreach (var rid in rids)
+            {
+                var underRid = Path.Combine(directory, "runtimes", rid, "native", file);
+                if (File.Exists(underRid)) return LoadUnmanagedDllFromPath(underRid);
+            }
         }
         return IntPtr.Zero;
+    }
+
+    private static IEnumerable<string> NativeLibraryFileNames(string name)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            yield return name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ? name : name + ".dll";
+            yield break;
+        }
+        var ext = OperatingSystem.IsMacOS() ? ".dylib" : ".so";
+        if (name.EndsWith(ext, StringComparison.OrdinalIgnoreCase) || name.Contains(".so.", StringComparison.Ordinal))
+        {
+            yield return name;
+            if (!name.StartsWith("lib", StringComparison.Ordinal)) yield return "lib" + name;
+            yield break;
+        }
+        yield return "lib" + name + ext;
+        yield return name + ext;
+        yield return name;
     }
 
     public IExtension CreatePart(string fileName)

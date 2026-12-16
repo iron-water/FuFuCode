@@ -27,9 +27,12 @@ public static class CheckpointBackends
     internal static string StorePathFor(string root, string dataRoot) => Path.Combine(
         Path.GetFullPath(dataRoot), "workspace-history-refs", WorkspaceFiles.Hash(WorkspaceFiles.Key(root)));
 
-    private const CheckpointBackend DefaultBackend = CheckpointBackend.Refs;
+    /// <summary>FuFuReFS 检查点后端当前仅支持 Windows；Linux 3.0 暂时仅标记支持影子 Git。</summary>
+    public static bool IsRefsSupported => OperatingSystem.IsWindows();
+
+    private static CheckpointBackend DefaultBackend => IsRefsSupported ? CheckpointBackend.Refs : CheckpointBackend.ShadowGit;
     public static string Default => Name(DefaultBackend);
-    public static IReadOnlyList<string> Modes { get; } = [ShadowGit, Refs, Dual];
+    public static IReadOnlyList<string> Modes { get; } = IsRefsSupported ? [ShadowGit, Refs, Dual] : [ShadowGit];
 
     public static bool TryParse(string? value, out CheckpointBackend backend, out string? error)
     {
@@ -134,6 +137,16 @@ public static class CheckpointBackends
         if (!ShadowGitHistory.TryResolveConfiguredLimits(workspaceRoot, projectRoot, globalMode, hostOverrideMode,
             out var limits, out var unavailableReason))
             return new(null, null, Name(mode), unavailableReason, notice);
+        if (!IsRefsSupported)
+        {
+            if (needsStore)
+                return new(null, null, Refs, "Linux 3.0 暂不支持 FuFuReFS 检查点后端（仅支持 shadow-git）。", notice);
+            if (mode != CheckpointBackend.ShadowGit)
+            {
+                mode = CheckpointBackend.ShadowGit;
+                notice = Join(notice, "Linux 3.0 暂不支持 FuFuReFS 检查点后端，已使用 shadow-git。");
+            }
+        }
 #if !FUFUREFS_STORE
         if (needsStore) return new(null, null, Refs, "恢复已有分代历史需要包含 FuFuReFS.Store 的构建。", notice);
         if (mode != CheckpointBackend.ShadowGit) notice = Join(notice, "当前构建未包含 FuFuReFS.Store，使用影子 Git。");

@@ -355,13 +355,20 @@ internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, 
 
     private void FlushCandidate(long now)
     {
-        // Some Unix hosts deliver the ESC [ introducer as one Alt+[ event.
-        // Reconstruct the ESC before the bracket so the following final byte
-        // can still be decoded as a CSI (including SGR mouse).
-        if (_paste is null && _candidate.Count == 1 && _candidate[0].KeyChar == '[' &&
+        // Linux .NET Console.ReadKey folds ESC [ into one Alt+[ event.
+        // Regardless of how many subsequent bytes matched (e.g. ESC [ 27u or ESC [ 27;2;13~ matching
+        // ESC [ 200~ up to index 2+), we must always reconstruct ESC + '[' so CSI decoding succeeds.
+        if (_paste is null && _candidate.Count >= 1 && _candidate[0].KeyChar == '[' &&
             _candidate[0].Modifiers == ConsoleModifiers.Alt)
+        {
             Release(new('\x1b', ConsoleKey.Escape, false, false, false), now);
-        foreach (var key in _candidate) Release(key, now);
+            Release(new('[', (ConsoleKey)0, false, false, false), now);
+            for (var i = 1; i < _candidate.Count; i++) Release(_candidate[i], now);
+        }
+        else
+        {
+            foreach (var key in _candidate) Release(key, now);
+        }
         _candidate.Clear();
         _matched = 0;
     }
@@ -380,7 +387,8 @@ internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, 
         if (_inApc)
         {
             var esc = c == '\x1b' || key.Key == ConsoleKey.Escape;
-            if (c is '\a' or '\u009c' || (_apcEscape && c == '\\'))
+            var altSt = c == '\\' && key.Modifiers == ConsoleModifiers.Alt;
+            if (c is '\a' or '\u009c' || (_apcEscape && c == '\\') || altSt)
             {
                 _inApc = false;
                 _apcEscape = false;
@@ -396,9 +404,11 @@ internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, 
         }
         if (_inOsc)
         {
-            if (c is '\a' or '\u009c' || (_oscEscape && c == '\\'))
+            var altSt = c == '\\' && key.Modifiers == ConsoleModifiers.Alt;
+            if (c is '\a' or '\u009c' || (_oscEscape && c == '\\') || altSt)
             {
                 _inOsc = false;
+                _oscEscape = false;
                 if (!_oscTooLong) colorReply?.Invoke(_osc.ToString());
             }
             else if (c == '\x1b' || key.Key == ConsoleKey.Escape) _oscEscape = true;
@@ -568,7 +578,7 @@ internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, 
                 key = new('\x1b', ConsoleKey.Escape, shift, alt, control);
                 return true;
             case 32:
-                key = new('\0', ConsoleKey.Spacebar, shift, alt, control);
+                key = new(alt || control ? '\0' : ' ', ConsoleKey.Spacebar, shift, alt, control);
                 return true;
         }
         if (code is < 33 or > 126) return false;

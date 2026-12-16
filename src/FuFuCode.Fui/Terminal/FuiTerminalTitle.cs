@@ -158,4 +158,14 @@ internal static class FuiTerminalWorkingDirectory
         var clean = FuiTerminalTitle.SanitizeOscPayload(workingDirectory).Trim();
         return clean.Length == 0 ? "" : "\x1b]9;9;" + clean + "\a";
     }
+
+    internal static string Osc7Sequence(string? workingDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(workingDirectory)) return "";
+        var clean = FuiTerminalTitle.SanitizeOscPayload(workingDirectory).Trim();
+        if (clean.Length == 0) return "";
+        var host = Uri.EscapeDataString(Environment.MachineName ?? "localhost");
+        var encodedPath = string.Join('/', clean.Split('/').Select(Uri.EscapeDataString));
+        return $"\x1b]7;file://{host}{encodedPath}\a";
+    }
 }

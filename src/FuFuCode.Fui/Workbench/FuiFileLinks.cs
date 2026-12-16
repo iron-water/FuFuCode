@@ -24,12 +24,14 @@ internal static partial class FuiFileLinks
     {
         ".exe", ".com", ".bat", ".cmd", ".msi", ".msp", ".mst", ".vbs", ".vbe", ".wsf", ".wsh",
         ".scr", ".pif", ".cpl", ".reg", ".hta", ".lnk", ".url", ".appx", ".msix", ".appxbundle",
-        ".msixbundle", ".inf", ".jar", ".dll", ".sys"
+        ".msixbundle", ".inf", ".jar", ".dll", ".sys",
+        ".desktop", ".appimage", ".run", ".bin", ".elf", ".so", ".deb", ".rpm"
     };
 
     private static readonly HashSet<string> ScriptShellUnsafeExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".js", ".jse", ".mjs", ".cjs", ".ps1", ".psm1", ".psd1"
+        ".js", ".jse", ".mjs", ".cjs", ".ps1", ".psm1", ".psd1",
+        ".sh", ".bash", ".zsh", ".fish", ".ksh", ".csh"
     };
 
     private static readonly HashSet<string> EditorFriendlyExtensions = new(StringComparer.OrdinalIgnoreCase)
@@ -292,15 +294,7 @@ internal static partial class FuiFileLinks
 
         if (TuiHyperlinkPolicy.IsSafeUrl(target))
         {
-            try
-            {
-                Process.Start(new ProcessStartInfo { FileName = target, UseShellExecute = true });
-                return new(true, $"已打开链接：{TerminalText.Clip(target, 48)}");
-            }
-            catch (Exception ex)
-            {
-                return new(false, $"打开链接失败：{ex.Message}");
-            }
+            return TryOpenWithShellDetached(target, $"已打开链接：{TerminalText.Clip(target, 48)}", "链接");
         }
 
         if (!TryParseLocalFileUri(target, out var localPath, out var line, out var col))
@@ -315,10 +309,7 @@ internal static partial class FuiFileLinks
         try
         {
             if (isDir)
-            {
-                Process.Start(new ProcessStartInfo { FileName = localPath, UseShellExecute = true });
-                return new(true, $"已打开目录：{display}");
-            }
+                return TryOpenWithShellDetached(localPath, $"已打开目录：{display}", "目录");
 
             var ext = Path.GetExtension(localPath);
             if (RevealOnlyExtensions.Contains(ext))
@@ -330,12 +321,11 @@ internal static partial class FuiFileLinks
             if (preferCodeEditor && TryOpenInVsCode(localPath, line, col))
                 return new(true, $"已在编辑器打开：{display}");
 
-            // Never ShellExecute .js/.ps1 scripts directly when no editor is available (prevents wscript/shell execution).
+            // Never ShellExecute .js/.ps1/.sh scripts directly when no editor is available.
             if (isShellUnsafeScript)
                 return RevealInFileManager(localPath, display);
 
-            Process.Start(new ProcessStartInfo { FileName = localPath, UseShellExecute = true });
-            return new(true, $"已打开文件：{display}");
+            return TryOpenWithShellDetached(localPath, $"已打开文件：{display}", "文件");
         }
         catch (Exception ex)
         {
@@ -358,8 +348,45 @@ internal static partial class FuiFileLinks
             return new(true, $"已在资源管理器中定位：{display}");
         }
         var parent = Path.GetDirectoryName(fullPath) ?? fullPath;
-        Process.Start(new ProcessStartInfo { FileName = parent, UseShellExecute = true });
-        return new(true, $"已打开所在目录：{display}");
+        return TryOpenWithShellDetached(parent, $"已打开所在目录：{display}", "目录");
+    }
+
+    private static FuiLinkOpenResult TryOpenWithShellDetached(string target, string successMessage, string kindLabel)
+    {
+        try
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                Process.Start(new ProcessStartInfo { FileName = target, UseShellExecute = true })?.Dispose();
+                return new(true, successMessage);
+            }
+            var hasDisplay = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DISPLAY")) ||
+                             !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"));
+            if (!OperatingSystem.IsMacOS() && !hasDisplay)
+            {
+                // SSH / 无头 / Chrix 环境下调用 xdg-open 可能拉起 vi/less/lynx 劫持 FUI TTY，直接拒绝并回显目标。
+                return new(false, $"无图形会话，未调用 xdg-open；请手动打开{kindLabel}：{target}");
+            }
+            var opener = OperatingSystem.IsMacOS() ? "open" : "xdg-open";
+            var psi = new ProcessStartInfo(opener)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            psi.ArgumentList.Add(target);
+            var proc = Process.Start(psi);
+            if (proc is null) return new(false, $"无法启动 {opener} 打开{kindLabel}。");
+            try { proc.StandardInput.Close(); } catch { }
+            proc.Dispose();
+            return new(true, successMessage);
+        }
+        catch (Exception ex)
+        {
+            return new(false, $"打开{kindLabel}失败：{ex.Message}");
+        }
     }
 
     private static bool TryOpenInVsCode(string fullPath, int? line, int? col)
@@ -372,7 +399,10 @@ internal static partial class FuiFileLinks
             {
                 FileName = cli,
                 UseShellExecute = false,
-                CreateNoWindow = true
+                CreateNoWindow = true,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
             };
             if (line is > 0)
             {
@@ -399,7 +429,7 @@ internal static partial class FuiFileLinks
     {
         var pathEnv = Environment.GetEnvironmentVariable("PATH");
         if (string.IsNullOrWhiteSpace(pathEnv)) return null;
-        string[] names = OperatingSystem.IsWindows() ? ["code.cmd", "code.exe"] : ["code"];
+        string[] names = OperatingSystem.IsWindows() ? ["code.cmd", "code.exe"] : ["code", "cursor", "codium"];
         foreach (var rawDir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
             var dir = rawDir.Trim('"');
@@ -409,7 +439,7 @@ internal static partial class FuiFileLinks
                 try
                 {
                     var full = Path.Combine(dir, name);
-                    if (File.Exists(full)) return full;
+                    if (FuFuCode.Core.PlatformFs.IsExecutableFile(full)) return full;
                 }
                 catch { }
             }

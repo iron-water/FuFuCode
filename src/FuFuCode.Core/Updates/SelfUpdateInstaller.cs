@@ -234,7 +234,7 @@ public static class SelfUpdateInstaller
         return report;
     }
 
-    /// <summary>解析桌面端 App 启动入口（Windows 为 app/FuFuCode.App.exe，Linux 为 bin/fufucode 或 app/FuFuCode.App）。</summary>
+    /// <summary>解析桌面端 App 启动入口（Windows 为 app/FuFuCode.App.exe；非 Windows 仅当 app/FuFuCode.App 存在时返回，绝不误返 CLI 包装 bin/fufucode）。</summary>
     public static string? ResolveAppLauncherPath(string installRoot)
     {
         if (string.IsNullOrWhiteSpace(installRoot)) return null;
@@ -246,8 +246,6 @@ public static class SelfUpdateInstaller
             return File.Exists(rootLauncher) ? rootLauncher : null;
         }
 
-        var wrapper = Path.Combine(installRoot, "bin", "fufucode");
-        if (File.Exists(wrapper)) return wrapper;
         var direct = Path.Combine(installRoot, "app", "FuFuCode.App");
         return File.Exists(direct) ? direct : null;
     }
@@ -494,10 +492,11 @@ public static class SelfUpdateInstaller
 
         var previousVersion = ReadInstalledVersion(installRoot);
         var stagingBase = string.IsNullOrWhiteSpace(stagingParentDir)
-            ? Path.Combine(Path.GetTempPath(), "fufucode-self-update")
+            ? Path.Combine(installRoot, ".update-staging")
             : stagingParentDir;
         var stagingDir = Path.Combine(stagingBase, "stage-" + Guid.NewGuid().ToString("N")[..12]);
-        Directory.CreateDirectory(stagingDir);
+        PlatformFs.EnsurePrivateDirectory(stagingBase);
+        PlatformFs.EnsurePrivateDirectory(stagingDir);
 
         try
         {
@@ -553,6 +552,14 @@ public static class SelfUpdateInstaller
         finally
         {
             try { if (Directory.Exists(stagingDir)) Directory.Delete(stagingDir, recursive: true); } catch { }
+            try
+            {
+                if (string.IsNullOrWhiteSpace(stagingParentDir) &&
+                    Directory.Exists(stagingBase) &&
+                    !Directory.EnumerateFileSystemEntries(stagingBase).Any())
+                    Directory.Delete(stagingBase);
+            }
+            catch { }
         }
     }
 
@@ -1070,9 +1077,20 @@ public static class SelfUpdateInstaller
             using var tar = new TarReader(gzip);
             while (tar.GetNextEntry() is { } entry)
             {
-                var name = entry.Name.TrimStart('.', '/');
-                if (string.IsNullOrWhiteSpace(name)) continue;
-                var target = Path.GetFullPath(Path.Combine(destinationDir, name));
+                if (entry.EntryType is TarEntryType.SymbolicLink or TarEntryType.HardLink)
+                    throw new InvalidDataException($"tar.gz 归档包含禁止的链接条目：{entry.Name}");
+
+                var normalized = (entry.Name ?? string.Empty).Replace('\\', '/');
+                while (normalized.StartsWith("./", StringComparison.Ordinal))
+                    normalized = normalized[2..];
+                if (string.IsNullOrWhiteSpace(normalized) || normalized == ".") continue;
+                if (normalized.StartsWith('/') || normalized.Contains(':'))
+                    throw new InvalidDataException($"tar.gz 归档包含绝对路径：{entry.Name}");
+                var segments = normalized.Split('/', StringSplitOptions.RemoveEmptyEntries);
+                if (segments.Any(s => s == ".."))
+                    throw new InvalidDataException($"tar.gz 归档包含越界路径：{entry.Name}");
+
+                var target = Path.GetFullPath(Path.Combine(destinationDir, Path.Combine(segments)));
                 if (!target.StartsWith(fullDest, PathComparison))
                     throw new InvalidDataException($"tar.gz 归档包含越界路径：{entry.Name}");
                 if (entry.EntryType == TarEntryType.Directory)
@@ -1084,6 +1102,13 @@ public static class SelfUpdateInstaller
                     var parent = Path.GetDirectoryName(target);
                     if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
                     entry.ExtractToFile(target, overwrite: true);
+                    if (!OperatingSystem.IsWindows() && entry.Mode != 0)
+                    {
+#pragma warning disable CA1416
+                        var safeMode = entry.Mode & ~(UnixFileMode.SetUser | UnixFileMode.SetGroup);
+                        try { File.SetUnixFileMode(target, safeMode); } catch { }
+#pragma warning restore CA1416
+                    }
                 }
             }
             return;
@@ -1158,6 +1183,15 @@ public static class SelfUpdateInstaller
         var infoA = new FileInfo(fileA);
         var infoB = new FileInfo(fileB);
         if (infoA.Length != infoB.Length) return false;
+        if (!OperatingSystem.IsWindows())
+        {
+            try
+            {
+                if (File.GetUnixFileMode(fileA) != File.GetUnixFileMode(fileB))
+                    return false;
+            }
+            catch { }
+        }
         return string.Equals(ComputeSha256Hex(fileA), ComputeSha256Hex(fileB), StringComparison.Ordinal);
     }
 

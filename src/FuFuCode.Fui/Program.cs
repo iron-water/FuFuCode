@@ -1,6 +1,8 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Threading.Channels;
 using FuFuCode.Core;
+using FuFuCode.Core.Hosting;
 
 namespace FuFuCode.Fui;
 
@@ -38,6 +40,12 @@ internal static class Program
         FuiSettingsStore? loadedSettings = null;
         FuiRelaunchRequest? relaunch = null;
         ConsoleCancelEventHandler cancel = (_, e) => { e.Cancel = true; lifetime.Cancel(); };
+        using var sigterm = !OperatingSystem.IsWindows()
+            ? PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx => { ctx.Cancel = true; lifetime.Cancel(); })
+            : null;
+        using var sighup = !OperatingSystem.IsWindows()
+            ? PosixSignalRegistration.Create(PosixSignal.SIGHUP, ctx => { ctx.Cancel = true; lifetime.Cancel(); })
+            : null;
         try
         {
             var layout = new AppDataLayout(options.AppData);
@@ -172,8 +180,22 @@ internal static class Program
             UseShellExecute = false,
             WorkingDirectory = Environment.CurrentDirectory,
         };
+        BundledRuntimeEnvironment.ApplyToProcessStartInfo(psi, baseDirectory: Path.GetDirectoryName(relaunch.ExecutablePath));
         foreach (var arg in relaunch.Arguments)
             psi.ArgumentList.Add(arg);
+
+        if (!OperatingSystem.IsWindows())
+        {
+            foreach (var key in new[] { "DOTNET_ROOT", "DOTNET_ROOT_X64", "DOTNET_ROOT_ARM64", "DOTNET_ROOT_X86", "DOTNET_MULTILEVEL_LOOKUP", AppDataLayout.RootEnvironmentVariable })
+            {
+                if (psi.Environment.TryGetValue(key, out var val))
+                    Environment.SetEnvironmentVariable(key, val);
+                else if (key.StartsWith("DOTNET_ROOT_", StringComparison.Ordinal))
+                    Environment.SetEnvironmentVariable(key, null);
+            }
+            // 原位 execv 替换进程映像，彻底消除父子进程争抢 TTY fd 0 与 termios 状态。
+            _ = LinuxTerminalModes.TryExecReplace(relaunch.ExecutablePath, relaunch.Arguments);
+        }
 
         using var child = Process.Start(psi)
             ?? throw new InvalidOperationException($"无法拉起新版 FUI：{relaunch.ExecutablePath}");

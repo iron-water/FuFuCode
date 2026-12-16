@@ -250,19 +250,44 @@ public sealed partial class ProductionToolDispatcher
     private async Task WriteBytesAtomicAsync(string target, byte[] bytes, bool existedHint, CancellationToken ct)
     {
         var writeTarget = ResolveWriteTarget(target);
-        if (SecurityEvaluator?.FileAction(target, "write") == Security.SecurityAction.Deny ||
-            (!string.Equals(writeTarget, target, PathComparison) &&
-             SecurityEvaluator?.FileAction(writeTarget, "write") == Security.SecurityAction.Deny))
-            throw new UnauthorizedAccessException("安全策略禁止写入。");
+        var literalAction = SecurityEvaluator?.FileAction(target, "write");
+        var resolvedAction = !string.Equals(writeTarget, target, PathComparison)
+            ? SecurityEvaluator?.FileAction(writeTarget, "write")
+            : literalAction;
+        if (literalAction == Security.SecurityAction.Deny ||
+            resolvedAction == Security.SecurityAction.Deny ||
+            (literalAction == Security.SecurityAction.Allow && resolvedAction == Security.SecurityAction.Ask))
+            throw new UnauthorizedAccessException("安全策略禁止未经审批写入目标路径。");
 
         var writeDir = Path.GetDirectoryName(writeTarget);
         if (!string.IsNullOrEmpty(writeDir) && !Directory.Exists(writeDir))
             Directory.CreateDirectory(writeDir);
 
+        // POSIX 语义对齐：Linux File.Replace 只执行 rename(2)，不会保留原文件的 +x 可执行位或 0600 私密权限。
+        // 先读取目标文件权限（屏蔽 SUID/SGID），在创建临时文件时直接以该权限落盘，消除 0644 暴露窗口。
+        var preservedMode = !OperatingSystem.IsWindows() ? PlatformFs.ReadPreservableMode(writeTarget) : null;
         var temp = writeTarget + ".tmp-" + Guid.NewGuid().ToString("N")[..8];
         try
         {
-            await File.WriteAllBytesAsync(temp, bytes, ct).ConfigureAwait(false);
+            if (!OperatingSystem.IsWindows() && preservedMode is { } mode)
+            {
+                var options = new FileStreamOptions
+                {
+                    Mode = FileMode.CreateNew,
+                    Access = FileAccess.Write,
+                    Share = FileShare.None,
+                    UnixCreateMode = mode,
+                };
+                await using (var stream = new FileStream(temp, options))
+                {
+                    await stream.WriteAsync(bytes, ct).ConfigureAwait(false);
+                }
+                PlatformFs.ApplyPreservedMode(temp, mode);
+            }
+            else
+            {
+                await File.WriteAllBytesAsync(temp, bytes, ct).ConfigureAwait(false);
+            }
             if (existedHint && File.Exists(writeTarget))
             {
                 try

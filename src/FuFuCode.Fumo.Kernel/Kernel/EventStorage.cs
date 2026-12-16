@@ -354,8 +354,18 @@ public sealed partial class KernelEventLog
         if (_file is null) return;
         using var span = Diagnostics.PerfTracer.Step("persist.event", "kind", entry.Kind);
         span.Tag("sequence", entry.Sequence);
-        Directory.CreateDirectory(Path.GetDirectoryName(_file)!);
-        using var stream = new FileStream(_file, FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read);
+        PlatformFs.EnsurePrivateDirectory(Path.GetDirectoryName(_file)!);
+        // POSIX 语义差异：Linux .NET 中 FileShare.Read 仅映射为 flock(LOCK_SH)，多写者会并发覆写同一偏移。
+        // 非 Windows 必须用 FileShare.None（flock(LOCK_EX)）保证与 Windows “单写者互斥”等价，并以 0600 落盘保护会话隐私。
+        var openOptions = new FileStreamOptions
+        {
+            Mode = FileMode.OpenOrCreate,
+            Access = FileAccess.Write,
+            Share = OperatingSystem.IsWindows() ? FileShare.Read : FileShare.None,
+        };
+        if (!OperatingSystem.IsWindows())
+            openOptions.UnixCreateMode = PlatformFs.PrivateFileMode;
+        using var stream = new FileStream(_file, openOptions);
         if (stream.Length != _length) throw new IOException("另一客户端已追加事件，请重新读取后再试。");
         stream.Position = _length;
         // 写入前先序列化；磁盘写入失败直接报错，不能假装内存里的事件已经持久化。
@@ -370,7 +380,12 @@ public sealed partial class KernelEventLog
             }
             var folder = _file + ".assets"; var leaf = Path.GetFileName(path);
             var target = Path.Combine(folder, leaf);
-            if (!File.Exists(target)) { Directory.CreateDirectory(folder); File.Copy(path, target); }
+            if (!File.Exists(target))
+            {
+                PlatformFs.EnsurePrivateDirectory(folder);
+                File.Copy(path, target);
+                PlatformFs.EnsurePrivateFileMode(target);
+            }
             return image with { Base64Data = "", FilePath = leaf };
         });
         // 先流式序列化到独立 MemoryStream，避免大 generation 事件走 SerializeToUtf8Bytes 时向 ArrayPool<byte>.Shared 永久驻留 LOH 数组；

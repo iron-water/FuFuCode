@@ -23,20 +23,32 @@ internal static class ExtensionPathGuard
     {
         var fullRoot = Path.GetFullPath(root);
         var path = Path.GetFullPath(Path.Combine(new[] { fullRoot }.Concat(segments).ToArray()));
-        if (!path.StartsWith(Path.TrimEndingDirectorySeparator(fullRoot) + Path.DirectorySeparatorChar,
-                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+        if (!PlatformFs.IsSubPathOf(path, fullRoot))
             throw new InvalidDataException("扩展路径越出受管目录。");
-        RejectLinks(path);
+        RejectLinks(fullRoot, path);
         return path;
+    }
+
+    /// <summary>
+    /// 仅校验 <paramref name="anchorRoot"/> 之下的相对路径段（不向上穿越到根目录 `/`），
+    /// 兼容 Fedora Silverblue（`/home -> /var/home`）等操作系统级祖先符号链接。
+    /// </summary>
+    public static void RejectLinks(string anchorRoot, string path)
+    {
+        try
+        {
+            PlatformFs.EnsureNoSymlinkBelowAnchor(anchorRoot, path, "扩展载荷路径");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new InvalidDataException("扩展载荷路径不能经过符号链接或目录联接。", ex);
+        }
     }
 
     public static void RejectLinks(string path)
     {
-        for (var current = Path.GetFullPath(path); current is not null; current = Path.GetDirectoryName(current))
-        {
-            if ((File.Exists(current) || Directory.Exists(current)) &&
-                (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
-                throw new InvalidDataException("扩展载荷路径不能经过符号链接或目录联接。");
-        }
+        var full = Path.GetFullPath(path);
+        if (PlatformFs.IsSymlinkOrReparsePoint(full))
+            throw new InvalidDataException("扩展载荷路径不能经过符号链接或目录联接。");
     }
 }

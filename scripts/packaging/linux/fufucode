@@ -1,15 +1,25 @@
 #!/bin/sh
-# Linux entry, same contract as Windows FuFuCode.exe: no arguments starts the desktop app,
-# any argument runs the CLI.
+# FuFuCode Linux CLI entry (fufucode / ffc).
+# Linux 3.0 ships CLI + FUI + FumoHost; desktop GUI (Avalonia App) is temporarily unsupported on Linux.
 set -e
 self=$(readlink -f "$0")
 root=$(dirname "$(dirname "$self")")
 if [ -d "$root/cli/dotnet" ]; then
     export DOTNET_ROOT="$root/cli/dotnet"
+    export DOTNET_MULTILEVEL_LOOKUP=0
+    unset DOTNET_ROOT_X64 DOTNET_ROOT_ARM64 DOTNET_ROOT_X86 2>/dev/null || true
+    case "$(uname -m)" in
+        x86_64|amd64) export DOTNET_ROOT_X64="$root/cli/dotnet" ;;
+        aarch64|arm64) export DOTNET_ROOT_ARM64="$root/cli/dotnet" ;;
+    esac
 fi
-if [ "$#" -eq 0 ]; then
-    command -v setsid >/dev/null 2>&1 || exec "$root/app/FuFuCode.App"
-    setsid -f "$root/app/FuFuCode.App" </dev/null >/dev/null 2>&1
-    exit 0
+if [ -z "${FUFUCODE_DATA_ROOT:-}" ] && [ -f "$root/data-root.txt" ]; then
+    raw=$(tr -d '\r\n' < "$root/data-root.txt" | sed 's/^\xef\xbb\xbf//')
+    if [ -n "$raw" ]; then
+        case "$raw" in
+            /*) export FUFUCODE_DATA_ROOT="$raw" ;;
+            *) export FUFUCODE_DATA_ROOT="$root/$raw" ;;
+        esac
+    fi
 fi
 exec "$root/cli/FuFuCode.Cli" "$@"

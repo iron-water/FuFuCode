@@ -275,7 +275,27 @@ if ($standardEntries.Count -gt 0) {
                     if ($manifest.id -cne $entry.Id -or !$version) { throw "插件 $($entry.Id) 的清单标识或版本无效。" }
                     $zipName = "$($entry.Id)-$version.zip"
                     $pluginZip = Join-Path $DistRoot $zipName
-                    Compress-Archive -Path (Join-Path $distTarget '*') -DestinationPath $pluginZip -Force
+                    if (Test-Path -LiteralPath $pluginZip) { Remove-Item -LiteralPath $pluginZip -Force }
+                    Add-Type -AssemblyName System.IO.Compression
+                    $srcRootNorm = [IO.Path]::GetFullPath($distTarget).TrimEnd('\', '/')
+                    $fs = [IO.File]::Create($pluginZip)
+                    try {
+                        $zip = [IO.Compression.ZipArchive]::new($fs, [IO.Compression.ZipArchiveMode]::Create, $true)
+                        try {
+                            foreach ($f in Get-ChildItem -LiteralPath $distTarget -File -Recurse) {
+                                $rel = $f.FullName.Substring($srcRootNorm.Length + 1).Replace('\', '/')
+                                $zipEntry = $zip.CreateEntry($rel, [IO.Compression.CompressionLevel]::Optimal)
+                                if (-not $IsWindows) {
+                                    $mode = [int][IO.File]::GetUnixFileMode($f.FullName)
+                                    # 标准 Info-ZIP Unix 权限编码（高 16 位存 POSIX mode，低 16 位存 DOS 属性），保留 +x 位。
+                                    $zipEntry.ExternalAttributes = ($mode -bor 0x8000) -shl 16
+                                }
+                                $inStream = [IO.File]::OpenRead($f.FullName)
+                                $outStream = $zipEntry.Open()
+                                try { $inStream.CopyTo($outStream) } finally { $outStream.Dispose(); $inStream.Dispose() }
+                            }
+                        } finally { $zip.Dispose() }
+                    } finally { $fs.Dispose() }
                     $zipLen = (Get-Item -LiteralPath $pluginZip).Length
                     Write-Host ("  -> Slimmed package ${zipName}: {0:N0} bytes ({1:N2} KB)" -f $zipLen, ($zipLen / 1KB))
                 }

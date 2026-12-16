@@ -30,29 +30,52 @@ public sealed class WorkbenchScheduleStore : IScheduleStore
     {
         if (LoadError is not null) throw new InvalidOperationException("计划任务文件不可覆盖：" + LoadError);
         Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-        var temporary = _path + ".tmp";
-        try { File.WriteAllText(temporary, JsonSerializer.Serialize(tasks, new JsonSerializerOptions { WriteIndented = true })); File.Move(temporary, _path, true); Tasks = tasks; }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); }
-    }
-    private Mutex Lock() => new(false, "FuFuCodeSchedules-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(_path).ToUpperInvariant()))));
-    public bool TryClaim(string id, string state)
-    {
-        using var mutex = Lock();
-        try { if (!mutex.WaitOne(0)) return false; } catch (AbandonedMutexException) { }
+        var temporary = _path + "." + Guid.NewGuid().ToString("N")[..8] + ".tmp";
         try
         {
-            Reload();
-            if (!Tasks.Any(t => t.Id == id && t.State == "pending")) return false;
-            Save(Tasks.Select(t => t.Id == id ? t with { State = state } : t).ToArray()); return true;
+            var json = JsonSerializer.Serialize(tasks, new JsonSerializerOptions { WriteIndented = true });
+            File.WriteAllText(temporary, json);
+            File.Move(temporary, _path, true);
+            Tasks = tasks;
         }
-        finally { mutex.ReleaseMutex(); }
+        finally { if (File.Exists(temporary)) File.Delete(temporary); }
+    }
+    private FileStream? TryAcquireLock(bool wait)
+    {
+        var dir = Path.GetDirectoryName(_path)!;
+        Directory.CreateDirectory(dir);
+        var lockPath = _path + ".lock";
+        while (true)
+        {
+            try
+            {
+                return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException) when (wait)
+            {
+                Thread.Sleep(15);
+            }
+            catch (IOException)
+            {
+                return null;
+            }
+        }
+    }
+    public bool TryClaim(string id, string state)
+    {
+        using var fileLock = TryAcquireLock(wait: false);
+        if (fileLock is null) return false;
+        Reload();
+        if (!Tasks.Any(t => t.Id == id && t.State == "pending")) return false;
+        Save(Tasks.Select(t => t.Id == id ? t with { State = state } : t).ToArray());
+        return true;
     }
     public void Update(string id, Func<ScheduledTaskItem, ScheduledTaskItem> edit) =>
         Mutate(tasks => tasks.Select(t => t.Id == id ? edit(t) : t).ToArray());
     public void Mutate(Func<IReadOnlyList<ScheduledTaskItem>, IReadOnlyList<ScheduledTaskItem>> edit)
     {
-        using var mutex = Lock();
-        try { mutex.WaitOne(); } catch (AbandonedMutexException) { }
-        try { Reload(); Save(edit(Tasks)); } finally { mutex.ReleaseMutex(); }
+        using var fileLock = TryAcquireLock(wait: true);
+        Reload();
+        Save(edit(Tasks));
     }
 }

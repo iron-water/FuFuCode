@@ -1507,11 +1507,13 @@ internal static class ToolCallProjection
     private static string LanguageForShell(string? shell)
     {
         var value = shell?.Trim().ToLowerInvariant();
+        if (string.IsNullOrEmpty(value))
+            return OperatingSystem.IsWindows() ? "powershell" : "bash";
         return value switch
         {
             "cmd" or "cmd.exe" => "",
-            "bash" or "sh" or "git-bash" or "gitbash" => "bash",
-            "powershell" or "pwsh" or "powershell.exe" or "pwsh.exe" or null or "" => "powershell",
+            "bash" or "sh" or "zsh" or "dash" or "ash" or "ksh" or "fish" or "git-bash" or "gitbash" => "bash",
+            "powershell" or "pwsh" or "powershell.exe" or "pwsh.exe" => "powershell",
             _ => ""
         };
     }

@@ -84,7 +84,7 @@ public static class ToolchainCatalog
             foreach (var entry in descriptor.ManagedPathEntries)
             {
                 var directory = Path.GetFullPath(Path.Combine(root, entry));
-                if (Directory.Exists(directory) && !directories.Contains(directory, StringComparer.OrdinalIgnoreCase))
+                if (Directory.Exists(directory) && !directories.Contains(directory, PlatformFs.PathComparer))
                     directories.Add(directory);
             }
         }
@@ -103,7 +103,7 @@ public static class ToolchainCatalog
                 foreach (var candidate in ExpandNames(name))
                 {
                     var full = Path.Combine(directory.Trim(), candidate);
-                    if (File.Exists(full)) return Path.GetFullPath(full);
+                    if (PlatformFs.IsExecutableFile(full)) return Path.GetFullPath(full);
                 }
             }
         }
@@ -125,47 +125,81 @@ public static class ToolchainCatalog
 
     private static IReadOnlyList<ToolchainDescriptor> Build()
     {
+        var isWindows = OperatingSystem.IsWindows();
         var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
         var programFilesX86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
 
-        var nodePaths = new[]
+        static string[] ExistingBasePaths(params (string? BaseDir, string[] Parts)[] candidates)
         {
-            Path.Combine(programFiles, "nodejs", OperatingSystem.IsWindows() ? "node.exe" : "node"),
-            Path.Combine(programFilesX86, "nodejs", OperatingSystem.IsWindows() ? "node.exe" : "node"),
-            Path.Combine(localAppData, "Programs", "node", OperatingSystem.IsWindows() ? "node.exe" : "node"),
-        };
+            var list = new List<string>();
+            foreach (var (baseDir, parts) in candidates)
+            {
+                if (string.IsNullOrWhiteSpace(baseDir)) continue;
+                var all = new string[parts.Length + 1];
+                all[0] = baseDir;
+                Array.Copy(parts, 0, all, 1, parts.Length);
+                list.Add(Path.Combine(all));
+            }
+            return list.ToArray();
+        }
+
+        var nodePaths = isWindows
+            ? ExistingBasePaths(
+                (programFiles, ["nodejs", "node.exe"]),
+                (programFilesX86, ["nodejs", "node.exe"]),
+                (localAppData, ["Programs", "node", "node.exe"]))
+            : ExistingBasePaths(
+                ("/usr/local/bin", ["node"]),
+                ("/usr/bin", ["node"]),
+                (userProfile, [".nvm", "current", "bin", "node"]));
+
+        var bunPaths = ExistingBasePaths(
+            (userProfile, [".bun", "bin", isWindows ? "bun.exe" : "bun"]));
+
+        var pythonPaths = isWindows
+            ? ExistingBasePaths(
+                (programFiles, ["Python313", "python.exe"]),
+                (programFiles, ["Python312", "python.exe"]),
+                (localAppData, ["Programs", "Python", "Python313", "python.exe"]),
+                (localAppData, ["Programs", "Python", "Python312", "python.exe"]))
+            : ExistingBasePaths(
+                ("/usr/bin", ["python3"]),
+                ("/usr/local/bin", ["python3"]));
+
+        var bashPaths = isWindows
+            ? ExistingBasePaths(
+                (programFiles, ["Git", "bin", "bash.exe"]),
+                (programFilesX86, ["Git", "bin", "bash.exe"]),
+                (localAppData, ["Programs", "Git", "bin", "bash.exe"]))
+            : ExistingBasePaths(
+                ("/usr/bin", ["bash"]),
+                ("/bin", ["bash"]));
 
         return
         [
             // ── 通用运行时 ──
             new("node", "Node.js",
                 "Node 工具链依赖。优先使用系统安装。",
-                ["node"], nodePaths, "node.exe", ["."], []),
+                ["node"], nodePaths, isWindows ? "node.exe" : Path.Combine("bin", "node"),
+                isWindows ? ["."] : [".", "bin"], []),
             new("bun", "Bun",
                 "JavaScript 运行时与包管理器。优先使用系统安装。",
-                ["bun"], [Path.Combine(userProfile, ".bun", "bin", "bun.exe")], "bun.exe", ["."], []),
+                ["bun"], bunPaths, isWindows ? "bun.exe" : "bun",
+                isWindows ? ["."] : [".", "bin"], []),
             new("python", "Python",
-                "Seep 逆向工作台等扩展依赖的 Python 运行时。优先使用系统安装。",
-                ["python", "python3"],
-                [
-                    Path.Combine(programFiles, "Python313", "python.exe"),
-                    Path.Combine(programFiles, "Python312", "python.exe"),
-                    Path.Combine(localAppData, "Programs", "Python", "Python313", "python.exe"),
-                    Path.Combine(localAppData, "Programs", "Python", "Python312", "python.exe"),
-                ],
-                "python.exe", ["."], []),
-            new("git-bash", "Git Bash",
+                "扩展依赖的 Python 运行时。优先使用系统安装。",
+                isWindows ? ["python", "python3"] : ["python3", "python"],
+                pythonPaths,
+                isWindows ? "python.exe" : Path.Combine("bin", "python3"),
+                isWindows ? ["."] : [".", "bin"], []),
+            new("git-bash", isWindows ? "Git Bash" : "Bash",
                 "内置终端与 Git 操作使用的 POSIX shell。优先使用系统安装。",
                 ["bash"],
-                [
-                    Path.Combine(programFiles, "Git", "bin", "bash.exe"),
-                    Path.Combine(programFilesX86, "Git", "bin", "bash.exe"),
-                    Path.Combine(localAppData, "Programs", "Git", "bin", "bash.exe"),
-                ],
-                Path.Combine("bin", "bash.exe"),
-                [".", "bin", Path.Combine("usr", "bin"), Path.Combine("mingw64", "bin")], []),
+                bashPaths,
+                isWindows ? Path.Combine("bin", "bash.exe") : Path.Combine("bin", "bash"),
+                isWindows ? [".", "bin", Path.Combine("usr", "bin"), Path.Combine("mingw64", "bin")] : [".", "bin"], []),
         ];
     }
 }

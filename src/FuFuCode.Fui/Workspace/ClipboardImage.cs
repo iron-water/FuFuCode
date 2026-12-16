@@ -14,10 +14,21 @@ internal static class ClipboardImage
     {
         if (OverrideForTests is { } hook)
             return hook() ?? throw new InvalidOperationException("剪贴板中没有可用图片。");
-        if (!OperatingSystem.IsWindows())
+        byte[]? bytes;
+        if (OperatingSystem.IsWindows())
+        {
+            bytes = ProjectImage.ReadWindowsClipboardPng(ProjectFiles.MaxAttachmentBytes);
+        }
+        else if (OperatingSystem.IsLinux())
+        {
+            bytes = LinuxTextClipboard.TryReadPngBytes(ProjectFiles.MaxAttachmentBytes);
+        }
+        else
+        {
             throw new PlatformNotSupportedException("当前平台不支持直接粘贴剪贴板图片，请用 /attach 指定项目内图片。");
-        var bytes = ProjectImage.ReadWindowsClipboardPng(ProjectFiles.MaxAttachmentBytes)
-            ?? throw new InvalidOperationException("剪贴板中没有可用图片。");
+        }
+        if (bytes is null)
+            throw new InvalidOperationException("剪贴板中没有可用图片（Linux 需安装 wl-paste 或 xclip）。");
         return BuildFromPng(bytes) ?? throw new InvalidDataException("剪贴板图片不是有效的 PNG。");
     }
 

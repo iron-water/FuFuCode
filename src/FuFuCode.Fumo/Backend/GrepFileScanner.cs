@@ -122,6 +122,7 @@ internal static class GrepFileScanner
 
     private static Encoding? TryDetectCodePageForScan(string path, CancellationToken ct)
     {
+        if (PlatformFs.TryGetNonRegularFileKind(path, out _)) return null;
         try
         {
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 64 * 1024);
@@ -141,6 +142,7 @@ internal static class GrepFileScanner
     private static GrepFileResult ScanCore(string path, GrepMatcher matcher, in GrepScanOptions options, int startAfter,
         Func<bool> stop, CancellationToken ct, bool strict, Encoding? fallbackEncoding = null)
     {
+        if (PlatformFs.TryGetNonRegularFileKind(path, out _)) return GrepFileResult.Skip();
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 64 * 1024);
         return ScanStream(stream, matcher, options, startAfter, stop, ct, strict, fallbackEncoding);
     }

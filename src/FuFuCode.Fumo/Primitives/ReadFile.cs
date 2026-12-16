@@ -102,6 +102,8 @@ public sealed partial class ProductionToolDispatcher
             return paged
                 ? new PureToolResult(call.Id, false, $"'{relPath}' 是目录；目录不支持行选区与分页。")
                 : ReadDirectory(call, target, ct);
+        if (PlatformFs.TryGetNonRegularFileKind(target, out var specialKind))
+            return new PureToolResult(call.Id, false, $"拒绝读取特殊文件 '{relPath}'（{specialKind}），避免阻塞或设备副作用。");
         if (!File.Exists(target))
             return new PureToolResult(call.Id, false, $"文件不存在：'{relPath}'。");
 

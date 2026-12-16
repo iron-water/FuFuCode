@@ -25,8 +25,16 @@ public static partial class ApprovalRuleStore
     public static string NormalizeProject(string? projectPath)
     {
         if (string.IsNullOrWhiteSpace(projectPath)) return "";
-        try { return Path.TrimEndingDirectorySeparator(Path.GetFullPath(projectPath)).ToLowerInvariant(); }
-        catch (Exception) { return projectPath.Trim().ToLowerInvariant(); }
+        try
+        {
+            var normalized = Path.TrimEndingDirectorySeparator(Path.GetFullPath(projectPath));
+            return OperatingSystem.IsWindows() ? normalized.ToLowerInvariant() : normalized;
+        }
+        catch (Exception)
+        {
+            var trimmed = projectPath.Trim();
+            return OperatingSystem.IsWindows() ? trimmed.ToLowerInvariant() : trimmed;
+        }
     }
 
     public static IReadOnlyList<Rule> List(string dataRoot)
@@ -73,7 +81,7 @@ public static partial class ApprovalRuleStore
     }
 
     private static bool EqualsRule(Rule a, Rule b) =>
-        string.Equals(a.Project, b.Project, StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(a.Project, b.Project, PlatformFs.PathComparison) &&
         string.Equals(a.Tool, b.Tool, StringComparison.OrdinalIgnoreCase);
 
     private static List<Rule> ReadUnlocked(string path)

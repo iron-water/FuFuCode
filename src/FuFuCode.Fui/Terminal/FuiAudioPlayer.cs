@@ -52,7 +52,7 @@ internal static class FuiAudioPlayer
     /// <summary>Global test hook: suppresses actual OS speaker output during automated tests.</summary>
     internal static bool SuppressPlaybackForTests { get; set; }
 
-    internal static bool IsSupported => OperatingSystem.IsWindows();
+    internal static bool IsSupported => OperatingSystem.IsWindows() || (OperatingSystem.IsLinux() && ResolveLinuxPlayer() is not null);
 
     internal static string NormalizeId(string? raw, string fallback)
     {
@@ -113,12 +113,80 @@ internal static class FuiAudioPlayer
     {
         var id = NormalizeId(timbreId, OffId);
         if (id == OffId || SuppressPlaybackForTests) return false;
+        if (OperatingSystem.IsLinux()) return PlayLinux(id, synchronous);
         if (!OperatingSystem.IsWindows()) return false;
         try
         {
             var wave = WaveCache.GetOrAdd(id, static key => PinnedWave.Create(SynthesizeWav(key)));
             var flags = SndMemory | SndNoDefault | (synchronous ? SndSync : SndAsync);
             return PlaySoundW(wave.Pointer, nint.Zero, flags);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static (string Exe, string[] Args)? ResolveLinuxPlayer()
+    {
+        var pathVar = Environment.GetEnvironmentVariable("PATH");
+        if (string.IsNullOrWhiteSpace(pathVar)) return null;
+        (string Name, string[] Args)[] candidates =
+        [
+            ("pw-play", []),
+            ("paplay", []),
+            ("aplay", ["-q"])
+        ];
+        foreach (var (name, args) in candidates)
+        {
+            foreach (var dir in pathVar.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+            {
+                try
+                {
+                    var full = Path.Combine(dir.Trim(), name);
+                    if (FuFuCode.Core.PlatformFs.IsExecutableFile(full)) return (full, args);
+                }
+                catch (ArgumentException) { }
+            }
+        }
+        return null;
+    }
+
+    private static bool PlayLinux(string id, bool synchronous)
+    {
+        var player = ResolveLinuxPlayer();
+        if (player is null) return false;
+        try
+        {
+            var wav = SynthesizeWav(id);
+            var tmp = Path.Combine(Path.GetTempPath(), $"fui-sfx-{Environment.ProcessId}-{Guid.NewGuid():N}.wav");
+            FuFuCode.Core.PlatformFs.WritePrivateBytesAtomic(tmp, wav);
+            var psi = new System.Diagnostics.ProcessStartInfo(player.Value.Exe)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            foreach (var arg in player.Value.Args) psi.ArgumentList.Add(arg);
+            psi.ArgumentList.Add(tmp);
+            var proc = System.Diagnostics.Process.Start(psi);
+            if (proc is null) { try { File.Delete(tmp); } catch { } return false; }
+            try { proc.StandardInput.Close(); } catch { }
+            if (synchronous)
+            {
+                try { proc.WaitForExit(3000); } finally { proc.Dispose(); try { File.Delete(tmp); } catch { } }
+            }
+            else
+            {
+                _ = Task.Run(() =>
+                {
+                    try { proc.WaitForExit(5000); }
+                    finally { proc.Dispose(); try { File.Delete(tmp); } catch { } }
+                });
+            }
+            return true;
         }
         catch
         {

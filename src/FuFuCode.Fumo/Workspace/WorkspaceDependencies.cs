@@ -75,11 +75,11 @@ internal static class WorkspaceDependencies
             CreateNoWindow = true
         };
         if (OperatingSystem.IsWindows()) psi.Arguments = "/d /s /c \"" + command + "\""; else { psi.ArgumentList.Add("-c"); psi.ArgumentList.Add(command); }
-        using var p = Process.Start(psi) ?? throw new IOException("无法启动依赖命令");
+        using var p = await LocalCommandProcess.Start(psi, ct).ConfigureAwait(false);
         using var stdoutReader = p.StandardOutput;
         using var stderrReader = p.StandardError;
         var stdout = stdoutReader.ReadToEndAsync(); var stderr = stderrReader.ReadToEndAsync();
-        try { await p.WaitForExitAsync(ct); } catch (OperationCanceledException) { if (!p.HasExited) p.Kill(true); await p.WaitForExitAsync(); throw; }
+        try { await p.WaitForExitAsync(ct); } catch (OperationCanceledException) { if (!p.HasExited) p.Kill(); await p.WaitForExitAsync(CancellationToken.None); throw; }
         if (p.ExitCode != 0) throw new IOException($"依赖命令失败 ({p.ExitCode})：{await stderr}");
         return ((await stdout).TrimEnd('\r', '\n') + "\n" + (await stderr).TrimEnd('\r', '\n')).TrimEnd('\n');
     }

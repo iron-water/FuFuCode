@@ -176,6 +176,7 @@ internal static class CliUpdateTests
             build.Write(Path.Combine(dir, "fui"));
             build.Write(Path.Combine(dir, "host"));
             File.WriteAllText(Path.Combine(dir, "app", "FuFuCode.App.dll"), $"app-{version}");
+            File.WriteAllText(Path.Combine(dir, "app", "FuFuCode.App"), $"app-{version}");
             File.WriteAllText(Path.Combine(dir, "fui", "fui.dll"), $"fui-{version}");
             File.WriteAllText(Path.Combine(dir, "fui", "fui"), $"fui-{version}");
             File.WriteAllText(Path.Combine(dir, "host", "FumoHost.dll"), $"host-{version}");
