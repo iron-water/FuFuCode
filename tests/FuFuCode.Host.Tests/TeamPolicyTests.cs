@@ -15,6 +15,7 @@ internal static class TeamPolicyTests
         try
         {
             var project = directory.FullName;
+            CheckNonTransferable(checks, project);
             CheckRootPolicyAsync(checks, Path.Combine(project, "root-policy")).GetAwaiter().GetResult();
             var store = new SecurityPolicyStore(project);
             var defaults = new AgentPermissions
@@ -127,6 +128,92 @@ internal static class TeamPolicyTests
                 parsed.Policy.Restore == (AgentPolicyField.Tools | AgentPolicyField.MaxDepth), "tool accepts unlocked policy fields");
         }
         finally { directory.Delete(recursive: true); }
+    }
+
+    private static void CheckNonTransferable(Checks checks, string project)
+    {
+        var denied = new AgentPolicyLocks(AgentPolicyField.Approval | AgentPolicyField.RequirePublishCheck | AgentPolicyField.Tools |
+            AgentPolicyField.AllowAttach | AgentPolicyField.AllowSkills | AgentPolicyField.AllowMcp | AgentPolicyField.AllowScripts |
+            AgentPolicyField.AllowExtensions | AgentPolicyField.AllowApprovalOverride | AgentPolicyField.AllowMaxDepthOverride |
+            AgentPolicyField.AllowModelOverride | AgentPolicyField.DefaultModel | AgentPolicyField.DefaultEffort,
+            AgentGrants.Publish, AgentEdges.Host, ToolEffect.Write, MemberWorkspaceFlags.Worktree, ModelGrant.SessionScripts);
+        var local = new AgentPolicyLocks(AgentPolicyField.AllowFork, Grants: AgentGrants.Introduce);
+        var issuer = AgentPermissions.UnrestrictedTemplate with
+        {
+            Transferable = AgentGrants.All & ~AgentGrants.ShareTools, NonTransferable = denied,
+            Dispatch = new() { MaxDepth = 4, AllowedModels = ["fast-*"], DefaultModel = "fast-a", DefaultEffort = "high" },
+        };
+        var template = AgentPermissions.UnrestrictedTemplate with
+        {
+            NonTransferable = local, Dispatch = new() { DefaultModel = "fast-b", DefaultEffort = "low" },
+        };
+        var child = issuer.Delegate(template);
+        checks.Check(child is { Approval: ApprovalLevel.Human, RequirePublishCheck: true } && child.Dispatch is
+            { Enabled: true, MaxDepth: 3, AllowAttach: false, AllowFork: true, AllowSkills: false, AllowMcp: false, AllowScripts: false,
+              AllowExtensions: false, AllowApprovalOverride: false, AllowMaxDepthOverride: false, AllowModelOverride: false,
+              DefaultModel: null, DefaultEffort: null }, "delegation uses restrictive scalar values before applying a role");
+        checks.Check(child.NonTransferable == denied.Union(local) && child.Grants == (issuer.Transferable & ~denied.Grants) &&
+            child.Edges == (issuer.Edges & ~denied.Edges) && child.ModelGrants == (issuer.ModelGrants & ~denied.ModelGrants) &&
+            child.Dispatch.AllowedEffects == (ToolEffect.All & ~denied.Effects) &&
+            child.Dispatch.AllowedWorkspaces == (MemberWorkspaceFlags.All & ~denied.Workspaces),
+            "negative masks compose with the original grant allow-mask and independently trim every flag set");
+        var grandchild = child.Delegate();
+        checks.Check(grandchild.NonTransferable == child.NonTransferable && !grandchild.Dispatch.AllowFork &&
+            grandchild.Grants == (child.Grants & ~local.Grants) && grandchild.Dispatch.MaxDepth == 2,
+            "a template's downstream deny mask starts one generation later and cannot undo inherited restrictions");
+        checks.Throws<ArgumentException>(() => (issuer with { NonTransferable = new(Effects: (ToolEffect)1024) }).Delegate(),
+            "reject unknown deny bits before issuance");
+        checks.Throws<UnauthorizedAccessException>(() => (issuer with { Locks = new(AgentPolicyField.Transferable) }).Delegate(template),
+            "a template cannot replace locked transfer rules");
+        AgentPermissions Block(AgentPolicyField fields) => (issuer with { NonTransferable = new(fields) }).Delegate();
+        var oneHop = Block(AgentPolicyField.Transferable);
+        checks.Check(oneHop.Grants == issuer.Transferable && oneHop.Transferable == AgentGrants.None && oneHop.Delegate().Grants == AgentGrants.None,
+            "a non-transferable grant mask permits direct use but forbids onward grants");
+        foreach (var field in new[] { AgentPolicyField.Enabled, AgentPolicyField.MaxDepth, AgentPolicyField.MaxConcurrency,
+                     AgentPolicyField.MaxBatchSize, AgentPolicyField.AllowedModels })
+            checks.Throws<UnauthorizedAccessException>(() => Block(field).Delegate(), $"denying {field} stops further dispatch");
+        var bounded = Block(AgentPolicyField.MaxDepth | AgentPolicyField.MaxConcurrency | AgentPolicyField.MaxBatchSize |
+            AgentPolicyField.MaxTurnsCeiling | AgentPolicyField.AllowedModels).Dispatch;
+        checks.Check(bounded is { MaxDepth: 0, MaxConcurrency: 1, MaxBatchSize: 1, MaxTurnsCeiling: 1, AllowModelOverride: false } &&
+            bounded.IsModelAllowed("fast-a") && !bounded.IsModelAllowed("slow-a"),
+            "denied bounds cannot turn into null or an unrestricted empty model list");
+        checks.Throws<UnauthorizedAccessException>(() => (issuer with { NonTransferable = new(AgentPolicyField.AllowedModels) })
+            .Delegate(new() { Dispatch = new() { AllowedModels = ["slow-*"] } }),
+            "a disjoint role cannot turn a protected allowlist into an empty unrestricted one");
+
+        var owner = new TeamMember("owner", "owner", "goal", "idle", null, "shared_rw", Project: project,
+            Identity: new("owner", "team") { Permissions = issuer });
+        var raw = new TeamMember("child", "child", "goal", "idle", owner.Id, "shared_rw", Project: project,
+            Identity: owner.Identity!.Delegate("child", "team", "role", template), Tools: ["read_file"]);
+        var settings = new SecuritySettings { ModelGrants = ModelGrant.All, MemberTools = ["read_file"],
+            MemberDefaults = AgentPermissions.UnrestrictedTemplate with { Dispatch = template.Dispatch }, Dispatch = template.Dispatch };
+        var issued = TeamRuntime.InitializeMember(raw, owner, issuer.Delegate(), settings);
+        var replay = JsonSerializer.Deserialize<TeamMember>(JsonSerializer.Serialize(issued))!;
+        TeamMember Patch(TeamMember m, TeamPolicy patch) => TeamRuntime.ApplyPolicy(m, patch, true, owner, settings);
+        checks.Check(replay.PolicyCeiling is { Tools.Count: 0 } ceiling && ceiling.NonTransferable == denied &&
+            replay.PolicyPrefill?.NonTransferable == child.NonTransferable && TeamRuntime.Issued(replay).NonTransferable == child.NonTransferable,
+            "signed ceiling, prefill and current deny masks survive a journal round trip");
+        foreach (var (name, patch) in new (string, TeamPolicy)[]
+        {
+            ("tools", new(Tools: ["read_file"])), ("model default", new(DefaultModel: "fast-c")), ("effort", new(DefaultEffort: "high")),
+            ("model allowlist", new(AllowedModels: [])), ("effects", new(Effects: ToolEffect.Write)), ("edge", new(Edges: AgentEdges.Host)),
+            ("grants", new(Grants: AgentGrants.Publish)), ("transfer rules", new(NonTransferable: new())),
+        })
+            checks.Throws<UnauthorizedAccessException>(() => Patch(replay, patch), $"a policy patch cannot regain blocked {name}");
+        var cleared = Patch(replay, new(NonTransferable: denied));
+        var reset = Patch(cleared, new(Reset: true));
+        checks.Check(cleared.Identity!.Permissions.NonTransferable == denied && reset.Identity!.Permissions.NonTransferable == child.NonTransferable &&
+            reset.Tools is { Length: 0 } && reset.Identity.Permissions.Dispatch is { DefaultModel: null, DefaultEffort: null },
+            "human reset restores the local prefill but no fallback reintroduces denied tools or model defaults");
+        var oldPermissions = JsonSerializer.Deserialize<AgentPermissions>("""{"Transferable":1}""")!;
+        checks.Check(oldPermissions.NonTransferable == default && oldPermissions.Delegate().Grants == AgentGrants.Publish,
+            "a pre-mask identity retains its original grant delegation limit");
+        var legacy = JsonSerializer.Deserialize<TeamPolicy>("{}")!;
+        var migrated = Patch(replay with { PolicyCeiling = legacy, PolicyPrefill = legacy }, new(Reset: true));
+        checks.Check(migrated.PolicyCeiling?.NonTransferable == child.NonTransferable && migrated.PolicyPrefill?.NonTransferable == child.NonTransferable,
+            "a legacy snapshot freezes the signed deny mask rather than inventing an unrestricted one");
+        checks.Throws<UnauthorizedAccessException>(() => Patch(migrated, new(NonTransferable: denied)),
+            "a legacy hard mask survives human reset");
     }
 
     private static async Task CheckRootPolicyAsync(Checks checks, string data)
@@ -254,5 +341,32 @@ internal static class TeamPolicyTests
         checks.Check(!revoked.Edges.Any(e => e.Kind == "peer") && revoked.Members.All(m => m.Policy!.Grants == AgentGrants.Default &&
             m.Policy.Edges == (AgentEdges.All & ~AgentEdges.Peer)), "root reset atomically revokes peer and extra grants across the entire subtree");
         await checks.ThrowsAsync<UnauthorizedAccessException>(() => Policy("left", optIn, "root"), "the root model cannot restore revoked authority");
+
+        var local = new AgentPolicyLocks(AgentPolicyField.AllowFork, ModelGrants: ModelGrant.SessionCSharp);
+        var deny = new AgentPolicyLocks(AgentPolicyField.Tools | AgentPolicyField.Approval | AgentPolicyField.RequirePublishCheck |
+            AgentPolicyField.MaxDepth | AgentPolicyField.MaxTurnsCeiling, AgentGrants.Publish, AgentEdges.Introduction,
+            ToolEffect.Write, MemberWorkspaceFlags.SharedRw, ModelGrant.SessionScripts);
+        await checks.ThrowsAsync<UnauthorizedAccessException>(() => Policy("left", new(NonTransferable: local), "root"),
+            "a model cannot change even an unlocked downstream deny mask");
+        await Policy("left", new(NonTransferable: local));
+        var capped = (await Policy("root", new(NonTransferable: deny))).Teams.Single();
+        var sender = capped.Members.Single(m => m.Id == "root").Policy!;
+        checks.Check(sender is { Approval: ApprovalLevel.Full, RequirePublishCheck: false, Tools: null, MaxDepth: null, MaxTurnsCeiling: null } &&
+            sender.NonTransferable == deny && sender.Grants == AgentGrants.Default, "deny masks never cut the issuer's own authority");
+        checks.Check(capped.Members.Where(m => m.OperatorId != null).All(m => m.Policy is
+            { Tools.Count: 0, Approval: ApprovalLevel.Human, RequirePublishCheck: true, MaxDepth: 0, MaxTurnsCeiling: 1 } p &&
+            p.Grants == (AgentGrants.Default & ~AgentGrants.Publish) && (p.Effects & ToolEffect.Write) == ToolEffect.None &&
+            (p.Edges & AgentEdges.Introduction) == AgentEdges.None && (p.Workspaces & MemberWorkspaceFlags.SharedRw) == MemberWorkspaceFlags.Empty &&
+            (p.ModelGrants & ModelGrant.SessionScripts) == ModelGrant.None && p.NonTransferable == (m.Id == "right" ? deny : deny.Union(local))),
+            "one idle-tree transition cuts all dimensions and unions locally added restrictions through depth zero");
+        checks.Check(capped.Members.Single(m => m.Id == "left").Policy!.AllowFork == true &&
+            capped.Members.Single(m => m.Id == "leaf").Policy is { AllowFork: false, ModelGrants: ModelGrant.None },
+            "an intermediate restriction applies only to the next generation");
+        await checks.ThrowsAsync<UnauthorizedAccessException>(() => Policy("left", new(NonTransferable: local)),
+            "a human cannot remove the live ancestor mask from a child");
+        var released = (await Policy("root", new(NonTransferable: new()))).Teams.Single();
+        checks.Check(released.Members.Where(m => m.OperatorId != null).All(m => m.Policy is { Tools.Count: 0, MaxDepth: 0 } &&
+            m.Policy.NonTransferable == (m.Id == "right" ? deny : deny.Union(local))),
+            "loosening an ancestor mask does not silently elevate existing descendants");
     }
 }

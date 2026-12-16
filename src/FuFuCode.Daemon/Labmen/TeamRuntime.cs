@@ -22,7 +22,7 @@ internal sealed partial class TeamRuntime : IDisposable
         _hub = hub;
         _services = services;
         _store = new(services.Manager.Layout.Root);
-        Hooks = new(this);
+        Hooks = new(this, _creation);
         services.Teams = this;
         foreach (var team in List())
             if (team.Members.Any(m => m.State == "running"))
@@ -33,6 +33,7 @@ internal sealed partial class TeamRuntime : IDisposable
     public void Dispose()
     {
         _shutdown.Cancel();
+        StopWaitTimers();
         DrainConflictWatch();
         DrainWorkspaceCollection();
         lock (_gate) { _changed.TrySetCanceled(); _store.Dispose(); }
@@ -68,6 +69,8 @@ internal sealed partial class TeamRuntime : IDisposable
     internal async Task<TeamResult> ExecuteAsync(TeamCommand command, string? actor, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        if (command.Action is "wait" or "connect" && command.TimeoutSeconds is <= 0)
+            throw new ArgumentException("timeoutSeconds 必须为正整数。");
         if (command.Action == "list")
         {
             if (actor == null) return new(List().Select(t => View(t, null)).ToArray());
@@ -91,7 +94,7 @@ internal sealed partial class TeamRuntime : IDisposable
                 if (command.Body is not ("auto" or "suspend" or "cancel" or "finish"))
                     throw new ArgumentException("存活策略应为 auto、suspend、cancel 或 finish。");
                 lock (_gate) team = Save(Get(team.Id) with { KeepAlive = command.Body }, "lifetime");
-                if (team.RunsWithoutWindow && team.Members.Any(m => m.State == "suspended"))
+                if (team.RunsWithoutWindow && (team.Members.Any(m => m.State == "suspended") || HasWindowBarrier(team.Id)))
                     await SetLifetimeAsync(team.Id, "resume").ConfigureAwait(false);
                 return new([View(Get(team.Id), null)]);
             case "resolve_conflict" when actor == null: return ResolveConflict(team.Id, Require(command.Id));
@@ -161,6 +164,7 @@ internal sealed partial class TeamRuntime : IDisposable
         var hidden = t.Board.SelectMany(e => e.Supersedes ?? []).ToHashSet();
         return t with
         {
+            Edges = t.Edges.Where(e => e.Expires == null || e.Expires > now).ToArray(),
             Board = t.Board.Where(e => !hidden.Contains(e.Id)).Select(e => e with { Body = null }).ToArray(),
             Inbox = t.Inbox.Where(n => actor == null || n.To == actor || n.From == actor).ToArray(),
             Members = t.Members.Select(m => m with { Project = actor == null ? m.Project : null, ForkKey = null, Identity = actor == null ? m.Identity : null,

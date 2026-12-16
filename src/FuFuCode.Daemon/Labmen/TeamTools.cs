@@ -19,7 +19,7 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
     };
 
     private static readonly Surface Team = new(CapabilityNames.Team,
-        "调集成员用 summon + goal 或 tasks[]。用 list/status 查看团队，向 memberId 发送 send/steer、wait 等待、reply 答复、publish 发布或 stop 停止。connect 指定 memberId 和 otherId。policy + memberId 可在宿主授权内调整空闲下属未锁定的值。status 查当前值、预填值和锁。未指定项保持，标志用逗号分隔。",
+        "召集用 summon + goal 或 tasks[]，每项可选 model/effort。list/status 查团队，send/steer 发消息，wait 等待（可设 timeoutSeconds），reply 用 inReplyTo 答复。publish 发布，stop 停止。connect 需 memberId 和 otherId。policy 在宿主授权内调整空闲下属未锁项，未指定项保持，标志用逗号分隔。",
         ["summon", "send", "steer", "wait", "stop", "status", "list", "read_result", "connect", "observe", "bill", "policy", "reply", "publish"],
         ["memberId", "goal", "tasks", "workspace", "doneWhen", "body", "inReplyTo", "otherId", "timeoutSeconds", "refs", "policy"]);
     private static readonly Surface Msg = new(CapabilityNames.Msg,
@@ -102,7 +102,8 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
         if (!surface.Actions.Contains(command.Action)) throw new ArgumentException("该工具不支持此动作。");
         if (doc.RootElement.TryGetProperty("policy", out var policy) &&
             (policy.ValueKind != JsonValueKind.Object || policy.TryGetProperty("locks", out _) || policy.TryGetProperty("reset", out _) ||
-             policy.TryGetProperty("transferable", out _) || command.Policy is { } patch && (patch.Restore & AgentPolicyField.Transferable) != 0))
+             policy.TryGetProperty("transferable", out _) || policy.TryGetProperty("nonTransferable", out _) ||
+             command.Policy is { } patch && (patch.Restore & AgentPolicyField.Transferable) != 0))
             throw new ArgumentException("模型不能提交锁、传递掩码或重置预填值。");
         if ((command.Action == "policy") != (command.Policy != null) || command.Policy == new TeamPolicy())
             throw new ArgumentException("仅 policy 动作可提交非空的权限补丁。");
@@ -132,17 +133,17 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
             "policy" => new { result.Policy },
             "status" or "observe" => new { result.Message, teams = result.Teams.Select(t => new
             {
-                t.Id, t.Goal, t.Edges, members = t.Members.Select(m => new
+                t.Id, t.Goal, t.DoneWhen, t.Edges, members = t.Members.Select(m => new
                 {
-                    m.Id, m.Name, m.State, m.OperatorId, m.WaitingFor, m.Policy, m.PolicyPrefill,
+                    m.Id, m.Name, m.State, m.OperatorId, m.WaitingFor, m.WaitDeadline, m.BatchDoneWhen, m.Policy, m.PolicyPrefill,
                 }),
             }) },
             "bill" => result.Teams.Select(t => new { t.Id, t.Bill }),
             "list" => result.Teams.Select(t => new { t.Id, t.Goal, t.Updated }),
             "read_result" or "wait" => result.Teams.SelectMany(t => t.Members)
                 .Where(m => command.MemberId is null || m.Id == command.MemberId)
-                .Select(m => new { m.Id, m.Name, m.State, m.Result, m.OutputWarning, m.Tokens }),
-            _ => new { result.Message, teams = result.Teams.Select(t => new
+                .Select(m => new { m.Id, m.Name, m.State, m.Result, m.OutputWarning, m.Tokens, m.UnknownTokenMessages }),
+            _ => new { result.Message, result.CreatedMemberIds, teams = result.Teams.Select(t => new
             {
                 t.Id, t.Goal, t.Edges, members = t.Members.Select(m => new { m.Id, m.Name, m.State, m.OperatorId, m.WaitingFor }),
             }) },
@@ -192,7 +193,7 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
                     "tasks" => new { type = "array", minItems = 1, items = new
                     {
                         type = "object", additionalProperties = false, required = new[] { "prompt" },
-                        properties = new { prompt = text, name = text, workspace, template = text,
+                        properties = new { prompt = text, name = text, workspace, template = text, model = text, effort = text,
                             outputSchema = text, schemaMode = new { type = "string", @enum = new[] { "Permissive", "Strict" } } },
                     } },
                     "blocking" => new { type = "boolean" },

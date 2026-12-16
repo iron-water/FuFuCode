@@ -663,7 +663,11 @@ internal sealed partial class TuiController
         if (key.Key != 0) _pendingCompletionRefresh = 0;
         if (ctrl && key.Key == ConsoleKey.D) { RequestExit(); return; }
         if (_dialog?.Id == ExitDialogId && HandleDialogKey(key)) return;
-        if (VisibleLabmen is not null) { LabmenKey(key.Key); return; }
+        if (VisibleLabmen is not null)
+        {
+            if (!ctrl && !alt) LabmenKey(key.Key);
+            return;
+        }
         if (TryHandleTabShortcutKey(key)) return;
         var previewScrolling = _composerMarkdownPreview && _picker is null && _completion is null &&
             !_sidePanelFocused && !_rightPanelFocused && (_lastFrame?.Mouse?.ComposerPreviewMaxScroll ?? 0) > 0;
@@ -1108,8 +1112,7 @@ internal sealed partial class TuiController
         Dirty = true;
         if (VisibleLabmen is not null)
         {
-            if (mouse.Wheel != MouseWheel.None) LabmenKey(mouse.Wheel == MouseWheel.Up ? ConsoleKey.UpArrow : ConsoleKey.DownArrow);
-            else if (mouse.LeftClick && !mouse.Release && !mouse.Motion && hit.Action is { } action) LabmenClick(action);
+            LabmenMouse(mouse, hit);
             return;
         }
         if (mouse.Wheel != MouseWheel.None)

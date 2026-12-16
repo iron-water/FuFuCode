@@ -1,3 +1,4 @@
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Shapes;
 using Avalonia.Interactivity;
@@ -18,6 +19,7 @@ internal static class LabmenTests
 {
     internal static void Run(Checks checks)
     {
+        LabmenHookTests.Run(checks);
         var now = DateTimeOffset.UtcNow;
         TeamMember root = new("root", "operator", "build", "running", null, "shared_rw");
         TeamMember child = new("child", "parser", "parse", "suspended", root.Id, "shared_ro");
@@ -48,11 +50,11 @@ internal static class LabmenTests
         checks.Check(commands[^2] is { Action: "steer", TeamId: "one", MemberId: "child", Body: "check" }, "Labmen steers selected member");
         Find<TextBox>().Single(t => t.PlaceholderText == "在此答复").Text = "yes";
         Click("回复");
-        checks.Check(commands[^2] is { Action: "reply", InReplyTo: "question", Body: "yes" }, "Labmen correlates reply");
+        checks.Check(commands[^2] is { Action: "reply", TeamId: "one", MemberId: "child", InReplyTo: "question", Body: "yes" }, "Labmen correlates reply");
         Find<TextBox>().Single(t => t.PlaceholderText?.Contains("调集") == true).Text = "verify";
         Click("调集");
         checks.Check(commands[^2] is { Action: "summon", MemberId: "root", Goal: "verify" }, "Labmen summons from current session");
-        var points = LabmenView.Positions([child, root, child with { Id = "peer" }]);
+        var points = LabmenView.Positions(TeamTopology.Project(snapshot with { Members = [child, root, child with { Id = "peer" }] }));
         checks.Check(points["root"].X < points["child"].X && points["peer"].Y != points["child"].Y, "Labmen topology respects depth and sibling rows");
 
         var approval = new TeamNotice("approval", child.Id, "human", "Proceed?", "approval", now);
@@ -84,6 +86,8 @@ internal static class LabmenTests
         checks.Check(SessionDeepLink.TryParseInbox(link, out var selected, out var sender) && selected == teamId && sender == memberId &&
             AppOptions.Parse([link]).ActivationPayload == link && !SessionDeepLink.TryParseInbox(link + "?project=unexpected", out _, out _),
             "A system inbox notification routes to a team and sender, without a project switch");
+        CheckTopology(checks, snapshot);
+        CheckHumanActions(checks, snapshot, unrelated);
         CheckInbox(checks, inbox, child.Id);
         CheckSidebar(checks);
         CheckModelScope(checks);
@@ -97,6 +101,136 @@ internal static class LabmenTests
             AppOptions.Parse(["--new-session", "--session", child.Id]) is { SessionId: null, NewSession: true },
             "Desktop resume and fresh-thread options are distinct");
     }
+
+    private static void CheckTopology(Checks checks, TeamSnapshot sample)
+    {
+        var root = sample.Members[0] with { WaitCall = "join", UnknownTokenMessages = 1 };
+        var branch = sample.Members[1] with { State = "idle" };
+        TeamMember failed = new("leaf", "build failure", "compile", "failed", branch.Id, "shared_ro");
+        TeamMember worker = new("worker", "busy", "check", "running", branch.Id, "shared_ro", Tokens: 45) { UnknownTokenMessages = 1 };
+        TeamMember peer = new("peer", "reviewer", "review", "running", root.Id, "shared_ro", WaitingFor: failed.Id);
+        var team = sample with
+        {
+            Members = [failed, root, branch, peer, worker], Inbox = [], DoneWhen = "green checks",
+            Edges = [new(failed.Id, peer.Id, "introduction"), new(peer.Id, root.Id, "peer", DateTimeOffset.UnixEpoch)],
+            Bill = sample.Bill with { PublishChecks = 4, VerifiedPublications = 2, UnknownTokenMessages = 1, CompletionMet = false },
+        };
+        var alternate = team with { Id = "second", Updated = sample.Updated.AddMinutes(-1) };
+        string? followed = null;
+        var view = new LabmenView((_, _) => Task.FromResult(new TeamResult([team, alternate])), () => null,
+            id => { followed = id; return Task.CompletedTask; }, () => Task.CompletedTask);
+        view.RefreshAsync().GetAwaiter().GetResult();
+        IEnumerable<T> Find<T>() => view.GetLogicalDescendants().OfType<T>();
+        Button? Node(string id) => Find<Button>().SingleOrDefault(b => AutomationProperties.GetAutomationId(b) == "labmen-node-" + id);
+        bool Has(string text) => Find<TextBlock>().Any(t => t.Text?.Contains(text, StringComparison.Ordinal) == true);
+        void Toggle() => Click(Find<Button>().Single(b => AutomationProperties.GetAutomationId(b) == "labmen-toggle-" + branch.Id));
+        void Follow() => Click(Find<Button>().Single(b => Equals(b.Content, "跟随")));
+        var picker = Find<ComboBox>().Single();
+        checks.Check(Node(branch.Id) is not null && Node(failed.Id) is null && Has("子团队 ×2 · 活跃 1 · ! 1"),
+            "Labmen defaults to a folded subteam, surfacing active descendants and hidden failures");
+        var edges = Find<Line>().Select(l => ToolTip.GetTip(l) as string).ToArray();
+        checks.Check(edges.Count(e => e?.EndsWith("· wait") == true) == 2 &&
+            edges.Contains("parser → reviewer · introduction") && edges.Contains("reviewer → parser · wait") &&
+            edges.All(e => e?.EndsWith("· peer") != true), "Labmen uses projected waits and folded endpoints but not expired edges");
+        checks.Check(Has("验收条件：green checks") && Has("评估参考：未满足") && Has("发布核验 4") && Has("已核验发布 2") && Has("≥123 tokens"),
+            "Team completion condition and verified bill distinguish unknown usage");
+        checks.Check(ToolTip.GetTip(Node(peer.Id)!) is StackPanel card &&
+            card.Children.OfType<TextBlock>().Any(t => t.Text == "目标：review") &&
+            card.Children.OfType<TextBlock>().Any(t => t.Text == "等待：build failure"),
+            "Member hover card resolves the actual wait target even under a collapsed branch");
+        checks.Check(Has("? tokens"), "An unknown member total is not reported as zero");
+        Toggle();
+        Click(Node(worker.Id)!);
+        checks.Check(Has("≥45 tokens") && !Has("tokens tokens"), "A partial member total shows its lower bound with one unit");
+        alternate = alternate with { Updated = sample.Updated.AddMinutes(1) };
+        team = team with { Members = [peer, worker, root, failed, branch] };
+        view.RefreshAsync().GetAwaiter().GetResult();
+        Follow();
+        checks.Check(picker.SelectedIndex == 1 && followed == worker.Id && Node(failed.Id) is not null,
+            "Reordering both snapshot arrays preserves team, selected member and expansion by stable IDs");
+        picker.SelectedIndex = 0;
+        Follow();
+        checks.Check(followed == root.Id && Node(worker.Id) is null, "Another team does not inherit the selected member or open branches");
+        picker.SelectedIndex = 1;
+        Follow();
+        checks.Check(followed == worker.Id && Node(worker.Id) is not null, "Returning to a team restores its own display state");
+        Toggle();
+        Follow();
+        checks.Check(Node(worker.Id) is null && followed == branch.Id, "Folding a selected subtree selects its visible operator");
+        view.FocusTeam(team.Id, failed.Id);
+        Follow();
+        checks.Check(Node(failed.Id) is not null && followed == failed.Id, "A deep link reveals the ancestor path and follows the precise member");
+    }
+
+    private static void CheckHumanActions(Checks checks, TeamSnapshot sample, TeamSnapshot other)
+    {
+        var team = sample with { Members = sample.Members.Select(m => m with { State = "idle" }).ToArray(), Inbox = [] };
+        string? origin = "ordinary";
+        var sent = new List<TeamCommand>();
+        var opens = 0;
+        var view = new LabmenView((command, _) =>
+        {
+            if (command.Action != "list") sent.Add(command);
+            if (command.Action == "attach")
+                team = team with { Members = [.. team.Members, new(command.MemberId!, "connected", "test", "idle", command.OtherId, "shared_ro")] };
+            return Task.FromResult(new TeamResult([team, other]));
+        }, () => origin, _ => { opens++; return Task.CompletedTask; }, () => Task.CompletedTask);
+        view.FocusTeam(team.Id, "child");
+        view.RefreshAsync().GetAwaiter().GetResult();
+        Button ActionButton(string caption) => view.GetLogicalDescendants().OfType<Button>().Single(b => Equals(b.Content, caption));
+        Click(ActionButton("接入当前对话"));
+        checks.Check(sent.Count == 0 && opens == 0, "Preparing to attach does not send a command or open another conversation");
+        origin = "different";
+        Click(ActionButton("确认接入"));
+        checks.Equal(0, sent.Count, "Switching current conversations invalidates attach confirmation");
+        origin = "ordinary";
+        Click(ActionButton("接入当前对话"));
+        Click(ActionButton("确认接入"));
+        checks.Check(sent is [{ Action: "attach", TeamId: "one", MemberId: "ordinary", OtherId: "child" }] && opens == 0 &&
+            !ActionButton("接入当前对话").IsEnabled, "Human attach binds the current conversation to the selected operator, never follows or double-attaches");
+        Click(ActionButton("删除整队"));
+        var stale = ActionButton("确认删除整队");
+        Click(ActionButton("取消"));
+        Click(stale);
+        checks.Equal(1, sent.Count, "Dismissing a whole-team deletion sends nothing and expires the old button");
+        Click(ActionButton("删除整队"));
+        stale = ActionButton("确认删除整队");
+        view.GetLogicalDescendants().OfType<ComboBox>().Single().SelectedIndex = 0;
+        Click(stale);
+        checks.Equal(1, sent.Count, "Changing teams invalidates a pending deletion");
+        view.FocusTeam(team.Id, "child");
+        Click(ActionButton("删除整队"));
+        view.ReceiveSnapshot([team with { Members = [.. team.Members, new("late", "late", "test", "idle", "root", "shared_ro")] }, other]);
+        Click(ActionButton("确认删除整队"));
+        checks.Equal(1, sent.Count, "A deferred membership change cannot extend an earlier deletion confirmation");
+        view.RefreshAsync().GetAwaiter().GetResult();
+        Click(ActionButton("删除整队"));
+        checks.Equal(1, sent.Count, "A first click never deletes a team");
+        var confirm = ActionButton("确认删除整队");
+        Click(confirm);
+        Click(confirm);
+        checks.Check(sent.Count == 2 && sent[^1] == new TeamCommand("delete", team.Id),
+            "A confirmed deletion sends exactly one team ID, without the selected member");
+        team = team with { Inbox = [new("fact", "host", "human", "shared path", "conflict", team.Updated)] };
+        view.RefreshAsync().GetAwaiter().GetResult();
+        Click(ActionButton("解除冲突提示"));
+        checks.Equal(new TeamCommand("resolve_conflict", team.Id, Id: "fact"), sent.Last(), "Host conflict acknowledgement targets the fact, not a member");
+        var request = new TeamNotice("check", "host", "human", "核对版本 g2", "publish_check", team.Updated, Refs: ["team", "g1", "g2", "child"]);
+        team = team with { Inbox = [request], Members = team.Members.Select(m => m.Id == "child" ? m with { Workspace = "fork" } : m).ToArray() };
+        view.RefreshAsync().GetAwaiter().GetResult();
+        Click(ActionButton("核对封存版本"));
+        view.ReceiveSnapshot([team with { Inbox = [request with { Id = "replacement" }] }, other]);
+        Click(ActionButton("确认核验并发布"));
+        checks.Check(!sent.Any(c => c.Action == "publish"), "A stale publication review cannot confirm its replacement");
+        view.RefreshAsync().GetAwaiter().GetResult();
+        Click(ActionButton("核对封存版本"));
+        checks.Check(!sent.Any(c => c.Action == "publish"), "Opening a publication review is not a confirmation");
+        Click(ActionButton("确认核验并发布"));
+        checks.Equal(new TeamCommand("publish", team.Id, "child", Id: "check", VerifiedGeneration: "g2"), sent.Last(),
+            "The explicit confirmation identifies the request, member and entire sealed generation");
+    }
+
+    private static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
 
     private static void CheckInbox(Checks checks, TeamSnapshot snapshot, string sender)
     {

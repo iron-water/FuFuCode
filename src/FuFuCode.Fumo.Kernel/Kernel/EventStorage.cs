@@ -403,54 +403,44 @@ public sealed partial class KernelEventLog
 /// <summary>换代记录只决定视图；原始消息、工具原文和已退休的视图仍可按事件序号读取。</summary>
 public sealed class ContextRenderer : IContextRenderer
 {
-    public IReadOnlyList<PureAgentMessage> Render(IReadOnlyList<KernelEvent> events)
-    {
-        List<PureAgentMessage> view = [];
-        var outcomes = new Dictionary<string, PureToolResult>(StringComparer.Ordinal);
-        foreach (var entry in events)
-        {
-            if (entry.Kind == "result" && entry.Result is { } res)
-            {
-                var callId = !string.IsNullOrEmpty(entry.Call?.Id) ? entry.Call.Id : res.Id;
-                if (!string.IsNullOrEmpty(callId)) outcomes[callId] = res;
-            }
-            if (entry.Kind == "generation" && entry.View is { } replacement)
-                view = replacement.Select(m => AttachToolOutcome(m, outcomes)).ToList();
-            if (entry.Kind == "message" && entry.Message is { } message)
-                view.Add(AttachToolOutcome(message, outcomes));
-        }
-        return view;
-    }
+    public IReadOnlyList<PureAgentMessage> Render(IReadOnlyList<KernelEvent> events) => Project(events, applyViews: true);
+    public static List<PureAgentMessage> Transcript(IEnumerable<KernelEvent> events) => Project(events, applyViews: false);
 
-    public static List<PureAgentMessage> Transcript(IEnumerable<KernelEvent> events)
+    private static List<PureAgentMessage> Project(IEnumerable<KernelEvent> events, bool applyViews)
     {
-        var messages = new List<PureAgentMessage>();
-        var outcomes = new Dictionary<string, PureToolResult>(StringComparer.Ordinal);
+        List<PureAgentMessage> messages = [];
+        var outcomes = new Dictionary<(string? Batch, string Call), PureToolResult>();
+        string? batch = null;
         foreach (var entry in events)
         {
             if (entry.Kind == "result" && entry.Result is { } res)
             {
-                var callId = !string.IsNullOrEmpty(entry.Call?.Id) ? entry.Call.Id : res.Id;
-                if (!string.IsNullOrEmpty(callId)) outcomes[callId] = res;
+                // 旧 result 缺 BatchId 时仅关联当前协议组，不把状态和退出码带到复用同一 ID 的下一批。
+                var id = !string.IsNullOrEmpty(entry.Call?.Id) ? entry.Call.Id : res.Id;
+                if (!string.IsNullOrEmpty(id)) outcomes[(entry.BatchId ?? batch, id)] = res;
             }
-            if (entry.Kind == "message" && entry.Message is { } message)
-                messages.Add(AttachToolOutcome(message, outcomes));
+            if (applyViews && entry.Kind == "generation" && entry.View is { } replacement)
+            {
+                messages.Clear();
+                batch = null;
+                foreach (var item in replacement) Append(item);
+            }
+            if (entry.Kind == "message" && entry.Message is { } message) Append(message);
         }
         return messages;
-    }
 
-    private static PureAgentMessage AttachToolOutcome(PureAgentMessage message,
-        IReadOnlyDictionary<string, PureToolResult> outcomes)
-    {
-        if (message.Role != PureAgentRole.Tool || string.IsNullOrEmpty(message.ToolCallId))
-            return message;
-        if (message.ToolIsError is not null || !outcomes.TryGetValue(message.ToolCallId, out var res))
-            return message;
-        return message with
+        void Append(PureAgentMessage message)
         {
-            ToolIsError = !res.Success,
-            ToolCancelled = res.Cancelled ? true : message.ToolCancelled,
-            ToolExitCode = res.ExitCode ?? message.ToolExitCode,
-        };
+            if (message.Role != PureAgentRole.Tool)
+                batch = message is { Role: PureAgentRole.Assistant, ToolCalls.Count: > 0 } ? message.EntryId : null;
+            else if (message.ToolIsError is null && message.ToolCallId is { } id && outcomes.TryGetValue((batch, id), out var result))
+                message = message with
+                {
+                    ToolIsError = !result.Success,
+                    ToolCancelled = result.Cancelled ? true : message.ToolCancelled,
+                    ToolExitCode = result.ExitCode ?? message.ToolExitCode,
+                };
+            messages.Add(message);
+        }
     }
 }

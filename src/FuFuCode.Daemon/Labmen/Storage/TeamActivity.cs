@@ -58,6 +58,19 @@ internal sealed class TeamActivity
             HumanWaitSeconds = previous.HumanWaitSeconds + attention * interval,
             HumanMessages = previous.HumanMessages + (human || change.Kind == "human-input" ? 1 : 0),
             InboxItems = previous.InboxItems + added,
+            CompletionMet = change.Kind switch
+            {
+                "review_done" => true,
+                "review_pending" => false,
+                "summon" or "attach" or "settled" or "publish" or "human-input" or "workspace_conflict" or "publish_conflict" => null,
+                _ when change.Board != null || change.DoneWhenChanged || totals.Failures != previous.Failures ||
+                    totals.Cancellations != previous.Cancellations => null,
+                _ when members.Any(m => m.State is "running" or "waiting" or "suspended") => null,
+                _ => previous.CompletionMet,
+            },
+            UnknownTokenMessages = members.Sum(m => m.UnknownTokenMessages),
+            PublishChecks = previous.PublishChecks + (change.Kind == "publish_check_requested" ? 1 : 0),
+            VerifiedPublications = previous.VerifiedPublications + (change.Kind == "publish" && change.Notice?.Delivery == "verified" ? 1 : 0),
             Publications = previous.Publications + (change.Kind == "publish" ? 1 : 0),
             Exports = previous.Exports + (change.Kind == "export" ? 1 : 0),
             Conflicts = previous.Conflicts + (change.Kind is "publish_conflict" or "workspace_conflict" ? 1 : 0),

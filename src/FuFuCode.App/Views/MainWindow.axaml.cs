@@ -529,11 +529,6 @@ public partial class MainWindow : Window
             ScrollToEnd();
             Core.Diagnostics.StartupProbe.Mark("session.ready", "startup overlay hidden, timeline scrolled");
             Program.Startup?.FinishAfterRender();
-            if (_options.StartTopology)
-            {
-                _options = _options with { StartTopology = false };
-                await NavigateWorkspaceAsync(AppPage.Topology);
-            }
             // 系统通知激活：会话和窗口级订阅就绪后再定位收件箱或处理审批请求。
             if (Program.StartupActivationPayload is { } startPayload)
             {
@@ -672,11 +667,14 @@ public partial class MainWindow : Window
         _lastStartupFailure = null;
         var host = _host!;
         // Read the current page at attachment time, so navigation during maintenance wins.
-        var page = preservePage ? _vm?.CurrentPage ?? AppPage.Chat : AppPage.Chat;
+        var page = preservePage ? _vm?.CurrentPage ?? AppPage.Chat : InitialSessionPage(_options);
         var current = host.Current.Session;
         StartLabmenClient();
         var header = new ConversationHeaderViewModel(current.Id, current.Name, host.ProjectPath, RenameSessionAsync);
         AttachSession(host.Chat, header, new RealPromptSteering(host), page);
+        // 启动落点只用一次；跟随成员或新建窗口不应继承。激活请求仍由 BootstrapRealAsync 定位。
+        if (_options.StartTopology || _options.ActivationPayload is not null)
+            _options = _options with { StartTopology = false, ActivationPayload = null };
         Core.Diagnostics.StartupProbe.Mark("session.viewmodel", "main view model attached");
         var vm = (MainViewModel)DataContext!;
         if (deferHistory) vm.Timeline.BeginHistoryLoad();

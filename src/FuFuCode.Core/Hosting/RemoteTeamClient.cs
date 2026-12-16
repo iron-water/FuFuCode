@@ -4,7 +4,7 @@ using System.Threading.Channels;
 namespace FuFuCode.Core.Hosting;
 
 /// <summary>
-/// 一个窗口共用一条团队连接。命令可并发，断线不重发；重连时只恢复可见对话和完整团队投影。
+/// 一个窗口共用一条团队连接。命令可并发，断线不重发；重连时只恢复窗口当前对话和完整团队投影。
 /// 观察者不占用会话订阅，也不影响团队寿命。只读或单次命令不需要建立挂钩。
 /// </summary>
 public sealed class RemoteTeamClient(RemoteSessionOptions options) : IAsyncDisposable
@@ -16,7 +16,16 @@ public sealed class RemoteTeamClient(RemoteSessionOptions options) : IAsyncDispo
     private readonly HashSet<Channel<TeamResult>> _watchers = [];
     private FumoHostClient? _client;
     private HostTeamSubscription? _subscription;
-    private string? _conversation;
+    // Publish intent before waiting on connection I/O. A queued, superseded switch must never
+    // restore an older conversation after a reconnect. Only the gate holder updates acknowledgments.
+    private sealed class HookIntent(string? session)
+    {
+        public string? Session { get; } = session;
+        public HostRequestException? Rejection;
+    }
+    private HookIntent _requested = new(null);
+    private string? _confirmed;
+    private string? _applied;
     private Task? _driver;
     private int _disposed;
 
@@ -25,43 +34,83 @@ public sealed class RemoteTeamClient(RemoteSessionOptions options) : IAsyncDispo
     public async Task<TeamResult> TeamAsync(TeamCommand command, CancellationToken ct = default)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetime.Token);
-        FumoHostClient client;
-        await _gate.WaitAsync(linked.Token).ConfigureAwait(false);
-        try { client = await ConnectLockedAsync(linked.Token).ConfigureAwait(false); }
-        finally { _gate.Release(); }
-        // A wait must not block a concurrent reply, stop or window transition.
-        return await client.TeamAsync(command, linked.Token).ConfigureAwait(false);
-    }
-
-    /// <summary>窗口切换对话时直接传新 ID，切到拓扑等非对话页时传 null；无需关闭旧的会话代理。</summary>
-    public async Task SetConversationHookAsync(string? sessionId, CancellationToken ct = default)
-    {
-        if (sessionId != null) ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetime.Token);
+        Task<TeamResult> pending;
         await _gate.WaitAsync(linked.Token).ConfigureAwait(false);
         try
         {
-            // A window can switch members while the host is restarting. Preserve the latest intent
-            // across transport errors, but not an explicit rejection of an invalid target.
-            var previous = _conversation;
-            _conversation = sessionId;
-            if (sessionId == null && _client is not { Completion.IsCompleted: false }) return;
-            try
+            var client = await ConnectLockedAsync(linked.Token).ConfigureAwait(false);
+            // Enter the transport's send queue before a subsequent window move can overtake us.
+            pending = client.TeamAsync(command, linked.Token);
+        }
+        finally { _gate.Release(); }
+        // A wait must not block a concurrent reply, stop or window transition.
+        return await pending.ConfigureAwait(false);
+    }
+
+    /// <summary>切换对话直接传新 ID。临时查看拓扑、遮罩或最小化不撤钩；仅真正解除窗口对话时传 null。</summary>
+    public async Task SetConversationHookAsync(string? sessionId, CancellationToken ct = default)
+    {
+        if (sessionId != null) ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        ct.ThrowIfCancellationRequested();
+        var token = _lifetime.Token;
+        token.ThrowIfCancellationRequested();
+        var intent = new HookIntent(sessionId);
+        Interlocked.Exchange(ref _requested, intent);
+        // Once published, only a newer window intent or disposal can revoke it. Canceling the wait
+        // must not discard a reply to a move already in flight and confuse the next restoration.
+        await CommitHookAsync(intent, token).WaitAsync(ct).ConfigureAwait(false);
+    }
+
+    private async Task CommitHookAsync(HookIntent intent, CancellationToken token)
+    {
+        await _gate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            if (ReferenceEquals(intent, Volatile.Read(ref _requested)))
             {
-                var client = await ConnectLockedAsync(linked.Token, restoreHook: false).ConfigureAwait(false);
-                await SetHookAsync(client, sessionId, linked.Token).ConfigureAwait(false);
+                if (intent.Session == null && _client is not { Completion.IsCompleted: false })
+                    _confirmed = null;
+                else
+                {
+                    // A first hook may itself encounter a restarting host, with no watch yet.
+                    _driver ??= Task.Run(DriveAsync);
+                    await ConnectLockedAsync(token).ConfigureAwait(false);
+                }
             }
-            catch (HostRequestException)
-            {
-                _conversation = previous;
-                throw;
-            }
+            if (intent.Rejection != null) throw intent.Rejection;
         }
         finally { _gate.Release(); }
     }
 
-    private Task SetHookAsync(FumoHostClient client, string? id, CancellationToken token) =>
-        client.RequestAsync(HostProtocol.Ops.TeamHook, new HostTeamHookArgs(_windowId, id), token);
+    private async Task SyncHookLockedAsync(FumoHostClient client)
+    {
+        while (true)
+        {
+            var intent = Volatile.Read(ref _requested);
+            if (intent.Session != _applied)
+            {
+                try
+                {
+                    await client.RequestAsync(HostProtocol.Ops.TeamHook,
+                        new HostTeamHookArgs(_windowId, intent.Session), _lifetime.Token).ConfigureAwait(false);
+                    _applied = intent.Session;
+                    LastConnectionError = null;
+                }
+                catch (HostRequestException error)
+                {
+                    // A rejected switch leaves the previous confirmed hook intact. If that hook
+                    // itself vanished during a restart, drop it without poisoning the read-only feed.
+                    intent.Rejection = error;
+                    LastConnectionError = error.Message;
+                    var fallback = intent.Session == _confirmed ? null : _confirmed;
+                    Interlocked.CompareExchange(ref _requested, new HookIntent(fallback), intent);
+                    continue;
+                }
+            }
+            _confirmed = _applied;
+            if (ReferenceEquals(intent, Volatile.Read(ref _requested))) return;
+        }
+    }
 
     /// <summary>每个观察者立即收到最新完整投影；慢读者只保留最新一份。最后一个观察者离开后退订。</summary>
     public async IAsyncEnumerable<TeamResult> WatchAsync([EnumeratorCancellation] CancellationToken ct = default)
@@ -75,7 +124,7 @@ public sealed class RemoteTeamClient(RemoteSessionOptions options) : IAsyncDispo
         try
         {
             var client = await ConnectLockedAsync(linked.Token).ConfigureAwait(false);
-            try { _subscription ??= await SubscribeAsync(client, linked.Token).ConfigureAwait(false); }
+            try { _subscription ??= await SubscribeLockedAsync(client, linked.Token).ConfigureAwait(false); }
             catch (OperationCanceledException)
             {
                 // The subscribe request may already have reached the host when its caller stopped watching.
@@ -111,28 +160,37 @@ public sealed class RemoteTeamClient(RemoteSessionOptions options) : IAsyncDispo
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
     }
 
-    private static Task<HostTeamSubscription> SubscribeAsync(FumoHostClient client, CancellationToken token) =>
-        client.RequestAsync<HostTeamSubscription>(HostProtocol.Ops.TeamSubscribe, null, token);
+    private async Task<HostTeamSubscription> SubscribeLockedAsync(FumoHostClient client, CancellationToken token)
+    {
+        var snapshot = await client.RequestAsync<HostTeamSubscription>(HostProtocol.Ops.TeamSubscribe, null, token).ConfigureAwait(false);
+        // A switch may have arrived while the initial snapshot was in flight.
+        await SyncHookLockedAsync(client).ConfigureAwait(false);
+        return snapshot;
+    }
 
-    private async Task<FumoHostClient> ConnectLockedAsync(CancellationToken token, bool restoreHook = true)
+    private async Task<FumoHostClient> ConnectLockedAsync(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (_client is { Completion.IsCompleted: false } live) return live;
+        if (_client is { Completion.IsCompleted: false } live)
+        {
+            await SyncHookLockedAsync(live).ConfigureAwait(false);
+            return live;
+        }
         await DisconnectLockedAsync().ConfigureAwait(false);
         var client = await RemoteSession.ConnectAsync(_options, token).ConfigureAwait(false);
         try
         {
-            if (restoreHook && _conversation != null)
-                await SetHookAsync(client, _conversation, token).ConfigureAwait(false);
-            if (_watchers.Count != 0)
-                PublishLocked(await SubscribeAsync(client, token).ConfigureAwait(false));
-            _client = client;
             LastConnectionError = null;
+            await SyncHookLockedAsync(client).ConfigureAwait(false);
+            if (_watchers.Count != 0)
+                PublishLocked(await SubscribeLockedAsync(client, _lifetime.Token).ConfigureAwait(false));
+            _client = client;
             _driver ??= Task.Run(DriveAsync);
             return client;
         }
         catch
         {
+            _applied = null;
             await client.DisposeAsync().ConfigureAwait(false);
             throw;
         }
@@ -155,7 +213,7 @@ public sealed class RemoteTeamClient(RemoteSessionOptions options) : IAsyncDispo
                 await _gate.WaitAsync(token).ConfigureAwait(false);
                 try
                 {
-                    if (_client == null && _watchers.Count == 0 && _conversation == null)
+                    if (_client == null && _watchers.Count == 0 && Volatile.Read(ref _requested).Session == null)
                     {
                         _driver = null;
                         return;
@@ -195,6 +253,7 @@ public sealed class RemoteTeamClient(RemoteSessionOptions options) : IAsyncDispo
     {
         var client = _client;
         _client = null;
+        _applied = null;
         _subscription = null;
         if (client != null) await client.DisposeAsync().ConfigureAwait(false);
     }

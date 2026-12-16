@@ -14,7 +14,7 @@ internal sealed class TeamStore : IDisposable
     private static readonly JsonSerializerOptions Json = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
     private readonly Lock _gate = new();
     private readonly Dictionary<string, TeamProjection> _teams = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, string> _membership = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (TeamProjection Team, int Position)> _membership = new(StringComparer.Ordinal);
     private readonly string _root;
     private TeamIndex? _index;
     private bool _disposed;
@@ -30,11 +30,11 @@ internal sealed class TeamStore : IDisposable
             if (team.Current is not { } s) continue;
             if (LogPath(s.Id) != path || !_teams.TryAdd(s.Id, team))
                 throw new InvalidDataException($"Mismatched Labmen log: {path}");
-            foreach (var member in s.Members)
-                if (!_membership.TryAdd(member.Id, s.Id)) throw new InvalidDataException("Ambiguous team member binding.");
+            for (int i = 0; i < s.Members.Length; i++)
+                if (!_membership.TryAdd(s.Members[i].Id, (team, i))) throw new InvalidDataException("Ambiguous team member binding.");
         }
         try { _index = new(Path.Combine(_root, "index.sqlite"), _teams.Values.Select(p => p.Current!)); }
-        catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException) { DisableIndex(ex); }
+        catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException or InvalidDataException) { DisableIndex(ex); }
     }
 
     private void DisableIndex(Exception ex)
@@ -48,33 +48,46 @@ internal sealed class TeamStore : IDisposable
     private string LogPath(string id) => Path.Combine(_root,
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(id))), "team.jsonl");
 
+    // Apply replaces snapshots instead of mutating prior arrays. Capture references under the
+    // writer lock and detach them outside it, including the potentially large inbox and board.
     public TeamSnapshot[] List()
     {
+        TeamSnapshot[]? ordered = null;
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_index != null)
             {
-                try { return _index.List().Select(id => TeamProjection.Copy(_teams[id].Current!)).ToArray(); }
-                catch (SqliteException ex) { DisableIndex(ex); }
+                try { ordered = _index.List(_teams); }
+                catch (Exception ex) when (ex is SqliteException or InvalidDataException) { DisableIndex(ex); }
             }
-            return _teams.Values.Select(t => TeamProjection.Copy(t.Current!)).OrderByDescending(s => s.Updated)
+            ordered ??= _teams.Values.Select(t => t.Current!).OrderByDescending(s => s.Updated)
                 .ThenBy(s => s.Id, StringComparer.Ordinal).ToArray();
         }
+        for (int i = 0; i < ordered.Length; i++) ordered[i] = TeamProjection.Copy(ordered[i]);
+        return ordered;
     }
 
     public TeamSnapshot? Get(string id)
     {
+        TeamSnapshot? snapshot;
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            return _teams.TryGetValue(id, out var team) ? TeamProjection.Copy(team.Current!) : null;
+            snapshot = _teams.GetValueOrDefault(id)?.Current;
         }
+        return snapshot is null ? null : TeamProjection.Copy(snapshot);
     }
 
     public TeamSnapshot? ForMember(string id)
     {
-        lock (_gate) return _membership.TryGetValue(id, out var teamId) ? Get(teamId) : null;
+        TeamSnapshot? snapshot;
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            snapshot = _membership.TryGetValue(id, out var binding) ? binding.Team.Current : null;
+        }
+        return snapshot is null ? null : TeamProjection.Copy(snapshot);
     }
 
     // Resolving the current identity is on every permission check. Do not copy every teammate,
@@ -84,11 +97,13 @@ internal sealed class TeamStore : IDisposable
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            if (!_membership.TryGetValue(id, out var teamId)) return null;
-            var member = _teams[teamId].Current!.Members.First(m => m.Id == id);
-            return member with { Tools = member.Tools?.ToArray(), Excluded = member.Excluded?.ToArray() };
+            if (!_membership.TryGetValue(id, out var binding)) return null;
+            return Detach(binding.Team.Current!.Members[binding.Position]);
         }
     }
+
+    private static TeamMember Detach(TeamMember m) => m.Tools is { Length: > 0 } || m.Excluded is { Length: > 0 }
+        ? m with { Tools = m.Tools?.ToArray(), Excluded = m.Excluded?.ToArray() } : m;
 
     public bool WasSummoned(string id, string member)
     {
@@ -141,17 +156,36 @@ internal sealed class TeamStore : IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(teamId);
         ArgumentException.ThrowIfNullOrWhiteSpace(kind);
         if (teamId != snapshot.Id || snapshot.Goal is null) throw new ArgumentException("Invalid team snapshot.", nameof(snapshot));
+        TeamSnapshot committed;
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             var team = _teams.GetValueOrDefault(teamId) ?? new TeamProjection();
-            var next = TeamProjection.Copy(snapshot);
-            if (next.Members.Select(m => m.Id).Distinct(StringComparer.Ordinal).Count() != next.Members.Length)
-                throw new ArgumentException("Duplicate member ID.", nameof(snapshot));
-            foreach (var m in next.Members)
-                if (_membership.TryGetValue(m.Id, out var owner) && owner != teamId)
-                    throw new InvalidOperationException("会话已绑定其他团队。");
-            var change = team.Diff(kind, next, notice, intents);
+            var previous = team.Current;
+            // Diff owns the change dictionaries; Apply builds new outer arrays from them. Detach
+            // only changed records with mutable arrays, not every notice and board entry in history.
+            var change = team.Diff(kind, snapshot, notice, intents);
+            if (change.Members is { } edits)
+            {
+                // A member may move from another changed slot or from the truncated tail, but
+                // must not collide with an unchanged slot, another replacement, or another team.
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var (i, member) in edits.Items)
+                {
+                    bool known = _membership.TryGetValue(member.Id, out var binding);
+                    if (known && binding.Team != team) throw new InvalidOperationException("会话已绑定其他团队。");
+                    if (!seen.Add(member.Id) || known && binding.Position < edits.Length && !edits.Items.ContainsKey(binding.Position))
+                        throw new ArgumentException("Duplicate member ID.", nameof(snapshot));
+                    edits.Items[i] = Detach(member);
+                }
+            }
+            if (change.Inbox is { } inbox)
+                foreach (var (i, n) in inbox.Items)
+                    if (n.Refs is { Length: > 0 }) inbox.Items[i] = n with { Refs = n.Refs.ToArray() };
+            if (change.Board is { } board)
+                foreach (var (i, b) in board.Items)
+                    if (b.Refs is { Length: > 0 } || b.Tags is { Length: > 0 } || b.Supersedes is { Length: > 0 })
+                        board.Items[i] = b with { Refs = b.Refs?.ToArray(), Tags = b.Tags?.ToArray(), Supersedes = b.Supersedes?.ToArray() };
             var path = LogPath(teamId);
             var bytes = JsonSerializer.SerializeToUtf8Bytes(change, Json);
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
@@ -172,17 +206,23 @@ internal sealed class TeamStore : IDisposable
                 }
                 team.Bytes = stream.Position;
             }
-            if (change.Members != null && team.Current is { } old)
-                foreach (var m in old.Members) _membership.Remove(m.Id);
             team.Apply(change);
+            committed = team.Current!;
             _teams[teamId] = team;
-            if (change.Members != null)
-                foreach (var m in team.Current!.Members) _membership[m.Id] = teamId;
+            if (change.Members is { } members)
+            {
+                // Remove all overwritten positions before adding any, including on a swap.
+                var prior = previous?.Members ?? [];
+                for (int i = members.Length; i < prior.Length; i++) _membership.Remove(prior[i].Id);
+                foreach (int i in members.Items.Keys)
+                    if (i < prior.Length) _membership.Remove(prior[i].Id);
+                foreach (int i in members.Items.Keys) _membership[committed.Members[i].Id] = (team, i);
+            }
             // A failed cache update must never make a committed command appear to have failed.
-            try { _index?.Update(team.Current!, change); }
-            catch (SqliteException ex) { DisableIndex(ex); }
-            return TeamProjection.Copy(team.Current!);
+            try { _index?.Update(committed, change, previous); }
+            catch (Exception ex) when (ex is SqliteException or InvalidDataException) { DisableIndex(ex); }
         }
+        return TeamProjection.Copy(committed);
     }
 
     private static TeamProjection Replay(string path)

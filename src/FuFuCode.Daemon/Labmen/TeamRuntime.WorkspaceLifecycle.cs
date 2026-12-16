@@ -134,6 +134,13 @@ internal sealed partial class TeamRuntime
         lock (_gate)
         {
             var updated = Save(Get(team.Id), "export", notice);
+            // The durable Git binding and journal must both be committed first. Only this project's
+            // displaced root heads are eligible; never destroy a view or unpin another owner here.
+            EnqueueWorkspaceCleanup(() =>
+            {
+                workspace.ReleaseExportedPublications(expected);
+                workspace.CollectGarbage();
+            });
             return new([View(updated, actor)], notice.Body);
         }
     }

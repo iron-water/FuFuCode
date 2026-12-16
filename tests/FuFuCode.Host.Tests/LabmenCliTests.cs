@@ -51,8 +51,102 @@ internal static class LabmenCliTests
             """{"action":"delete","teamId":"t","otherId":"m"}"""
         })
             checks.Throws<ArgumentException>(() => CliTeamCommands.Parse(["invoke"], json), "CLI invoke rejects ambiguous deletion: " + json);
+        TeamOptions(checks);
+        await BatchWaitAsync(checks);
         await IsolatedCommandsAsync(checks);
+        await ThroughHostAsync(checks);
         await ExternalOperatorAsync(checks);
+    }
+
+    private static void TeamOptions(Checks checks)
+    {
+        checks.Equal(new TeamCommand("connect", "t", "a", OtherId: "b"), CliTeamCommands.Parse(["connect", "t", "a", "b"]),
+            "CLI introductions have no implicit expiry");
+        checks.Equal(new TeamCommand("connect", "t", "a", OtherId: "b", TimeoutSeconds: 71),
+            CliTeamCommands.Parse(["connect", "t", "a", "b", "--timeout", "71"]), "CLI introduction passes an explicit lifetime");
+        var patch = CliTeamCommands.Parse(["policy", "t", "a"],
+            """{"requirePublishCheck":true,"transferable":"Publish, Introduce","locks":{"fields":"Approval"},"tools":[]}""");
+        checks.Check(patch is { Action: "policy", TeamId: "t", MemberId: "a", Policy: { RequirePublishCheck: true, Tools.Count: 0 } }
+            && patch.Policy.Transferable == (Core.Backend.AgentGrants.Publish | Core.Backend.AgentGrants.Introduce)
+            && patch.Policy.Locks?.Fields == Core.Backend.AgentPolicyField.Approval, "Human policy reads a bare patch including locks and masks");
+        foreach (var json in new[]
+        {
+            "null", "[]", "{}", "not-json", """{"approval":0}""", """{"maxDepth":"2"}""", """{"Enabled":true}""",
+            """{"enabled":false,"enabled":true}""", """{"locks":{"unknown":true}}""", """{"memberId":"b","enabled":false}""",
+            """{"action":"policy","teamId":"t","memberId":"a","policy":{"enabled":true}}"""
+        })
+            checks.Throws<ArgumentException>(() => CliTeamCommands.Parse(["policy", "t", "a"], json), "Reject malformed policy patch: " + json);
+
+        var direct = CliTeamCommands.ParseCall(["summon", "--wait", "read", "this"]);
+        checks.Check(direct.Wait && direct.Command is { Goal: "read this", TimeoutSeconds: null },
+            "--wait is not prompt text and imposes no default timeout");
+        checks.Check(!CliTeamCommands.ParseCall(["summon", "read", "this"]).Wait, "Summon remains asynchronous by default");
+        var invoke = CliTeamCommands.ParseCall(["invoke", "--wait", "--timeout", "7201"],
+            """{"action":"summon","tasks":[{"prompt":"one"},{"prompt":"two"}]}""");
+        checks.Check(invoke.Wait && invoke.Command is { TimeoutSeconds: 7201, Tasks.Length: 2 },
+            "CLI invoke supports task batches and accepts long explicit timeouts");
+        const string timed = """{"action":"summon","goal":"test","timeoutSeconds":2}""";
+        checks.Equal(2, CliTeamCommands.Parse(["invoke", "--wait"], timed).TimeoutSeconds, "Optional invoke timeout is explicit");
+        checks.Throws<ArgumentException>(() => CliTeamCommands.Parse(["invoke"], timed), "A summon timeout cannot silently be ignored");
+        checks.Throws<ArgumentException>(() => CliTeamCommands.Parse(["invoke", "--wait"], """{"action":"list"}"""),
+            "--wait cannot silently run a different action");
+        checks.Throws<ArgumentException>(() => CliTeamCommands.Parse(["invoke", "--wait", "--timeout", "1"], timed), "Reject two timeout sources");
+        foreach (string[] invalid in new string[][]
+        {
+            ["summon", "--wait"], ["summon", "--wait", "--wait", "test"], ["summon", "--timeout", "5", "test"],
+            ["summon", "--wait", "test", "--timeout"], ["summon", "--wait", "--timeout", "0", "test"],
+            ["connect", "t", "a"], ["connect", "t", "a", "a"], ["connect", "t", "a", "b", "--timeout", "-1"]
+        })
+            checks.Throws<ArgumentException>(() => CliTeamCommands.Parse(invalid), "Reject invalid team arguments: " + string.Join(' ', invalid));
+    }
+
+    private static async Task BatchWaitAsync(Checks checks)
+    {
+        var summon = new TeamCommand("summon", "t", "parent", Tasks: [new("same"), new("same")], TimeoutSeconds: 45);
+        TeamMember Child(string id, string state = "running", string? result = null) => new(id, "same", "same", state, "parent", "shared_ro", result);
+        var team = new TeamSnapshot("t", "same", DateTimeOffset.UtcNow,
+            [new("parent", "owner", "same", "idle", null, "shared_rw"), Child("older", "failed", "old result"),
+                Child("b", "suspended"), Child("a"), Child("concurrent")], [], [], [], new(0, 0, 0, 0, 0, 0, 0, 0, 0));
+        var receipt = new TeamResult([team]) { CreatedMemberIds = ["a", "b"] };
+        var calls = new List<TeamCommand>();
+        Task<TeamResult> Wait(TeamCommand command, CancellationToken token)
+        {
+            calls.Add(command);
+            var first = command.MemberId == "a";
+            var next = team with { Members = [.. team.Members.Take(2), Child("a", "idle", first ? "first" : "another turn"),
+                first ? Child("b", "waiting") : Child("b", "idle", "second"), Child("concurrent")] };
+            return Task.FromResult(new TeamResult([next]));
+        }
+        using var output = new StringWriter();
+        var code = await CliTeamCommands.WriteSummonResultsAsync(summon, receipt, Wait, true, output, default);
+        var reply = JsonSerializer.Deserialize<JsonElement>(output.ToString());
+        checks.Check(code == 0 && reply.GetProperty("teamId").GetString() == "t" &&
+            reply.GetProperty("members").EnumerateArray().Select(m => m.GetProperty("result").GetString()).SequenceEqual(["first", "second"]),
+            "Only this receipt's results in task order; later turns do not replace a settled result");
+        checks.Check(calls.Select(c => c.MemberId).SequenceEqual(["a", "b"]) &&
+            calls.All(c => c is { Action: "wait", TeamId: "t", TimeoutSeconds: > 0 and <= 45 }),
+            "Explicit waits target the receipt, not the full team or concurrent same-name siblings");
+        foreach (var state in new[] { "failed", "canceled" })
+        {
+            var finished = receipt with { Teams = [team with { Members = [team.Members[0], Child("a", "idle", "ok"), Child("b", state, "reason")] }] };
+            using var text = new StringWriter();
+            var result = await CliTeamCommands.WriteSummonResultsAsync(summon, finished, Wait, false, text, default);
+            checks.Check(result != 0 && text.ToString().Contains(state) && text.ToString().Contains("reason"), state + " returns nonzero with the final result");
+        }
+        foreach (var invalid in new[] { new TeamResult([team]), receipt with { CreatedMemberIds = ["a", "a"] },
+            receipt with { CreatedMemberIds = ["parent", "a"] }, receipt with { Teams = [team with { Id = "other" }] } })
+            await checks.ThrowsAsync<InvalidDataException>(() => CliTeamCommands.WriteSummonResultsAsync(summon, invalid, Wait, true, TextWriter.Null, default),
+                "Missing or inconsistent summon receipts never trigger guessed waits");
+        checks.Equal(2, calls.Count, "Already settled and invalid batches never trigger another wait");
+        var error = await checks.CapturesAsync<HostRequestException>(() => CliTeamCommands.WriteSummonResultsAsync(
+            summon with { TimeoutSeconds = null }, receipt, (command, _) =>
+            {
+                checks.Equal(null, command.TimeoutSeconds, "No implicit timeout reaches the daemon");
+                throw new HostRequestException(HostProtocol.Ops.Team, "wait rejected");
+            }, false, TextWriter.Null, default));
+        checks.Check(error?.Error.Contains("Team t, member a") == true, "A failed wait identifies the batch for later inspection");
+        await checks.ThrowsAsync<OperationCanceledException>(() => CliTeamCommands.WriteSummonResultsAsync(summon, receipt, Wait, true,
+            TextWriter.Null, new CancellationToken(canceled: true)), "Caller cancellation reaches the CLI exit-code handler");
     }
 
     private static void PublishWiring(Checks checks)
@@ -140,6 +234,77 @@ internal static class LabmenCliTests
         {
             FuFuCode.Cli.Program.StartHostForTesting = previousStart;
             temp.Delete(recursive: true);
+        }
+    }
+
+    private static async Task ThroughHostAsync(Checks checks)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        await using var client = await fixture.ConnectAsync("labmen-cli-test");
+        var root = await fixture.CreateSessionAsync(client);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var ct = deadline.Token;
+        async Task<(int Code, string Text)> Run(string input, params string[] args)
+        {
+            var options = CliOptions.Parse(["team", .. args, "--project", fixture.ProjectDirectory, "--app-data", fixture.Layout.Root]);
+            using var text = new StringWriter();
+            using var stdin = new StringReader(input);
+            var code = await CliTeamCommands.RunAsync(options, null, text, ct, stdin);
+            return (code, text.ToString());
+        }
+
+        var previous = FuFuCode.Cli.Program.StartHostForTesting;
+        FuFuCode.Cli.Program.StartHostForTesting = false;
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            fixture.Model.Hold = release.Task;
+            var launch = await Run("""{"action":"summon","goal":"review","doneWhen":"完成检查"}""",
+                "invoke", "--session", root.Id, "--json");
+            var initial = JsonSerializer.Deserialize<JsonElement>(launch.Text);
+            var team = initial.GetProperty("teams")[0];
+            var id = team.GetProperty("id").GetString()!;
+            var old = initial.GetProperty("createdMemberIds")[0].GetString()!;
+            checks.Check(launch.Code == 0 && team.GetProperty("members").EnumerateArray().Any(m =>
+                m.GetProperty("id").GetString() == old && m.GetProperty("state").GetString() == "running"),
+                "Without --wait the CLI returns the initial snapshot while the model is held");
+            release.TrySetResult();
+            await client.TeamAsync(new("wait", id, old), ct);
+
+            fixture.Model.Chunks = ["finished", " reply"];
+            var run = await Run("""{"action":"summon","goal":"review","tasks":[{"prompt":"review"},{"prompt":"review"}]}""",
+                "invoke", "--session", root.Id, "--wait", "--timeout", "20", "--json");
+            var result = JsonSerializer.Deserialize<JsonElement>(run.Text);
+            var members = result.GetProperty("members").EnumerateArray().ToArray();
+            checks.Check(run.Code == 0 && result.GetProperty("teamId").GetString() == id && members.Length == 2 &&
+                members.All(m => m.GetProperty("id").GetString() != old && m.GetProperty("state").GetString() == "idle" &&
+                    m.GetProperty("result").GetString() == "finished reply"), "--session --wait returns only both newly summoned results");
+            var member = members[0].GetProperty("id").GetString()!;
+            var linked = await Run("", "connect", id, old, member, "--timeout", "120", "--json");
+            var edges = JsonSerializer.Deserialize<JsonElement>(linked.Text).GetProperty("teams")[0].GetProperty("edges");
+            checks.Check(edges.EnumerateArray().Any(e => e.GetProperty("kind").GetString() == "introduction" &&
+                e.GetProperty("expires").ValueKind == JsonValueKind.String), "Host persists the explicit CLI introduction expiry");
+            var changed = await Run("""{"requirePublishCheck":true}""", "policy", id, member, "--json");
+            checks.Check(JsonSerializer.Deserialize<JsonElement>(changed.Text).GetProperty("policy").GetProperty("requirePublishCheck").GetBoolean(),
+                "The human CLI policy patch reaches the host");
+            foreach (var args in new[] { new[] { "bill", id, "--json" }, new[] { "status", id } })
+            {
+                var shown = await Run("", args);
+                var current = JsonSerializer.Deserialize<JsonElement>(shown.Text).GetProperty("teams")[0];
+                var bill = current.GetProperty("bill");
+                checks.Check(current.GetProperty("doneWhen").GetString() == "完成检查" &&
+                    bill.GetProperty("publishChecks").GetInt32() == 0 && bill.GetProperty("verifiedPublications").GetInt32() == 0,
+                    "CLI shows doneWhen and both verification counters in " + args[0]);
+            }
+            var plain = await Run("", "summon", "--wait", "new headless origin");
+            checks.Check(plain.Code == 0 && plain.Text.TrimEnd() == "finished reply", "Single --wait prints plain final text, not a snapshot");
+            await checks.ThrowsAsync<ArgumentException>(() => Run("""{"action":"summon","memberId":"another","goal":"review"}""",
+                "invoke", "--session", root.Id, "--wait"), "Explicit session conflicts cannot silently redirect a summon");
+        }
+        finally
+        {
+            release.TrySetResult();
+            FuFuCode.Cli.Program.StartHostForTesting = previous;
         }
     }
 

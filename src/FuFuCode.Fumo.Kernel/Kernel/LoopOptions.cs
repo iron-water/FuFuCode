@@ -12,7 +12,8 @@ public sealed record LoopOptions
     public Func<PureToolCall, CancellationToken, Task<bool>>? ApprovalGate { get; init; }
     internal Func<bool, PureAgentMessage?>? TakeInbound { get; init; }
     internal Func<bool>? IsBlocked { get; init; }
-    internal Func<string, bool>? IsPending { get; init; }
+    /// <summary>独立驱动循环时接入日志的未决查询，跨回合防重并允许答复后复用；缺省只保护本轮。</summary>
+    public Func<string, bool>? IsPending { get; init; }
     internal string? BatchId { get; init; }
     internal bool Guarded { get; init; }
     public string? ReasoningEffort { get; init; }

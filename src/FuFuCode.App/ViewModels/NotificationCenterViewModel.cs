@@ -18,7 +18,7 @@ using FuFuCode.Core.Hosting;
 
 namespace FuFuCode.App.ViewModels;
 
-public enum AppNotificationKind { Completed, Failed, Approval }
+public enum AppNotificationKind { Completed, Failed, Approval, TeamAlert }
 
 public sealed partial class NotificationItemViewModel : ViewModelBase
 {
@@ -48,7 +48,7 @@ public sealed partial class NotificationItemViewModel : ViewModelBase
     public bool IsFailed => Kind == AppNotificationKind.Failed;
     public bool IsCompleted => Kind == AppNotificationKind.Completed;
     public bool IsApproval => Kind == AppNotificationKind.Approval;
-    public string Glyph => Kind switch { AppNotificationKind.Completed => "✓", AppNotificationKind.Failed => "!", _ => "?" };
+    public string Glyph => Kind switch { AppNotificationKind.Completed => "✓", AppNotificationKind.Approval => "?", _ => "!" };
     [ObservableProperty] private bool _isRead;
     [ObservableProperty] private bool _requiresAction;
     public string RouteLabel => TeamId is not null ? (RequiresAction ? "前往收件箱处理" : "查看团队") : RequiresAction ? "返回会话处理" : "返回所属会话";
@@ -166,53 +166,85 @@ public sealed partial class NotificationCenterViewModel : ViewModelBase, IDispos
     public string DroppedNoticeText => HasDroppedNotices ? "部分提醒未显示，请以会话状态为准。" : string.Empty;
     public event Action<string>? SessionRequested;
     public event Action<string, string>? TeamRequested;
-    private HashSet<string> _inboxKeys = new(StringComparer.Ordinal);
+    private Dictionary<string, string>? _inboxDeliveries;
     public event Action? CloseRequested;
     partial void OnLatestPromptChanged(NotificationItemViewModel? value) => OnPropertyChanged(nameof(HasPrompt));
 
-    /// <summary>窗口级完整收件箱投影。首包也投递；相同快照、重连及用户已清除的记录不重复提示。</summary>
+    private bool ShouldPrompt(bool pending, bool focused) => pending
+        ? Preferences.NotifyApprovals && !focused
+        : Preferences.CompletionPolicy == CompletionNotificationPolicy.Always ||
+          Preferences.CompletionPolicy == CompletionNotificationPolicy.Unfocused && !focused;
+
+    // 系统通知深链必须定位到团队中的真实成员，不能把 "host"、"human" 或文件路径当成会话 ID。
+    private static TeamMember? InboxTarget(TeamSnapshot team, TeamNotice notice)
+    {
+        if (notice.From != "host") return team.Members.FirstOrDefault(m => m.Id == notice.From);
+        if (team.Members.FirstOrDefault(m => m.Id == notice.To) is { } recipient) return recipient;
+        if (team.PublicationConfirmation(notice) is { } check) return team.Members.First(m => m.Id == check.MemberId);
+        if (notice.Delivery is "conflict" or "conflict_interrupted" && notice.Refs is { } refs)
+        {
+            // 冲突事实的第一个引用是路径，之后才是参与者。
+            foreach (var id in refs.Skip(1))
+                if (team.Members.FirstOrDefault(m => m.Id == id) is { } participant) return participant;
+        }
+        return team.Members.FirstOrDefault(m => m.OperatorId is null) ?? team.Members.FirstOrDefault();
+    }
+
+    /// <summary>首包是历史基线，只有仍待人处理的提问与审批可主动提示。后续完整快照按投递 ID 去重。</summary>
     internal void SyncTeamInbox(TeamSnapshot[] teams)
     {
         if (_disposed) return;
-        var current = new HashSet<string>(StringComparer.Ordinal);
+        var current = new Dictionary<string, string>(StringComparer.Ordinal);
         var arrivals = new List<NotificationItemViewModel>();
         foreach (var team in teams)
         foreach (var notice in team.Inbox)
         {
-            var pending = notice.Delivery is "ask" or "approval";
-            if (notice.Delivery != "result" && notice.To != "human") continue;
+            var hostFact = notice.From == "host";
+            if (!hostFact && notice.Delivery != "result" && notice.To != "human") continue;
             var key = $"labmen/{team.Id}/{notice.DeliveryId}";
-            if (!current.Add(key) || _inboxKeys.Contains(key)) continue;
-            var member = team.Members.FirstOrDefault(m => m.Id == notice.From);
+            var previous = _inboxDeliveries?.GetValueOrDefault(key);
+            if (!current.TryAdd(key, notice.Delivery) || previous == notice.Delivery) continue;
+            var member = InboxTarget(team, notice);
             if (member is null) continue;
-            var proactive = pending ? Preferences.NotifyApprovals && !_windowFocused :
-                Preferences.CompletionPolicy == CompletionNotificationPolicy.Always ||
-                Preferences.CompletionPolicy == CompletionNotificationPolicy.Unfocused && !_windowFocused;
+            var pending = hostFact ? team.PublicationConfirmation(notice) != null :
+                notice.To == "human" && notice.Delivery is "ask" or "approval";
+            var proactive = previous is null && (pending || _inboxDeliveries is not null) && ShouldPrompt(pending, _windowFocused);
             var label = notice.Delivery switch
             {
+                "conflict" => "工作区冲突提示", "conflict_interrupted" => "冲突监测中断", "deadlock" => "循环等待已拒绝",
+                "publish_check" => "待核验发布", "review" => "完成评估",
                 "ask" => "提问", "approval" => "待审批", "result" => "成员报告", _ => "新消息",
             };
-            arrivals.Add(new(key, notice.From, Guid.Empty, 0,
-                pending ? AppNotificationKind.Approval : AppNotificationKind.Completed,
-                $"{label} · {member.Name} · {team.Goal}", notice.Body, null, proactive)
+            var row = new NotificationItemViewModel(key, member.Id, Guid.Empty, 0,
+                pending ? AppNotificationKind.Approval : hostFact ? AppNotificationKind.TeamAlert : AppNotificationKind.Completed,
+                $"{label} · {(hostFact ? "宿主" : member.Name)} · {team.Goal}", notice.Body, null, proactive)
             {
                 TeamId = team.Id,
                 ReceivedAt = notice.Time.ToLocalTime(),
-            });
+            };
+            if (previous is null) arrivals.Add(row);
+            else if (Items.FirstOrDefault(i => i.Key == key) is { } old)
+            {
+                // 监测中断沿用原冲突 ID。就地更新，不重复弹窗，也不复活已清除的记录。
+                row.IsRead = old.IsRead;
+                Items[Items.IndexOf(old)] = row;
+                if (ReferenceEquals(LatestPrompt, old)) LatestPrompt = null;
+            }
         }
-        _inboxKeys = current;
-        foreach (var row in Items.Where(i => i.TeamId is not null && i.RequiresAction && !current.Contains(i.Key)))
+        _inboxDeliveries = current;
+        foreach (var row in Items.Where(i => i.TeamId is not null && i.RequiresAction && !current.ContainsKey(i.Key)))
         {
             row.RequiresAction = false;
             row.IsRead = true;
             if (ReferenceEquals(LatestPrompt, row)) LatestPrompt = null;
         }
-        foreach (var row in arrivals.OrderByDescending(r => r.RequiresAction).ThenByDescending(r => r.ReceivedAt).Take(128).Reverse())
+        var recent = arrivals.OrderByDescending(r => r.RequiresAction).ThenByDescending(r => r.ReceivedAt).Take(128).ToArray();
+        for (var index = recent.Length - 1; index >= 0; index--)
         {
-            Items.Insert(0, row);
+            Items.Insert(0, recent[index]);
             TrimHistory();
         }
-        if (arrivals.Where(row => row.IsProactive).OrderByDescending(row => row.ReceivedAt).FirstOrDefault() is { } latest)
+        if (recent.FirstOrDefault(row => row.IsProactive && Items.Contains(row)) is { } latest)
             LatestPrompt = latest;
     }
 
@@ -391,8 +423,7 @@ public sealed partial class NotificationCenterViewModel : ViewModelBase, IDispos
             if (LatestPrompt?.RequestId == notice.RequestId) LatestPrompt = null;
             NotifyCounts(); return;
         }
-        var proactive = notice.Kind == AppNotificationKind.Approval ? Preferences.NotifyApprovals && !notice.WasFocused
-            : Preferences.CompletionPolicy == CompletionNotificationPolicy.Always || Preferences.CompletionPolicy == CompletionNotificationPolicy.Unfocused && !notice.WasFocused;
+        var proactive = ShouldPrompt(notice.Kind == AppNotificationKind.Approval, notice.WasFocused);
         var row = new NotificationItemViewModel(notice.Key, notice.Context.SessionId, notice.Context.Generation, notice.Run,
             notice.Kind, notice.Title, notice.Message, notice.RequestId, proactive) { ToolName = notice.ToolName };
         Items.Insert(0, row); TrimHistory();

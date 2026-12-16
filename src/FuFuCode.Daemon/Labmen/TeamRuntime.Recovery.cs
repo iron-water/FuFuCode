@@ -8,7 +8,7 @@ internal sealed partial class TeamRuntime
 {
     // The member's durable terminal event may precede the team journal append by an arbitrary
     // interval. Recover from that fact, not wall-clock ordering or text in the assistant response.
-    private bool TryReconcileSettlement(string teamId, TeamMember candidate, HubSession session, KernelEventLog log)
+    private async Task<bool> TryReconcileSettlementAsync(string teamId, TeamMember candidate, HubSession session, KernelEventLog log)
     {
         if (candidate.WaitCall != null || candidate.WaitingFor != null || session.State.Busy || log.IsBlocked) return false;
         var history = log.Read();
@@ -29,7 +29,7 @@ internal sealed partial class TeamRuntime
         }
         // Checkpoint, output validation and waiter notification are identical to live settlement.
         // In particular, no filesystem operation or model admission happens under the journal lock.
-        SettleTurn(session, outcome, terminal.Sequence);
+        await SettleTurnAsync(session, outcome, terminal.Sequence).ConfigureAwait(false);
         return true;
     }
 

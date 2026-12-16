@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Controls;
 using Avalonia.Threading;
+using FuFuCode.App.Integration;
 using FuFuCode.App.ViewModels;
 using FuFuCode.Core.Hosting;
 
@@ -68,14 +69,27 @@ public partial class MainWindow
     internal static bool SessionModelOnly(TeamSnapshot[]? teams, string? sessionId) =>
         teams is null || teams.Any(team => team.Members.Any(member => member.Id == sessionId));
 
+    // 直接看拓扑或从收件箱通知启动时，不能先短暂挂载起始对话。仍可用「返回对话」打开它。
+    internal static AppPage InitialSessionPage(AppOptions options) =>
+        options.StartTopology || options.ActivationPayload is { } payload && SessionDeepLink.TryParseInbox(payload, out _, out _)
+            ? AppPage.Topology : AppPage.Chat;
+
     internal static string? VisibleConversation(AppPage? page, bool visible, WindowState state, string? id) =>
         visible && state != WindowState.Minimized && page == AppPage.Chat ? id : null;
+
+    // false 表示保持原挂钩（也可能从未挂过），不是向宿主发送 null。RemoteTeamClient
+    // 已负责保存和重连恢复该窗口最后打开的对话；显式隐藏到托盘才撤钩，销毁则释放连接。
+    internal static bool TryConversationHookUpdate(AppPage? page, bool visible, WindowState state, string? id, out string? target)
+    {
+        target = VisibleConversation(page, visible, state, id);
+        return target is not null || !visible && state != WindowState.Minimized;
+    }
 
     private async void SyncConversationHook()
     {
         if (_closed || _teams is not { } client) return;
-        var id = VisibleConversation(_vm?.CurrentPage, IsVisible, WindowState,
-            _host is { HasLiveSession: true } host && ReferenceEquals(_vm?.Session, host.Chat) ? host.Current.Session.Id : null);
+        var session = _host is { HasLiveSession: true } host && ReferenceEquals(_vm?.Session, host.Chat) ? host.Current.Session.Id : null;
+        if (!TryConversationHookUpdate(_vm?.CurrentPage, IsVisible, WindowState, session, out var id)) return;
         try { await client.SetConversationHookAsync(id, _bootstrapCts.Token); }
         catch (OperationCanceledException) when (_closed) { }
         catch (Exception error) { Trace.TraceWarning("Labmen 对话挂钩更新失败：" + error.Message); }

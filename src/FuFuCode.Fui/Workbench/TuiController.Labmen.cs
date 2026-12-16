@@ -4,11 +4,11 @@ namespace FuFuCode.Fui;
 
 internal sealed partial class TuiController
 {
-    private sealed record LabmenResponse(ITuiSession Owner, TeamCommand Command, TeamResult Result);
+    internal sealed record LabmenResponse(ITuiSession Owner, TeamCommand Command, TeamResult Result);
     private LabmenView? _labmen;
     private TeamCommand? _labmenEdit;
     private FuiLabmenFeed? _labmenFeed;
-    private HashSet<(string Team, string Id)> _labmenNotices = [];
+    private HashSet<(string Team, string Id)>? _labmenNotices;
     private TeamSnapshot[] _labmenTeams = [];
     private LabmenView? VisibleLabmen => _approvals.Count == 0 && _dialog is null && _inlineEdit is null ? _labmen : null;
 
@@ -33,22 +33,22 @@ internal sealed partial class TuiController
             cancellable: command.Action is "list" or "status" or "bill");
     }
 
-    private void ApplyLabmen(LabmenResponse response)
+    internal void ApplyLabmen(LabmenResponse response)
     {
         if (response.Owner != _active) return;
+        var command = response.Command;
         var result = response.Result;
-        var action = response.Command.Action;
-        // list/推送是全量；summon 等动作只返回目标团队，即使此前未打开拓扑也不能丢失其余团队。
-        _labmenTeams = action == "list" ? result.Teams : LabmenView.MergeTeams(_labmenTeams, result.Teams);
-        var focus = action == "summon" ? result.Teams.SingleOrDefault()?.Id : _labmen?.Team?.Id;
-        _labmen = (_labmen ?? new LabmenView([])).Refresh(_labmenTeams, focus) with
+        _labmenTeams = LabmenView.AfterCommand(_labmenTeams, command, result);
+        var focus = command.Action == "summon" ? result.Teams.SingleOrDefault()?.Id : _labmen?.Team?.Id;
+        _labmen = (_labmen ?? new LabmenView([])).Refresh(_labmenTeams, focus).ClearConfirmation() with
         {
-            Message = result.Message, ConfirmStop = false
+            Message = result.Message ?? (command.Action == "attach" ? "当前会话已接入团队。" : null)
         };
-        if (action == "bill" && _labmen.Team is { Bill: var b })
-            _labmen = _labmen with { Message = $"关键路径 {b.CriticalSeconds:F1}s · 损耗 {b.LossSeconds:F1}s · 等人 {b.HumanWaitSeconds:F1}s · 发布 {b.Publications} · 冲突 {b.Conflicts} · 死锁 {b.Deadlocks} · 收件 {b.InboxItems} · 活跃 {b.ActiveSeconds:F1}s · 消息 {b.Messages} · 取消 {b.Cancellations} · 失败 {b.Failures}" };
         Dirty = true;
     }
+
+    // The live tab owns the only hook. A topology, inbox, bill or modal has neither an ID nor a lifetime of its own.
+    internal string? LabmenConversationId => string.IsNullOrWhiteSpace(_active.Id) ? null : _active.Id;
 
     // 只在前台标签恢复后执行，后台标签排空事件的临时切换不改变窗口挂钩。
     private void ObserveLabmen()
@@ -57,23 +57,21 @@ internal sealed partial class TuiController
         if (_labmenFeed?.Client != client)
         {
             if (_labmenFeed is { } old) _closingTabs.Add(old.DisposeAsync().AsTask());
-            _labmenNotices.Clear();
+            _labmenNotices = null;
             _labmenTeams = [];
             _labmen = null;
             _labmenFeed = client is null ? null : new(client, _wake, token);
         }
         if (_labmenFeed is not { } feed) return;
-        feed.SetConversation(_labmen is null ? _active.Id : null);
+        feed.SetConversation(LabmenConversationId);
         if (feed.TakeError() is { } error)
         {
             _status = "Labmen · " + TerminalText.SingleLine(error);
             Dirty = true;
         }
         if (feed.TakeSnapshot() is not { } snapshot) return;
-        var notices = LabmenView.NoticeKeys(snapshot.Teams);
-        if (notices.Any(key => !_labmenNotices.Contains(key)))
+        if (LabmenView.UpdateNotices(snapshot.Teams, ref _labmenNotices))
             NotifyEvent(FuiNotificationEventKind.Attention, "Labmen 收件箱有新消息 · /team");
-        _labmenNotices = notices;
         _labmenTeams = snapshot.Teams;
         if (_labmen is null) return; // 后台推送绝不自行弹出拓扑或打断编辑。
         _labmen = _labmen.Refresh(snapshot.Teams, _labmen.Team?.Id);
@@ -94,56 +92,115 @@ internal sealed partial class TuiController
         _status = hint;
     }
 
-    private void LabmenClick(string action)
+    private void LabmenMouse(MouseEvent mouse, MouseHit hit)
     {
         if (_labmen is not { } view) return;
-        if (action.StartsWith("member:", StringComparison.Ordinal) && view.Team?.Members.Any(m => m.Id == action[7..]) == true)
-            _labmen = view with { MemberId = action[7..], Inbox = false, ConfirmStop = false };
-        else if (action.StartsWith("notice:", StringComparison.Ordinal) && view.Team?.Inbox.Any(n => n.DeliveryId == action[7..]) == true)
-            _labmen = view with { NoticeId = action[7..], Inbox = true, ConfirmStop = false, DetailOffset = 0 };
-        else if (action is "inbox" or "graph") _labmen = view with { Inbox = action == "inbox", ConfirmStop = false };
-        else if (Enum.TryParse<ConsoleKey>(action, out var key)) LabmenKey(key);
+        if (mouse.Wheel != MouseWheel.None)
+        {
+            LabmenKey(mouse.Wheel == MouseWheel.Up ? ConsoleKey.UpArrow : ConsoleKey.DownArrow);
+            return;
+        }
+        if (mouse.LeftClick && !mouse.Release && !mouse.Motion && hit.Action is { } action)
+        {
+            if (Enum.TryParse<ConsoleKey>(action, out var key)) LabmenKey(key);
+            else _labmen = view.Click(action);
+            return;
+        }
+        // DEC 1002 reports motion while dragging. A preview never changes the target of an action or the hook.
+        if (view.Inbox || view.Pending != null || view.BillOpen) return;
+        if (mouse.IsLeftRelease) _labmen = view with { PreviewId = null };
+        else if (mouse.Motion || mouse.IsRightClick)
+        {
+            var over = _lastFrame?.Mouse?.LabmenHits?.FirstOrDefault(h => h.Row == mouse.Row &&
+                mouse.Column >= h.Start && mouse.Column < h.End).Action;
+            var id = over != null && (over.StartsWith("member:", StringComparison.Ordinal) ||
+                over.StartsWith("map:", StringComparison.Ordinal)) ? over[(over.IndexOf(':') + 1)..] : null;
+            _labmen = view with { PreviewId = id };
+        }
     }
 
     private void LabmenKey(ConsoleKey key)
     {
         if (_labmen is not { } v) return;
+        var width = _lastFrame?.Width ?? 80;
+        var height = _lastFrame?.Rows.Length ?? 24;
+        var team = v.Team;
+        var member = v.Member;
+        var clear = v.ClearConfirmation();
+        if (v.Pending != null)
+        {
+            if (key == ConsoleKey.Escape) _labmen = clear;
+            // Reject queued keystrokes, clipped confirmations and clicks left over from another target.
+            if (key == ConsoleKey.Y && _job == null && _lastFrame?.Mouse?.LabmenHits?.Any(h =>
+                    ReferenceEquals(h.Confirmation, v.Pending)) == true)
+            {
+                _labmen = clear;
+                if (v.ConfirmedAction(LabmenConversationId) is not { } command)
+                    _labmen = clear with { Message = "确认目标已变更，未执行。" };
+                else if (command.Action == "attach" && (_busy || _send != null))
+                    _labmen = clear with { Message = "请等待当前会话空闲后再接入。" };
+                else RequestLabmen(command);
+            }
+            return;
+        }
+        if (v.BillOpen)
+        {
+            var page = Math.Max(1, height - 2);
+            _labmen = key switch
+            {
+                ConsoleKey.B or ConsoleKey.Escape => clear with { BillOpen = false, BillOffset = 0 },
+                ConsoleKey.UpArrow => clear.Scroll(-1, width, height),
+                ConsoleKey.DownArrow => clear.Scroll(1, width, height),
+                ConsoleKey.PageUp => clear.Scroll(-page, width, height),
+                ConsoleKey.PageDown => clear.Scroll(page, width, height),
+                ConsoleKey.Home => clear with { BillOffset = 0 },
+                _ => clear
+            };
+            if (key == ConsoleKey.R && team != null) RequestLabmen(new("bill", team.Id));
+            return;
+        }
         if (key == ConsoleKey.Escape)
         {
             if (_job is { Id: "team", Cancellable: true } pending) pending.Lifetime.Cancel();
             if (_job is not { Id: "team", Cancellable: false }) _labmen = null;
             return;
         }
-        var team = v.Team;
-        var member = v.Member;
-        _labmen = v with { ConfirmStop = false };
+        _labmen = clear;
         switch (key)
         {
-            case ConsoleKey.UpArrow: _labmen = v.Move(-1); return;
-            case ConsoleKey.DownArrow: _labmen = v.Move(1); return;
-            case ConsoleKey.LeftArrow: _labmen = v.Move(-1, true); return;
-            case ConsoleKey.RightArrow: _labmen = v.Move(1, true); return;
-            case ConsoleKey.PageUp when v.Inbox:
-                _labmen = v with { DetailOffset = Math.Max(0, v.DetailOffset - 1) }; return;
-            case ConsoleKey.PageDown when v.Inbox && v.Notice is { } notice:
-                var lines = new List<TerminalText.Slice>();
-                TerminalText.Wrap(TerminalText.Clean(notice.Body), Math.Max(1, (_lastFrame?.Width ?? 80) - 1), 0, lines);
-                _labmen = v with { DetailOffset = Math.Min(lines.Count - 1, v.DetailOffset + 1) }; return;
-            case ConsoleKey.Tab: _labmen = v with { Inbox = !v.Inbox, ConfirmStop = false }; return;
+            case ConsoleKey.UpArrow: _labmen = clear.Move(-1); return;
+            case ConsoleKey.DownArrow: _labmen = clear.Move(1); return;
+            case ConsoleKey.LeftArrow: _labmen = clear.Move(-1, true); return;
+            case ConsoleKey.RightArrow: _labmen = clear.Move(1, true); return;
+            case ConsoleKey.PageUp: _labmen = clear.Scroll(-1, width, height); return;
+            case ConsoleKey.PageDown: _labmen = clear.Scroll(1, width, height); return;
+            case ConsoleKey.Tab: _labmen = clear.Click(v.Inbox ? "graph" : "inbox"); return;
+            case ConsoleKey.Spacebar when !v.Inbox && member != null:
+                _labmen = clear.Click("fold:" + member.Id); return;
+            case ConsoleKey.B when team != null:
+                _labmen = clear with { BillOpen = true, BillOffset = 0 };
+                if (_active is IFuiExtensionSession { TeamClient: not null }) RequestLabmen(new("bill", team.Id));
+                return;
         }
         if (_job != null) return;
         switch (key)
         {
             case ConsoleKey.R: RequestLabmen(new("list")); break;
-            case ConsoleKey.B when team != null: RequestLabmen(new("bill", team.Id)); break;
+            case ConsoleKey.A or ConsoleKey.D when !v.Inbox && team != null:
+                _labmen = key == ConsoleKey.A && (_busy || _send != null)
+                    ? clear with { Message = "请等待当前会话空闲后再接入。" }
+                    : clear.PrepareAction(key, LabmenConversationId);
+                break;
             case ConsoleKey.N: EditLabmen(new("summon", MemberId: _active.Id), "调集目标"); break;
             case ConsoleKey.Enter when v.Inbox:
                 if (v.ReplyCommand is { } reply)
                     EditLabmen(reply, "回复 " + TerminalText.SingleLine(reply.MemberId!));
                 else if (v.Notice is { Delivery: "approval", To: "human" } pendingApproval)
                     FollowLabmen(pendingApproval.From); // 必须在原会话的审批界面查看详情和决策。
+                else if (v.InboxAction != null)
+                    _labmen = clear.PrepareAction(key, LabmenConversationId);
                 else if (v.Notice is { } other)
-                    _status = $"该通知（{other.Delivery}）无需回复 · 按 Tab 返回拓扑图";
+                    _labmen = clear with { Message = $"该通知（{other.Delivery}）无需回复 · 按 Tab 返回拓扑图" };
                 break;
             case ConsoleKey.F2:
             case ConsoleKey.Enter when member != null:
@@ -158,7 +215,7 @@ internal sealed partial class TuiController
                 break;
             case ConsoleKey.X when !v.Inbox && team != null && member != null:
                 if (v.ConfirmStop) RequestLabmen(new("stop", team.Id, member.Id));
-                else _labmen = v with { ConfirmStop = true };
+                else _labmen = clear with { ConfirmStop = true };
                 break;
         }
     }

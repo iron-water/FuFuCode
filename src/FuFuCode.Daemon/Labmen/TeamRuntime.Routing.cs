@@ -54,14 +54,14 @@ internal sealed partial class TeamRuntime
                     if (sender.WaitCall != null || sender.WaitingFor != null)
                         throw new InvalidOperationException("成员已有阻塞等待。");
                     if (WouldDeadlock(team, from, [to])) throw Deadlock(teamId, from, to);
-                    team = Replace(team, sender with { State = "suspended", WaitCall = id, WaitingFor = to });
+                    team = Replace(team, sender with { State = "suspended", WaitCall = id, WaitingFor = to, WaitDeadline = null });
                 }
             }
             if (question != null)
             {
                 team = team with { Inbox = team.Inbox.Where(n => n.DeliveryId != question.DeliveryId).ToArray() };
                 if (target != null && target.WaitCall == question.Id)
-                    target = target with { WaitCall = null, WaitingFor = null };
+                    target = target with { WaitCall = null, WaitingFor = null, WaitDeadline = null };
             }
             if (ask || target == null) team = team with { Inbox = [.. team.Inbox, notice] };
             if (target != null && target.WaitCall == null)

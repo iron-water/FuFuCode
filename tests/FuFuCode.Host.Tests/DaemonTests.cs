@@ -84,6 +84,10 @@ internal static class DaemonTests
         });
 
         await Case("labmen: store and tools", () => { TeamStoreTests.Run(); TeamToolsTests.Run(); TeamPolicyTests.Run(); TeamOutputTests.Run(); LabmenBackgroundTests.Run(); LabmenSubscriptionTests.Run(); TeamRoutingTests.Run(); return Task.CompletedTask; });
+        await Case("labmen: shared topology, model selection and usage", () => { LabmenProjectionTests.Run(); return Task.CompletedTask; });
+        await Case("labmen: explicit member effort and rollback", LabmenProjectionTests.MemberEffortAsync);
+        await Case("labmen: result wake and completion review", LabmenProjectionTests.SettlementAsync);
+        await Case("labmen: explicit wait deadlines across restart", LabmenWaitDeadlineTests.RunAsync);
         await Case("labmen: scheduling script", TeamRoutingTests.SchedulingAsync);
         await Case("labmen: recovery at the durable settlement boundary", LabmenRecoveryTests.ReconcileAsync);
         await Case("labmen: recovery excludes live background commands", LabmenRecoveryTests.ReplyDuringCommandAsync);

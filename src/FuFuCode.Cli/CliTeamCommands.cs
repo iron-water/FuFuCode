@@ -1,16 +1,18 @@
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Unicode;
 using FuFuCode.Core;
 using FuFuCode.Core.Hosting;
 
 namespace FuFuCode.Cli;
 
-internal static class CliTeamCommands
+internal static partial class CliTeamCommands
 {
     internal const string Usage = """
         fufucode team list | status <team> | bill <team> | observe <team>
-        fufucode team summon [--session ID] [--project PATH] <goal...>
+        fufucode team summon [--session ID] [--project PATH] [--wait [--timeout SECONDS]] <goal...>
         fufucode team send|steer <team> <member> <text...>
         fufucode team stop <team> <member>
         fufucode team publish <team> <member> [--verified-generation ID]
@@ -19,20 +21,28 @@ internal static class CliTeamCommands
         fufucode team wait <team> [member] [timeoutSeconds]
         fufucode team read_result <team> [member]
         fufucode team attach <team> <sessionId> [ownerId]
+        fufucode team connect <team> <member> <other> [--timeout SECONDS]  Introduce two members; no expiry by default
+        fufucode team policy <team> <member>                Read a TeamPolicy JSON patch from stdin
         fufucode team board list <team> | board read <team> <entryId> | board post <team> <title> <body...>
         fufucode team reply <team> <receiptId-or-callId> <text...>
         fufucode team lifetime <team> auto|finish|suspend|cancel
         fufucode team resolve-conflict <team> <noticeId>
-        fufucode team invoke [--session ID]                 Read a TeamCommand JSON object from stdin
+        fufucode team invoke [--session ID] [--wait [--timeout SECONDS]]  Read a TeamCommand JSON object from stdin
         fufucode team mcp [--project PATH]                  MCP stdio for new and existing teams (non-human operator)
 
         Summon creates a headless origin in the selected project unless a session is selected.
+        --wait is for summon only. It prints just the new members' results in task order and returns nonzero
+        on failure or cancellation. No deadline unless --timeout (or invoke's timeoutSeconds) is given.
+        Timing out stops waiting, not the members. Policy patches use named permission flags.
+        --wait --json returns {teamId,members:[{id,name,state,result,outputWarning}]}.
+        Status and bill include doneWhen, bill.publishChecks and bill.verifiedPublications.
+        Policy patch example: {"requirePublishCheck":true,"transferable":"Publish, Introduce"}
         MCP: list teams, then attach using teamId only. This does not grant human control.
         Humans: use team reply for questions; use approve --session <member> accept|reject <id> for approvals.
         Example input for invoke
           {"action":"summon","goal":"review","tasks":[{"prompt":"read parser"},{"prompt":"read tests"}]}
           {"action":"policy","teamId":"t","memberId":"m","policy":{"transferable":"Publish, Introduce"}}
-        Use --json for compact JSON output. Summon returns team IDs for subsequent status checks.
+        Use --json for compact JSON output. Without --wait, summon returns the initial snapshot immediately.
         """;
 
     private const string DeleteUsage = "Usage: fufucode team delete <teamId>. Only whole teams can be deleted; do not specify a member or session.";
@@ -45,10 +55,22 @@ internal static class CliTeamCommands
         PropertyNameCaseInsensitive = false
     };
 
-    internal static TeamCommand Parse(IReadOnlyList<string> args, string? json = null)
+    private static readonly JsonSerializerOptions Pretty = new(Wire)
     {
+        WriteIndented = true,
+        Encoder = JavaScriptEncoder.Create(UnicodeRanges.All)
+    };
+
+    internal static TeamCommand Parse(IReadOnlyList<string> args, string? json = null) => ParseCall(args, json).Command;
+
+    internal static (TeamCommand Command, bool Wait) ParseCall(IReadOnlyList<string> args, string? json = null, bool literal = false)
+    {
+        var wait = false;
+        int? timeout = null;
+        if (args is ["invoke", ..] || !literal && args is ["summon", ..])
+            args = ExtractWaitOptions(args, out wait, out timeout);
         string Text(int start) => string.Join(' ', args.Skip(start));
-        static bool MissingPublishId(string? value) => string.IsNullOrWhiteSpace(value) || value.StartsWith("--", StringComparison.Ordinal);
+        static bool MissingId(string? value) => string.IsNullOrWhiteSpace(value) || value.StartsWith("--", StringComparison.Ordinal);
         try
         {
             var command = args switch
@@ -62,7 +84,7 @@ internal static class CliTeamCommands
                 ["wait", var team, var arg] when int.TryParse(arg, out var secs) =>
                     new TeamCommand("wait", team, TimeoutSeconds: secs),
                 ["wait", var team, var member] => new TeamCommand("wait", team, member),
-                ["wait", var team, var member, var timeout] when int.TryParse(timeout, out var secs) && secs > 0 =>
+                ["wait", var team, var member, var duration] when int.TryParse(duration, out var secs) && secs > 0 =>
                     new TeamCommand("wait", team, member, TimeoutSeconds: secs),
                 ["summon", _, ..] => new TeamCommand("summon", Goal: Text(1)),
                 ["send" or "steer", var team, var member, _, ..] => new TeamCommand(args[0], team, member, Body: Text(3)),
@@ -71,6 +93,11 @@ internal static class CliTeamCommands
                 ["stop" or "publish", var team, var member] => new TeamCommand(args[0], team, member),
                 ["attach", var team, var session] => new TeamCommand("attach", team, session),
                 ["attach", var team, var session, var owner] => new TeamCommand("attach", team, session, OtherId: owner),
+                ["connect", var team, var a, var b] => new TeamCommand("connect", team, a, OtherId: b),
+                ["connect", var team, var a, var b, "--timeout", var lifetime] =>
+                    new TeamCommand("connect", team, a, OtherId: b, TimeoutSeconds: PositiveSeconds(lifetime)),
+                ["policy", var team, var member] when json != null =>
+                    new TeamCommand("policy", team, member, Policy: JsonSerializer.Deserialize<TeamPolicy>(json, PolicyPatch)),
                 ["board", "list", var team] => new TeamCommand("board_list", team),
                 ["board", "read", var team, var id] => new TeamCommand("read", team, Id: id),
                 ["board", "post", var team, var title, _, ..] => new TeamCommand("post", team, Title: title, Body: Text(4)),
@@ -86,21 +113,38 @@ internal static class CliTeamCommands
             if (command.Action == "export" && (string.IsNullOrWhiteSpace(command.TeamId) ||
                 command.MemberId is not null && string.IsNullOrWhiteSpace(command.MemberId)))
                 throw new ArgumentException(Usage);
-            if (command.Action == "publish" && (MissingPublishId(command.TeamId) || MissingPublishId(command.MemberId) ||
-                command.VerifiedGeneration is { } generationId && MissingPublishId(generationId)))
+            if (command.Action == "publish" && (MissingId(command.TeamId) || MissingId(command.MemberId) ||
+                command.VerifiedGeneration is { } generationId && MissingId(generationId)))
                 throw new ArgumentException("Usage: fufucode team publish <team> <member> [--verified-generation ID]");
-            if (command is { Action: "wait", TimeoutSeconds: <= 0 })
+            if (command.Action == "connect" && (MissingId(command.TeamId) || MissingId(command.MemberId) ||
+                MissingId(command.OtherId) || command.MemberId == command.OtherId))
+                throw new ArgumentException("Expected a team ID and two different member IDs.");
+            if (command.Action == "policy" && (MissingId(command.TeamId) || MissingId(command.MemberId) ||
+                command.Policy == null || command.Policy == new TeamPolicy()))
+                throw new ArgumentException("Expected a team ID, a member ID and a non-empty policy patch.");
+            if (wait && command.Action != "summon") throw new ArgumentException("--wait requires a summon command.");
+            if (timeout != null && command.TimeoutSeconds != null)
+                throw new ArgumentException("Specify the timeout only once.");
+            if (timeout != null) command = command with { TimeoutSeconds = timeout };
+            if (!wait && command is { Action: "summon", TimeoutSeconds: not null })
+                throw new ArgumentException("A summon timeout requires --wait.");
+            if (command is { Action: "wait" or "connect" or "summon", TimeoutSeconds: <= 0 })
                 throw new ArgumentException("timeoutSeconds must be positive when specified.");
-            if (command.Action == "summon" && (string.IsNullOrWhiteSpace(command.Goal) ||
+            if (command.Action == "summon" && (command.Tasks is [] || command.Tasks == null && string.IsNullOrWhiteSpace(command.Goal) ||
                 command.Tasks?.Any(task => task is null || string.IsNullOrWhiteSpace(task.Prompt)) == true))
-                throw new ArgumentException("Expected a goal and non-empty task prompts.");
-            return command;
+                throw new ArgumentException("Expected a goal or non-empty task prompts.");
+            return (command, wait);
         }
         catch (JsonException e) { throw new ArgumentException(e.Message, e); }
     }
 
     // Let humans name permission flags in commands without changing the existing JSON output format.
     private static readonly JsonSerializerOptions Invocation = new(Wire) { Converters = { new JsonStringEnumConverter() } };
+    private static readonly JsonSerializerOptions PolicyPatch = new(Wire)
+    {
+        NumberHandling = JsonNumberHandling.Strict,
+        Converters = { new JsonStringEnumConverter(allowIntegerValues: false) }
+    };
 
     private static TeamCommand? ParseInvocation(string json)
     {
@@ -112,7 +156,8 @@ internal static class CliTeamCommands
         return command;
     }
 
-    public static async Task<int> RunAsync(CliOptions options, string? active, TextWriter output, CancellationToken ct)
+    public static async Task<int> RunAsync(CliOptions options, string? active, TextWriter output, CancellationToken ct,
+        TextReader? input = null)
     {
         var args = options.Arguments;
         if (args is [] or ["help"])
@@ -123,40 +168,45 @@ internal static class CliTeamCommands
         bool mcp = args is ["mcp"];
         if (mcp && (options.SessionId != null || active != null || options.AutoApprove || options.PermissionMode != null))
             throw new ArgumentException("Start team mcp outside a session, without permission or approval overrides.");
-        var command = mcp ? null : Parse(args, args is ["invoke"] ? await Console.In.ReadToEndAsync(ct) : null);
-        if (command?.Action == "delete" && options.SessionId != null)
-            throw new ArgumentException(DeleteUsage);
+        TeamCommand? command = null;
+        var wait = false;
+        if (!mcp)
+        {
+            var json = args is ["invoke", ..] or ["policy", _, _] ? await (input ?? Console.In).ReadToEndAsync(ct) : null;
+            (command, wait) = ParseCall(args, json, options.LiteralArguments);
+            if (command.Action == "delete" && options.SessionId != null) throw new ArgumentException(DeleteUsage);
+            if (command.Action == "summon")
+            {
+                var selected = options.SessionId ?? active;
+                if (command.MemberId is { } origin && (string.IsNullOrWhiteSpace(origin) || selected != null && selected != origin))
+                    throw new ArgumentException("The summon memberId must match the selected session.");
+                command = command with { MemberId = selected ?? command.MemberId };
+                if (command.TeamId != null && (string.IsNullOrWhiteSpace(command.TeamId) || command.MemberId == null))
+                    throw new ArgumentException("Summoning into a team requires its ID and an existing origin session.");
+            }
+        }
         var layout = new AppDataLayout(options.AppDataRoot);
         string clientName = mcp ? "labmen-mcp" : "cli-team";
         await using var client = Program.StartHostForTesting
             ? await HostLauncher.ConnectOrStartAsync(layout, clientName, cancellationToken: ct)
             : await FumoHostClient.ConnectAsync(layout, clientName, ct);
 
-        async Task<TeamResult> ExecuteAsync(TeamCommand request, CancellationToken token)
+        async Task<TeamCommand> WithOriginAsync(TeamCommand request, CancellationToken token)
         {
-            if (request.Action == "summon")
+            if (request.Action != "summon" || !mcp && request.MemberId != null) return request;
+            try
             {
-                var origin = mcp ? null : options.SessionId ?? active ?? request.MemberId;
-                if (origin is null)
-                {
-                    try
-                    {
-                        var info = await client.RequestAsync<HostSessionInfo>(HostProtocol.Ops.Create,
-                            new HostCreateArgs(AppDataLayout.NormalizeProjectPath(options.ProjectPath),
-                                CheckpointsMode: options.CheckpointsMode, MaxIterations: options.MaxIterations), token);
-                        origin = info.Id;
-                    }
-                    catch (HostRequestException ex) when (ex.Error == "project-trust-required")
-                    {
-                        throw new InvalidOperationException(mcp
-                            ? "该项目需要人类先确认信任。MCP 不能代为授权。"
-                            : CliTrustCommands.RequiredMessage, ex);
-                    }
-                }
-                request = request with { MemberId = origin };
+                var info = await client.RequestAsync<HostSessionInfo>(HostProtocol.Ops.Create,
+                    new HostCreateArgs(AppDataLayout.NormalizeProjectPath(options.ProjectPath),
+                        CheckpointsMode: options.CheckpointsMode, MaxIterations: options.MaxIterations), token);
+                return request with { MemberId = info.Id };
             }
-            // The external RPC is connection-scoped. Never fall back to the human channel on error.
-            return mcp ? await client.TeamExternalAsync(request, token) : await client.TeamAsync(request, token);
+            catch (HostRequestException ex) when (ex.Error == "project-trust-required")
+            {
+                throw new InvalidOperationException(mcp
+                    ? "该项目需要人类先确认信任。MCP 不能代为授权。"
+                    : CliTrustCommands.RequiredMessage, ex);
+            }
         }
 
         if (mcp)
@@ -164,13 +214,16 @@ internal static class CliTeamCommands
             var utf8 = new UTF8Encoding(false);
             using var reader = new StreamReader(Console.OpenStandardInput(), utf8, leaveOpen: true);
             await using var writer = new StreamWriter(Console.OpenStandardOutput(), utf8, leaveOpen: true);
-            await LabmenMcpServer.RunAsync(reader, writer, ExecuteAsync, ct);
+            // The external RPC is connection-scoped. Never fall back to the human channel on error.
+            await LabmenMcpServer.RunAsync(reader, writer, async (request, token) =>
+                await client.TeamExternalAsync(await WithOriginAsync(request, token), token), ct);
+            return 0;
         }
-        else
-        {
-            var result = await ExecuteAsync(command!, ct);
-            await output.WriteLineAsync(JsonSerializer.Serialize(result, options.Json ? Wire : new JsonSerializerOptions(Wire) { WriteIndented = true }));
-        }
+
+        command = await WithOriginAsync(command!, ct);
+        var result = await client.TeamAsync(wait ? command with { TimeoutSeconds = null } : command, ct);
+        if (wait) return await WriteSummonResultsAsync(command, result, client.TeamAsync, options.Json, output, ct);
+        await output.WriteLineAsync(JsonSerializer.Serialize(result, options.Json ? Wire : Pretty));
         return 0;
     }
 }

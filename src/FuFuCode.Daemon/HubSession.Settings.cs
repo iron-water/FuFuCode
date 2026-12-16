@@ -111,6 +111,16 @@ internal sealed partial class HubSession
             await SaveSettingsAsync(cancellationToken).ConfigureAwait(false);
         }, cancellationToken);
 
+    // An inherited setting is best-effort, but an explicit task/template choice is required.
+    // Ask the coordinator even when the previous model already had this level: the selected
+    // model may declare a different set. An endpoint without a catalog can still accept it.
+    internal Task SetMemberEffortAsync(string level, CancellationToken cancellationToken) =>
+        MaintainAsync(async () =>
+        {
+            await SetConfirmedLevelAsync(level, cancellationToken).ConfigureAwait(false);
+            await SaveSettingsAsync(cancellationToken).ConfigureAwait(false);
+        }, cancellationToken);
+
     public Task SetModeAsync(string mode, CancellationToken cancellationToken) =>
         MaintainAsync(async () =>
         {
@@ -182,6 +192,11 @@ internal sealed partial class HubSession
             ? ThinkingLevels.OrderWithOff(current.Reasoning)
             : ThinkingLevels.KnownOrder;
         if (!allowed.Contains(level, StringComparer.OrdinalIgnoreCase)) throw new ArgumentException($"此模型不可选的思考等级：{level}");
+        await SetConfirmedLevelAsync(level, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task SetConfirmedLevelAsync(string level, CancellationToken cancellationToken)
+    {
         Require(await Session.Coordinator.SetThinkingLevelAsync(level, cancellationToken).ConfigureAwait(false));
         var actual = (await ThinkingLevelsAsync(cancellationToken).ConfigureAwait(false)).CurrentLevel;
         if (!string.Equals(actual, level, StringComparison.OrdinalIgnoreCase))

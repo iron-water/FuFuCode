@@ -25,6 +25,7 @@ internal static class TeamClientTests
             var hooks = fixture.Runtime.Hub.Teams.Hooks;
             await using var retained = await RemoteSession.OpenAsync(options, first, token);
             checks.Check(!hooks.HasInteractiveSubscriber(first), "retained and observing sessions are not interactive");
+            await StaleTransportsAsync(fixture, checks, first, second, token);
             await teams.SetConversationHookAsync(first, token);
             await teams.SetConversationHookAsync(second, token);
             checks.Check(!hooks.HasInteractiveSubscriber(first) && hooks.HasInteractiveSubscriber(second),
@@ -37,17 +38,29 @@ internal static class TeamClientTests
                 "two windows with the same hello label have independent hooks");
             await other.SetConversationHookAsync(null, token);
             checks.Check(!hooks.HasInteractiveSubscriber(first) && hooks.HasInteractiveSubscriber(second),
-                "returning one window to topology does not detach another window");
+                "explicitly closing one conversation does not detach another window");
+            using var canceled = new CancellationTokenSource();
+            canceled.Cancel();
+            await checks.ThrowsAsync<OperationCanceledException>(() => teams.SetConversationHookAsync(first, canceled.Token),
+                "a pre-canceled switch cannot replace the confirmed conversation");
         }
 
         await fixture.RestartAsync();
         checks.Check(await updates.MoveNextAsync() && updates.Current.Teams.Length == 0 &&
             fixture.Runtime.Hub.Teams.Hooks.HasInteractiveSubscriber(second),
             "reconnect restores the visible conversation before publishing the replacement snapshot");
+        // Publish a new target while the host is unavailable. A rejected target must not wedge
+        // the replacement projection or forget the last confirmed conversation.
+        Task? rejected = null;
+        await fixture.RestartAsync(() => { rejected = teams.SetConversationHookAsync("missing-during-restart", token); });
+        try { await rejected!; }
+        catch (Exception e) when (e is HostUnavailableException or HostRequestException) { }
+        checks.Check(await updates.MoveNextAsync() && updates.Current.Teams.Length == 0 &&
+            fixture.Runtime.Hub.Teams.Hooks.HasInteractiveSubscriber(second),
+            "a rejected switch during reconnect restores the previous hook and does not poison the feed");
+
         await using var writer = await fixture.ConnectAsync("team-writer");
-        var created = await teams.TeamAsync(new("summon", MemberId: second, Goal: "stream-test"), token);
-        var teamId = created.Teams.Single().Id;
-        await teams.TeamAsync(new("wait", teamId), token);
+        var teamId = await TopologyAsync(fixture, checks, teams, second, token);
         var posted = await writer.TeamAsync(new("post", teamId, Title: "changed by another connection", Body: "detail"), token);
         var entry = posted.Entry!;
         TeamSnapshot? observed = null;
@@ -63,6 +76,71 @@ internal static class TeamClientTests
         await teams.SetConversationHookAsync(null, token);
         checks.Check(!fixture.Runtime.Hub.Teams.Hooks.HasInteractiveSubscriber(second),
             "the projection remains subscribed without keeping the conversation alive");
+    }
+
+    private static async Task StaleTransportsAsync(Fixture fixture, Checks checks, string first, string second, CancellationToken token)
+    {
+        var hooks = fixture.Runtime.Hub.Teams.Hooks;
+        var id = Guid.NewGuid();
+        await using var delayed = await fixture.ConnectAsync("not-yet-bound");
+        await using var old = await fixture.ConnectAsync("old-transport");
+        await using var fresh = await fixture.ConnectAsync("new-transport");
+        Task Change(FumoHostClient client, string? session) =>
+            client.RequestAsync(HostProtocol.Ops.TeamHook, new HostTeamHookArgs(id, session), token);
+        await Change(old, first);
+        await Change(fresh, second);
+        await checks.ThrowsAsync<HostRequestException>(() => Change(delayed, first),
+            "the older socket's first hook cannot displace a newer transport");
+        await checks.ThrowsAsync<HostRequestException>(() => Change(old, second),
+            "an expired owner cannot reclaim the replacement's session");
+        await Change(old, null);
+        checks.Check(!hooks.HasInteractiveSubscriber(first) && hooks.HasInteractiveSubscriber(second),
+            "late moves and releases leave the replacement bound to the right conversation");
+        await Change(fresh, null);
+        await checks.ThrowsAsync<HostRequestException>(() => Change(old, first),
+            "a late old hook is still rejected after an explicit release");
+        checks.Check(!hooks.HasInteractiveSubscriber(first) && !hooks.HasInteractiveSubscriber(second),
+            "no stale hook survives release of the actual window");
+    }
+
+    private static async Task<string> TopologyAsync(Fixture fixture, Checks checks, RemoteTeamClient teams, string root,
+        CancellationToken token)
+    {
+        var hooks = fixture.Runtime.Hub.Teams.Hooks;
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Model.ResetFirstChunk();
+        fixture.Model.Hold = hold.Task;
+        TeamSnapshot created;
+        Task<TeamResult> wait;
+        try
+        {
+            // A topology/overlay refresh is not a conversation release. A pure observer shares
+            // neither a conversation nor the window's hook, even when reading the same team.
+            await teams.SetConversationHookAsync(root, token);
+            await teams.TeamAsync(new("list"), token);
+            created = (await teams.TeamAsync(new("summon", MemberId: root, Goal: "stream-test"), token)).Teams.Single();
+            var child = created.Members.Single(m => m.OperatorId == root).Id;
+            await fixture.Model.FirstChunkSent.Task.WaitAsync(token);
+            wait = teams.TeamAsync(new("wait", created.Id), token);
+            await using (var observer = new RemoteTeamClient(fixture.RemoteOptions("topology-only")))
+            {
+                await using var snapshot = observer.WatchAsync(token).GetAsyncEnumerator();
+                checks.Check(await snapshot.MoveNextAsync() && snapshot.Current.Teams.Single().Id == created.Id,
+                    "a pure topology window can observe a running team");
+                await observer.TeamAsync(new("observe", created.Id, child), token);
+                checks.Check(!created.Headless && hooks.HasInteractiveSubscriber(root) && !hooks.HasInteractiveSubscriber(child),
+                    "topology summon retains the real origin; observing a member creates no hook");
+            }
+            await teams.SetConversationHookAsync(child, token);
+            await teams.SetConversationHookAsync(root, token);
+            var current = (await teams.TeamAsync(new("status", created.Id), token)).Teams.Single();
+            checks.Check(!wait.IsCompleted && hooks.HasInteractiveSubscriber(root) && !hooks.HasInteractiveSubscriber(child) &&
+                current.Members.Single(m => m.Id == child).State == "running",
+                "following teammates and returning during wait do not trigger last-window cancellation");
+        }
+        finally { hold.TrySetResult(); }
+        await wait;
+        return created.Id;
     }
 
     public static async Task ExternalChannelAsync()

@@ -40,7 +40,7 @@ internal static class LabmenWorkspaceLifecycleTests
                 checks.Check(branch.Publish(nested, branch.Head).Published && !parent.RefreshFrom(branch.Head).HasConflicts,
                     "nested publication updates the isolated parent");
                 checks.Equal("child", File.ReadAllText(parentFile), "child edit is applied without touching source");
-                checks.Check(team.Publish(parent, team.Head).Published, "refreshed parent can publish to root");
+                checks.Check(team.PublishRetained(parent, team.Head).Published, "refreshed parent can publish to root");
                 nested.Destroy();
                 branch.RetireChild();
             }
@@ -60,6 +60,17 @@ internal static class LabmenWorkspaceLifecycleTests
             using var member = root.Fork("writer");
             checks.Throws<IOException>(() => root.RetireStorage(), "live member directory prevents storage deletion");
             var initial = root.Head;
+            string? older = null;
+            if (root.Backend == CheckpointBackends.Refs)
+            {
+                File.WriteAllText(Path.Combine(member.Root, "base"), "published-before-export");
+                older = member.Checkpoint();
+                checks.Check(root.PublishRetained(member, initial).Published && root.Head == older,
+                    "first published checkpoint starts as a protected branch tip");
+                // Stand well outside Store's normal KeepLast window, without a board or child pin.
+                File.WriteAllText(Path.Combine(member.Root, "base"), "intermediate");
+                for (var i = 0; i < 33; i++) member.Checkpoint();
+            }
             File.WriteAllText(Path.Combine(member.Root, "base"), "parent");
             var child = root.Child("child", member.Checkpoint());
             using (var view = child.Fork("worker"))
@@ -75,7 +86,7 @@ internal static class LabmenWorkspaceLifecycleTests
             File.WriteAllText(Path.Combine(member.Root, "private.tmp"), "do not export");
             File.Delete(Path.Combine(member.Root, "delete-me"));
             member.Checkpoint();
-            checks.Check(root.Publish(member, initial).Published, "publish seals an exportable team revision");
+            checks.Check(root.PublishRetained(member, root.Head).Published, "publish seals an exportable team revision");
             File.WriteAllText(Path.Combine(member.Root, "base"), "not published");
             var generation = root.Head;
             var stray = Path.Combine(source, "parallel");
@@ -91,6 +102,21 @@ internal static class LabmenWorkspaceLifecycleTests
             await checks.ThrowsAsync<InvalidOperationException>(() => root.ExportAsync(source, generation), "unstaged user changes block export");
             File.WriteAllText(file, "old");
             await checks.ThrowsAsync<InvalidOperationException>(() => root.ExportAsync(source, initial), "stale team generation rejected");
+            var reopened = LabmenWorkspace.Open(data, source, "export", initialize: false);
+            if (older != null)
+            {
+                reopened.ReleaseExportedPublications(generation); // failed export, no durable matching binding
+                reopened.CollectGarbage();
+                var historical = reopened.Child("history", older);
+                using (var inspect = historical.Fork("inspect"))
+                {
+                    checks.Equal("published-before-export", File.ReadAllText(Path.Combine(inspect.Root, "base")),
+                        "an older published tree survives restart, failed export and GC past KeepLast");
+                    inspect.Destroy();
+                }
+                historical.RetireChild();
+                checks.Check(reopened.TryPinReference("keep-after-export", older), "the board independently references that same published tip");
+            }
             var commit = await root.ExportAsync(source, generation);
             checks.Check(await Git(source, "rev-parse", "HEAD") == commit && await Git(source, "rev-parse", "HEAD^") == seed &&
                 await Git(source, "status", "--porcelain") == "" && File.ReadAllText(file) == "sealed" &&
@@ -100,6 +126,32 @@ internal static class LabmenWorkspaceLifecycleTests
             await checks.ThrowsAsync<InvalidOperationException>(() => root.ExportAsync(source, generation), "no duplicate export commit");
             await checks.ThrowsAsync<InvalidOperationException>(() => restarted.ExportAsync(source, restarted.Head), "drifted user HEAD rejected");
 
+            if (older != null)
+            {
+                var unmerged = reopened.Child("unmerged", generation);
+                using (var draft = unmerged.Fork("draft"))
+                {
+                    var nestedPath = Path.Combine(draft.Root, "base");
+                    File.WriteAllText(nestedPath, "nested sealed");
+                    var sealedDraft = draft.Checkpoint();
+                    File.WriteAllText(nestedPath, "nested unpublished");
+                    reopened.ReleaseExportedPublications(generation);
+                    reopened.ReleaseExportedPublications(generation); // a retry must not release a different owner
+                    reopened.CollectGarbage();
+                    var stillPinned = reopened.Child("board-pinned", older);
+                    checks.Equal(older, stillPinned.Head, "successful export releases no board-owned reference");
+                    stillPinned.RetireChild();
+                    reopened.ReleaseReference("keep-after-export", older);
+                    reopened.CollectGarbage();
+                    checks.Throws<InvalidOperationException>(() => reopened.Child("expired", older),
+                        "once exported and unpinned the older tip is eligible for ordinary Store expiration");
+                    checks.Check(reopened.Head == generation && unmerged.Head == generation && draft.Current == sealedDraft &&
+                        File.ReadAllText(nestedPath) == "nested unpublished" && File.ReadAllText(Path.Combine(member.Root, "base")) == "not published",
+                        "export cleanup preserves both branches, nested checkpoints and unsealed working files");
+                    draft.Destroy();
+                }
+                unmerged.RetireChild();
+            }
             using var transient = root.Fork("transient");
             var orphan = transient.Checkpoint();
             checks.Check(root.TryPinReference("first", orphan) && root.TryPinReference("second", orphan), "board pins use independent owners");

@@ -64,8 +64,11 @@ internal sealed partial class TeamRuntime
                     if (WouldDeadlock(team, waiter.Id, targets.Where(Unsettled).Select(t => t.Id)))
                         throw Deadlock(team.Id, waiter.Id, command.MemberId ?? "所有下属");
                     // K1 records the suspension after this tool returns. Delivery waits for that record.
-                    Save(Replace(team, waiter with { State = "suspended", WaitCall = Require(command.Id),
-                        WaitingFor = command.MemberId }), "wait");
+                    waiter = waiter with { State = "suspended", WaitCall = Require(command.Id),
+                        WaitingFor = command.MemberId, WaitDeadline = command.TimeoutSeconds is { } timeout
+                            ? DateTimeOffset.UtcNow.AddSeconds(timeout) : null };
+                    Save(Replace(team, waiter), "wait");
+                    ArmWaitLocked(id, waiter);
                     return new([], "suspended");
                 }
                 changed = _changed.Task;
@@ -75,14 +78,17 @@ internal sealed partial class TeamRuntime
             {
                 var remaining = TimeSpan.FromSeconds(seconds) - Stopwatch.GetElapsedTime(start);
                 if (remaining <= TimeSpan.Zero) throw new TimeoutException("等待团队超时。");
-                await changed.WaitAsync(remaining, token).ConfigureAwait(false);
+                // WaitAsync's timer takes milliseconds. A large explicit duration is not an early timeout.
+                var slice = TimeSpan.FromMilliseconds(int.MaxValue);
+                try { await changed.WaitAsync(remaining > slice ? slice : remaining, token).ConfigureAwait(false); }
+                catch (TimeoutException) when (remaining > slice) { }
             }
         }
     }
 
-    internal void Settled(HubSession session) => SettleTurn(session, null, 0);
+    internal Task SettledAsync(HubSession session) => SettleTurnAsync(session, null, 0);
 
-    private void SettleTurn(HubSession session, SessionOutcome? recovered, long terminalSequence)
+    private async Task SettleTurnAsync(HubSession session, SessionOutcome? recovered, long terminalSequence)
     {
         if (_shutdown.IsCancellationRequested) return;
         var id = session.Info.Id;
@@ -130,6 +136,10 @@ internal sealed partial class TeamRuntime
         var outputWarning = status == "idle" ? TeamOutput.Validate(result, member.OutputSchema, member.SchemaMode) : null;
         if (outputWarning != null && member.SchemaMode == MemberSchemaMode.Strict) status = "failed";
         var notices = new List<TeamNotice>();
+        TeamSnapshot settled;
+        var wake = !blocked && member.State != "canceled" && _services.Manager.Settings.Current.TeamSchedule?.WakeSource != null &&
+            await RequestWakeAsync(snapshot, ChargeUsage(member, recent, terminalSequence) with
+                { State = status, Result = result, OutputWarning = outputWarning }).ConfigureAwait(false);
         lock (_gate)
         {
             if (_shutdown.IsCancellationRequested || session.State.Busy) return;
@@ -138,30 +148,24 @@ internal sealed partial class TeamRuntime
             if (member.State == "ended" || log != null && terminalSequence <= member.SettledThrough) return;
             if (recovered != null && (member.State != "suspended" || log!.IsBlocked ||
                 log.Read(terminalSequence).Any(IsNewWork))) return;
-            member = member with { Tokens = state.Usage?.TotalTokens.KnownSubtotal ?? member.Tokens,
-                SettledThrough = terminalSequence };
+            member = ChargeUsage(member, recent, terminalSequence) with { SettledThrough = terminalSequence };
             if (member.State == "canceled") status = "canceled";
             else if (blocked)
             {
+                // A reply may already have unblocked the batch while we were reading the log.
+                if (log?.IsBlocked != true) return;
                 team = Save(Replace(team, member with { State = "suspended" }), "suspended");
-                // The last child can finish between the tool returning and the K1 event being committed.
-                // Recheck under the same journal lock used by the child completion path.
+                // The last child or the deadline may have won before K1 committed this suspension.
                 if (member.WaitCall is { } waiting && !team.Inbox.Any(n => n.From == id && n.Delivery == "ask" && n.Id == waiting))
                 {
-                    var completed = WaitTargets(team, id, member.WaitingFor);
-                    if (!completed.Any(Unsettled))
-                    {
-                        var body = string.Join("\n", completed.Select(m => CanRoute(team, member, m)
-                            ? $"{m.Name} ({m.Id}) · {m.State}：{m.Result}" : $"{m.Id}：连接已失效。"));
-                        var notice = new TeamNotice(Key(), "host", id, body, "reply", DateTimeOffset.UtcNow, waiting);
-                        Save(Replace(team, member with { State = "running", WaitingFor = null, WaitCall = null }), "intent", notice);
-                        Dispatch(team.Id, notice);
-                    }
+                    CompleteWaitLocked(team, member, "host", false, out var notice);
+                    if (notice != null) Dispatch(team.Id, notice);
                 }
                 return;
             }
 
-            member = member with { State = status, Result = result, OutputWarning = outputWarning, WaitingFor = null, WaitCall = null };
+            member = member with { State = status, Result = result, OutputWarning = outputWarning,
+                WaitingFor = null, WaitCall = null, WaitDeadline = null };
             team = Replace(team, member);
             if (member.OperatorId is { } parent)
             {
@@ -173,12 +177,18 @@ internal sealed partial class TeamRuntime
                 var owner = Member(team, parent);
                 // A passive report is available on the next turn without starting a model request.
                 if (owner.State is not ("canceled" or "ended" or "failed") && owner.WaitCall == null)
-                    notices.Add(report with { Delivery = "passive" });
+                {
+                    var followup = wake && MayWake(team, member, owner);
+                    if (followup) team = Replace(team, owner with { State = "running" });
+                    notices.Add(report with { Delivery = followup ? "followup" : "passive" });
+                }
             }
             team = Save(team, "settled", intents: notices.Count == 0 ? null : notices.ToArray());
-            team = WakeWaitersLocked(team, notices, id);
+            DisarmWaitLocked(id);
+            settled = WakeWaitersLocked(team, notices, id);
         }
         foreach (var notice in notices) Dispatch(snapshot.Id, notice);
+        await ReviewSettlementAsync(settled).ConfigureAwait(false);
     }
 
     /// <summary>在持锁条件下唤醒 wait 等待者与目标已终态化的 ask 提问者。</summary>
@@ -200,18 +210,12 @@ internal sealed partial class TeamRuntime
                     : $"提问目标 {target.Name} ({target.Id}) 已进入 {target.State} 状态（{(string.IsNullOrWhiteSpace(target.Result) ? "未返回结果" : target.Result)}），无法继续答复。";
                 var reply = new TeamNotice(Key(), "host", latestWaiter.Id, reason, "reply", DateTimeOffset.UtcNow, call);
                 team = Save(Replace(team with { Inbox = team.Inbox.Where(n => n.DeliveryId != question.DeliveryId).ToArray() },
-                    latestWaiter with { State = nextState, WaitingFor = null, WaitCall = null }), "intent", reply);
+                    latestWaiter with { State = nextState, WaitingFor = null, WaitCall = null, WaitDeadline = null }), "intent", reply);
                 notices.Add(reply);
                 continue;
             }
-            var targets = WaitTargets(team, latestWaiter.Id, latestWaiter.WaitingFor);
-            if (targets.Any(Unsettled)) continue;
-            var body = string.Join("\n", targets.Select(m => CanRoute(team, latestWaiter, m)
-                ? $"{m.Name} ({m.Id}) · {m.State}：{m.Result}" : $"{m.Id}：连接已失效。"));
-            var from = sourceId ?? latestWaiter.WaitingFor ?? "host";
-            var notice = new TeamNotice(Key(), from, latestWaiter.Id, body, "reply", DateTimeOffset.UtcNow, call);
-            team = Save(Replace(team, latestWaiter with { State = nextState, WaitingFor = null, WaitCall = null }), "intent", notice);
-            notices.Add(notice);
+            team = CompleteWaitLocked(team, latestWaiter, sourceId, deferAdmission, out var notice);
+            if (notice != null) notices.Add(notice);
         }
         return team;
     }

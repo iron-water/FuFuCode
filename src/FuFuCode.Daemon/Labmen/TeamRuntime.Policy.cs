@@ -24,7 +24,7 @@ internal sealed partial class TeamRuntime
             m.Tools == null ? null : Array.AsReadOnly(m.Tools.ToArray()), d.AllowMcp, d.AllowSkills, d.AllowScripts, d.AllowExtensions,
             ModelGrants: p.ModelGrants, AllowModelOverride: d.AllowModelOverride, Locks: p.EffectiveLocks,
             DefaultModel: d.DefaultModel, DefaultEffort: d.DefaultEffort, AllowedModels: Array.AsReadOnly(d.AllowedModels.ToArray()),
-            MaxTurnsCeiling: d.MaxTurnsCeiling, Transferable: p.Transferable);
+            MaxTurnsCeiling: d.MaxTurnsCeiling, Transferable: p.Transferable, NonTransferable: p.NonTransferable);
     }
 
     private static string[]? LimitTools(IReadOnlyList<string>? requested, IReadOnlyList<string>? allowed) =>
@@ -40,8 +40,12 @@ internal sealed partial class TeamRuntime
             !identity.OperatorChain.Skip(1).SequenceEqual(issuer.OperatorChain))
             throw new UnauthorizedAccessException("操作者链不匹配。");
         var permissions = issuer.Permissions.Validate();
-        return parent.PolicyCeiling?.Transferable is { } mask
-            ? permissions with { Transferable = permissions.Transferable & mask } : permissions;
+        if (parent.PolicyCeiling is not { } limit) return permissions;
+        return permissions with
+        {
+            Transferable = permissions.Transferable & (limit.Transferable ?? AgentGrants.All),
+            NonTransferable = permissions.NonTransferable.Union(limit.NonTransferable ?? default),
+        };
     }
 
     // Host-created roots have no issuer. Only their built-in grant/edge defaults are suggestions;
@@ -80,8 +84,9 @@ internal sealed partial class TeamRuntime
         // Current permission is always intersected below. Keep a separate *potential* upper bound so
         // a later human opt-in at the root can be followed by explicit opt-ins at each lower level.
         var ownerLimit = CeilingOf(owner);
-        var grantLimit = (ownerLimit.Grants ?? issuer.Grants) & issuer.Transferable;
-        var edgeLimit = ownerLimit.Edges ?? issuer.Edges;
+        var inherited = issuer.NonTransferable;
+        var grantLimit = (ownerLimit.Grants ?? issuer.Grants) & issuer.Transferable & ~inherited.Grants;
+        var edgeLimit = (ownerLimit.Edges ?? issuer.Edges) & ~inherited.Edges;
         if (incoming != null)
         {
             var incomingLimit = RootAuthority(incoming);
@@ -93,15 +98,20 @@ internal sealed partial class TeamRuntime
         if (ceiling.Edges != (issuedByParent.Edges & (incoming?.Edges ?? AgentEdges.All))) edgeLimit &= ceiling.Edges;
         ceiling = ceiling.Intersect(issuedByParent) with { Locks = ceiling.EffectiveLocks.Union(issuedByParent.Locks) };
         var dispatch = InWorkspace(ceiling.Dispatch.Intersect(settings.Dispatch), member.Workspace);
-        var hard = (ceiling with { Dispatch = dispatch, Grants = ceiling.Grants & grantLimit, Edges = ceiling.Edges & edgeLimit,
+        var hard = issuer.FilterTransferredDefaults(ceiling with
+        {
+            Dispatch = dispatch, Grants = ceiling.Grants & grantLimit, Edges = ceiling.Edges & edgeLimit,
             Transferable = ceiling.Transferable & (incoming?.Transferable ?? AgentGrants.All),
-            ModelGrants = ceiling.ModelGrants & ProjectGrants(settings, member) }).Validate();
+            NonTransferable = ceiling.NonTransferable.Union(incoming?.NonTransferable ?? default),
+            ModelGrants = ceiling.ModelGrants & ProjectGrants(settings, member),
+        }).Validate();
         ceiling.EffectiveLocks.DemandUnchanged(ceiling, hard);
-        var issued = member with { Identity = identity with { Permissions = hard }, Tools = owner.Tools };
-        var defaults = hard.WithTemplate(settings.MemberDefaults);
-        var defaultTools = LimitTools(settings.MemberTools, owner.Tools);
-        hard.Locks.DemandUnchanged(hard, defaults, owner.Tools, defaultTools);
-        var permissions = defaults.WithTemplate(identity.Permissions);
+        string[]? issuedTools = inherited.Has(AgentPolicyField.Tools) ? [] : owner.Tools;
+        var issued = member with { Identity = identity with { Permissions = hard }, Tools = issuedTools };
+        var defaults = issuer.FilterTransferredDefaults(hard.WithTemplate(settings.MemberDefaults));
+        var defaultTools = LimitTools(settings.MemberTools, issuedTools);
+        hard.Locks.DemandUnchanged(hard, defaults, issuedTools, defaultTools);
+        var permissions = issuer.FilterTransferredDefaults(defaults.WithTemplate(identity.Permissions));
         var tools = LimitTools(member.Tools, defaultTools);
         defaults.Locks.DemandUnchanged(defaults, permissions, defaultTools, tools);
         if (lockTools)
@@ -119,8 +129,9 @@ internal sealed partial class TeamRuntime
         {
             Approval = values.Approval ?? seed.Approval,
             Grants = values.Grants ?? seed.Grants,
-            // Legacy snapshots omitted this mask. Never infer All from a missing value.
+            // Legacy snapshots omitted these masks. Preserve signed restrictions, never infer new rights.
             Transferable = values.Transferable ?? seed.Transferable,
+            NonTransferable = values.NonTransferable ?? seed.NonTransferable,
             Edges = values.Edges ?? seed.Edges,
             ModelGrants = values.ModelGrants ?? seed.ModelGrants,
             RequirePublishCheck = values.RequirePublishCheck ?? seed.RequirePublishCheck,
@@ -155,6 +166,7 @@ internal sealed partial class TeamRuntime
         static bool Exceeds(int? n, int? bound) => bound != null && (n == null || n > bound);
         if (requested.Approval < limit.Approval || (requested.Grants & ~limit.Grants) != 0 ||
             (requested.Transferable & ~limit.Transferable) != 0 ||
+            requested.NonTransferable.Union(limit.NonTransferable) != requested.NonTransferable ||
             (requested.ModelGrants & ~limit.ModelGrants) != 0 || (requested.Edges & ~limit.Edges) != 0 ||
             (d.AllowedEffects & ~max.AllowedEffects) != 0 || (d.AllowedWorkspaces & ~max.AllowedWorkspaces) != 0 ||
             d.Enabled && !max.Enabled || d.AllowAttach && !max.AllowAttach || d.AllowFork && !max.AllowFork ||
@@ -202,27 +214,25 @@ internal sealed partial class TeamRuntime
         var original = ExecutionCeiling(m, launch);
         var prefill = m.PolicyPrefill ?? (parent == null ? Issued(m) : m.PolicyCeiling ?? Issued(m));
         if (m.PolicyPrefill?.Transferable == null) prefill = prefill with { Transferable = p.Transferable };
+        if (m.PolicyPrefill?.NonTransferable == null) prefill = prefill with { NonTransferable = p.NonTransferable };
         var limit = ReadValues(p, original, snapshot: true);
-        if (parent != null)
-        {
-            var upper = IssuerOf(identity, parent);
-            // Intersect also caps the child's own transfer mask. Only the issuer's transferable
-            // grants are usable by the child; a wider mask never restores previously revoked bits.
-            limit = limit.Intersect(upper with { Grants = upper.Grants & upper.Transferable, Dispatch = upper.Dispatch with
-                { MaxDepth = upper.Dispatch.MaxDepth is int depth ? Math.Max(0, depth - 1) : null } });
-        }
+        // Only the issuer's mask constrains this member. Its own mask is for the next generation.
+        var upper = parent == null ? null : IssuerOf(identity, parent);
+        var inherited = upper?.NonTransferable ?? default;
+        if (upper != null) limit = upper.FilterTransferredDefaults(limit.Intersect(upper.DescendantCeiling()));
         if (settings != null)
             limit = limit with { Dispatch = limit.Dispatch.Intersect(settings.Dispatch),
                 ModelGrants = limit.ModelGrants & ProjectGrants(settings, m) };
         if (plan) limit = limit with { Dispatch = InWorkspace(limit.Dispatch, "shared_ro") };
+        if (upper != null && settings != null) limit = upper.FilterTransferredDefaults(limit);
         var basis = (patch.Reset ? ReadValues(p, prefill, snapshot: true) : p).Intersect(limit);
-        var allowedTools = LimitTools(original.Tools, parent?.Tools);
+        string[]? allowedTools = inherited.Has(AgentPolicyField.Tools) ? [] : LimitTools(original.Tools, parent?.Tools);
         IReadOnlyList<string>? tools = LimitTools(patch.Reset ? prefill.Tools : m.Tools, allowedTools);
         const AgentPolicyField restorable = AgentPolicyField.Tools | AgentPolicyField.MaxDepth | AgentPolicyField.MaxBatchSize |
             AgentPolicyField.MaxConcurrency | AgentPolicyField.MaxTurnsCeiling | AgentPolicyField.DefaultModel | AgentPolicyField.DefaultEffort;
         if ((patch.Restore & ~restorable) != 0) throw new ArgumentException("restore 含不可恢复的字段。");
         bool Restore(AgentPolicyField field) => (patch.Restore & field) != 0;
-        if (!human && (patch.Reset || patch.Locks != null || patch.Transferable != null ||
+        if (!human && (patch.Reset || patch.Locks != null || patch.Transferable != null || patch.NonTransferable != null ||
             patch.Approval != null && !limit.Dispatch.AllowApprovalOverride ||
             (patch.MaxDepth != null || Restore(AgentPolicyField.MaxDepth)) && !limit.Dispatch.AllowMaxDepthOverride))
             throw new UnauthorizedAccessException("仅人类可重置预填值、修改锁、传递掩码或覆盖受限项。");
@@ -241,7 +251,10 @@ internal sealed partial class TeamRuntime
             } };
             if (Restore(AgentPolicyField.Tools)) tools = allowedTools;
         }
-        var next = ReadValues(basis, patch);
+        var next = ReadValues(upper?.FilterTransferredDefaults(basis) ?? basis, patch);
+        if (inherited.Has(AgentPolicyField.DefaultModel) && next.Dispatch.DefaultModel != null ||
+            inherited.Has(AgentPolicyField.DefaultEffort) && next.Dispatch.DefaultEffort != null)
+            throw new UnauthorizedAccessException("操作者未传递模型或推理档位的默认值。");
         tools = patch.Tools ?? tools;
         if (tools?.Any(string.IsNullOrWhiteSpace) == true) throw new ArgumentException("工具名不能为空。");
         if (!human && !next.Dispatch.AllowModelOverride && (p.Dispatch.DefaultModel != next.Dispatch.DefaultModel ||
@@ -377,15 +390,20 @@ internal sealed partial class TeamRuntime
                 var readOnly = parent.State.ExecutionMode == "plan" || session.State.ExecutionMode == "plan";
                 var dispatch = policy.Intersect(incoming.Dispatch);
                 if (!dispatch.Enabled || workspace == MemberWorkspace.Worktree || !dispatch.AllowedWorkspaces.Allows(workspace) ||
-                    readOnly && workspace == MemberWorkspace.SharedRw || !dispatch.IsModelAllowed(session.State.Model ?? "") ||
-                    !dispatch.AllowModelOverride && session.State.Model != parent.State.Model)
-                    throw new UnauthorizedAccessException("接入工作区或模型未获授权。");
+                    readOnly && workspace == MemberWorkspace.SharedRw)
+                    throw new UnauthorizedAccessException("接入工作区未获授权。");
                 var issuer = ownerIdentity with { Permissions = ownerIdentity.Permissions.Intersect(host.Agent!.Permissions) with
                     { Dispatch = policy, ModelGrants = ownerIdentity.Permissions.ModelGrants & host.GrantCeiling } };
                 var identity = issuer.Delegate(id, team.Id, "default", incoming.Agent.Permissions with
                     { Approval = incoming.Permissions.Level, Dispatch = dispatch, ModelGrants = incoming.Agent.Permissions.ModelGrants & incoming.GrantCeiling });
+                var delegated = identity.Permissions.Dispatch;
+                if (!delegated.IsModelAllowed(session.State.Model ?? "") || !delegated.AllowModelOverride && session.State.Model != parent.State.Model)
+                    throw new UnauthorizedAccessException("接入模型未获授权。");
                 var attached = new TeamMember(id, session.Info.Name ?? "member", command.Goal ?? team.Goal, "idle", owner.Id,
-                    workspace.ToWireName(), Identity: identity, Project: session.Info.ProjectPath, Tools: owner.Tools, Excluded: owner.Excluded);
+                    workspace.ToWireName(), Identity: identity, Project: session.Info.ProjectPath, Tools: owner.Tools, Excluded: owner.Excluded)
+                {
+                    UsageThrough = ((KernelEventLog)((NativeCSharpChatSession)session.Session.Chat).KernelEvents).Count,
+                };
                 attached = InitializeMember(attached, owner, identity.Permissions, settings, incoming: incoming.Agent.Permissions);
                 attached = ApplyPolicy(attached, command.Policy ?? new(), true, owner, settings, _services.Launches.Of(id), readOnly);
                 lock (_gate)

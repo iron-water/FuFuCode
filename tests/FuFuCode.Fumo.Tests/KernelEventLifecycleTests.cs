@@ -14,6 +14,8 @@ internal static class KernelEventLifecycleTests
         try
         {
             await InterruptedBatch(checks, dir);
+            await ProviderCallIds(checks, dir);
+            await LegacyCallIds(checks, dir);
             await SuspendedCall(checks, dir);
             await BeforeDispatch(checks, dir);
             await InboundProjection(checks, dir);
@@ -65,6 +67,106 @@ internal static class KernelEventLifecycleTests
         view = [batch];
         PureCSharpAgentEngine.RepairToolCallPairing(view, partial);
         checks.Check(view[1] is { Content: "legacy", ToolIsError: true, ToolExitCode: 7 }, "未带批次的旧 result 在原协议组内也能恢复");
+    }
+
+    private static async Task ProviderCallIds(Checks checks, string dir)
+    {
+        var log = new KernelEventLog();
+        var tool = new Capability(new(new(Call.Name, "test", "{}"), ToolEffect.Execute) { Suspendable = true },
+            (call, _) => Task.FromResult(new PureToolResult(call.Id, true, "") { Suspension = new("peer", Blocking: false) }));
+        var bus = new CapabilityBus(() => [tool], new KernelHost("test", dir)) { Observe = e => log.Append(e) };
+        var model = new Model { NextBatch = [Call, Call] };
+        var engine = new PureCSharpAgentEngine(bus, model) { Events = log, Parameters = new(RecentMessages: 1) };
+        int starts = 0;
+        var callbacks = new NativeAgentCallbacks { OnToolStarting = _ => starts++ };
+        var duplicate = await engine.RunObservedTurnAsync(Request, callbacks);
+        checks.Check(duplicate.Status == PureAgentTurnStatus.Failed && starts == 0 && !TerminalFacts.From(log.Read()).Dispatched &&
+            !log.Read().Any(e => e.Message?.ToolCalls != null), "同批重复 ID 在任何工具或协议消息开始前整批拒绝");
+
+        model.NextBatch = [Call];
+        await engine.RunObservedTurnAsync(Request, callbacks);
+        var first = log.PendingSuspensions.Single();
+        engine.ReloadGeneration();
+        checks.Check((await engine.CompactNowAsync()).Compacted && engine.GetState().History!.Any(m => m.EntryId == first.BatchId),
+            "非阻塞等待在换代及压缩后仍保护原始批次");
+        model.NextBatch = [Call with { Id = "other" }, Call];
+        var conflict = await engine.RunObservedTurnAsync(Request, callbacks);
+        var facts = TerminalFacts.From(log.Read());
+        checks.Check(conflict.Status == PureAgentTurnStatus.Failed && starts == 1 && log.PendingSuspensions.Single() == first &&
+            !facts.Dispatched && facts.Unknown.Count == 0 && !log.Read().Any(e => e.Kind == "result") &&
+            log.Read().Count(e => e.Message?.ToolCalls != null) == 1, "跨批未决 ID 冲突不派发同批其他工具，也不留下假结果或未知效应");
+        var answer = new KernelInbound("old-answer", "peer", "ok", Delivery: InboundDelivery.Reply, InReplyTo: Call.Id);
+        log.DeliverInbound(answer);
+        model.NextBatch = [Call];
+        await engine.RunObservedTurnAsync(Request, callbacks);
+        var next = log.PendingSuspensions.Single();
+        checks.Check(starts == 2 && next.BatchId != first.BatchId && log.DeliverInbound(answer).BatchId == first.BatchId &&
+            log.PendingSuspensions.Single() == next, "完成后允许复用，重投旧收据不解除新批次");
+        checks.Throws<InvalidOperationException>(() => log.DeliverInbound(answer with { Id = "late", BatchId = first.BatchId }),
+            "迟到的旧批次答复不能误解锁复用 ID 的调用");
+
+        // SDK 可绕过 PureCSharpAgentEngine 直接驱动循环，此时不能依赖引擎的 IsPending 接线。
+        var sdkLog = new KernelEventLog();
+        var sdkBus = new CapabilityBus(() => [tool], new KernelHost("test", dir)) { Observe = e => sdkLog.Append(e) };
+        var sdk = new NativeAgentLoop(model, sdkBus, maxIterations: 3);
+        var options = new LoopOptions
+        {
+            Describe = _ => tool.Descriptor,
+            RecordEvent = e => sdkLog.Append(e).Sequence,
+            OnToolCompleted = (_, _) => model.NextBatch = [Call],
+        };
+        model.NextBatch = [Call];
+        var repeated = await sdk.ExecuteLoopAsync([], Request.ToolNames, Request.ModelId, options);
+        checks.Check(repeated.Status == PureAgentTurnStatus.Failed && sdkLog.Read().Count(e => e.Kind == "dispatched") == 1 &&
+            sdkLog.PendingSuspensions.Count == 1, "SDK 直接驱动循环，未配置日志查询也不会在同轮再次派发未决 ID");
+        var tracked = options with { IsPending = sdkLog.IsPending, OnToolCompleted = null };
+        model.NextBatch = [Call];
+        checks.Check((await sdk.ExecuteLoopAsync([], Request.ToolNames, Request.ModelId, tracked)).Status == PureAgentTurnStatus.Failed,
+            "SDK 接入日志查询后跨回合阻止复用");
+        sdkLog.DeliverInbound(answer);
+        model.NextBatch = [Call];
+        checks.Check((await sdk.ExecuteLoopAsync([], Request.ToolNames, Request.ModelId, tracked)).Status == PureAgentTurnStatus.Completed &&
+            sdkLog.Read().Count(e => e.Kind == "dispatched") == 2, "SDK 跨回合确认答复后可以复用调用 ID");
+    }
+
+    private static async Task LegacyCallIds(Checks checks, string dir)
+    {
+        var path = Path.Combine(dir, "legacy-overlap.jsonl");
+        var old = new KernelEventLog();
+        old.Bind(path);
+        List<PureAgentMessage> view = [];
+        foreach (var batch in new[] { "finished", "first", "second" })
+        {
+            var assistant = new PureAgentMessage(PureAgentRole.Assistant, "", ToolCalls: [Call]) { EntryId = batch };
+            var message = new PureAgentMessage(PureAgentRole.Tool, batch, ToolCallId: Call.Id);
+            old.Append(new("message", Message: assistant));
+            if (batch == "finished") old.Append(new("result", Call: Call, Result: new(Call.Id, false, "old") { ExitCode = 17 }));
+            else old.Append(new("suspended", Call: Call, Result: new(Call.Id, true, "waiting")
+                { Suspension = new("peer", Blocking: false) }) { BatchId = batch });
+            old.Append(new("message", Message: message));
+            view.Add(assistant);
+            view.Add(message);
+        }
+        old.Append(new("generation") { Generation = 2, View = view });
+        old.Append(new("message", Message: new(PureAgentRole.Assistant, "tail")));
+        old.Append(new("resumed", Call: Call, Result: new(Call.Id, false, "ambiguous"), ExternalEffects: true));
+        var engine = new PureCSharpAgentEngine(modelClient: new Model()) { Parameters = new(RecentMessages: 1) };
+        var log = engine.Events;
+        log.Bind(path);
+        engine.RefreshView();
+        foreach (var messages in new[] { engine.GetState().History!, ContextRenderer.Transcript(log.Read()) })
+            checks.Check(messages[1].ToolExitCode == 17 && messages[3].ToolExitCode is null && messages[5].ToolIsError is null,
+                "旧转录与换代视图只在原协议组补结果，不串上批退出码");
+        var reply = new KernelInbound("legacy-reply", "peer", "ok", Delivery: InboundDelivery.Reply, InReplyTo: Call.Id);
+        checks.Throws<InvalidOperationException>(() => log.DeliverInbound(reply), "旧日志同 ID 歧义必须给出明确批次");
+        checks.Check(log.PendingSuspensions.Count == 2 && TerminalFacts.From(log.Read()).Unknown.Count == 0 &&
+            (await engine.CompactNowAsync()).Compacted && engine.GetState().History!.Count(m => m.ToolCallId == Call.Id) == 2,
+            "歧义 resumed 不释放任何旧协议组，压缩只淘汰已完成批次");
+        log.DeliverInbound(reply with { BatchId = "first" });
+        var replay = new KernelEventLog();
+        replay.Bind(path);
+        checks.Check(replay.PendingSuspensions.Single().BatchId == "second" &&
+            replay.DeliverInbound(reply with { Id = "second-reply" }).BatchId == "second", "明确指定批次后可以独立解除，重载后仅剩唯一等待");
     }
 
     private static async Task SuspendedCall(Checks checks, string dir)
@@ -141,6 +243,9 @@ internal static class KernelEventLifecycleTests
         var facts = TerminalFacts.From(log.Read());
         checks.Check(!facts.Dispatched && facts.Completed.Count == 0 && facts.Unknown.Count == 0,
             "审批拒绝不产生工具执行或未知副作用的事实");
+        var stopped = TerminalFacts.From([wait, new("resumed", Call: Call, Result: new(Call.Id, false, "stop"), ExternalEffects: true)]);
+        checks.Check(!stopped.Dispatched && stopped.Unknown.Count == 0 && stopped.Completed.Count == 0,
+            "旧无批次停止回执唯一命中审批时，不伪造已执行或未知效应");
         var interrupted = TerminalFacts.From([wait, new("dispatched", Call: Call, ExternalEffects: true), resumed]);
         checks.Check(interrupted.Unknown.Contains(Call.Id) && interrupted.Completed.Count == 0,
             "审批通过后若实际派发被中断，审批答复不能冒充工具执行回执");
@@ -219,7 +324,8 @@ internal static class KernelEventLifecycleTests
         var bus = new CapabilityBus(() => [tool], host) { Observe = e => log.Append(e) };
         Task<PureToolResult>? observed = null;
         KernelInbound? pending = null;
-        var engine = new PureCSharpAgentEngine(bus, new Model(issueCall: true))
+        var model = new Model(issueCall: true);
+        var engine = new PureCSharpAgentEngine(bus, model)
         {
             Events = log,
             PollInbound = () => Interlocked.Exchange(ref pending, null),
@@ -243,6 +349,12 @@ internal static class KernelEventLifecycleTests
             log.Read().Single(e => e.ConsumedInboundId == "steer").Message?.Content == "new question" &&
             !log.IsBlocked && observed is not null && !done.Task.IsCompleted,
             "插话通过统一入站通道消费，非阻塞挂起不等后台任务结束");
+        model.NextBatch = [Call];
+        var conflict = await engine.RunTurnAsync(Request).WaitAsync(TimeSpan.FromSeconds(3));
+        checks.Check(conflict.Status == PureAgentTurnStatus.Failed && log.PendingSuspensions.Single() == wait &&
+            log.Read().Count(e => e.Kind == "dispatched") == 1, "后台持有同 ID 时拒绝另一批，不进入容量队列");
+        checks.Throws<InvalidOperationException>(() => log.DeliverInbound(new("spoof", "peer", "not a result",
+            Delivery: InboundDelivery.Reply, InReplyTo: Call.Id, BatchId: wait.BatchId)), "普通答复不能代替后台真实结果解除等待");
         var recovered = new KernelEventLog();
         recovered.Bind(path);
         var abandoned = recovered.Read().Append(new("turn-started"));
@@ -274,12 +386,13 @@ internal static class KernelEventLifecycleTests
 
     private sealed class Model(bool issueCall = false, bool fail = false) : IPureModelClient
     {
+        public IReadOnlyList<PureToolCall>? NextBatch { get; set; } = issueCall ? [Call] : null;
         public Task<PureModelResponse> GenerateAsync(PureModelRequest request, CancellationToken ct = default)
         {
             if (fail) throw new InvalidOperationException("模拟模型失败");
-            var tools = issueCall;
-            issueCall = false;
-            return Task.FromResult(tools ? PureModelResponse.FromToolCalls([Call]) : PureModelResponse.FromText("ok"));
+            var tools = NextBatch;
+            NextBatch = null;
+            return Task.FromResult(tools is not null ? PureModelResponse.FromToolCalls(tools) : PureModelResponse.FromText("ok"));
         }
     }
 

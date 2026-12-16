@@ -59,7 +59,7 @@ internal sealed partial class HubSession
         if (batch?.ToolCalls?.Any(c => c.Id == callId) != true)
             throw new InvalidOperationException("无法将等待绑定到当前工具批次。");
         var teams = _services.Teams!;
-        var teamId = await teams.HumanTeamAsync(Info, native.Host!, token).ConfigureAwait(false);
+        var teamId = await teams.HumanTeamAsync(Info, native.Host!, log.Count, token).ConfigureAwait(false);
         var approval = request.Method == "confirm";
         var fingerprint = approval ? SecurityToolDispatcher.ApprovalFingerprint : null;
         if (approval && fingerprint is null) throw new InvalidOperationException("审批已不在工具派发前阶段。");

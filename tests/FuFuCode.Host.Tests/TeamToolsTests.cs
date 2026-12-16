@@ -47,6 +47,10 @@ internal static class TeamToolsTests
         checks.Throws<UnauthorizedAccessException>(() => TeamTools.Parse(new("id", "board", "{}"), "msg"), "reject route mismatch");
         var batch = Parse("team", """{"action":"summon","tasks":[{"prompt":"review","workspace":"shared_ro"}]}""");
         checks.Equal("shared_ro", batch.Tasks!.Single().Workspace, "map team tasks");
+        var selected = Parse("team", """{"action":"summon","tasks":[{"prompt":"docs","model":"local","effort":"max"}]}""");
+        checks.Check(selected.Tasks is [{ Model: "local", Effort: "max" }], "task selection round trips through the model tool");
+        checks.Throws<ArgumentException>(() => Parse("team", """{"action":"policy","memberId":"child","policy":{"nonTransferable":{"fields":"Tools"}}}"""),
+            "only a human can edit per-field transfer rules");
         var ask = Parse("msg", """{"action":"ask","memberId":"parent","body":"help","blocking":false}""");
         checks.Equal("call-1", ask.Id, "ask uses kernel call id");
         var pending = new TeamResult([], "suspended");

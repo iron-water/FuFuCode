@@ -8,6 +8,11 @@ internal sealed partial class TeamRuntime
     // This wait belongs to the host. It has no model tool batch and never answers a member's K1 call.
     private const string LifetimeWait = "host.window";
 
+    internal bool HasWindowBarrier(string teamId)
+    {
+        lock (_gate) return _pausedWaitTeams.Contains(teamId);
+    }
+
     internal async Task SetLifetimeAsync(string teamId, string action)
     {
         var token = _shutdown.Token;
@@ -26,12 +31,30 @@ internal sealed partial class TeamRuntime
             default: throw new ArgumentOutOfRangeException(nameof(action));
         }
 
-        if (action == "resume")
+        // Establish the window barrier before loading any sessions. A queued callback or K1
+        // handoff can only win before this point, never halfway through suspending the team.
+        await _handoff.WaitAsync(token).ConfigureAwait(false);
+        try
         {
-            // A crash after settling a child can precede the K1 reply to its waiter. Re-check
-            // dependencies before replaying intents, without bypassing the window/unknown gate.
-            lock (_gate) WakeWaitersLocked(Get(teamId), [], deferAdmission: true);
+            lock (_gate)
+            {
+                team = Get(teamId);
+                if (action == "suspend")
+                {
+                    _pausedWaitTeams.Add(teamId);
+                    foreach (var member in team.Members) DisarmWaitLocked(member.Id);
+                }
+                else
+                {
+                    _pausedWaitTeams.Remove(teamId);
+                    // Recover missed completions and expired deadlines as durable intents first.
+                    // An unanswered wait retains its original UTC deadline, never a fresh budget.
+                    team = WakeWaitersLocked(team, [], deferAdmission: true);
+                    foreach (var member in team.Members) ArmWaitLocked(teamId, member);
+                }
+            }
         }
+        finally { _handoff.Release(); }
         foreach (var candidate in team.Members)
         {
             if (action == "suspend" ? candidate.State != "running" : candidate.State != "suspended") continue;
@@ -40,7 +63,8 @@ internal sealed partial class TeamRuntime
             {
                 if (session.Session.Chat is not NativeCSharpChatSession { KernelEvents: KernelEventLog log } native) continue;
                 var unowned = action == "resume" && HasUnownedEffects(session, native);
-                if (action == "resume" && !unowned && TryReconcileSettlement(teamId, candidate, session, log)) continue;
+                if (action == "resume" && !unowned &&
+                    await TryReconcileSettlementAsync(teamId, candidate, session, log).ConfigureAwait(false)) continue;
                 TeamNotice? wake = null;
                 var wakeups = new List<TeamNotice>();
                 lock (_gate)
@@ -50,7 +74,16 @@ internal sealed partial class TeamRuntime
                     var marker = log.PendingSuspensions.FirstOrDefault(e => e.Detail == teamId && e.Call?.Name == LifetimeWait);
                     if (action == "suspend")
                     {
-                        if (member.State != "running" || member.WaitCall != null || member.WaitingFor != null || log.IsBlocked) continue;
+                        if (member.State != "running" || member.WaitCall != null || member.WaitingFor != null) continue;
+                        if (log.IsBlocked)
+                        {
+                            // The reply intent may have changed the member to running just before
+                            // the window closed. Its existing K1 is the barrier until resume.
+                            if (log.PendingSuspensions.Any(e => e.Call?.Name == CapabilityNames.Team &&
+                                e.Result?.Suspension?.Blocking == true))
+                                Save(Replace(current, member with { State = "suspended" }), "suspended");
+                            continue;
+                        }
                         // The loop checks IsBlocked only after the complete tool batch and checkpoint. No cancellation
                         // token is signalled, so a tool already dispatched can still record its actual result.
                         Save(Replace(current, member with { State = "suspended" }), "suspended");
@@ -90,7 +123,7 @@ internal sealed partial class TeamRuntime
                             log.IsBlocked && pending?.Delivery != "reply") continue;
 
                         // A quick reopen merely disarms the barrier. The current turn will keep its original slot.
-                        if (session.State.Busy && marker != null)
+                        if (session.State.Busy && marker != null && pending?.Delivery != "reply")
                         {
                             Save(Replace(current, member with { State = "running" }), "resumed");
                             continue;

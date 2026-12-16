@@ -7,7 +7,7 @@ internal sealed partial class TeamRuntime
 {
     // A conversation may ask before its first summon. Use the same creation gate as summon/attach:
     // one conversation must not acquire two competing operator identities or inboxes.
-    internal async Task<string> HumanTeamAsync(HostSessionInfo info, KernelHost host, CancellationToken token)
+    internal async Task<string> HumanTeamAsync(HostSessionInfo info, KernelHost host, long usageThrough, CancellationToken token)
     {
         await _creation.WaitAsync(token).ConfigureAwait(false);
         try
@@ -28,9 +28,9 @@ internal sealed partial class TeamRuntime
                 var id = Key();
                 var root = new TeamMember(info.Id, info.Name ?? "operator", info.Name ?? "对话", "running", null,
                     "shared_rw", Identity: identity with { TeamId = id, Permissions = identity.Permissions with
-                        { Approval = host.Permissions.Level } }, Project: info.ProjectPath);
+                        { Approval = host.Permissions.Level } }, Project: info.ProjectPath) { UsageThrough = usageThrough };
                 return Save(new(id, root.Goal, DateTimeOffset.UtcNow, [root], [], [], [], new(0,0,0,0,0,0,0,0,0),
-                    Headless: true), "created").Id;
+                    Headless: !Hooks.HasInteractiveSubscriber(info.Id)), "created").Id;
             }
         }
         finally { _creation.Release(); }
@@ -73,7 +73,7 @@ internal sealed partial class TeamRuntime
             var inbox = team.Inbox.Where(n => n.From != session || n.Id != id || n.Delivery != delivery).ToArray();
             if (inbox.Length == team.Inbox.Length && !(approval && stopped)) return;
             if (stopped && !approval && member.WaitCall == id)
-                member = member with { WaitCall = null, WaitingFor = null };
+                member = member with { WaitCall = null, WaitingFor = null, WaitDeadline = null };
             if (member.State == "suspended" && member.WaitCall == null && member.WaitingFor == null &&
                 !inbox.Any(n => n.From == session && n.Delivery is "approval" or "ask"))
                 member = member with { State = stopped ? "idle" : "running" };

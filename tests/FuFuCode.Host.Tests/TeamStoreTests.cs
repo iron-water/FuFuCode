@@ -1,3 +1,4 @@
+using System.Text.Json;
 using FuFuCode.Core.Backend;
 using FuFuCode.Core.Hosting;
 using FuFuCode.Daemon;
@@ -102,9 +103,116 @@ internal static class TeamStoreTests
             }
             using (var store = new TeamStore(root))
                 check.Check(store.List().All(t => t.Id != "team9"), "Labmen deleted team stays deleted after restart");
+            CheckIndex(check, Path.Combine(root, "projection"), initial);
             File.AppendAllText(log, "broken\n");
             check.Throws<InvalidDataException>(() => new TeamStore(root).Dispose(), "Labmen refuses to skip malformed committed events");
         }
         finally { Directory.Delete(root, true); }
+    }
+
+    private static void CheckIndex(Checks check, string root, TeamSnapshot initial)
+    {
+        var path = Path.Combine(root, "teams", "index.sqlite");
+        object? Sql(string sql)
+        {
+            using var db = new SqliteConnection(new SqliteConnectionStringBuilder
+                { DataSource = path, Mode = SqliteOpenMode.ReadWrite, Pooling = false }.ToString());
+            db.Open();
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = sql;
+            return cmd.ExecuteScalar();
+        }
+        string Dump() => (string)Sql("""
+            SELECT json_array(
+                (SELECT json_group_array(json_array(id,updated,goal,bill)) FROM (SELECT * FROM teams ORDER BY id)),
+                (SELECT json_group_array(json_array(team,kind,position,data)) FROM (SELECT * FROM items ORDER BY team,kind,position)))
+            """)!;
+
+        string expected, indexed;
+        using (var store = new TeamStore(root))
+        {
+            var start = initial.Updated;
+            var prior = store.Append("t", "created", initial with
+            {
+                Members = [.. initial.Members, .. Enumerable.Range(0, 64).Select(i => new TeamMember($"m{i}", "M", "read", "idle", "a", "shared_ro"))],
+                Board = Enumerable.Range(0, 128).Select(i => new BoardEntry($"p{i}", "a", start, $"title{i}", $"body{i}")).ToArray(),
+                Inbox = Enumerable.Range(0, 64).Select(i => new TeamNotice($"n{i}", "a", "b", "msg", "passive", start)).ToArray()
+            });
+            // Observe actual row writes rather than asserting a timing threshold on a shared machine.
+            Sql("""
+                CREATE TABLE touched(kind TEXT);
+                CREATE TRIGGER inserted AFTER INSERT ON items BEGIN INSERT INTO touched VALUES(NEW.kind); END;
+                CREATE TRIGGER updated AFTER UPDATE ON items BEGIN INSERT INTO touched VALUES(NEW.kind); END;
+                """);
+            var last = prior.Members[^1] with { State = "waiting", WaitingFor = "a", Tools = ["read_file"], Excluded = ["write_file"] };
+            prior.Members[^1] = last;
+            var note = new TeamNotice("x", "b", "a", "see", "passive", start, Refs: ["link"]);
+            var entry = new BoardEntry("p", "b", start, "new title", "not indexed", ["link"], ["tag"], ["p0"]);
+            var saved = store.Append("t", "board", prior with
+            {
+                Updated = start.AddSeconds(1), Inbox = [.. prior.Inbox, note], Board = [.. prior.Board, entry]
+            });
+            check.Equal("board,member,notice", Sql("SELECT group_concat(kind) FROM (SELECT kind FROM touched ORDER BY kind)") as string,
+                "Labmen incrementally indexes only changed positions across a large snapshot");
+            check.Equal("a", Sql("SELECT waiting_for FROM members WHERE team='t' AND id='m63'") as string,
+                "Labmen member index exposes the latest wait graph");
+            last.Tools![0] = "changed";
+            store.Binding("m63")!.Tools![0] = "changed";
+            saved.Members[^1].Excluded![0] = "changed";
+            note.Refs![0] = entry.Refs![0] = saved.Board[^1].Tags![0] = entry.Supersedes![0] = "changed";
+            var next = store.Get("t")!;
+            check.Check(next.Members[^1] is { Tools: ["read_file"], Excluded: ["write_file"] } && next.Inbox[^1].Refs is ["link"] &&
+                next.Board[^1] is { Refs: ["link"], Tags: ["tag"], Supersedes: ["p0"] }, "Labmen detaches changed arrays in both directions");
+            check.Throws<ArgumentException>(() => store.Append("t", "attach", next with { Members = [.. next.Members, next.Members[0]] }),
+                "Labmen incremental member validation rejects a duplicate of a retained slot");
+            check.Throws<ArgumentException>(() => store.Append("t", "attach", next with { Members = [next.Members[^1], next.Members[^1]] }),
+                "Labmen incremental member validation rejects duplicate replacements");
+            var compact = store.Append("t", "policy", next with
+            {
+                Updated = start.AddSeconds(2), Goal = "changed goal", Members = [next.Members[1], next.Members[0], next.Members[^1]],
+                Inbox = [next.Inbox[^1]], Board = [next.Board[1], next.Board[^1]], Edges = []
+            });
+            check.Check(store.Binding("a")?.Name == "A" && store.Binding("b")?.Name == "B" && store.Binding("m63")?.WaitingFor == "a" &&
+                store.ForMember("m62") == null, "Labmen swaps, moves and trims member bindings atomically");
+            check.Equal(0L, (long)Sql("SELECT count(*) FROM items WHERE kind='board' AND data LIKE '%not indexed%'")!,
+                "Labmen board index does not store bodies");
+            expected = JsonSerializer.Serialize(compact);
+            indexed = Dump();
+        }
+
+        foreach (var fault in new[] { "missing", "old", "corrupt", "stale" })
+        {
+            switch (fault)
+            {
+                case "missing": File.Delete(path); break;
+                case "old": Sql("PRAGMA user_version=0; DROP TABLE items; CREATE TABLE items(legacy TEXT);"); break;
+                case "corrupt": File.WriteAllText(path, "not SQLite"); break;
+                case "stale": Sql("DELETE FROM items; UPDATE teams SET goal='stale',updated=0;"); break;
+            }
+            using var store = new TeamStore(root);
+            check.Equal((long)TeamIndex.SchemaVersion, (long)Sql("PRAGMA user_version")!, $"Labmen restores the {fault} index schema");
+            check.Equal(indexed, Dump(), $"Labmen rebuilt {fault} index equals incremental projection, including all item positions and bill");
+            check.Equal(expected, JsonSerializer.Serialize(store.List().Single()), $"Labmen replays the same team with a {fault} index");
+        }
+
+        using (var store = new TeamStore(root))
+        {
+            Sql("UPDATE teams SET id='orphan'");
+            check.Equal("t", store.List().Single().Id, "Labmen falls back to replay when a live index points at an unknown team");
+            var log = Directory.EnumerateFiles(root, "team.jsonl", SearchOption.AllDirectories).Single();
+            File.AppendAllText(log, "incomplete");
+            check.Throws<IOException>(() => store.Append("t", "lifetime", store.Get("t")! with { KeepAlive = "cancel" }),
+                "Labmen refuses an external journal length change even without an index");
+        }
+        using (var store = new TeamStore(root))
+        {
+            check.Equal(expected, JsonSerializer.Serialize(store.Get("t")), "Labmen removes only the uncommitted suffix on restart");
+            Sql("DELETE FROM teams");
+            var saved = store.Append("t", "lifetime", store.Get("t")! with { KeepAlive = "finish" });
+            check.Equal("finish", store.List().Single().KeepAlive, "Labmen index failure after log commit cannot hide the team or reject the command");
+            expected = JsonSerializer.Serialize(saved);
+        }
+        using var replay = new TeamStore(root);
+        check.Equal(expected, JsonSerializer.Serialize(replay.ForMember("m63")), "Labmen replays a committed transition after index failure");
     }
 }

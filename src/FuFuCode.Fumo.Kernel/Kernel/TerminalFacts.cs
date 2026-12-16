@@ -7,37 +7,36 @@ public sealed record TerminalFacts(bool Dispatched, IReadOnlyList<string> Comple
     public static TerminalFacts From(IEnumerable<KernelEvent> events)
     {
         HashSet<string> started = [], done = [], external = [], unknown = [];
-        HashSet<string> waiting = [];
-        HashSet<(string? Batch, string Call)> approvals = [], orphaned = [];
+        HashSet<string> inFlight = [];
+        var pending = new SuspensionIndex();
         HashSet<int> processes = [];
         foreach (var e in events)
         {
-            if (e.Kind == "turn-started") { started.Clear(); done.Clear(); external.Clear(); unknown.Clear(); waiting.Clear(); }
+            if (e.Kind == "turn-started") { started.Clear(); done.Clear(); external.Clear(); unknown.Clear(); inFlight.Clear(); }
             if (e.Call is not { } call) continue;
-            // 审批答复不是执行回执：拒绝不算完成，批准后只认真实派发/执行标记，不能遮住中断的副作用。
-            if (e.Kind == "suspended" && e.Result?.Suspension?.BeforeApproval == true)
-            {
-                approvals.Add((e.BatchId, call.Id));
-                continue;
-            }
-            if (e.Kind == "resumed" && approvals.Remove((e.BatchId, call.Id))) continue;
             if (e.Kind == "suspended")
             {
-                waiting.Add(call.Id);
+                pending.Add(e);
+                if (e.Result?.Suspension?.BeforeApproval == true) continue;
+                inFlight.Remove(call.Id);
                 done.Remove(call.Id);
-                // 后台可能跨过多个回合；重开后没有任务所有者，不能像人工等待一样排除未知效应。
-                // 旧 run_command 日志还没有独立的后台标记。
-                if (e.ExternalEffects && e.Result?.Suspension is { Blocking: false, HasBackgroundOwner: false } wait &&
-                    (wait.Background || call.Name == "run_command")) orphaned.Add((e.BatchId, call.Id));
             }
-            if (e.Kind == "dispatched") { started.Add(call.Id); done.Remove(call.Id); if (e.ExternalEffects) external.Add(call.Id); }
+            if (e.Kind == "dispatched")
+            {
+                started.Add(call.Id);
+                done.Remove(call.Id);
+                // External 是本回合累计事实，不能让后续复用同一 ID 的只读调用继承未知效应。
+                if (e.ExternalEffects) { external.Add(call.Id); inFlight.Add(call.Id); }
+            }
             if (e.Kind is "resumed" or "executed")
             {
+                // 审批答复不是执行回执，也不能用错批次或歧义答复掩盖真正未决的外部调用。
                 if (e.Kind == "resumed")
                 {
-                    waiting.Remove(call.Id);
-                    orphaned.Remove((e.BatchId, call.Id));
+                    var wait = pending.Resume(e);
+                    if (wait is null || wait.Result?.Suspension?.BeforeApproval == true) continue;
                 }
+                else inFlight.Remove(call.Id);
                 done.Add(call.Id);
                 if (e.ExternalEffects && e.Result?.Success != true) unknown.Add(call.Id);
             }
@@ -45,8 +44,11 @@ public sealed record TerminalFacts(bool Dispatched, IReadOnlyList<string> Comple
             if (e.ProcessId is { } pid && e.Kind == "process-started") processes.Add(pid);
             if (e.ProcessId is { } ended && e.Kind == "process-exited") processes.Remove(ended);
         }
-        unknown.UnionWith(external.Except(done).Except(waiting));
-        unknown.UnionWith(orphaned.Select(key => key.Call));
+        unknown.UnionWith(inFlight);
+        // 后台等待跨回合；重开无任务所有者时标未知。旧 run_command 日志没有独立的后台标记。
+        foreach (var entry in pending.Entries)
+            if (entry.ExternalEffects && entry.Result?.Suspension is { Blocking: false, BeforeApproval: false, HasBackgroundOwner: false } wait &&
+                (wait.Background || entry.Call!.Name == "run_command")) unknown.Add(entry.Call!.Id);
         return new(started.Count > 0, [.. done], [.. external], [.. unknown], [.. processes]);
     }
 }

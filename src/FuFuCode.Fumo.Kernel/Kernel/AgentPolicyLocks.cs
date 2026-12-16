@@ -15,7 +15,7 @@ public enum AgentPolicyField
     All = ((1 << 17) - 1) | AllowMaxDepthOverride | AllowApprovalOverride | MaxTurnsCeiling | Transferable,
 }
 
-/// <summary>值与锁相互独立。默认全部未锁，锁定 0 和锁定 1 使用同一条变更检查。</summary>
+/// <summary>锁与不可传递项各用独立的同形掩码。默认均为空；锁定 0 和锁定 1 使用同一条变更检查。</summary>
 public readonly record struct AgentPolicyLocks(
     AgentPolicyField Fields = AgentPolicyField.None,
     AgentGrants Grants = AgentGrants.None,
@@ -29,7 +29,7 @@ public readonly record struct AgentPolicyLocks(
         if ((Fields & ~AgentPolicyField.All) != 0 || (Grants & ~AgentGrants.All) != 0 ||
             (Edges & ~AgentEdges.All) != 0 || (Effects & ~ToolEffect.All) != 0 ||
             (Workspaces & ~MemberWorkspaceFlags.All) != 0 || (ModelGrants & ~ModelGrant.All) != 0)
-            throw new ArgumentException("含未知权限锁。");
+            throw new ArgumentException("含未知权限掩码。");
     }
 
     public AgentPolicyLocks Union(AgentPolicyLocks other) => new(Fields | other.Fields, Grants | other.Grants,
@@ -52,7 +52,7 @@ public readonly record struct AgentPolicyLocks(
         if (Fields == AgentPolicyField.None) return;
         Check(AgentPolicyField.Approval, before.Approval != after.Approval);
         Check(AgentPolicyField.RequirePublishCheck, before.RequirePublishCheck != after.RequirePublishCheck);
-        Check(AgentPolicyField.Transferable, before.Transferable != after.Transferable);
+        Check(AgentPolicyField.Transferable, before.Transferable != after.Transferable || before.NonTransferable != after.NonTransferable);
         if (Has(AgentPolicyField.Tools)) Check(AgentPolicyField.Tools, !SameSet(previousTools, tools, StringComparer.Ordinal));
         Check(AgentPolicyField.Enabled, a.Enabled != b.Enabled);
         Check(AgentPolicyField.AllowAttach, a.AllowAttach != b.AllowAttach);

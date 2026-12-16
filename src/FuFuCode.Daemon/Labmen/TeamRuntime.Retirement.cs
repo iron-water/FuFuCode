@@ -45,6 +45,8 @@ internal sealed partial class TeamRuntime
                             _services.Launches.Forget(member.Id);
                         }
                         _store.Delete(id);
+                        _pausedWaitTeams.Remove(id);
+                        foreach (var member in team.Members) DisarmWaitLocked(member.Id);
                         foreach (var key in _routeTimes.Keys.Where(k => k.Team == id).ToArray()) _routeTimes.Remove(key);
                         _changed.TrySetResult();
                         _changed = Signal();
@@ -71,7 +73,7 @@ internal sealed partial class TeamRuntime
         {
             return command.Action == "export"
                 ? await ExportAsync(team, command.MemberId, actor, token).ConfigureAwait(false)
-                : Publish(team, Require(command.MemberId), actor, token, command.VerifiedGeneration);
+                : Publish(team, Require(command.MemberId), actor, token, command.VerifiedGeneration, command.Id);
         }
         finally
         {

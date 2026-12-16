@@ -91,6 +91,9 @@ public sealed class NativeAgentLoop
             }
             return consumed;
         }
+        // SDK 可以直接驱动循环。没有接入日志查询时，本轮已交出的等待也不能被下一批重复派发。
+        HashSet<string>? localPending = null;
+        bool IsPending(string id) => options.IsPending?.Invoke(id) ?? localPending?.Contains(id) == true;
         var allToolResults = new List<PureToolResult>();
         PureUsage? lastUsage = null;
         var iterations = 0;
@@ -222,17 +225,22 @@ public sealed class NativeAgentLoop
                     Usage: lastUsage);
             }
 
-            // 2. 模型请求调用工具：先将带有 ToolCalls 的 Assistant 消息入库
-            if (response.ToolCalls.Any(c => string.IsNullOrWhiteSpace(c.Id)) ||
-                response.ToolCalls.Select(c => c.Id).Distinct(StringComparer.Ordinal).Count() != response.ToolCalls.Count)
+            // 2. 先冻结并校验整批，再写 Assistant。不能让冲突 ID 先进入协议历史、审批或工具开始回调。
+            var callList = Array.AsReadOnly(response.ToolCalls.ToArray());
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var call in callList)
             {
-                options.RecordEvent?.Invoke(new("request-failed", Detail: "模型返回无效的工具调用") { Usage = response.Usage });
-                return new(PureAgentTurnStatus.Failed, response, allToolResults, "模型返回了空或重复的工具调用 ID。");
+                string? error = string.IsNullOrWhiteSpace(call.Id) || !ids.Add(call.Id)
+                    ? "模型返回了空或重复的工具调用 ID。"
+                    : IsPending(call.Id) ? "调用 ID 正在等待答复，请使用新的 ID。" : null;
+                if (error is null) continue;
+                options.RecordEvent?.Invoke(new("request-failed", Detail: error) { Usage = response.Usage });
+                return new(PureAgentTurnStatus.Failed, response, allToolResults, error);
             }
             var assistantToolMsg = new PureAgentMessage(
                 PureAgentRole.Assistant,
                 response.Text ?? "",
-                ToolCalls: response.ToolCalls,
+                ToolCalls: callList,
                 Usage: response.Usage)
             {
                 EntryId = context.ResponseId,
@@ -247,7 +255,7 @@ public sealed class NativeAgentLoop
             //    索引遍历响应中的调用快照；历史在循环中追加不影响正在遍历的 callList。
             if (_toolDispatcher is null)
             {
-                foreach (var call in response.ToolCalls)
+                foreach (var call in callList)
                 {
                     var failRes = new PureToolResult(call.Id, false, "当前未配置工具调度器，无法执行工具。");
                     allToolResults.Add(failRes);
@@ -262,12 +270,13 @@ public sealed class NativeAgentLoop
             }
             else
             {
-                var callList = response.ToolCalls;
 
                 void Record(PureToolCall call, PureToolResult result)
                 {
                     result = result with { Id = call.Id };
                     allToolResults.Add(result);
+                    if (result.Suspension is not null && options.IsPending is null)
+                        (localPending ??= new(StringComparer.Ordinal)).Add(call.Id);
                     var descriptor = Describe(call);
                     var sequence = result.Suspension is null
                         ? options.RecordEvent?.Invoke(new("result", Call: call, Result: result, ExternalEffects: descriptor.ExternalEffects)
@@ -295,7 +304,7 @@ public sealed class NativeAgentLoop
                 async Task<PureToolResult> ExecuteOneAsync(PureToolCall call, CancellationToken toolToken)
                 {
                     toolToken.ThrowIfCancellationRequested();
-                    if (options.IsPending?.Invoke(call.Id) == true)
+                    if (IsPending(call.Id))
                         return new(call.Id, false, "调用 ID 正在等待答复，请使用新的 ID。");
                     if (Denied(call) is { } denied) return denied;
                     var needsApproval = !Describe(call).PlanSafeFor(call);

@@ -69,6 +69,203 @@ internal static class LabmenTests
         Check(forkFooter.Contains("[P 发布]"), "Fork member exposes publish action in topology footer");
         var resultInboxFooter = string.Join("\n", new LabmenView([forkTeam], "fk", "fw", "res", Inbox: true).Render(110, 22).Rows.Select(r => r.Text));
         Check(!resultInboxFooter.Contains("[Enter 回复提问]"), "Non-ask result notice hides reply prompt in inbox footer");
+        var check = new TeamNotice("review", "host", "human", "核对验收与版本 g2", "publish_check", now, Refs: ["branch", "g1", "g2", "fw"]);
+        var review = forkTeam with { Inbox = [check] };
+        HashSet<(string Team, string Id)>? seen = null;
+        Check(!LabmenView.UpdateNotices([forkTeam], ref seen) && LabmenView.UpdateNotices([review], ref seen) &&
+            !LabmenView.UpdateNotices([review], ref seen), "Seed old results silently and notify once for new items");
+        seen = null;
+        Check(LabmenView.UpdateNotices([review], ref seen), "An unanswered publication check needs attention at startup");
+        var pending = new LabmenView([review], Inbox: true).PrepareAction(ConsoleKey.Enter, "op");
+        Check(pending.Pending == new TeamCommand("publish", "fk", "fw", Id: "review", VerifiedGeneration: "g2") &&
+            pending.Render(100, 18).Mouse!.LabmenHits!.Any(h => h.Action == "Y" && h.Confirmation == pending.Pending) &&
+            pending.Render(14, 4).Mouse!.LabmenHits!.All(h => h.Action != "Y"), "Review before publication, never attest a clipped prompt");
+        Check(pending.Refresh([review with { Inbox = [check with { Id = "replacement" }] }], "fk").Pending == null &&
+            (review with { Inbox = [] }).PublicationConfirmation(check) == null, "A replaced or withdrawn request cannot inherit confirmation");
+
+        var alert = new TeamNotice("watch", "host", "human", "collision", "conflict", now, Refs: ["path", "op", "fw"]);
+        var conflict = forkTeam with { Inbox = [alert] };
+        var item = new LabmenView([conflict], Inbox: true);
+        var confirm = item.PrepareAction(ConsoleKey.Enter, "op");
+        Check(Text(item.Render(100, 18)).Contains("解除冲突提示") && Text(confirm.Render(100, 18)).Contains("不会合并文件") &&
+            confirm.ConfirmedAction("op") == new TeamCommand("resolve_conflict", "fk", Id: "watch"),
+            "Acknowledge an exact conflict fact without changing the workspace");
+        Check(confirm.Refresh([conflict with { Inbox = [alert with { Id = "new" }] }], "fk").Pending == null &&
+            new LabmenView([conflict with { Inbox = [alert with { From = "fw" }] }], Inbox: true).InboxAction == null &&
+            new LabmenView([forkTeam], "fk", "fw").PrepareAction(ConsoleKey.A, "ordinary").Pending == null,
+            "A different fact or member text cannot inherit confirmation; an isolated member cannot attach a human session");
+
+        var nested = team with
+        {
+            Members = [.. team.Members, new("cc", "检查者👩‍💻", "review", "failed", "bb", "shared_ro"),
+                new("dd", "worker", "continue", "running", "bb", "shared_rw"),
+                new("ee", "peer", "feedback", "idle", "aa", "shared_ro")],
+            Edges = [.. team.Edges, new("cc", "ee", "peer"), new("aa", "ee", "introduction"),
+                new("ee", "cc", "conflict"), new("aa", "bb", "peer", Expires: now)]
+        };
+        Canvas(nested);
+        HumanActions(team);
+        Bill(team);
+        Controller(nested);
+    }
+
+    private static string Text(TerminalFrame frame) => string.Join('\n', frame.Rows.Select(r => r.Text));
+
+    private static void Canvas(TeamSnapshot team)
+    {
+        var collapsed = new LabmenView([team]).Move(1);
+        var topology = collapsed.Topology;
+        Check(topology.Nodes.Single(n => n.Member.Id == "bb") is
+            { Collapsed: true, Descendants: 2, ActiveDescendants: 1, AttentionDescendants: 1 } &&
+            collapsed.Move(1).Member?.Id == "ee", "Hidden children aggregate in one navigable node");
+        Check(topology.Edges.Single(e => e.Kind == "peer") is { From: "bb", To: "ee" } &&
+            topology.Edges.Any(e => e is { Kind: "wait", From: "bb", To: "aa" }),
+            "Use shared projected links including implicit waits, collapsed endpoints and expiry");
+        var frame = collapsed.Render(148, 28);
+        var graph = string.Join('\n', frame.Rows.Skip(3).Take(20).Select(r => r.Text));
+        Check(graph.Contains("▸ ×2") && graph.Contains("●1 !1") && !graph.Contains("检查者") &&
+            graph.Contains('╔') && graph.Contains('┌') && graph.Contains('▶') && graph.Contains('▲') &&
+            graph.Contains('▼') && graph.Contains('W') && graph.Contains('P') && graph.Contains('I'),
+            "Orthogonal canvas draws real nodes, collapsed totals and distinct directed secondary links");
+        var fold = frame.Mouse!.LabmenHits!.First(h => h.Action == "fold:bb");
+        var click = MouseInput.HitTest(frame.Mouse, new(0, fold.Start, fold.Row, false, MouseWheel.None, false, true));
+        var open = collapsed.Click(click.Action!);
+        var expanded = open.Render(148, 28);
+        Check(expanded.Rows.Any(r => r.Spans?.Any(s => s.Ink == Ink.Error && s.Text.Contains("检查者")) == true) &&
+            expanded.Rows.Any(r => r.Spans?.Any(s => s.Ink == Ink.Selection && s.Text.Contains("parser")) == true),
+            "Expand via hit test; keep the selection separate from an exceptional child");
+        var deep = open.Move(1);
+        var refreshed = deep.Refresh([team with { Members = [.. team.Members.Reverse()] }], team.Id);
+        Check(refreshed.Member?.Id == "cc" && refreshed.Topology.Nodes.Any(n => n.Member.Id == "cc") &&
+            refreshed.Click("fold:bb").Member?.Id == "bb" && collapsed.Topology.Nodes.Length == 3,
+            "A reordered push retains focus and expansion without mutating earlier views");
+        var implicitWait = team with { Members = [team.Members[0] with { WaitCall = "all" }, .. team.Members.Skip(1)] };
+        Check(Text(new LabmenView([implicitWait]).Render(148, 28)).Contains("等待 → parser"),
+            "Implicit wait-all shows active targets from the projection");
+
+        var large = team with
+        {
+            Members = [team.Members[0], .. Enumerable.Range(0, 35).Select(i =>
+                new TeamMember("m" + i, $"多字节👩‍💻成员{i}\u001b[2J", "", "running", "aa", "shared_ro"))],
+            Edges = [], Inbox = []
+        };
+        var big = new LabmenView([large]);
+        var viewport = big.Render(96, 20);
+        var map = viewport.Mouse!.LabmenHits!.First(h => h.Action.StartsWith("map:m", StringComparison.Ordinal));
+        var jumped = big.Click(map.Action);
+        Check(Text(viewport).Contains("小地图") && !Text(frame).Contains("小地图") && jumped.Member?.Id == map.Action[4..] &&
+            jumped.Render(96, 20).Mouse!.LabmenHits!.Any(h => h.Action == "member:" + jumped.Member!.Id),
+            "Only overflowing graphs show an interactive map; selecting its marker moves the viewport");
+        foreach (var width in new[] { 1, 2, 9, 17, 25, 38, 77, 112 })
+        foreach (var height in new[] { 1, 4, 8, 12, 22 })
+        {
+            var clipped = jumped.Render(width, height);
+            Check(clipped.Rows.Length == height && clipped.Rows.All(r => !r.Text.Contains('\u001b') && TerminalText.Width(r.Text) < width),
+                "Clip in terminal cells; do not leak ANSI or write the wrap column");
+            Check(clipped.Mouse!.LabmenHits!.All(h => h.Row >= 0 && h.Row < height && h.Start >= 0 && h.Start < h.End &&
+                h.End <= TerminalText.Width(clipped.Rows[h.Row].Text)), "No mouse targets outside the painted raster");
+        }
+    }
+
+    private static void HumanActions(TeamSnapshot team)
+    {
+        var other = team with { Id = "other" };
+        var view = new LabmenView([team, other]).Move(1);
+        var attach = view.PrepareAction(ConsoleKey.A, "standalone");
+        Check(attach.ConfirmedAction("standalone") == new TeamCommand("attach", team.Id, "standalone", OtherId: "bb") &&
+            attach.ConfirmedAction("changed") == null && attach.Move(-1).Pending == null &&
+            attach.Refresh([team with { Members = [team.Members[0]] }], team.Id).Pending == null,
+            "Only attach the same ordinary conversation to the explicitly selected operator");
+        Check(view.PrepareAction(ConsoleKey.A, "aa").Pending == null && view.PrepareAction(ConsoleKey.A, null).Pending == null &&
+            view.Click("inbox").PrepareAction(ConsoleKey.D, "standalone").Pending == null,
+            "Do not attach a member/observer or delete a team from its inbox");
+        var delete = view.PrepareAction(ConsoleKey.D, "standalone");
+        var command = delete.ConfirmedAction("standalone");
+        Check(command == new TeamCommand("delete", team.Id) && delete.Refresh([other], other.Id).Pending == null &&
+            LabmenView.AfterCommand([team, other], command!, new([])).Single().Id == other.Id,
+            "Delete targets the whole team only and an empty success response retires just that team");
+        var modal = delete.Render(100, 15).Mouse!.LabmenHits!;
+        Check(modal.Any(h => h.Action == "Y" && ReferenceEquals(h.Confirmation, command)) &&
+            modal.All(h => h.Action is "Y" or "Escape") &&
+            delete.Render(12, 4).Mouse!.LabmenHits!.All(h => h.Action != "Y"),
+            "Only a fully displayed confirmation accepts the target; no click-through to the graph");
+        var ask = team.Inbox[0] with { ReceiptId = "receipt-1" };
+        Check(new LabmenView([team with { Inbox = [ask] }]).ReplyCommand?.InReplyTo == "receipt-1",
+            "A routed human answer uses its durable delivery key");
+    }
+
+    private static void Bill(TeamSnapshot team)
+    {
+        var billed = team with
+        {
+            DoneWhen = "离线校验\u001b[2J通过",
+            Bill = team.Bill with { PublishChecks = 7, VerifiedPublications = 2, Publications = 3,
+                CompletionMet = false, Tokens = 0, UnknownTokenMessages = 1 }
+        };
+        var open = new LabmenView([billed]) { BillOpen = true };
+        var text = Text(open.Render(110, 22));
+        Check(text.Contains("发布核验 7") && text.Contains("已核验发布 2") && text.Contains("离线校验通过") &&
+            text.Contains("尚未满足") && text.Contains("? tokens") && !text.Contains("每次发布") && !text.Contains('\u001b'),
+            "Expanded bill shows verification and completion criteria without inventing token counts");
+        var scrolled = open.Scroll(100, 26, 6);
+        Check(scrolled.BillOffset > 0 && Text(scrolled.Render(26, 6)).Contains("离线校验通过") &&
+            scrolled.Scroll(-100, 26, 6).BillOffset == 0, "A narrow bill wraps and scrolls both ways");
+        var incomplete = billed with
+        {
+            Bill = billed.Bill with { Tokens = 80 },
+            Members = [team.Members[0] with { Tokens = 45, UnknownTokenMessages = 1 }, team.Members[1]]
+        };
+        var summary = new LabmenView([incomplete]);
+        var overview = Text(summary.Render(110, 22));
+        Check(overview.Contains("≥80 tokens") && overview.Contains("≥45 tokens") &&
+            Text((summary with { BillOpen = true }).Render(110, 22)).Contains("≥80 tokens"),
+            "Team summary, member detail and expanded bill show reported tokens as lower bounds");
+    }
+
+    private static void Controller(TeamSnapshot team)
+    {
+        var session = new Session("ordinary");
+        var ui = new TuiController(session, CancellationToken.None);
+        void Key(ConsoleKey key) => ui.Key(new('\0', key, false, false, false), 20, 0);
+        ui.ApplyLabmen(new(session, new("list"), new([team])));
+        Key(ConsoleKey.DownArrow);
+        Key(ConsoleKey.Spacebar);
+        Check(ui.View().Labmen?.Topology.Nodes.Length == 5 && ui.LabmenConversationId == session.Id,
+            "Browsing or expanding a different member does not move the window hook");
+        var graph = ui.View().Labmen!.Render(128, 24);
+        ui.UpdateLayoutMetrics(128, 0, 0, lastFrame: graph);
+        var hover = graph.Mouse!.LabmenHits!.First(h => h.Action == "member:cc");
+        ui.Mouse(new(32, hover.Start, hover.Row, false, MouseWheel.None, true, false), 20, 0, 0, MouseHit.None);
+        Check(ui.View().Labmen is { PreviewId: "cc", Member.Id: "bb" }, "Drag preview never retargets an action");
+        Key(ConsoleKey.A); Key(ConsoleKey.A); Key(ConsoleKey.Y);
+        Check(ui.View().Labmen?.Pending is { Action: "attach", OtherId: "bb", MemberId: "ordinary" },
+            "Key repeats and a premature Y before the confirmation is painted cannot submit");
+        Key(ConsoleKey.Escape); Key(ConsoleKey.D);
+        Check(ui.View().Labmen?.Pending is { Action: "delete", MemberId: null }, "D arms whole-team deletion");
+        Key(ConsoleKey.Escape); Key(ConsoleKey.B);
+        Check(ui.View().Labmen is { BillOpen: true, Pending: null } && ui.LabmenConversationId == session.Id,
+            "Opening the bill cannot remove or acquire a hook");
+        Key(ConsoleKey.Escape); Key(ConsoleKey.Tab); Key(ConsoleKey.Enter);
+        Check(ui.View() is { Labmen: null, InlineEditHint: not null } && ui.LabmenConversationId == session.Id,
+            "Editing an inbox answer keeps the underlying live conversation attached");
+        var observer = new Session("");
+        var watch = new TuiController(observer, CancellationToken.None);
+        watch.ApplyLabmen(new(observer, new("list"), new([team])));
+        Check(watch.LabmenConversationId == null, "The projected operator is not an observer's conversation hook");
+    }
+
+    private sealed class Session(string id) : ITuiSession
+    {
+        public string Project => "fixture";
+        public string Id => id;
+        public string Model => "fixture";
+        public IReadOnlyList<TuiLine> History => [];
+        public System.Threading.Channels.ChannelReader<TuiEvent> Events { get; } =
+            System.Threading.Channels.Channel.CreateUnbounded<TuiEvent>().Reader;
+        public Task SendAsync(string text, CancellationToken ct) => throw new InvalidOperationException();
+        public Task StopAsync(CancellationToken ct) => throw new InvalidOperationException();
+        public Task RespondAsync(string request, bool allow, CancellationToken ct) => throw new InvalidOperationException();
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     private static void Check(bool condition, string label)

@@ -16,9 +16,9 @@ public sealed record TeamPolicy(Backend.ApprovalLevel? Approval = null, Backend.
     bool Reset = false, Backend.ModelGrant? ModelGrants = null, bool? AllowModelOverride = null,
     Backend.AgentPolicyLocks? Locks = null, Backend.AgentPolicyField Restore = Backend.AgentPolicyField.None,
     string? DefaultModel = null, string? DefaultEffort = null, IReadOnlyList<string>? AllowedModels = null,
-    int? MaxTurnsCeiling = null, Backend.AgentGrants? Transferable = null);
+    int? MaxTurnsCeiling = null, Backend.AgentGrants? Transferable = null, Backend.AgentPolicyLocks? NonTransferable = null);
 public sealed record TeamTask(string Prompt, string? Name = null, string? Workspace = null, string? Template = null,
-    string? OutputSchema = null, Backend.MemberSchemaMode? SchemaMode = null);
+    string? OutputSchema = null, Backend.MemberSchemaMode? SchemaMode = null, string? Model = null, string? Effort = null);
 public sealed record TeamMember(string Id, string Name, string Goal, string State, string? OperatorId,
     string Workspace, string? Result = null, long Tokens = 0, string? WaitingFor = null,
     Backend.AgentIdentity? Identity = null, string? ForkKey = null, string? Project = null,
@@ -26,7 +26,16 @@ public sealed record TeamMember(string Id, string Name, string Goal, string Stat
     string? ForkBranch = null, TeamPolicy? PolicyPrefill = null, TeamPolicy? Policy = null,
     int BoardCursor = 0, bool IsScribe = false, string? OutputSchema = null,
     Backend.MemberSchemaMode SchemaMode = Backend.MemberSchemaMode.Permissive, string? OutputWarning = null,
-    Backend.BoardSubscription? BoardSubscription = null, long SettledThrough = 0);
+    Backend.BoardSubscription? BoardSubscription = null, long SettledThrough = 0, DateTimeOffset? WaitDeadline = null)
+{
+    // Usage is scoped to the membership, not to the (possibly much older) conversation.
+    public long UsageThrough { get; init; }
+    // Later and nested summons may add criteria, but never replace the team's original condition.
+    public string? BatchDoneWhen { get; init; }
+    public int UnknownTokenMessages { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string TokenDisplay => TeamBill.FormatTokens(Tokens, UnknownTokenMessages);
+}
 public sealed record TeamEdge(string From, string To, string Kind, DateTimeOffset? Expires = null);
 public sealed record TeamNotice(string Id, string From, string To, string Body, string Delivery,
     DateTimeOffset Time, string? InReplyTo = null, string[]? Refs = null, string? ReceiptId = null)
@@ -43,7 +52,16 @@ public sealed record TeamBill(double WallSeconds, double ActiveSeconds, double E
     int Publications = 0, int Exports = 0, int Conflicts = 0, int Deadlocks = 0, int PublicationFailures = 0)
 {
     public double LossSeconds => Math.Max(0, WallSeconds - CriticalSeconds);
-    public double? TokensPerPublication => Publications == 0 ? null : (double)Tokens / Publications;
+    // Advisory only: a script cannot settle a member, approve a publication or modify the workspace.
+    public bool? CompletionMet { get; init; }
+    public int PublishChecks { get; init; }
+    public int VerifiedPublications { get; init; }
+    public int UnknownTokenMessages { get; init; }
+    public double? TokensPerPublication => Publications == 0 || UnknownTokenMessages != 0 ? null : (double)Tokens / Publications;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string TokenDisplay => FormatTokens(Tokens, UnknownTokenMessages);
+    internal static string FormatTokens(long known, int missing) =>
+        missing == 0 ? $"{known:N0}" : known == 0 ? "?" : $"≥{known:N0}";
 }
 public sealed record TeamSnapshot(string Id, string Goal, DateTimeOffset Updated, TeamMember[] Members,
     TeamEdge[] Edges, TeamNotice[] Inbox, BoardEntry[] Board, TeamBill Bill, string? DoneWhen = null,
@@ -52,5 +70,24 @@ public sealed record TeamSnapshot(string Id, string Goal, DateTimeOffset Updated
     [System.Text.Json.Serialization.JsonIgnore]
     public bool RunsWithoutWindow => KeepAlive == "finish" || KeepAlive == "auto" && Headless;
     public int ActiveSlots => Members.Count(m => m.State == "running");
+
+    // Acknowledge the host's observation, not a path supplied by a member. This never edits files.
+    public TeamCommand? ConflictResolution(TeamNotice? notice) => notice is
+        { From: "host", To: "human", Delivery: "conflict" or "conflict_interrupted" } &&
+        !string.IsNullOrWhiteSpace(notice.Id) && Inbox.Contains(notice)
+            ? new("resolve_conflict", Id, Id: notice.Id) : null;
+
+    // A UI confirmation must address the exact host request shown to the human. Display text,
+    // list positions, and the currently selected member are never used to construct authority.
+    public TeamCommand? PublicationConfirmation(TeamNotice? notice)
+    {
+        if (notice is not { From: "host", To: "human", Delivery: "publish_check", Refs: [_, _, var generation, var target] } ||
+            string.IsNullOrWhiteSpace(notice.Id) || string.IsNullOrWhiteSpace(generation) ||
+            !Members.Any(m => m.Id == target && m.Workspace == "fork") || !Inbox.Contains(notice)) return null;
+        return new("publish", Id, target, Id: notice.Id, VerifiedGeneration: generation);
+    }
 }
-public sealed record TeamResult(TeamSnapshot[] Teams, string? Message = null, BoardEntry? Entry = null, TeamPolicy? Policy = null);
+// A command receipt, not a property of the team: concurrent batches may have identical task names.
+public sealed record TeamResult(TeamSnapshot[] Teams, string? Message = null, BoardEntry? Entry = null, TeamPolicy? Policy = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    string[]? CreatedMemberIds = null);

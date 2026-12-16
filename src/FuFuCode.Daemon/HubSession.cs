@@ -300,7 +300,7 @@ internal sealed partial class HubSession : IAsyncDisposable
         if (idle)
         {
             ReleaseTurnSlot();
-            _services.Teams?.Settled(this);
+            if (_services.Teams is { } teams) await teams.SettledAsync(this).ConfigureAwait(false);
             _maybeIdle(this);
         }
     }

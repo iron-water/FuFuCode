@@ -2,36 +2,99 @@ using FuFuCode.Core.Hosting;
 
 namespace FuFuCode.Fui;
 
-internal readonly record struct LabmenHit(int Row, int Start, int End, string Action);
+internal readonly record struct LabmenHit(int Row, int Start, int End, string Action, TeamCommand? Confirmation = null);
 
-internal sealed record LabmenView(TeamSnapshot[] Teams, string? TeamId = null, string? MemberId = null,
+internal sealed partial record LabmenView(TeamSnapshot[] Teams, string? TeamId = null, string? MemberId = null,
     string? NoticeId = null, bool Inbox = false, bool ConfirmStop = false, string? Message = null,
     int DetailOffset = 0)
 {
     internal TeamSnapshot? Team => Teams.FirstOrDefault(x => x.Id == TeamId) ?? Teams.FirstOrDefault();
-    internal TeamMember? Member => Team?.Members.FirstOrDefault(x => x.Id == MemberId) ?? Team?.Members.FirstOrDefault();
+    internal TeamMember? Member => Team?.Members.FirstOrDefault(x => x.Id == MemberId) ??
+        Team?.Members.FirstOrDefault(x => x.OperatorId == null) ?? Team?.Members.FirstOrDefault();
     internal TeamNotice? Notice => Team?.Inbox.FirstOrDefault(x => x.DeliveryId == NoticeId) ?? Team?.Inbox.FirstOrDefault();
+    internal IReadOnlySet<string>? Expanded { get; init; }
+    internal string? PreviewId { get; init; }
+    internal bool BillOpen { get; init; }
+    internal int BillOffset { get; init; }
+    internal TeamCommand? Pending { get; private init; }
+
+    internal TeamTopology Topology => Team is { } team
+        ? TeamTopology.Project(team, Expanded, Member?.Id) : new([], []);
 
     internal TeamCommand? ReplyCommand => Notice is { Delivery: "ask", To: "human" } question && Team is { } team
         ? new("reply", team.Id, question.From, InReplyTo: question.DeliveryId) : null;
 
+    internal TeamCommand? InboxAction => Team?.PublicationConfirmation(Notice) ?? Team?.ConflictResolution(Notice);
+
+    // Seed the history silently. Pending decisions still need attention on a fresh connection.
+    internal static bool UpdateNotices(TeamSnapshot[] teams, ref HashSet<(string Team, string Id)>? previous)
+    {
+        var keys = NoticeKeys(teams);
+        var notify = previous == null
+            ? teams.Any(t => t.Inbox.Any(n => n is { To: "human", Delivery: "ask" or "approval" or "publish_check" }))
+            : !keys.IsSubsetOf(previous);
+        previous = keys;
+        return notify;
+    }
+
     internal static HashSet<(string Team, string Id)> NoticeKeys(IEnumerable<TeamSnapshot> teams) =>
-        teams.SelectMany(t => t.Inbox.Where(n => n.To == "human" || n.Delivery == "result")
+        teams.SelectMany(t => t.Inbox.Where(n => n.To == "human" || n.Delivery == "result" || n is { From: "host", Delivery: "deadlock" })
             .Select(n => (t.Id, n.DeliveryId))).ToHashSet();
 
     internal static TeamSnapshot[] MergeTeams(TeamSnapshot[] current, TeamSnapshot[] changes) =>
         changes.Concat(current).GroupBy(t => t.Id).Select(group => group.MaxBy(t => t.Updated)!).ToArray();
 
+    // A push or list replaces the catalogue; a command normally returns a single team. Delete returns none.
+    internal static TeamSnapshot[] AfterCommand(TeamSnapshot[] current, TeamCommand command, TeamResult result) =>
+        command.Action switch
+        {
+            "list" => result.Teams,
+            "delete" => current.Where(t => t.Id != command.TeamId).ToArray(),
+            _ => MergeTeams(current, result.Teams)
+        };
+
     internal LabmenView Refresh(TeamSnapshot[] teams, string? focus)
     {
-        var next = new LabmenView(teams.OrderByDescending(t => t.Updated).ToArray(), focus);
-        if (next.Team is null || next.Team.Id != Team?.Id) return next;
-        next = next with { MemberId = Member?.Id, NoticeId = Notice?.DeliveryId, Inbox = Inbox, Message = Message };
+        var sorted = teams.OrderByDescending(t => t.Updated).ToArray();
+        var next = new LabmenView(sorted, focus ?? Team?.Id);
+        if (next.Team is not { } team || team.Id != Team?.Id) return next;
+        next = this with { Teams = sorted, TeamId = team.Id, MemberId = Member?.Id, NoticeId = Notice?.DeliveryId };
+        var sameMember = next.Member?.Id == Member?.Id;
         return next with
         {
-            ConfirmStop = next.Member?.Id == Member?.Id && ConfirmStop,
-            DetailOffset = next.Notice?.DeliveryId == Notice?.DeliveryId ? DetailOffset : 0
+            MemberId = next.Member?.Id,
+            NoticeId = next.Notice?.DeliveryId,
+            ConfirmStop = sameMember && ConfirmStop,
+            Pending = Pending?.Action == "delete" && !team.Members.Select(m => m.Id).ToHashSet(StringComparer.Ordinal)
+                .SetEquals(Team!.Members.Select(m => m.Id)) ? null : next.ConfirmedAction(Pending?.MemberId),
+            PreviewId = team.Members.Any(m => m.Id == PreviewId) ? PreviewId : null,
+            DetailOffset = sameMember && next.Notice?.DeliveryId == Notice?.DeliveryId ? DetailOffset : 0
         };
+    }
+
+    internal LabmenView ClearConfirmation() => this with { Pending = null, ConfirmStop = false, PreviewId = null };
+
+    // Keep the actual command, not an index. A second, distinct key must confirm the same origin and operator.
+    internal LabmenView PrepareAction(ConsoleKey key, string? conversationId)
+    {
+        var view = ClearConfirmation();
+        if (Team is not { } team || BillOpen) return view;
+        if (Inbox) return key == ConsoleKey.Enter ? view with { Pending = InboxAction } : view;
+        if (key == ConsoleKey.D) return view with { Pending = new("delete", team.Id) };
+        if (key != ConsoleKey.A || Member is not { } owner) return view;
+        if (string.IsNullOrWhiteSpace(conversationId) || Teams.Any(t => t.Members.Any(m => m.Id == conversationId)))
+            return view with { Message = "接入需要当前对话是尚未加入团队的普通会话。" };
+        if (owner.ForkKey != null || owner.Workspace == "fork" || owner.Policy?.AllowAttach == false || owner.State is "ended" or "canceled")
+            return view with { Message = "所选成员不能接入新会话，请选择其他操作者。" };
+        return view with { Pending = new("attach", team.Id, MemberId: conversationId, OtherId: owner.Id) };
+    }
+
+    internal TeamCommand? ConfirmedAction(string? conversationId)
+    {
+        if (Pending is not { } pending || Team is not { } team || team.Id != pending.TeamId) return null;
+        if (pending.Action is "publish" or "resolve_conflict") return Inbox && InboxAction == pending ? pending : null;
+        var key = pending.Action == "attach" ? ConsoleKey.A : ConsoleKey.D;
+        return PrepareAction(key, conversationId).Pending == pending ? pending : null;
     }
 
     internal LabmenView Move(int delta, bool teams = false)
@@ -43,121 +106,43 @@ internal sealed record LabmenView(TeamSnapshot[] Teams, string? TeamId = null, s
         }
         if (teams) return new(Teams, Next(Teams.Select(x => x.Id), Team?.Id, delta));
         if (Team is not { } t) return this;
-        return Inbox ? this with { NoticeId = Next(t.Inbox.Select(x => x.DeliveryId), Notice?.DeliveryId, delta), DetailOffset = 0 }
-            : this with { MemberId = Next(t.Members.Select(x => x.Id), Member?.Id, delta), ConfirmStop = false };
+        var view = ClearConfirmation() with { DetailOffset = 0 };
+        if (Inbox) return view with { NoticeId = Next(t.Inbox.Select(x => x.DeliveryId), Notice?.DeliveryId, delta) };
+        var topology = Topology;
+        return view.SelectMember(topology, Next(topology.Nodes.Select(n => n.Member.Id), Member?.Id, delta));
     }
 
-    internal TerminalFrame Render(int width, int height)
+    // Retain ancestors revealed by focusId when navigation leaves a deep selection. Never mutate a prior frame.
+    private LabmenView SelectMember(TeamTopology topology, string? id, bool toggle = false)
     {
-        var cols = width - 1;
-        var rows = new ScreenRow[height];
-        Array.Fill(rows, new(""));
-        var hits = new List<LabmenHit>();
-        void Draw(int y, int x, int size, string text, Ink ink, string? action = null)
+        var node = topology.Nodes.FirstOrDefault(n => n.Member.Id == id);
+        if (node == null) return this;
+        var expanded = new HashSet<string>(Expanded ?? Enumerable.Empty<string>(), StringComparer.Ordinal);
+        foreach (var parent in topology.Nodes.Where(n => n is { Column: > 0, Descendants: > 0, Collapsed: false }))
+            expanded.Add(parent.Member.Id);
+        if (toggle && node is { Column: > 0, Descendants: > 0 })
         {
-            if (y < 0 || y >= height || x >= cols || size <= 0) return;
-            var clipped = TerminalText.Clip(TerminalText.SingleLine(text), Math.Min(size, cols - x));
-            var pad = x - TerminalText.Width(rows[y].Text);
-            if (pad < 0) return;
-            var spans = rows[y].Spans?.ToList() ?? [];
-            if (pad > 0) spans.Add(new(new string(' ', pad)));
-            spans.Add(new(clipped, ink));
-            var line = StyledSpanList.From(spans);
-            rows[y] = new(line.Text, ink, Spans: line);
-            if (action != null) hits.Add(new(y, x, x + TerminalText.Width(clipped), action));
+            if (node.Collapsed) expanded.Add(node.Member.Id);
+            else expanded.Remove(node.Member.Id);
         }
-        void Bar(int y, params (string Text, string Key)[] items)
+        return ClearConfirmation() with { MemberId = node.Member.Id, Expanded = expanded, Inbox = false, DetailOffset = 0 };
+    }
+
+    internal LabmenView Click(string action)
+    {
+        if (Pending != null || BillOpen) return this;
+        if (action is "inbox" or "graph")
+            return ClearConfirmation() with { Inbox = action == "inbox", DetailOffset = 0 };
+        var split = action.IndexOf(':');
+        if (split < 0) return this;
+        var id = action[(split + 1)..];
+        return action[..split] switch
         {
-            var x = 0;
-            foreach (var (text, key) in items)
-            {
-                Draw(y, x, cols - x, text, Ink.Info, key);
-                x += TerminalText.Width(text) + 1;
-            }
-        }
-        Bar(0, ("[对话]", "Escape"), ("[←]", "LeftArrow"), ("[→]", "RightArrow"), ("[N 调集]", "N"),
-            ("[Tab 收件箱]", "Tab"), ("[R 刷新]", "R"), ("[新对话]", "F2"));
-        if (Team is not { } t)
-            Draw(2, 0, cols, Message ?? "暂无团队 · 按 N 从当前会话调集", Ink.Quiet);
-        else
-        {
-            var member = Member;
-            var notice = Notice;
-            var names = t.Members.ToDictionary(x => x.Id, x => x.Name);
-            string Name(string id) => names.GetValueOrDefault(id, id);
-            Draw(1, 0, cols, $"Labmen {Array.IndexOf(Teams, t) + 1}/{Teams.Length}  {t.Goal}", Ink.Header);
-            var sidebar = cols >= 76 ? Math.Min(44, cols / 3) : Inbox ? cols : 0;
-            var graph = cols - sidebar;
-            var count = Math.Max(0, height - 8);
-            Draw(2, 0, graph, $"拓扑 · {t.Members.Length} 成员   ↑↓ 选择", Inbox ? Ink.Quiet : Ink.PanelTitle, "graph");
-            var center = Array.FindIndex(t.Members, m => m.Id == member?.Id);
-            var start = Math.Clamp(center - count / 2, 0, Math.Max(0, t.Members.Length - count));
-            var edges = t.Edges.ToLookup(e => e.To);
-            for (var i = start; i < Math.Min(start + count, t.Members.Length); ++i)
-            {
-                var m = t.Members[i];
-                var symbol = m.State.ToLowerInvariant() switch
-                {
-                    "running" => "●", "failed" or "error" => "✕", "suspended" or "waiting" => "◌",
-                    "cancelled" or "canceled" => "×", "completed" or "ended" => "✓", _ => "○"
-                };
-                var y = 3 + i - start;
-                var source = m.OperatorId ?? edges[m.Id].FirstOrDefault()?.From;
-                var split = source is null ? 0 : graph / 3;
-                if (source != null)
-                {
-                    Draw(y, 0, split, Name(source), Ink.Quiet, "member:" + source);
-                    Draw(y, split, 5, " ──▶ ", Ink.Quiet);
-                    split += 5;
-                }
-                var ink = symbol == "✕" ? Ink.Error : m.WaitingFor != null ? Ink.Approval : Ink.Plain;
-                Draw(y, split, graph - split, $"{(m.Id == member?.Id ? '›' : ' ')}{symbol} {m.Name}  {m.State}",
-                    !Inbox && m.Id == member?.Id ? Ink.Selection : ink, "member:" + m.Id);
-            }
-            Draw(2, graph, sidebar, $"│ 收件箱 ({t.Inbox.Length})", Inbox ? Ink.PanelTitle : Ink.Quiet, "inbox");
-            center = Array.FindIndex(t.Inbox, n => n.DeliveryId == notice?.DeliveryId);
-            start = Math.Clamp(center - count / 2, 0, Math.Max(0, t.Inbox.Length - count));
-            for (var i = start; i < Math.Min(start + count, t.Inbox.Length); ++i)
-            {
-                var n = t.Inbox[i];
-                Draw(3 + i - start, graph, sidebar, $"│ {Name(n.From)} · {n.Body}",
-                    Inbox && n.DeliveryId == notice?.DeliveryId ? Ink.Selection : Ink.Quiet, "notice:" + n.DeliveryId);
-            }
-            if (height >= 8)
-            {
-                var b = t.Bill;
-                Draw(height - 5, 0, cols, $"槽 {t.ActiveSlots} · {b.Tokens:N0} tokens · {b.EffectiveParallelism:F2}× 并行 · {b.WallSeconds:F1}s · 等待 {b.WaitSeconds:F1}s · 失败 {b.Failures} · 提问 {b.Questions}", Ink.Quiet);
-                if (Inbox && notice != null)
-                {
-                    var lines = new List<TerminalText.Slice>();
-                    TerminalText.Wrap(TerminalText.Clean(notice.Body), Math.Max(1, cols), 0, lines);
-                    var offset = Math.Clamp(DetailOffset, 0, lines.Count - 1);
-                    Draw(height - 4, 0, cols, $"PgUp/PgDn {offset + 1}/{lines.Count} · {Name(notice.From)} · {notice.Delivery} · {notice.Time.ToLocalTime():g}", Ink.Header);
-                    Draw(height - 3, 0, cols, lines[offset].Text, Ink.Plain);
-                }
-                else if (member != null)
-                {
-                    Draw(height - 4, 0, cols, $"{member.Name} · {member.Workspace} · {member.Tokens:N0} tokens · {member.Goal}", Ink.Header);
-                    var links = t.Edges.Where(e => e.From == member.Id || e.To == member.Id)
-                        .Select(e => $"{Name(e.From)} ─{e.Kind}→ {Name(e.To)}");
-                    Draw(height - 3, 0, cols, member.WaitingFor is { } wait ? "等待 → " + Name(wait) : member.Result ?? string.Join("  ", links), Ink.Plain);
-                }
-                Draw(height - 2, 0, cols, ConfirmStop ? $"再次按 X 停止 {member?.Name}" : Message ?? "Esc 返回对话", ConfirmStop ? Ink.Approval : Ink.Quiet);
-                if (Inbox)
-                {
-                    if (ReplyCommand != null)
-                        Bar(height - 1, ("[Enter 回复提问]", "Enter"), ("[Tab 拓扑]", "Tab"));
-                    else if (notice is { Delivery: "approval", To: "human" })
-                        Bar(height - 1, ("[Enter 前往审批]", "Enter"), ("[Tab 拓扑]", "Tab"));
-                    else
-                        Bar(height - 1, ("[Tab 拓扑]", "Tab"));
-                }
-                else if (member?.Workspace == "fork")
-                    Bar(height - 1, ("[Enter 跟随]", "Enter"), ("[S 发送]", "S"), ("[I 插话]", "I"), ("[P 发布]", "P"), ("[X 停止]", "X"), ("[B 账单]", "B"));
-                else
-                    Bar(height - 1, ("[Enter 跟随]", "Enter"), ("[S 发送]", "S"), ("[I 插话]", "I"), ("[X 停止]", "X"), ("[B 账单]", "B"));
-            }
-        }
-        return new(width, rows, 0, 0, height, 0, Mouse: new(LabmenHits: [.. hits]));
+            "member" or "map" => SelectMember(Topology, id),
+            "fold" => SelectMember(Topology, id, toggle: true),
+            "notice" when Team?.Inbox.Any(n => n.DeliveryId == id) == true =>
+                ClearConfirmation() with { NoticeId = id, Inbox = true, DetailOffset = 0 },
+            _ => this
+        };
     }
 }

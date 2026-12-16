@@ -33,6 +33,28 @@ internal sealed partial class TeamRuntime
         return member.Excluded?.Contains(descriptor.Name) != true;
     }
 
+    // Resolve before creating any session in the batch. Never silently run an explicitly requested
+    // task on another (potentially much more expensive) model. A template can pin either choice.
+    internal static (string? Model, string? Effort) SelectMemberModel(AgentPermissions permissions, TeamTask task,
+        string? templateModel, string? templateEffort, string? parentModel, string? parentEffort)
+    {
+        var policy = permissions.Dispatch;
+        if (task.Model is { } id && (string.IsNullOrWhiteSpace(id) || id.Length > 200 || id.Any(char.IsControl)) ||
+            task.Effort != null && string.IsNullOrWhiteSpace(task.Effort))
+            throw new ArgumentException("成员模型或推理强度无效。");
+        var model = task.Model?.Trim() ?? templateModel ?? (policy.AllowModelOverride ? policy.DefaultModel : null) ?? parentModel;
+        var level = task.Effort ?? templateEffort ?? (policy.AllowModelOverride ? policy.DefaultEffort : null) ?? parentEffort;
+        var effort = level == null ? null : ThinkingLevels.Normalize(level);
+        if (effort != null && !ThinkingLevels.IsValidToken(effort)) throw new ArgumentException("成员推理强度无效。");
+        if (!policy.AllowModelOverride && (model != parentModel || ThinkingLevels.Normalize(effort) != ThinkingLevels.Normalize(parentEffort)) ||
+            templateModel != null && model != templateModel || templateEffort != null && effort != ThinkingLevels.Normalize(templateEffort) ||
+            permissions.EffectiveLocks.Has(AgentPolicyField.DefaultModel) && model != (policy.DefaultModel ?? parentModel) ||
+            permissions.EffectiveLocks.Has(AgentPolicyField.DefaultEffort) && ThinkingLevels.Normalize(effort) != ThinkingLevels.Normalize(policy.DefaultEffort ?? parentEffort) ||
+            !policy.IsModelAllowed(model ?? ""))
+            throw new UnauthorizedAccessException("成员模型或推理强度不符合模板、锁或宿主授权。");
+        return (model, effort);
+    }
+
     private async Task<TeamResult> SummonAsync(TeamCommand command, string? actor, CancellationToken token, string? scribeModel = null,
         Action<TeamSnapshot?>? authorizeOrigin = null)
     {
@@ -72,7 +94,10 @@ internal sealed partial class TeamRuntime
             if (execution is { BlockAllTools: true } || execution is { AllowedToolNames.Count: > 0 } && !execution.AllowedToolNames.Contains(CapabilityNames.Team))
                 throw new UnauthorizedAccessException("起源会话未获准调集。");
             var root = new TeamMember(origin, parent.Info.Name ?? "operator", command.Goal ?? tasks[0].Prompt, parent.State.Busy ? "running" : "idle", null, "shared_rw", Identity: teamIdentity, Project: parent.Info.ProjectPath,
-                Tools: execution?.AllowedToolNames is { Count: > 0 } allowed ? allowed.ToArray() : null);
+                Tools: execution?.AllowedToolNames is { Count: > 0 } allowed ? allowed.ToArray() : null)
+            {
+                UsageThrough = ((KernelEventLog)((NativeCSharpChatSession)parent.Session.Chat).KernelEvents).Count
+            };
             team = current ?? new(id, root.Goal, DateTimeOffset.UtcNow, [root], [], [], [], new(0,0,0,0,0,0,0,0,0), command.DoneWhen, headless);
             var owner = Member(team, origin);
             var running = team.Members.Count(m => m.OperatorId == origin && OccupiesSlot(m));
@@ -82,7 +107,8 @@ internal sealed partial class TeamRuntime
             if (running + tasks.Length > schedule.MaxRunning) throw new UnauthorizedAccessException("调集超出本机调度策略的并发上限。");
 
             // 先完成整批参数与权限校验并构建规格，避免中途失败遗留孤儿会话和隔离目录。
-            var specs = new List<(TeamMember Member, string Prompt, string? Model, string? Thinking, string ExecutionMode, int? MaxTurns, bool Forked)>(tasks.Length);
+            var specs = new List<(TeamMember Member, string Prompt, string? Model, string? Thinking, bool RequireEffort,
+                string ExecutionMode, int? MaxTurns, bool Forked)>(tasks.Length);
             foreach (var task in tasks)
             {
                 Require(task.Prompt);
@@ -130,7 +156,11 @@ internal sealed partial class TeamRuntime
                     workspace == MemberWorkspace.Worktree ? "fork" : workspace.ToWireName(), Identity: agent,
                     ForkKey: workspace == MemberWorkspace.Worktree ? key : owner.ForkKey, Project: parent.Info.ProjectPath,
                     Tools: tools, Excluded: excluded.Count == 0 ? null : excluded.ToArray(), ForkBranch: forkBranch,
-                    OutputSchema: schema, SchemaMode: schemaMode);
+                    OutputSchema: schema, SchemaMode: schemaMode)
+                {
+                    BatchDoneWhen = command.DoneWhen == team.DoneWhen || string.IsNullOrWhiteSpace(command.DoneWhen)
+                        ? null : command.DoneWhen,
+                };
                 member = ApplySubscription(member, role);
                 member = InitializeMember(member, owner, teamIdentity.Permissions.Delegate(), settings, role.Locked);
                 if (scribeModel != null)
@@ -141,16 +171,15 @@ internal sealed partial class TeamRuntime
                 }
                 agent = MemberIdentity(member);
                 var childPolicy = agent.Permissions.Dispatch;
-                var proposed = scribeModel ?? role.ModelId ?? childPolicy.DefaultModel;
-                if (scribeModel != null && (!childPolicy.AllowModelOverride || !childPolicy.IsModelAllowed(scribeModel)))
+                if (scribeModel != null && !childPolicy.AllowModelOverride)
                     throw new UnauthorizedAccessException("当前策略不允许使用指定书记模型。");
-                var childModel = proposed != null && childPolicy.AllowModelOverride && childPolicy.IsModelAllowed(proposed)
-                    ? proposed : parent.State.Model;
-                if (childModel != null && !agent.Permissions.Dispatch.IsModelAllowed(childModel))
-                    throw new UnauthorizedAccessException("成员模型未获授权。");
+                var (childModel, effort) = SelectMemberModel(agent.Permissions, task, scribeModel ?? role.ModelId,
+                    role.Effort, parent.State.Model, parent.State.ThinkingLevel);
                 var childMode = NativeCSharpChatSession.ClampExecutionMode(parent.State.ExecutionMode ?? "manual", agent.Permissions.Approval);
                 var prompt = string.IsNullOrWhiteSpace(role.SystemPrompt) ? task.Prompt : role.SystemPrompt + "\n\n" + task.Prompt;
-                specs.Add((member, TeamOutput.Prompt(prompt, schema), childModel, role.Effort ?? agent.Permissions.Dispatch.DefaultEffort ?? parent.State.ThinkingLevel, childMode,
+                var requireEffort = effort != null && (task.Effort != null || role.Effort != null ||
+                    agent.Permissions.EffectiveLocks.Has(AgentPolicyField.DefaultEffort) || !childPolicy.AllowModelOverride);
+                specs.Add((member, TeamOutput.Prompt(prompt, schema), childModel, effort, requireEffort, childMode,
                     role.MaxTurns is { } turns && childPolicy.MaxTurnsCeiling is { } limit ? Math.Min(turns, limit) : role.MaxTurns ?? childPolicy.MaxTurnsCeiling, workspace == MemberWorkspace.Worktree));
             }
 
@@ -164,7 +193,7 @@ internal sealed partial class TeamRuntime
                     try
                     {
                         var session = await _hub.CreateAsync(new(parent.Info.ProjectPath, member.Name,
-                            ExecutionMode: spec.ExecutionMode, Model: spec.Model, ThinkingLevel: spec.Thinking,
+                            ExecutionMode: spec.ExecutionMode, Model: spec.Model, ThinkingLevel: spec.RequireEffort ? null : spec.Thinking,
                             MaxIterations: spec.MaxTurns, CheckpointsMode: member.ForkKey != null ? "off" : null), token, focus: false);
                         member = Binding(session.Id)!;
                     }
@@ -175,10 +204,13 @@ internal sealed partial class TeamRuntime
                     }
                     finally { _creating.Value = null; }
                     created.Add((member, new(Key(), origin, member.Id, spec.Prompt, "wake", DateTimeOffset.UtcNow), spec.Forked));
-                    if (spec.Forked)
+                    if (spec.Forked || spec.RequireEffort)
                     {
                         var (child, childLease) = await _hub.AcquireAsync(member.Id, token).ConfigureAwait(false);
-                        using (childLease)
+                        using var childPin = childLease;
+                        if (spec.RequireEffort)
+                            await child.SetMemberEffortAsync(spec.Thinking!, token).ConfigureAwait(false);
+                        if (spec.Forked)
                             InheritBackground((KernelEventLog)((NativeCSharpChatSession)parent.Session.Chat).KernelEvents,
                                 (KernelEventLog)((NativeCSharpChatSession)child.Session.Chat).KernelEvents, origin);
                     }
@@ -197,7 +229,14 @@ internal sealed partial class TeamRuntime
             {
                 foreach (var item in created)
                 {
-                    try { await _hub.RetireSessionAsync(item.Member.Id).ConfigureAwait(false); }
+                    try
+                    {
+                        // No intent was committed: this ID belongs only to the rejected batch.
+                        await _hub.RetireSessionAsync(item.Member.Id).ConfigureAwait(false);
+                        var manager = _services.Manager;
+                        if (manager.Metadata.TryGetSession(item.Member.Id) != null)
+                            FuFuCode.Core.SessionDeletion.Delete(manager.Layout, manager.Metadata, parent.Info.ProjectPath, item.Member.Id);
+                    }
                     catch (Exception e) { _services.Log.Write($"Retire {item.Member.Id}: {e.Message}"); }
                     if (item.Forked) TryDestroyFork(item.Member);
                 }
@@ -212,6 +251,7 @@ internal sealed partial class TeamRuntime
             foreach (var index in order) await DeliverAsync(team.Id, created[index].Initial, _shutdown.Token).ConfigureAwait(false);
         }
         else foreach (var child in created) Dispatch(team.Id, child.Initial);
-        return new([View(Get(team.Id), actor)], scribeModel != null ? created.Single().Member.Id : null);
+        return new([View(Get(team.Id), actor)], scribeModel != null ? created.Single().Member.Id : null,
+            CreatedMemberIds: created.Select(c => c.Member.Id).ToArray());
     }
 }

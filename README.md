@@ -43,7 +43,7 @@ flowchart TB
         APP["FuFuCode.App<br/>Avalonia 12.1.3"]
         FUI["FuFuCode.Fui (fui)<br/>SIXEL + CSharpMath + TUI"]
         CLI["FuFuCode.Cli (fufucode / ffc)<br/>Automation & Headless Entry"]
-        DAEMON["FuFuCode.Daemon (FumoHost)<br/>127.0.0.1 WebSocket IPC v2"]
+        DAEMON["FuFuCode.Daemon (FumoHost)<br/>127.0.0.1 WebSocket IPC v3"]
     end
 
     subgraph FeatureHosts["Feature & Extension Contracts"]
@@ -100,7 +100,7 @@ flowchart TB
 
 | Platform | Package / Entry | Bundled Runtime | Notes |
 | --- | --- | --- | --- |
-| **Windows x64 (Latest)** | [`v2.3.0` Releases](https://github.com/iron-water/FuFuCode/releases/tag/v2.3.0) — `FuFuCode-Native-Setup.exe` / `FuFuCodeNative.zip` | **`.NET 11`** (shared under `cli\dotnet\`) | Bundles `chat.interactive-ui` & `performance.monitor`; optional plugins in `FuFuCode-2.3.0-win-x64-plugins.zip`. Installer is unsigned; verify with `SHA256SUMS.txt`. Open a **new** terminal after setup for `fui`, `fufucode` and `ffc`. |
+| **Windows x64 (Latest)** | [`v2.4.0` Releases](https://github.com/iron-water/FuFuCode/releases/tag/v2.4.0) — `FuFuCode-Native-Setup.exe` / `FuFuCodeNative.zip` | **`.NET 11`** (shared under `cli\dotnet\`) | Bundles `chat.interactive-ui` & `performance.monitor`; optional plugins in `FuFuCode-2.4.0-win-x64-plugins.zip`. Installer is unsigned; verify with `SHA256SUMS.txt`. Open a **new** terminal after setup for `fui`, `fufucode` and `ffc`. |
 | **Linux x64 (Latest Major)** | [`v2.0.0` Releases](https://github.com/iron-water/FuFuCode/releases/tag/v2.0.0) — `FuFuCode-2.0.0-linux-x64.tar.gz` | **`.NET 10`** (v2.0.0 archive) / **`.NET 11`** when built from `main` | No `sudo` required (`./fufucode-linux-x64/install.sh` installs to `~/.local/lib/fufucode` & links `~/.local/bin/{fufucode,fui}`). Desktop App requires a graphical session; CLI/FUI work headless. Requires x86-64-v2+ on x64. |
 
 - **External dependencies**:
@@ -271,7 +271,7 @@ See the built-in [Tool Authoring Skill](src/FuFuCode.Fumo.Scripting/skills/fumo-
 
 All clients (`App`, `FUI`, and `CLI`) talk to a single per-user, per-data-root `FumoHost.exe` daemon (`src/FuFuCode.Daemon`):
 
-- **Transport & Locking**: Exclusive `host.lock` + `<dataRoot>/host/endpoint.json` (`Pid`, `Port`, `Token`, `Protocol=2`, `Epoch`, `StartedAtUtc`). Binds strictly to `127.0.0.1`, accepts only `/fumohost/v1` WebSocket upgrades with constant-time Bearer token check, and rejects browser `Origin` headers (`403`).
+- **Transport & Locking**: Exclusive `host.lock` + `<dataRoot>/host/endpoint.json` (`Pid`, `Port`, `Token`, `Protocol=3`, `Epoch`, `StartedAtUtc`). Binds strictly to `127.0.0.1`, accepts only `/fumohost/v1` WebSocket upgrades with constant-time Bearer token check, and rejects browser `Origin` headers (`403`).
 - **Seamless Reconnect**: Maintains a `4096`-frame ring buffer (`4–32 MiB` adaptive byte cap) per live session (`HubSession`) so FUI `/update relaunch`, CLI attach, or App restarts resume without breaking active turns.
 - **Background Services**: Runs headless `IExtension` plugins, 2-second polled scheduled tasks (`HostScheduleRunner`), browser relay gateway (`HostBrowserRelayService`), shared workspace clone pool (`HostResourcePool`), and opt-in autostart (`HKCU\...\Run` on Windows, `~/.config/systemd/user/` on Linux).
 
@@ -321,9 +321,18 @@ fufucode ui <subcommand>             snapshot | screenshot | invoke | click | fo
 
 ## Labmen Teams and Workspaces
 
-- **Coordinate a team**: In a trusted project, use `fufucode team help` for the command list or `fufucode team summon "Check test coverage"` to start work. Use `fufucode team list` and `fufucode team status <teamId>` to follow progress. In FUI, `/team` opens the topology and inbox.
+These examples require a matching client and FumoHost built from `main` (protocol 3). The Windows `v2.4.0` download uses protocol 2. Run them in a trusted project with a configured model.
+
+```powershell
+fufucode team summon --wait "Check test coverage"
+'{"action":"summon","tasks":[{"name":"api","prompt":"Summarize public APIs","workspace":"shared_ro"},{"name":"tests","prompt":"Find missing tests","workspace":"shared_ro"}]}' | fufucode team invoke --wait --json
+```
+
+- **Follow progress**: Omit `--wait` for an immediate snapshot. `--wait` returns only the new members, in task order. Adding `--timeout 60` stops waiting after 60 seconds without canceling the members. Use `fufucode team list`, `fufucode team status <teamId>` and `fufucode team bill <teamId>` to inspect existing teams. A `?` means usage is unknown; `≥` indicates a known subtotal.
+- **Organize**: `fufucode team connect <teamId> <memberId> <otherId>` introduces members. `fufucode team policy <teamId> <memberId>` reads a JSON patch such as `{"requirePublishCheck":true}` from stdin. See `fufucode team help` for more commands.
+- **Inspect**: Open Labmen in the desktop app or type `/team` in FUI. Use `Space` to expand a subtree, `Tab` for the inbox and `B` for the bill. `A` attaches the current conversation and `D` deletes a whole team, both after confirmation. Opening the topology does not close your existing conversation. If publication checks are enabled, review the exact checkpoint and acceptance criteria in the inbox before confirming.
 - **Isolated work**: A member with `workspace: "fork"` works in a separate branch. `fufucode team publish <teamId> <memberId>` publishes a sealed checkpoint to the team branch, not to the project working tree. A human can then run `fufucode team export <teamId>` to create a local Git commit in the project without pushing it. See the [Labmen host](src/FuFuCode.Daemon/Labmen/).
-- **Workspace backends**: For Git-based workspace forks, [`WorkspaceService`](src/FuFuCode.Fumo/Workspace/WorkspaceService.cs) defaults to [FuFuReFS](vendor/FuFuReFS/) block cloning on a supported Windows ReFS Dev Drive and Git worktrees otherwise. Run the [ReFS regression script](scripts/test-refs-workspace.ps1) separately with `-DevDrive` to test a specific drive.
+- **Workspace backends**: Labmen uses [FuFuReFS](vendor/FuFuReFS/) when available and a shadow Git repository otherwise. A fork never silently switches to writing the shared project. Run the [ReFS regression script](scripts/test-refs-workspace.ps1) separately with `-DevDrive` to test a specific drive.
 
 ---
 

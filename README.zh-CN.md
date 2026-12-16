@@ -43,7 +43,7 @@ flowchart TB
         APP["FuFuCode.App<br/>Avalonia 12.1.3"]
         FUI["FuFuCode.Fui (fui)<br/>SIXEL + CSharpMath + TUI 工作台"]
         CLI["FuFuCode.Cli (fufucode / ffc)<br/>命令行与脚本自动化入口"]
-        DAEMON["FuFuCode.Daemon (FumoHost)<br/>127.0.0.1 WebSocket IPC v2"]
+        DAEMON["FuFuCode.Daemon (FumoHost)<br/>127.0.0.1 WebSocket IPC v3"]
     end
 
     subgraph FeatureHosts["特性编排与扩展 UI 契约"]
@@ -100,7 +100,7 @@ flowchart TB
 
 | 平台 | 发布包 / 下载入口 | 内置运行时 | 说明与前置条件 |
 | --- | --- | --- | --- |
-| **Windows x64（最新）** | [`v2.3.0` 发布页](https://github.com/iron-water/FuFuCode/releases/tag/v2.3.0) — `FuFuCode-Native-Setup.exe` / `FuFuCodeNative.zip` | **`.NET 11`**（共享于 `cli\dotnet\`） | 默认随包内置 `chat.interactive-ui` 与 `performance.monitor`；其余扩展位于 `FuFuCode-2.3.0-win-x64-plugins.zip`。安装器未签名，请结合 `SHA256SUMS.txt` 校验；安装后需**新开一个终端**方可直接调用 `fui`、`fufucode` 与 `ffc`。 |
+| **Windows x64（最新）** | [`v2.4.0` 发布页](https://github.com/iron-water/FuFuCode/releases/tag/v2.4.0) — `FuFuCode-Native-Setup.exe` / `FuFuCodeNative.zip` | **`.NET 11`**（共享于 `cli\dotnet\`） | 默认随包内置 `chat.interactive-ui` 与 `performance.monitor`；其余扩展位于 `FuFuCode-2.4.0-win-x64-plugins.zip`。安装器未签名，请结合 `SHA256SUMS.txt` 校验；安装后需**新开一个终端**方可直接调用 `fui`、`fufucode` 与 `ffc`。 |
 | **Linux x64（最新大版本）** | [`v2.0.0` 发布页](https://github.com/iron-water/FuFuCode/releases/tag/v2.0.0) — `FuFuCode-2.0.0-linux-x64.tar.gz` | **`.NET 10`**（v2.0.0 包）/ 基于 `main` 自编译为 **`.NET 11`** | 运行 `./fufucode-linux-x64/install.sh` 免 `sudo` 安装到 `~/.local/lib/fufucode` 并软链至 `~/.local/bin/{fufucode,fui}`。桌面端需要图形会话，CLI 与 FUI 可在纯终端运行；x64 需支持 x86-64-v2+。 |
 
 - **外部依赖说明**：
@@ -269,7 +269,7 @@ FuFuCode 定位为具备完全主机能力的工程工具，同时通过结构�
 
 桌面 App、FUI 与 CLI 共同连接每数据根单实例的 **`FumoHost.exe`**（`src/FuFuCode.Daemon`）：
 
-- **安全本机 IPC v2**：基于独占锁 `host/host.lock` 与 `<dataRoot>/host/endpoint.json`（含 `Pid`, `Port`, `Token`, `Protocol=2`, `Epoch`），仅监听 `127.0.0.1` 的 `/fumohost/v1` WebSocket 端点，使用常量时间 Bearer Token 校验并拒绝带 `Origin` 头的浏览器跨站请求（`403`）。
+- **安全本机 IPC v3**：基于独占锁 `host/host.lock` 与 `<dataRoot>/host/endpoint.json`（含 `Pid`, `Port`, `Token`, `Protocol=3`, `Epoch`），仅监听 `127.0.0.1` 的 `/fumohost/v1` WebSocket 端点，使用常量时间 Bearer Token 校验并拒绝带 `Origin` 头的浏览器跨站请求（`403`）。
 - **不断流无缝重连**：为每个活跃会话维护 `4096` 帧环形缓冲（`4–32 MiB` 自适应字节上限）；FUI 执行 `/update relaunch`、CLI 二次接入或桌面端重启均可按 `Epoch` 与游标增量重放恢复。
 - **后台全时能力**：无 UI 连接时照常运行无头 `IExtension`、2 秒精度的定时计划任务（`HostScheduleRunner`）、Chrome MV3 外部浏览器中继（`HostBrowserRelayService`）、共享工作区克隆池（`HostResourcePool`）以及按需启用的自启配置（Windows `HKCU\...\Run` 或 Linux `systemd --user`）。
 
@@ -319,9 +319,18 @@ fufucode ui <subcommand>             snapshot | screenshot | invoke | click | fo
 
 ## Labmen 团队与工作区
 
-- **协调团队**：在已信任的项目中，用 `fufucode team help` 查看命令，或用 `fufucode team summon "检查项目的测试覆盖"` 发起任务。用 `fufucode team list` 和 `fufucode team status <teamId>` 跟进进度。在 FUI 中，`/team` 会打开协作拓扑与收件箱。
+以下示例需要从 `main` 构建配套的客户端和 FumoHost（协议 3）。Windows 下载版 `v2.4.0` 仍使用协议 2。请先配置模型并进入已信任的项目。
+
+```powershell
+fufucode team summon --wait "检查项目的测试覆盖"
+'{"action":"summon","tasks":[{"name":"api","prompt":"梳理公开接口","workspace":"shared_ro"},{"name":"tests","prompt":"找出缺少的测试","workspace":"shared_ro"}]}' | fufucode team invoke --wait --json
+```
+
+- **跟进任务**：不带 `--wait` 立即返回快照；带上后按任务顺序只返回本批新成员的结果。加 `--timeout 60` 表示最多等 60 秒，到期不取消成员。用 `fufucode team list`、`fufucode team status <teamId>`、`fufucode team bill <teamId>` 查看团队、进度与账单。用量 `?` 表示未知，`≥` 表示仅有部分数据。
+- **管理团队**：`fufucode team connect <teamId> <memberId> <otherId>` 引介两名成员；`fufucode team policy <teamId> <memberId>` 从标准输入读取 JSON 权限补丁，如 `{"requirePublishCheck":true}`。完整命令见 `fufucode team help`。
+- **查看拓扑**：在桌面端打开 Labmen，或在 FUI 输入 `/team`。终端按 `Space` 展开子树、`Tab` 切到收件箱、`B` 看账单；`A` 接入当前对话、`D` 删除整队，均需再次确认。查看拓扑不会关闭原对话。启用发布核验后，请在收件箱核对封存版本与验收条件再确认。
 - **隔离工作**：指定 `workspace: "fork"` 的成员在独立分支上工作。`fufucode team publish <teamId> <memberId>` 将已封存的检查点发布到团队分支，不写入项目工作树。人类可另行执行 `fufucode team export <teamId>`，将已发布的改动写为本地 Git 提交，不会推送。实现见 [Labmen 宿主](src/FuFuCode.Daemon/Labmen/)。
-- **工作区后端**：对于基于 Git 的工作区分叉，[`WorkspaceService`](src/FuFuCode.Fumo/Workspace/WorkspaceService.cs) 在支持的 Windows ReFS Dev Drive 上默认使用 [FuFuReFS](vendor/FuFuReFS/) 区块克隆，其他环境默认使用 Git worktree。要测试指定卷，可单独运行 [ReFS 回归脚本](scripts/test-refs-workspace.ps1) 并传入 `-DevDrive`。
+- **工作区后端**：Labmen 优先用 [FuFuReFS](vendor/FuFuReFS/)，不可用时回退到影子 Git。隔离分叉不会静默改为直接写共享项目。要测试指定卷，可单独运行 [ReFS 回归脚本](scripts/test-refs-workspace.ps1) 并传入 `-DevDrive`。
 
 ---
 

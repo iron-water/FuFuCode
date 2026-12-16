@@ -66,7 +66,9 @@ public sealed record BackgroundSettings(bool CloseToTray = false, string ExitWhi
     };
 }
 
-public sealed record TeamScheduleSettings(string Language, string Source);
+/// <summary>批次准入、完成复查、结果唤醒分别可选；同一组策略共用 js 或 lua 解释器类型。</summary>
+public sealed record TeamScheduleSettings(string Language, string? Source = null,
+    string? CompletionSource = null, string? WakeSource = null);
 public sealed record BoardScribeSettings(int Threshold, string Model);
 
 public sealed record AppSettings(int Version = 1, string? SelectedModel = null,
@@ -380,8 +382,13 @@ public sealed class AppSettingsStore
                 (endpoint.Api is { } api && Backend.ModelApi.Find(api) is null))
                 throw new ArgumentException("Invalid compatible endpoint.");
         }
-        if (settings.TeamSchedule is { } scheduling && (scheduling.Language is not ("js" or "lua") || string.IsNullOrWhiteSpace(scheduling.Source)))
-            throw new ArgumentException("团队调度策略须使用 js 或 lua 并提供正文。");
+        if (settings.TeamSchedule is { } scheduling)
+        {
+            string?[] scripts = [scheduling.Source, scheduling.CompletionSource, scheduling.WakeSource];
+            if (scheduling.Language is not ("js" or "lua") || scripts.All(s => s == null) ||
+                scripts.Any(s => s != null && string.IsNullOrWhiteSpace(s)))
+                throw new ArgumentException("团队调度策略须使用 js 或 lua，至少配置一种策略且正文不得为空白。");
+        }
         if (settings.BoardScribe is { } scribe && (scribe.Threshold < 2 || string.IsNullOrWhiteSpace(scribe.Model)))
             throw new ArgumentException("事实板自动合并必须指定至少两项的阈值和书记模型。");
         if (settings.Fumo is { } fumo)

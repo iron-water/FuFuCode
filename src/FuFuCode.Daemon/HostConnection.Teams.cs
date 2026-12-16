@@ -5,6 +5,8 @@ namespace FuFuCode.Daemon;
 internal sealed partial class HostConnection
 {
     private enum ConnectionRole { Unbound, Control, External }
+    // Allocate before hello or any asynchronous session load; completion order is not connection order.
+    private readonly long _hookOrder = TeamHooks.NextConnectionOrder();
     private ConnectionRole _role;
     private string? _window;
     private bool _explicitHook;
@@ -27,6 +29,7 @@ internal sealed partial class HostConnection
         if (id == Guid.Empty) throw new ArgumentException("缺少窗口标识。");
         var key = id?.ToString("N") ?? _window ?? Guid.NewGuid().ToString("N");
         if (_window != null && _window != key) throw new InvalidOperationException("一条连接仅能管理一个对话窗口。");
+        if (_window == null) runtime.Hub.Teams.Hooks.BindConnection(_hookOwner, key, _hookOrder);
         return _window = key;
     }
 

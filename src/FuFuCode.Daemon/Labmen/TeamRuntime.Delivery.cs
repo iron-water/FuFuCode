@@ -10,7 +10,17 @@ internal sealed partial class TeamRuntime
 
     internal void Recover()
     {
-        foreach (var team in List()) _ = RecoverAsync(team);
+        _shutdown.Token.Register(StopWaitTimers);
+        var teams = List();
+        lock (_gate)
+        {
+            // Restart never grants a closed team permission to wake the model. Its original
+            // absolute deadlines are reconciled on the next interactive resume instead.
+            foreach (var team in teams)
+                if (!team.RunsWithoutWindow && team.Members.Any(m => m.State == "suspended"))
+                    _pausedWaitTeams.Add(team.Id);
+        }
+        foreach (var team in teams) _ = RecoverAsync(team);
     }
 
     private async Task RecoverAsync(TeamSnapshot team)
@@ -133,6 +143,14 @@ internal sealed partial class TeamRuntime
             {
                 if (Member(Get(teamId), target.Id).State is "canceled" or "ended" or "failed" ||
                     !_store.IsPending(teamId, notice.DeliveryId)) return;
+                // A window may have closed after the intent was committed but before the K1
+                // handoff. Keep the same pending delivery ID for resume, without touching asks.
+                if (delivery == InboundDelivery.Reply && log.PendingSuspensions.Any(e =>
+                    e.Call?.Id == notice.InReplyTo && e.Call?.Name == CapabilityNames.Team))
+                {
+                    lock (_gate)
+                        if (_pausedWaitTeams.Contains(teamId)) return;
+                }
                 if (delivery != InboundDelivery.Passive) PrepareTurn(session);
                 await session.DeliverAsync(new KernelInbound(notice.DeliveryId, notice.From, notice.Body, authority,
                     delivery, notice.InReplyTo, notice.Refs, External: notice.Delivery == "passive")).ConfigureAwait(false);
@@ -140,8 +158,8 @@ internal sealed partial class TeamRuntime
                 {
                     var team = Get(teamId);
                     var member = Member(team, target.Id);
-                    if (delivery == InboundDelivery.Reply && member.WaitCall == notice.InReplyTo)
-                        member = member with { WaitingFor = null, WaitCall = null };
+                    // The intent already retired its wait. A new model batch may have started
+                    // immediately on receipt and reused the provider call ID; never clear it here.
                     if (delivery != InboundDelivery.Passive && member.WaitingFor == null && member.WaitCall == null &&
                         member.State is "idle" or "suspended" or "running")
                     {
@@ -163,8 +181,9 @@ internal sealed partial class TeamRuntime
                 if (_store.Get(teamId) is not { } team) return;
                 var member = Member(team, notice.To);
                 if (member.State is "canceled" or "ended" || !_store.IsPending(teamId, notice.DeliveryId)) return;
-                team = Save(Replace(team, member with { State = "failed", Result = ex.Message, WaitingFor = null, WaitCall = null }),
-                    "failed", notice);
+                team = Save(Replace(team, member with { State = "failed", Result = ex.Message,
+                    WaitingFor = null, WaitCall = null, WaitDeadline = null }), "failed", notice);
+                DisarmWaitLocked(member.Id);
                 WakeWaitersLocked(team, wakeups, member.Id);
             }
             foreach (var wake in wakeups) Dispatch(teamId, wake);
@@ -196,16 +215,20 @@ internal sealed partial class TeamRuntime
                     while (queue.TryDequeue(out var parent))
                         foreach (var child in children[parent])
                             if (subtree.Add(child.Id)) queue.Enqueue(child.Id);
+                    // A reply intent clears WaitCall before delivery. Cancellation can still
+                    // win this handoff, even if the receiver was evicted in the meantime.
+                    var pendingReplies = _store.Pending(teamId).Where(n => n.Delivery == "reply").Select(n => n.To).ToHashSet();
                     foreach (var m in team.Members)
-                        if (subtree.Contains(m.Id) && m.State == "suspended" && m.WaitCall != null)
+                        if (subtree.Contains(m.Id) && (m.WaitCall != null || pendingReplies.Contains(m.Id)))
                             suspendedWaitersToUnblock.Add(m.Id);
                     team = team with
                     {
                         Inbox = team.Inbox.Where(n => !(n.Delivery is "ask" or "approval" && subtree.Contains(n.From))).ToArray(),
                         Members = team.Members.Select(m => subtree.Contains(m.Id) && m.State is not ("ended" or "failed")
-                            ? m with { State = "canceled", WaitingFor = null, WaitCall = null } : m).ToArray(),
+                            ? m with { State = "canceled", WaitingFor = null, WaitCall = null, WaitDeadline = null } : m).ToArray(),
                     };
                     team = Save(team, "canceled");
+                    foreach (var canceled in subtree) DisarmWaitLocked(canceled);
                     WakeWaitersLocked(team, wakeups, id);
                 }
             }
@@ -223,7 +246,7 @@ internal sealed partial class TeamRuntime
             {
                 try
                 {
-                    var (acquired, pin) = await _hub.AcquireAsync(memberId, token).ConfigureAwait(false);
+                    var (acquired, pin) = await _hub.AcquireAsync(memberId, _shutdown.Token).ConfigureAwait(false);
                     using (pin) ClearNonLifetimeSuspensions(acquired, teamId);
                 }
                 catch (Exception ex) { _services.Log.Write($"Cancel wait {memberId}: {ex.Message}"); }
@@ -235,13 +258,19 @@ internal sealed partial class TeamRuntime
         return new([View(Get(teamId), actor)]);
     }
 
-    private static void ClearNonLifetimeSuspensions(HubSession session, string teamId)
+    private void ClearNonLifetimeSuspensions(HubSession session, string teamId)
     {
         if (session.Session.Chat is not NativeCSharpChatSession { KernelEvents: KernelEventLog log }) return;
-        foreach (var pending in log.PendingSuspensions)
+        // Concurrent subtree stops can overlap after the durable cancellation. Serialize the
+        // final read-and-close so both cannot append a receipt for the same suspended batch.
+        lock (_gate)
         {
-            if (pending.Call is not { Id: { Length: > 0 } callId } || pending.Call.Name == LifetimeWait) continue;
-            log.Append(new("resumed", Call: pending.Call, Detail: teamId, Result: new(callId, false, "等待已停止。")));
+            foreach (var pending in log.PendingSuspensions)
+            {
+                if (pending.Call is not { Id: { Length: > 0 } callId } || pending.Call.Name == LifetimeWait) continue;
+                log.Append(new("resumed", Call: pending.Call, Detail: teamId, Result: new(callId, false, "等待已停止。"))
+                    { BatchId = pending.BatchId });
+            }
         }
     }
 }
