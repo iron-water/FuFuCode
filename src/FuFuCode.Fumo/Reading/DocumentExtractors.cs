@@ -181,12 +181,18 @@ public static partial class DocumentExtractors
     {
         var sb = new StringBuilder();
         var rootName = displayPath.TrimEnd('/', '\\');
-        if (rootName.Length == 0) rootName = Path.GetFileName(fullDirPath);
+        if (rootName.Length == 0)
+            rootName = Path.GetFileName(Path.TrimEndingDirectorySeparator(fullDirPath));
+        if (rootName.Length == 0)
+            rootName = Path.TrimEndingDirectorySeparator(fullDirPath);
+        if (rootName.Length == 0)
+            rootName = fullDirPath;
         sb.Append(rootName).AppendLine("/");
 
         var fileCount = 0;
         var dirCount = 0;
         var omitted = 0;
+        var linkedSkipped = 0;
         var maxDepthSeen = 0;
         long totalBytes = 0;
 
@@ -218,8 +224,13 @@ public static partial class DocumentExtractors
                 ct.ThrowIfCancellationRequested();
                 try
                 {
-                    if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
                     var isDir = entry.Attributes.HasFlag(FileAttributes.Directory);
+                    if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint) &&
+                        (isDir || entry.LinkTarget is not null))
+                    {
+                        linkedSkipped++;
+                        continue;
+                    }
                     if (isDir && HiddenDirectories.Contains(entry.Name)) continue;
                     if (!isReadable(entry.FullName)) continue;
                     visible.Add(entry);
@@ -262,6 +273,7 @@ public static partial class DocumentExtractors
         sb.AppendLine();
         sb.Append($"统计：{fileCount} 个文件，{dirCount} 个目录，累计 {FormatBytes(totalBytes)}");
         if (truncated) sb.Append($"（已省略其余 {omitted}+ 项，深度上限 {MaxDirectoryDepth}）");
+        if (linkedSkipped > 0) sb.Append($"（已跳过 {linkedSkipped} 个符号链接/联接）");
 
         var badge = truncated ? $"{fileCount}+ 文件" : $"{fileCount} 文件";
         return new(FileAttachmentKind.Directory, sb.ToString().TrimEnd(), "DIR", badge,

@@ -70,27 +70,27 @@ internal static partial class SmartPasteRouter
     [GeneratedRegex(@"data:image/(png|jpeg|jpg|webp|gif|bmp|svg\+xml);base64,([A-Za-z0-9+/=\r\n]+)", RegexOptions.IgnoreCase)]
     private static partial Regex DataImageUriRegex();
 
-    [GeneratedRegex(@"file:///[A-Za-z]:/[^\s""'<>()（）【】《》」]+|file://[^\s""'<>()（）【】《》」]+", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"file:///[A-Za-z]:/[^\s""'<>（）【】《》」]+|file://[^\s""'<>（）【】《》」]+", RegexOptions.IgnoreCase)]
     private static partial Regex FileUriRegex();
 
     // Matches Windows drive paths (C:\... or C:/...) or UNC paths (\\server\share\...).
-    [GeneratedRegex(@"(?:[A-Za-z]:[\\/]|\\\\[^\\\s""'<>()（）【】《》」]+[\\/])[^\s""'<>()（）【】《》」\r\n]+")]
+    [GeneratedRegex(@"(?:[A-Za-z]:[\\/]|\\\\[^\\\s""'<>（）【】《》」]+[\\/])[^\s""'<>（）【】《》」\r\n]+")]
     private static partial Regex WindowsRootedPathRegex();
 
     // Matches WSL (/mnt/c/...) or MSYS/Git Bash (/c/...) paths on Windows.
-    [GeneratedRegex(@"(?<![A-Za-z0-9_.-])/(?:mnt/[a-zA-Z]|[a-zA-Z])/[^\s""'<>()（）【】《》」\r\n]+")]
+    [GeneratedRegex(@"(?<![A-Za-z0-9_.-])/(?:mnt/[a-zA-Z]|[a-zA-Z])/[^\s""'<>（）【】《》」\r\n]+")]
     private static partial Regex UnixDrivePathRegex();
 
     // Matches POSIX absolute (/dir/file) or home-relative (~/file) paths in prose on Linux/macOS.
-    [GeneratedRegex(@"(?<![A-Za-z0-9_.-])(?:~/|/[^\s/""'<>()（）【】《》」]+/)[^\s""'<>()（）【】《》」\r\n]*")]
+    [GeneratedRegex(@"(?<![A-Za-z0-9_.-])(?:~/|/[^\s/""'<>（）【】《》」]+/)[^\s""'<>（）【】《》」\r\n]*")]
     private static partial Regex PosixProsePathRegex();
 
     // Matches PowerShell call syntax dropped by Windows Terminal: & 'C:\path with spaces\a.png' or & "C:\..."
     [GeneratedRegex(@"(?:^|(?<=[\s,;(（【《「]))&\s*(?:""([^""\r\n]+)""|'([^'\r\n]+)')")]
     private static partial Regex PowerShellDropRegex();
 
-    // Matches explicit quoted strings: "..." or '...' or <...>
-    [GeneratedRegex(@"""([^""\r\n]{2,512})""|'([^'\r\n]{2,512})'|<([^<>\r\n]{2,512})>")]
+    // Matches explicit quoted strings: "...", '...', <...>, “...”, ‘...’
+    [GeneratedRegex(@"""([^""\r\n]{2,1024})""|'([^'\r\n]{2,1024})'|<([^<>\r\n]{2,1024})>|\u201c([^\u201c\u201d\r\n]{2,1024})\u201d|\u2018([^\u2018\u2019\r\n]{2,1024})\u2019")]
     private static partial Regex QuotedTokenRegex();
 
     // Line range suffix: :42, :10-30, :10+5, :-20, :1-3,8, #L42, #L10-L30, #L10-30
@@ -442,13 +442,28 @@ internal static partial class SmartPasteRouter
         if (string.IsNullOrWhiteSpace(raw)) return false;
 
         var candidate = raw.Trim();
-        if (candidate.StartsWith("& ", StringComparison.Ordinal))
-            candidate = candidate[2..].TrimStart();
-        if (candidate.Length >= 2 &&
-            ((candidate[0] == '"' && candidate[^1] == '"') ||
-             (candidate[0] == '\'' && candidate[^1] == '\'') ||
-             (candidate[0] == '<' && candidate[^1] == '>')))
-            candidate = candidate[1..^1].Trim();
+        for (var pass = 0; pass < 2 && candidate.Length > 0; pass++)
+        {
+            var unwrapped = false;
+            if (candidate.StartsWith('&') && candidate.Length > 1 &&
+                (char.IsWhiteSpace(candidate[1]) || candidate[1] is '\'' or '"' or '\u2018' or '\u201c'))
+            {
+                candidate = candidate[1..].TrimStart();
+                unwrapped = true;
+            }
+            if (candidate.Length >= 2 &&
+                ((candidate[0] == '"' && candidate[^1] == '"') ||
+                 (candidate[0] == '\'' && candidate[^1] == '\'') ||
+                 (candidate[0] == '<' && candidate[^1] == '>') ||
+                 (candidate[0] == '`' && candidate[^1] == '`') ||
+                 (candidate[0] == '\u201c' && candidate[^1] == '\u201d') ||
+                 (candidate[0] == '\u2018' && candidate[^1] == '\u2019')))
+            {
+                candidate = candidate[1..^1].Trim();
+                unwrapped = true;
+            }
+            if (!unwrapped) break;
+        }
         if (candidate.Length == 0) return false;
         if (candidate.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
             candidate.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
@@ -517,16 +532,25 @@ internal static partial class SmartPasteRouter
             if (!Uri.TryCreate(val, UriKind.Absolute, out var uri) || !uri.IsFile) return false;
             val = uri.LocalPath;
         }
-        else if (val.StartsWith("~/", StringComparison.Ordinal) || val.StartsWith("~\\", StringComparison.Ordinal))
+        else if (val == "~" || val.StartsWith("~/", StringComparison.Ordinal) || val.StartsWith("~\\", StringComparison.Ordinal))
         {
             var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             if (string.IsNullOrEmpty(home)) return false;
-            val = Path.Combine(home, val[2..]);
+            val = val.Length == 1
+                ? home
+                : Path.Combine(home, val[2..]
+                    .Replace('/', Path.DirectorySeparatorChar)
+                    .Replace('\\', Path.DirectorySeparatorChar));
         }
         else if (OperatingSystem.IsWindows())
         {
+            if (val.StartsWith('/') && val.Contains('\\'))
+                val = UnescapePosixShellPath(val);
             val = ConvertWindowsForeignPath(val);
         }
+
+        if (OperatingSystem.IsWindows() && val.Length == 2 && char.IsAsciiLetter(val[0]) && val[1] == ':')
+            val += '\\';
 
         if (TryProbeFs(val, projectRoot, allowRelative, out fullPath, out isDirectory))
             return true;
@@ -578,21 +602,8 @@ internal static partial class SmartPasteRouter
         return sb.ToString();
     }
 
-    internal static string ConvertWindowsForeignPath(string value)
-    {
-        // WSL: /mnt/c/Users/... -> C:\Users\...
-        if (value.Length >= 7 && value.StartsWith("/mnt/", StringComparison.OrdinalIgnoreCase) &&
-            char.IsAsciiLetter(value[5]) && value[6] == '/')
-        {
-            return $"{char.ToUpperInvariant(value[5])}:\\{value[7..].Replace('/', '\\')}";
-        }
-        // Git Bash / MSYS2: /c/Users/... -> C:\Users\...
-        if (value.Length >= 3 && value[0] == '/' && char.IsAsciiLetter(value[1]) && value[2] == '/')
-        {
-            return $"{char.ToUpperInvariant(value[1])}:\\{value[3..].Replace('/', '\\')}";
-        }
-        return value;
-    }
+    internal static string ConvertWindowsForeignPath(string value) =>
+        FuFuCode.Core.Backend.KernelPathResolver.ConvertWindowsForeignPath(value);
 
     private static bool TryProbeFs(string path, string projectRoot, bool allowRelative,
         out string fullPath, out bool isDirectory)
@@ -601,6 +612,9 @@ internal static partial class SmartPasteRouter
         isDirectory = false;
         try
         {
+            if (OperatingSystem.IsWindows() && path.Length >= 3 &&
+                char.IsAsciiLetter(path[0]) && path[1] == ':' && path[2] is not ('\\' or '/'))
+                return false;
             var isRooted = Path.IsPathRooted(path);
             if (!isRooted && !allowRelative) return false;
             // On Windows, a bare "/help" has IsPathRooted == true (drive-relative root) — ignore single slash commands.
@@ -627,9 +641,16 @@ internal static partial class SmartPasteRouter
             }
             if (Directory.Exists(candidate))
             {
-                // Avoid turning bare "." or ".." or "/" or "C:\" pasted words into accidental whole-drive attachments.
+                // Avoid turning bare ".", "..", "/", "C:\", or bare UserProfile home into accidental auto-attachments.
                 var trimmed = path.Trim().TrimEnd('/', '\\');
-                if (trimmed is "" or "." or ".." || (trimmed.Length == 2 && trimmed[1] == ':'))
+                if (trimmed is "" or "." or ".." or "~" || (trimmed.Length == 2 && trimmed[1] == ':'))
+                    return false;
+                var trimmedCand = Path.TrimEndingDirectorySeparator(candidate);
+                var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                if (!string.IsNullOrEmpty(home) &&
+                    trimmedCand.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(home)),
+                        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) &&
+                    trimmed == "~")
                     return false;
                 fullPath = candidate;
                 isDirectory = true;
@@ -739,8 +760,8 @@ internal static partial class SmartPasteRouter
                 }
             }
 
-            // 4. Quoted or angle-bracketed paths (supports spaces inside paths inside mixed sentences!)
-            if (normalized.IndexOfAny(['"', '\'', '<']) >= 0)
+            // 4. Quoted or angle-bracketed paths (supports spaces inside paths inside mixed sentences, plus smart quotes!)
+            if (normalized.IndexOfAny(['"', '\'', '<', '\u201c', '\u2018']) >= 0)
             {
                 foreach (Match m in QuotedTokenRegex().Matches(normalized))
                 {
@@ -750,9 +771,15 @@ internal static partial class SmartPasteRouter
                     if (start > 0 && normalized[start - 1] == '@' && CanPrecededAtMention(normalized, start - 1))
                         start--;
                     if (Overlaps(start, m.Index + m.Length)) continue;
-                    var inner = m.Groups[1].Success ? m.Groups[1].Value
-                        : m.Groups[2].Success ? m.Groups[2].Value
-                        : m.Groups[3].Value;
+                    var inner = "";
+                    for (var g = 1; g < m.Groups.Count; g++)
+                    {
+                        if (m.Groups[g].Success)
+                        {
+                            inner = m.Groups[g].Value;
+                            break;
+                        }
+                    }
                     var allowRel = start < m.Index || inner.Contains('/') || inner.Contains('\\') || inner.Contains('.');
                     if (TryResolveLocalReference(inner, projectRoot, out var full, out var isDir, out var lSel, out var pSel, allowRel) &&
                         !IsNonAutoAttachablePath(full, isDir))
@@ -780,7 +807,7 @@ internal static partial class SmartPasteRouter
                 }
             }
 
-            // 6. Unquoted Windows rooted / UNC paths inside prose (including immediately after Chinese text!)
+            // 6. Unquoted Windows rooted / UNC paths inside prose (including spaces, parens, and adjacent CJK!)
             if (normalized.Contains(":\\", StringComparison.Ordinal) ||
                 normalized.Contains(":/", StringComparison.Ordinal) ||
                 normalized.Contains("\\\\", StringComparison.Ordinal))
@@ -788,12 +815,10 @@ internal static partial class SmartPasteRouter
                 foreach (Match m in WindowsRootedPathRegex().Matches(normalized))
                 {
                     if (matches.Count >= maxEntities) break;
-                    // Trim trailing CJK characters glued directly to path (e.g. "看下C:\tmp\a.png这个图")
-                    var candidateEnd = TrimTrailingPathPunctuation(normalized, m.Index, m.Index + m.Length);
                     var start = m.Index;
                     if (start > 0 && normalized[start - 1] == '@' && CanPrecededAtMention(normalized, start - 1))
                         start--;
-                    if (TryResolveWithTrailingCjkTrim(normalized, m.Index, candidateEnd, projectRoot,
+                    if (TryResolveProsePathCandidate(normalized, m.Index, m.Index + m.Length, projectRoot,
                             out var matchedEnd, out var full, out var isDir, out var lSel, out var pSel) &&
                         !IsNonAutoAttachablePath(full, isDir))
                     {
@@ -811,8 +836,7 @@ internal static partial class SmartPasteRouter
                 foreach (Match m in unixRegex.Matches(normalized))
                 {
                     if (matches.Count >= maxEntities) break;
-                    var candidateEnd = TrimTrailingPathPunctuation(normalized, m.Index, m.Index + m.Length);
-                    if (TryResolveWithTrailingCjkTrim(normalized, m.Index, candidateEnd, projectRoot,
+                    if (TryResolveProsePathCandidate(normalized, m.Index, m.Index + m.Length, projectRoot,
                             out var matchedEnd, out var full, out var isDir, out var lSel, out var pSel) &&
                         !IsNonAutoAttachablePath(full, isDir))
                     {
@@ -897,17 +921,24 @@ internal static partial class SmartPasteRouter
         {
             while (i < line.Length && char.IsWhiteSpace(line[i])) i++;
             if (i >= line.Length) break;
-            if (line[i] == '&' && i + 1 < line.Length && char.IsWhiteSpace(line[i + 1]))
+            if (line[i] == '&' && i + 1 < line.Length &&
+                (char.IsWhiteSpace(line[i + 1]) || line[i + 1] is '\'' or '"' or '\u2018' or '\u201c'))
             {
                 i++;
                 continue;
             }
             if (tokens.Count >= maxTokens) return false;
-            if (line[i] is '"' or '\'')
+            if (line[i] is '"' or '\'' or '\u201c' or '\u2018')
             {
-                var q = line[i++];
+                var closeQuote = line[i] switch
+                {
+                    '\u201c' => '\u201d',
+                    '\u2018' => '\u2019',
+                    var q => q
+                };
+                i++;
                 var start = i;
-                while (i < line.Length && line[i] != q) i++;
+                while (i < line.Length && line[i] != closeQuote) i++;
                 if (i >= line.Length) return false;
                 var val = line[start..i].Trim();
                 i++;
@@ -928,28 +959,81 @@ internal static partial class SmartPasteRouter
         return tokens.Count > 0;
     }
 
-    private static bool TryResolveWithTrailingCjkTrim(
-        string text, int start, int maxEnd, string projectRoot,
+    private static bool TryResolveProsePathCandidate(
+        string text, int start, int initialEnd, string projectRoot,
         out int matchedEnd, out string fullPath, out bool isDirectory,
         out string? lineSelector, out string? pageSelector)
     {
+        var candidateEnd = TrimTrailingPathPunctuation(text, start, initialEnd);
+        if (TryResolveWithTrailingCjkTrim(text, start, candidateEnd, projectRoot,
+                out matchedEnd, out fullPath, out isDirectory, out lineSelector, out pageSelector))
+            return true;
+
+        // Extend across spaces on the same line for unquoted paths containing spaces or balanced parens
+        // (e.g. "看下 C:\Program Files (x86)\MyApp\Kubai 这个目录"), probing bounded token boundaries longest-first.
+        var lineEnd = text.IndexOf('\n', start);
+        if (lineEnd < 0) lineEnd = text.Length;
+        var scanLimit = Math.Min(lineEnd, start + 320);
+        if (scanLimit <= initialEnd) return false;
+
+        var cuts = new List<int>(8);
+        var spacesSeen = 0;
+        var i = initialEnd;
+        while (i < scanLimit)
+        {
+            var ch = text[i];
+            if (ch is '"' or '\'' or '`' or '<' or '>' or '（' or '）' or '【' or '】' or '《' or '》' or '「' or '」' or '『' or '』' or '\u201c' or '\u201d' or '\u2018' or '\u2019' or '\r')
+                break;
+            if (ch == ' ' || ch == '\t')
+            {
+                if (i > initialEnd) cuts.Add(i);
+                while (i < scanLimit && text[i] is ' ' or '\t') i++;
+                spacesSeen++;
+                if (spacesSeen > 8 || i >= scanLimit) break;
+                // Stop before a new drive/UNC/URL token starts on the same line.
+                if ((text[i] is '\\' && i + 1 < scanLimit && text[i + 1] == '\\') ||
+                    (char.IsAsciiLetter(text[i]) && i + 2 < scanLimit && text[i + 1] == ':' && text[i + 2] is '\\' or '/'))
+                    break;
+                continue;
+            }
+            i++;
+        }
+        if (i > initialEnd && (cuts.Count == 0 || cuts[^1] != i)) cuts.Add(i);
+
+        for (var c = cuts.Count - 1; c >= 0; c--)
+        {
+            var rawCut = TrimTrailingPathPunctuation(text, start, cuts[c]);
+            if (rawCut <= initialEnd && cuts[c] <= initialEnd) continue;
+            if (TryResolveWithTrailingCjkTrim(text, start, rawCut, projectRoot,
+                    out matchedEnd, out fullPath, out isDirectory, out lineSelector, out pageSelector))
+                return true;
+        }
+        return false;
+    }
+
+    internal static bool TryResolveWithTrailingCjkTrim(
+        string text, int start, int maxEnd, string projectRoot,
+        out int matchedEnd, out string fullPath, out bool isDirectory,
+        out string? lineSelector, out string? pageSelector,
+        bool allowRelative = false)
+    {
         matchedEnd = maxEnd;
         if (TryResolveLocalReference(text[start..maxEnd], projectRoot, out fullPath, out isDirectory,
-                out lineSelector, out pageSelector, allowRelative: false))
+                out lineSelector, out pageSelector, allowRelative))
             return true;
 
         // Backtrack across trailing CJK/punctuation characters in case prose immediately follows the path
-        // (e.g. "看下C:\tmp\shot.png这个报错").
+        // (e.g. "看下C:\tmp\shot.png这个报错" or "@Kubai这个目录").
         var end = maxEnd;
         var steps = 0;
-        while (end > start + 3 && steps < 48)
+        while (end > start + (allowRelative ? 1 : 3) && steps < 48)
         {
             var prev = text[end - 1];
             if (!IsCjkOrFullWidth(prev) && !IsTrailingPunctuation(prev)) break;
             end--;
             steps++;
             if (TryResolveLocalReference(text[start..end], projectRoot, out fullPath, out isDirectory,
-                    out lineSelector, out pageSelector, allowRelative: false))
+                    out lineSelector, out pageSelector, allowRelative))
             {
                 matchedEnd = end;
                 return true;
@@ -974,7 +1058,20 @@ internal static partial class SmartPasteRouter
     {
         while (end > start && IsTrailingPunctuation(text[end - 1]) &&
                ImageFormats.MimeForPath(text[start..end]) is null)
+        {
+            // Keep matching ')' inside path tokens such as "C:\dir(v2)" when parens are balanced.
+            if (text[end - 1] == ')')
+            {
+                var balance = 0;
+                for (var k = start; k < end; k++)
+                {
+                    if (text[k] == '(') balance++;
+                    else if (text[k] == ')') balance--;
+                }
+                if (balance >= 0) break;
+            }
             end--;
+        }
         return end;
     }
 

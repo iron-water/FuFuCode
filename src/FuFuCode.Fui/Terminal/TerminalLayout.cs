@@ -3212,8 +3212,10 @@ internal sealed class TerminalLayout
         private static readonly (string Prefix, string CloseTag, string Icon, Ink AccentInk, string Category)[] AttachmentEnvelopes =
         [
             ("[项目文件：", "[文件结束]", "📄", Ink.ToolTitle, "文件"),
+            ("[外部文件：", "[文件结束]", "📄", Ink.ToolTitle, "文件"),
             ("[文档附件：", "[文档结束]", "📑", Ink.ToolTitle, "文档"),
             ("[项目目录：", "[目录结束]", "📁", Ink.ToolTitle, "目录"),
+            ("[外部目录：", "[目录结束]", "📁", Ink.ToolTitle, "目录"),
             ("[压缩包：", "[压缩包结束]", "📦", Ink.ToolTitle, "压缩包"),
             ("[二进制文件：", "[文件结束]", "⚙", Ink.ToolPath, "二进制")
         ];
@@ -3292,8 +3294,10 @@ internal sealed class TerminalLayout
 
         private static bool MayContainAttachmentEnvelope(string text) =>
             text.Contains("[项目文件：", StringComparison.Ordinal) ||
+            text.Contains("[外部文件：", StringComparison.Ordinal) ||
             text.Contains("[文档附件：", StringComparison.Ordinal) ||
             text.Contains("[项目目录：", StringComparison.Ordinal) ||
+            text.Contains("[外部目录：", StringComparison.Ordinal) ||
             text.Contains("[压缩包：", StringComparison.Ordinal) ||
             text.Contains("[二进制文件：", StringComparison.Ordinal);
 
@@ -3417,23 +3421,33 @@ internal sealed class TerminalLayout
         {
             var trimmed = prose.Trim();
             if (trimmed.Length == 0) return true;
+            var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            static bool MatchesCard(string tok, UserAttachmentCard card, StringComparison comparison)
+            {
+                var clean = tok.Trim().Trim('"', '\'');
+                if (clean.StartsWith('@')) clean = clean[1..].Trim('"', '\'');
+                var cardPath = card.RawPath.TrimEnd('/', '\\');
+                var cardTitle = card.Title.TrimEnd('/', '\\');
+                var cardLeaf = Path.GetFileName(cardPath);
+                var tokNorm = clean.TrimEnd('/', '\\');
+                return string.Equals(tokNorm, cardPath, comparison) ||
+                       string.Equals(tokNorm, cardTitle, comparison) ||
+                       (cardLeaf.Length > 0 && string.Equals(tokNorm, cardLeaf, comparison));
+            }
+
+            // Whole trimmed prose may itself be one external path containing spaces (e.g. C:\My Docs\Kubai).
+            foreach (var card in cards)
+                if (MatchesCard(trimmed, card, cmp))
+                    return true;
+
             var tokens = trimmed.Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
             if (tokens.Length == 0 || tokens.Length > cards.Count) return false;
-            var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
             foreach (var rawTok in tokens)
             {
-                var tok = rawTok.Trim('"', '\'');
-                if (tok.StartsWith('@')) tok = tok[1..].Trim('"', '\'');
                 var matched = false;
                 foreach (var card in cards)
                 {
-                    var cardPath = card.RawPath.TrimEnd('/', '\\');
-                    var cardTitle = card.Title.TrimEnd('/', '\\');
-                    var cardLeaf = Path.GetFileName(cardPath);
-                    var tokNorm = tok.TrimEnd('/', '\\');
-                    if (string.Equals(tokNorm, cardPath, cmp) ||
-                        string.Equals(tokNorm, cardTitle, cmp) ||
-                        (cardLeaf.Length > 0 && string.Equals(tokNorm, cardLeaf, cmp)))
+                    if (MatchesCard(rawTok, card, cmp))
                     {
                         matched = true;
                         break;

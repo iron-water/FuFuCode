@@ -95,8 +95,11 @@ public sealed partial class ProductionToolDispatcher
 
         var paged = selector is not null || hasLineParams;
 
-        var target = ResolveReadablePath(relPath, _workspaceRoot, out var error);
+        var target = ResolveReadablePath(relPath, _workspaceRoot, out var wasTransformed, out var error);
         if (target is null) return new PureToolResult(call.Id, false, error);
+
+        if (!SecurityReadable(target))
+            return new PureToolResult(call.Id, false, $"访问被拒绝：安全策略禁止读取 '{relPath}'。");
 
         if (Directory.Exists(target))
             return paged
@@ -105,7 +108,10 @@ public sealed partial class ProductionToolDispatcher
         if (PlatformFs.TryGetNonRegularFileKind(target, out var specialKind))
             return new PureToolResult(call.Id, false, $"拒绝读取特殊文件 '{relPath}'（{specialKind}），避免阻塞或设备副作用。");
         if (!File.Exists(target))
-            return new PureToolResult(call.Id, false, $"文件不存在：'{relPath}'。");
+        {
+            var resolvedNote = wasTransformed ? $"（解析为 '{target}'）" : string.Empty;
+            return new PureToolResult(call.Id, false, $"文件不存在：'{relPath}'{resolvedNote}。");
+        }
 
         var head = await ReadHeadAsync(target, ct).ConfigureAwait(false);
         var kind = ClassifyRead(target, head);

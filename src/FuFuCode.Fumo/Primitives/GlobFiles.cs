@@ -81,11 +81,25 @@ public sealed partial class ProductionToolDispatcher
 
         span.Tag("path", relPath);
         span.Tag("pattern", string.Join(" | ", patterns));
-        var targetDir = ResolveReadablePath(relPath, _workspaceRoot, out var error);
+        var targetDir = ResolveReadablePath(relPath, _workspaceRoot, out var wasTransformed, out var error);
         if (targetDir is null) { span.Fail("path_rejected"); return new PureToolResult(call.Id, false, error); }
 
+        if (!SecurityReadable(targetDir))
+        {
+            span.Fail("security_denied");
+            return new PureToolResult(call.Id, false, $"访问被拒绝：安全策略禁止读取 '{relPath}'。");
+        }
+
         if (!Directory.Exists(targetDir))
-            return new PureToolResult(call.Id, false, $"目录不存在：'{relPath}'。");
+        {
+            if (File.Exists(targetDir))
+                return new PureToolResult(call.Id, false, $"目录不存在：'{relPath}'（该路径是文件而非目录）。");
+            var wildcardHint = relPath.IndexOfAny(['*', '?']) >= 0
+                ? "（通配符模式请传在 pattern 参数，path 传起始目录）"
+                : string.Empty;
+            var resolvedNote = wasTransformed ? $"（解析为 '{targetDir}'）" : string.Empty;
+            return new PureToolResult(call.Id, false, $"目录不存在：'{relPath}'{resolvedNote}。{wildcardHint}");
+        }
 
         CandidateFilter filter;
         if (patterns.Count == 1)

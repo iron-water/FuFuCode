@@ -50,7 +50,8 @@ public sealed class AppDataLayout
     public static string NormalizeProjectPath(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        var resolved = FuFuCode.Core.Backend.KernelPathResolver.ResolvePath(path, Environment.CurrentDirectory);
+        var full = Path.TrimEndingDirectorySeparator(resolved);
         if (!Directory.Exists(full)) throw new DirectoryNotFoundException(full);
         return full;
     }
@@ -60,7 +61,8 @@ public sealed class AppDataLayout
     public static bool IsUnderDirectory(string path, string directory)
     {
         var full = Path.GetFullPath(path);
-        var prefix = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory)) + Path.DirectorySeparatorChar;
+        var cleanDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        var prefix = Path.EndsInDirectorySeparator(cleanDir) ? cleanDir : cleanDir + Path.DirectorySeparatorChar;
         return full.StartsWith(prefix, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
     }
 }

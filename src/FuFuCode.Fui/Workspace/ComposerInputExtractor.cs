@@ -146,6 +146,13 @@ internal static partial class ComposerInputExtractor
                     lineSel = lSel;
                     pageSel = pSel;
                 }
+                else if (SmartPasteRouter.TryResolveWithTrailingCjkTrim(rawMention, 0, rawMention.Length, projectRoot,
+                             out _, out var cjkFull, out _, out var cjkLSel, out var cjkPSel, allowRelative: true))
+                {
+                    resolvedPath = cjkFull;
+                    lineSel = cjkLSel;
+                    pageSel = cjkPSel;
+                }
                 FileAttachment? read;
                 if (files.TryGetProjectRelativePath(resolvedPath, out var relPath))
                 {
@@ -362,7 +369,7 @@ internal static partial class ComposerInputExtractor
             var preview = decoded is not null
                 ? ProjectImage.CreatePreview(decoded)
                 : ProjectImage.CreatePreview(bytes, mime);
-            return new(Path.GetFileName(full), "", SHA256.HashData(bytes), mime, bytes,
+            return new(full, "", SHA256.HashData(bytes), mime, bytes,
                 width, height, format, Preview: preview, Payload: bytes,
                 Source: FileAttachmentSource.External, ByteCount: bytes.Length,
                 Kind: FileAttachmentKind.Image);
@@ -385,7 +392,11 @@ internal static partial class ComposerInputExtractor
     private static string Unquote(string value)
     {
         if (value.Length >= 2 &&
-            ((value[0] == '"' && value[^1] == '"') || (value[0] == '\'' && value[^1] == '\'')))
+            ((value[0] == '"' && value[^1] == '"') ||
+             (value[0] == '\'' && value[^1] == '\'') ||
+             (value[0] == '<' && value[^1] == '>') ||
+             (value[0] == '\u201c' && value[^1] == '\u201d') ||
+             (value[0] == '\u2018' && value[^1] == '\u2019')))
             return value[1..^1];
         return value;
     }
@@ -441,13 +452,18 @@ internal static partial class ComposerInputExtractor
                 }
             }
 
-            if (c is '"' or '\'')
+            if (c is '"' or '\'' or '\u201c' or '\u2018')
             {
                 var start = i;
-                var quote = c;
+                var closeQuote = c switch
+                {
+                    '\u201c' => '\u201d',
+                    '\u2018' => '\u2019',
+                    _ => c
+                };
                 i++;
-                while (i < text.Length && text[i] != quote && text[i] != '\n') i++;
-                if (i < text.Length && text[i] == quote) i++;
+                while (i < text.Length && text[i] != closeQuote && text[i] != '\n') i++;
+                if (i < text.Length && text[i] == closeQuote) i++;
                 yield return new(start, i, text[start..i], IsAtMention: false);
                 continue;
             }
@@ -479,9 +495,16 @@ internal static partial class ComposerInputExtractor
                     yield return new(start, i, text[start..i], IsAtMention: true);
                     continue;
                 }
+                var parenDepth = 0;
                 while (i < text.Length && !char.IsWhiteSpace(text[i]) &&
-                       text[i] is not ('`' or '(' or ')' or '[' or ']' or '（' or '）' or '【' or '】' or '《' or '》' or '」' or '，' or '。' or '、' or '；' or '！' or '？'))
+                       text[i] is not ('`' or '[' or ']' or '（' or '）' or '【' or '】' or '《' or '》' or '」' or '，' or '。' or '、' or '；' or '！' or '？'))
                 {
+                    if (text[i] == '(') parenDepth++;
+                    else if (text[i] == ')')
+                    {
+                        if (parenDepth == 0) break;
+                        parenDepth--;
+                    }
                     // Stop right before trailing CJK prose glued onto an ASCII file path if current slice already has an extension.
                     if (SmartPasteRouter.IsCjkOrFullWidth(text[i]) && i > start + 2 &&
                         HasPathExtension(text[(start + 1)..i]))
@@ -497,12 +520,19 @@ internal static partial class ComposerInputExtractor
             // Support unquoted Windows rooted paths (C:\... or C:/...) immediately after CJK/punctuation too!
             if (char.IsAsciiLetter(c) && i + 2 < text.Length && text[i + 1] == ':' && text[i + 2] is '\\' or '/' &&
                 (i == 0 || char.IsWhiteSpace(text[i - 1]) || SmartPasteRouter.IsCjkOrFullWidth(text[i - 1]) ||
-                 text[i - 1] is '(' or '[' or '<' or '（' or '【' or '《' or '「' or '：' or '，' or ',' or ';'))
+                 text[i - 1] is '(' or '[' or '<' or '=' or ':' or '/' or '（' or '【' or '《' or '「' or '：' or '，' or ',' or ';'))
             {
                 var start = i;
+                var parenDepth = 0;
                 while (i < text.Length && !char.IsWhiteSpace(text[i]) &&
-                       text[i] is not ('"' or '\'' or '`' or ')' or ']' or '>' or '）' or '】' or '》' or '」' or '，' or '。' or '；'))
+                       text[i] is not ('"' or '\'' or '`' or ']' or '>' or '）' or '】' or '》' or '」' or '，' or '。' or '；'))
                 {
+                    if (text[i] == '(') parenDepth++;
+                    else if (text[i] == ')')
+                    {
+                        if (parenDepth == 0) break;
+                        parenDepth--;
+                    }
                     if (SmartPasteRouter.IsCjkOrFullWidth(text[i]) && ImageFormats.MimeForPath(text[start..i]) is not null)
                         break;
                     i++;

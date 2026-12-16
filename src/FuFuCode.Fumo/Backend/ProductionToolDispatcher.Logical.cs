@@ -200,7 +200,8 @@ public sealed partial class ProductionToolDispatcher
         var target = ResolveReadablePath(relPath, _workspaceRoot, out var error);
         if (target is null) return new PureToolResult(call.Id, false, error);
         if (!TryLogicalRelative(target, out var relative)) return null;
-        if (!SecurityReadable(target)) return null;
+        if (!SecurityReadable(target))
+            return new PureToolResult(call.Id, false, $"访问被拒绝：安全策略禁止读取 '{relPath}'。");
         // 工作区根自身是目录：目录树抽取仍交给物理实现。
         if (relative.Length == 0) return null;
 
@@ -406,7 +407,8 @@ public sealed partial class ProductionToolDispatcher
         var target = ResolveReadablePath(relPath, _workspaceRoot, out var error);
         if (target is null) return new PureToolResult(call.Id, false, error);
         if (!TryLogicalRelative(target, out var relative)) return null;
-        if (!SecurityReadable(target)) return null;
+        if (!SecurityReadable(target))
+            return new PureToolResult(call.Id, false, $"访问被拒绝：安全策略禁止读取 '{relPath}'。");
         if (relative.Length != 0)
         {
             var entry = LogicalStat(logical, relative);
@@ -415,9 +417,10 @@ public sealed partial class ProductionToolDispatcher
                 if (Directory.Exists(target)) return null;
                 return new PureToolResult(call.Id, false, $"目录不存在：'{relPath}'。");
             }
-            // 文件与符号链接：物理实现自己判断（链接可能指向目录）。
+            // 文件与符号链接：符号链接交给物理实现判断（链接可能指向目录）。
             if (entry.Kind != EntryKind.Directory) return entry.Kind == EntryKind.File
-                ? new PureToolResult(call.Id, false, $"目录不存在：'{relPath}'。") : null;
+                ? new PureToolResult(call.Id, false, $"目录不存在：'{relPath}'（该路径是文件而非目录；查看文件内容请改用 read_file）。")
+                : null;
         }
 
         IReadOnlyList<TreeEntry> children;
@@ -688,7 +691,8 @@ public sealed partial class ProductionToolDispatcher
         var targetDir = ResolveReadablePath(relPath, _workspaceRoot, out var error);
         if (targetDir is null) return new PureToolResult(call.Id, false, error);
         if (!TryLogicalRelative(targetDir, out var relative)) return null;
-        if (!SecurityReadable(targetDir)) return null;
+        if (!SecurityReadable(targetDir))
+            return new PureToolResult(call.Id, false, $"访问被拒绝：安全策略禁止读取 '{relPath}'。");
 
         var dirEntry = relative.Length == 0 ? null : LogicalStat(logical, relative);
         if (dirEntry is not null && dirEntry.Kind is not (EntryKind.File or EntryKind.Directory)) return null;
@@ -700,7 +704,7 @@ public sealed partial class ProductionToolDispatcher
         if (dirEntry is { Kind: EntryKind.File })
         {
             if (Directory.Exists(targetDir)) return null;
-            return new PureToolResult(call.Id, false, $"目录不存在：'{relPath}'。");
+            return new PureToolResult(call.Id, false, $"目录不存在：'{relPath}'（该路径是文件而非目录）。");
         }
 
         CandidateFilter filter;
@@ -776,7 +780,8 @@ public sealed partial class ProductionToolDispatcher
         if (ParseGrepRequest(call, physical: false, out var request) is { } error) return error;
         var (relPath, targetDir, includeIgnored, matcher, page, filter) = request;
         if (!TryLogicalRelative(targetDir, out var relative)) return null;
-        if (!SecurityReadable(targetDir)) return null;
+        if (!SecurityReadable(targetDir))
+            return new PureToolResult(call.Id, false, $"访问被拒绝：安全策略禁止读取 '{relPath}'。");
 
         var targetEntry = relative.Length == 0 ? null : LogicalStat(logical, relative);
         if (targetEntry is not null && targetEntry.Kind is not (EntryKind.File or EntryKind.Directory)) return null;

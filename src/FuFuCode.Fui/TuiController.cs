@@ -850,6 +850,8 @@ internal sealed partial class TuiController
             if (_busy) Stop();
             else if (_composer.Text.Length != 0)
             {
+                _pendingPastes.Clear();
+                _pendingSubmitAfterPaste = null;
                 ExitComposerMarkdownPreview();
                 _composer.Clear();
                 SyncComposerAtomsWithAttachments();
@@ -1036,7 +1038,7 @@ internal sealed partial class TuiController
         var remainingSlots = Math.Max(0, ProjectFiles.MaxAttachments - _attachments.Count);
         var analysis = SmartPasteRouter.AnalyzePaste(clean, _active.Project,
             remainingSlots > 0 ? remainingSlots : ProjectFiles.MaxAttachments);
-        if (_job is null && _providerSetup is null && _inlineEdit is null && analysis.HasEntities)
+        if ((_job is null || _job.Id == "attach-paste") && _providerSetup is null && _inlineEdit is null && analysis.HasEntities)
         {
             _lastFoldedPasteToken = null;
             AttachSmartPasteSegments(analysis);
@@ -1992,6 +1994,13 @@ internal sealed partial class TuiController
     {
         ExitComposerMarkdownPreview();
         if (action is not (FuiEnterAction.Steer or FuiEnterAction.Queue)) return;
+        if (_job is { Id: "attach-paste" } && _busyPrompt is null)
+        {
+            _pendingSubmitAfterPaste = action;
+            _status = action == FuiEnterAction.Steer ? "等待粘贴附件读取后插话" : "等待粘贴附件读取后排队";
+            Dirty = true;
+            return;
+        }
         ObserveBusyPrompt();
         if (_busyPrompt is not null)
         {
@@ -2201,6 +2210,14 @@ internal sealed partial class TuiController
         if (_providerSetup is not null)
         {
             SubmitProviderSetup(text);
+            return;
+        }
+        if (_job is { Id: "attach-paste" } && !_busy && _send is null && _stop is null &&
+            !rawDraft.StartsWith('/') && !ComposerInputExtractor.TryParseShellCommand(rawDraft, out _, out _))
+        {
+            _pendingSubmitAfterPaste = FuiEnterAction.Send;
+            _status = "等待粘贴附件读取后发送";
+            Dirty = true;
             return;
         }
         if (string.IsNullOrWhiteSpace(text) && !HasStandaloneAttachment(_attachments))

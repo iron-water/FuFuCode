@@ -81,6 +81,7 @@ public sealed class AttachmentWallet : StackPanel
     {
         try
         {
+            if (Directory.Exists(path)) return "目录";
             var info = new FileInfo(path);
             if (!info.Exists) return "文件不可用";
             return info.Length >= 1024 * 1024 ? $"{info.Length / (1024d * 1024):0.#} MB" : info.Length >= 1024 ? $"{info.Length / 1024d:0.#} KB" : $"{info.Length} B";
@@ -92,14 +93,15 @@ public sealed class AttachmentWallet : StackPanel
     {
         if (file.ReferenceNumber > 0) number = file.ReferenceNumber;
         var content = new Grid { RowDefinitions = new RowDefinitions("*,Auto"), Height = 94 };
-        var extension = Path.GetExtension(file.Path).TrimStart('.').ToUpperInvariant();
+        var isDirectory = file.IsDirectory || Directory.Exists(file.Path);
+        var extension = isDirectory ? "DIR" : Path.GetExtension(file.Path).TrimStart('.').ToUpperInvariant();
         Control preview = new TextBlock
         {
             Text = (extension.Length == 0 ? "FILE" : extension) + "\n" + FileSize(file.Path), FontSize = 12,
             TextAlignment = TextAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
         };
-        if (extension is "PNG" or "JPG" or "JPEG" or "GIF" or "WEBP" or "BMP")
+        if (!isDirectory && extension is "PNG" or "JPG" or "JPEG" or "GIF" or "WEBP" or "BMP")
         {
             try
             {
@@ -126,7 +128,7 @@ public sealed class AttachmentWallet : StackPanel
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
                 { ImageLightbox.Show(this, source); }
             }
-            else if (File.Exists(file.Path))
+            else if (File.Exists(file.Path) || Directory.Exists(file.Path))
             {
                 try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(file.Path) { UseShellExecute = true }); }
                 catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException) { }

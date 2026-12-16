@@ -19,6 +19,8 @@ internal sealed partial class TuiController
     private FuiPicker? _picker;
     private string? _pickerAction;
     private int _mentionStart = -1;
+    private readonly Queue<Action> _pendingPastes = [];
+    private FuiEnterAction? _pendingSubmitAfterPaste;
     private string? _pendingLargePasteToken;
     private bool _expandTools;
     private bool _detailedTools;
@@ -152,6 +154,8 @@ internal sealed partial class TuiController
     {
         _deferred = null;
         _labmen = null;
+        _pendingPastes.Clear();
+        _pendingSubmitAfterPaste = null;
         ClosePicker();
         if (_dialog is { IsExtensionDialog: false }) CloseDialog(invokeCancel: true);
         _scrollTarget = null;
@@ -278,7 +282,7 @@ internal sealed partial class TuiController
                     if (!string.IsNullOrEmpty(existingToken)) _composer.RemoveAtomToken(existingToken);
                     var kind = Composer.AtomKindFor(file);
                     var name = AttachmentDisplayName(file);
-                    var expansion = kind == ComposerAtomKind.Image ? "" : name + (file.Selector ?? "");
+                    var expansion = kind == ComposerAtomKind.Image ? "" : file.Path + (file.Selector ?? "");
                     var atom = _composer.InsertAttachmentAtom(kind, name, file.Path, expansion,
                         detailLabel: file.SummaryBadge, selector: file.Selector, formatBadge: file.FormatLabel,
                         contentHash: Convert.ToHexString(file.Digest).ToLowerInvariant());
@@ -413,15 +417,40 @@ internal sealed partial class TuiController
                 if (done.PreemptedByApproval) AppendLine("error", errorNotice);
                 else Error(errorNotice);
             }
+            if (!done.PreemptedByApproval && !done.Lifetime.IsCancellationRequested)
+            {
+                if (_pendingPastes.Count > 0 && _job is null)
+                {
+                    _pendingPastes.Dequeue()();
+                }
+                else if (_job is null && _pendingSubmitAfterPaste is { } pendingSubmit)
+                {
+                    _pendingSubmitAfterPaste = null;
+                    if (_approvals.Count == 0 && _dialog is null && _picker is null && _providerSetup is null)
+                    {
+                        if (pendingSubmit == FuiEnterAction.Send)
+                            Submit();
+                        else if (pendingSubmit is FuiEnterAction.Steer or FuiEnterAction.Queue)
+                        {
+                            if (_busy) SubmitBusyPrompt(pendingSubmit);
+                            else Submit();
+                        }
+                    }
+                }
+            }
         }
         catch (Exception) when (done.Cancellable && done.Lifetime.IsCancellationRequested)
         {
+            _pendingPastes.Clear();
+            _pendingSubmitAfterPaste = null;
             ClosePicker();
             if (done.Id == "shell") _status = "Shell 命令已取消";
             else if (done.Id == "compact") _status = "已取消上下文压缩";
         }
         catch (Exception ex)
         {
+            _pendingPastes.Clear();
+            _pendingSubmitAfterPaste = null;
             ClosePicker();
             if (done.Id == "team") _labmen = null;
             if (done.PreemptedByApproval) AppendLine("error", ex.GetBaseException().Message);
@@ -445,6 +474,8 @@ internal sealed partial class TuiController
         if (_activeTabIndex >= 0 && _activeTabIndex < _tabs.Count)
             _tabs[_activeTabIndex].Session = next;
         AttachExtensionInteraction(next);
+        _pendingPastes.Clear();
+        _pendingSubmitAfterPaste = null;
         ClosePicker(); CloseDialog(); _pendingExtensionDialogs.Clear(); _composer.Clear(); _attachments.Clear(); _detachedAtomFiles.Clear(); _lines.Clear(); _indices.Clear(); _deltas.Clear();
         _lineSources.Clear(); _toolOverrides.Clear();
         var sameProject = SamePath(prior.Project, next.Project);
@@ -475,7 +506,17 @@ internal sealed partial class TuiController
         _release = Invoke(() => prior.DisposeAsync().AsTask());
     }
 
-    private static bool SamePath(string a, string b) => a.Equals(b, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+    private static bool SamePath(string a, string b)
+    {
+        static string Norm(string p)
+        {
+            var unified = p.Replace('\\', '/');
+            var trimmed = unified.TrimEnd('/');
+            if (trimmed.Length == 2 && trimmed[1] == ':') return trimmed + "/";
+            return trimmed.Length == 0 && unified.Length > 0 ? "/" : trimmed;
+        }
+        return Norm(a).Equals(Norm(b), OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+    }
 
     private string TakeComposerText(bool recordHistory = true)
     {
@@ -531,7 +572,9 @@ internal sealed partial class TuiController
         if (existingIdx >= 0 && !string.IsNullOrEmpty(_attachments[existingIdx].AtomToken))
             _composer.RemoveAtomToken(_attachments[existingIdx].AtomToken);
         var kind = Composer.AtomKindFor(rawFile);
-        var expansion = kind == ComposerAtomKind.Image ? "" : displayName + (rawFile.Selector ?? "");
+        // 芯片视觉文本保持简短的 displayName，但发给模型的 expansion 必须保留完整 rawFile.Path（含外部目录父路径或项目子目录），
+        // 避免外部路径（如 C:\Great-notes\Design\Kubai）退化成孤立末段名 "Kubai"。
+        var expansion = kind == ComposerAtomKind.Image ? "" : rawFile.Path + (rawFile.Selector ?? "");
         var atom = _composer.InsertAttachmentAtom(kind, displayName, rawFile.Path, expansion,
             detailLabel: rawFile.SummaryBadge, selector: rawFile.Selector, formatBadge: rawFile.FormatLabel,
             contentHash: Convert.ToHexString(rawFile.Digest).ToLowerInvariant(),
@@ -911,6 +954,12 @@ internal sealed partial class TuiController
 
     private void AttachSmartPasteSegments(SmartPasteAnalysis analysis)
     {
+        if (_job is { Id: "attach-paste" })
+        {
+            _pendingPastes.Enqueue(() => AttachSmartPasteSegments(analysis));
+            Dirty = true;
+            return;
+        }
         var files = Files();
         var segments = analysis.Segments;
         var isPureEntities = segments.All(s => s.Kind != PasteSegmentKind.Text || string.IsNullOrWhiteSpace(s.RawText));
@@ -945,13 +994,19 @@ internal sealed partial class TuiController
                         else
                             att = await files.ReadExternalAttachmentAsync(full, ct, seg.LineSelector, seg.PageSelector);
                     }
-                    resolved.Add(new(LiteralText: seg.RawText, Attachment: att, AppendTrailingSpace: appendSpace));
+                    var fallbackLiteral = isPureEntities && segments.Count > 1 && appendSpace && i + 1 < segments.Count
+                        ? seg.RawText + " "
+                        : seg.RawText;
+                    resolved.Add(new(LiteralText: fallbackLiteral, Attachment: att, AppendTrailingSpace: appendSpace));
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
                 {
-                    // Preserve raw text inline when an individual entity is denied or unreadable instead of aborting the whole paste.
-                    // For opportunistic mixed-prose path guesses, fail silently back to plain text instead of spamming red errors.
-                    resolved.Add(new(LiteralText: isPureEntities ? null : seg.RawText, Warning: isPureEntities ? ex.Message : null));
+                    // Preserve raw text inline when an individual entity is denied or unreadable instead of aborting or losing the pasted text.
+                    // For opportunistic mixed-prose path guesses, keep quiet inline text instead of spamming red errors.
+                    var fallbackRaw = isPureEntities && segments.Count > 1 && appendSpace && i + 1 < segments.Count
+                        ? seg.RawText + " "
+                        : seg.RawText;
+                    resolved.Add(new(LiteralText: fallbackRaw, Warning: isPureEntities ? ex.Message : null));
                 }
             }
             return new Result(
@@ -964,6 +1019,12 @@ internal sealed partial class TuiController
 
     private void AttachPastedFilePaths(IReadOnlyList<string> paths)
     {
+        if (_job is { Id: "attach-paste" })
+        {
+            _pendingPastes.Enqueue(() => AttachPastedFilePaths(paths));
+            Dirty = true;
+            return;
+        }
         var files = Files();
         Begin("attach-paste", async ct =>
         {
@@ -980,8 +1041,18 @@ internal sealed partial class TuiController
         }, cancellable: true);
     }
 
-    private static string StripQuotes(string value) =>
-        value.Length >= 2 && value[0] == '"' && value[^1] == '"' ? value[1..^1] : value;
+    private static string StripQuotes(string value)
+    {
+        var s = value.Trim();
+        return s.Length >= 2 &&
+               ((s[0] == '"' && s[^1] == '"') ||
+                (s[0] == '\'' && s[^1] == '\'') ||
+                (s[0] == '<' && s[^1] == '>') ||
+                (s[0] == '\u201c' && s[^1] == '\u201d') ||
+                (s[0] == '\u2018' && s[^1] == '\u2019'))
+            ? s[1..^1].Trim()
+            : s;
+    }
 
     private void RunContextCommand(string argument)
     {

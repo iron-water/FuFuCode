@@ -49,7 +49,7 @@ public sealed class CommandDirectoryGrants
     public static CommandDirectory Resolve(string workspaceRoot, string cwd)
     {
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(workspaceRoot));
-        var requested = Path.TrimEndingDirectorySeparator(Path.GetFullPath(cwd, root));
+        var requested = Path.TrimEndingDirectorySeparator(KernelPathResolver.ResolvePath(cwd, root));
         var target = Path.TrimEndingDirectorySeparator(SecurityPolicyEvaluator.RealPath(requested));
         var realRoot = Path.TrimEndingDirectorySeparator(SecurityPolicyEvaluator.RealPath(root));
         var inWorkspace = IsWithin(requested, root) && (IsWithin(target, root) || IsWithin(target, realRoot));

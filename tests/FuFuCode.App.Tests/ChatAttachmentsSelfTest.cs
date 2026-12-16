@@ -36,5 +36,24 @@ internal static class ChatAttachmentsSelfTest
         wallet.Children.OfType<Button>().Single().RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Check(wallet.Children.OfType<Grid>().Sum(grid => grid.Children.Count) == 5,
             "wallet edge expands every attachment into rows below");
+
+        var dirTemp = System.IO.Directory.CreateTempSubdirectory("app-dir-attach");
+        try
+        {
+            System.IO.File.WriteAllText(System.IO.Path.Combine(dirTemp.FullName, "hello.txt"), "hi");
+            var loadedDir = AttachedFile.LoadAsync(dirTemp.FullName + System.IO.Path.DirectorySeparatorChar).GetAwaiter().GetResult();
+            Check(loadedDir.IsDirectory && loadedDir.Path == dirTemp.FullName &&
+                  loadedDir.Name == dirTemp.Name &&
+                  loadedDir.Context.Contains("hello.txt", StringComparison.Ordinal),
+                "AttachedFile.LoadAsync handles directories cleanly without FileNotFoundException");
+            Check(FuFuCode.Core.AppDataLayout.IsUnderDirectory(
+                    System.IO.Path.Combine(System.IO.Path.GetPathRoot(dirTemp.FullName)!, "probe.txt"),
+                    System.IO.Path.GetPathRoot(dirTemp.FullName)!),
+                "AppDataLayout.IsUnderDirectory handles drive roots without double separators");
+        }
+        finally
+        {
+            dirTemp.Delete(true);
+        }
     }
 }

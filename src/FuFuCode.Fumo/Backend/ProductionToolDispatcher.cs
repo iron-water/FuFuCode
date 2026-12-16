@@ -295,20 +295,14 @@ public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICap
     /// 硬拒只会白烧一轮并把模型教成"被拒就换工具绕"（Codex 同样允许读工作区外，
     /// 锁的是写；Claude Code 明确不把自己当安全边界）；敏感路径与受管边界由安全策略统一裁决。
     /// </summary>
-    private static string? ResolveReadablePath(string relativeOrAbsolute, string workspaceRoot, out string error)
-    {
-        try
-        {
-            var resolved = Path.GetFullPath(Path.Combine(workspaceRoot, relativeOrAbsolute));
-            error = string.Empty;
-            return resolved;
-        }
-        catch (Exception ex)
-        {
-            error = $"路径无法解析：'{relativeOrAbsolute}'（{ex.Message}）";
-            return null;
-        }
-    }
+    private static string? ResolveReadablePath(string relativeOrAbsolute, string workspaceRoot, out string error) =>
+        ResolveReadablePath(relativeOrAbsolute, workspaceRoot, out _, out error);
+
+    private static string? ResolveReadablePath(string relativeOrAbsolute, string workspaceRoot,
+        out bool wasTransformed, out string error) =>
+        KernelPathResolver.TryResolvePath(relativeOrAbsolute, workspaceRoot, out var resolved, out wasTransformed, out error)
+            ? resolved
+            : null;
 
     private bool IsWithinWorkspace(string path) =>
         path.Equals(_workspaceRoot, PathComparison) ||

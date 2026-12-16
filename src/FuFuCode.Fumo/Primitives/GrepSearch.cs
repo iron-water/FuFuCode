@@ -172,11 +172,17 @@ public sealed partial class ProductionToolDispatcher
             }
         }
 
-        var targetDir = ResolveReadablePath(relPath, _workspaceRoot, out var pathError);
+        var targetDir = ResolveReadablePath(relPath, _workspaceRoot, out var wasTransformed, out var pathError);
         if (targetDir is null) return new PureToolResult(call.Id, false, pathError);
 
+        if (physical && !SecurityReadable(targetDir))
+            return new PureToolResult(call.Id, false, $"访问被拒绝：安全策略禁止读取 '{relPath}'。");
+
         if (physical && !File.Exists(targetDir) && !Directory.Exists(targetDir))
-            return new PureToolResult(call.Id, false, $"路径不存在：'{relPath}'。");
+        {
+            var resolvedNote = wasTransformed ? $"（解析为 '{targetDir}'）" : string.Empty;
+            return new PureToolResult(call.Id, false, $"路径不存在：'{relPath}'{resolvedNote}。");
+        }
 
         var query = new GrepQuery(pattern, ignoreCase, literal, multiline, invert, onlyMatching, word, wholeLine);
         GrepMatcher matcher;

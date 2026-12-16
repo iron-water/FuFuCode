@@ -92,7 +92,7 @@ public sealed record CapabilityDescriptor(PureToolDefinition Definition, ToolEff
             using var args = JsonDocument.Parse(call.ArgumentsJson);
             var path = ResolveClaimPath(args.RootElement, PathArgument);
             if (LineSelector) path = KernelPathResolver.SplitReadSelector(path).Path;
-            return new(KernelPathResolver.ResolveRealPath(Path.GetFullPath(path, root)),
+            return new(KernelPathResolver.ResolveRealPath(KernelPathResolver.ResolvePath(path, root)),
                 ChangesWorkspace ? ResourceAccess.Write : ResourceAccess.Read);
         }
         catch (Exception e) when (e is IOException or ArgumentException or JsonException or InvalidOperationException or UnauthorizedAccessException or NotSupportedException)
@@ -181,7 +181,7 @@ public sealed class ResourceScheduler : IToolScheduler
     private static bool Within(string path, string parent) => path.StartsWith(Path.EndsInDirectorySeparator(parent) ? parent : parent + Path.DirectorySeparatorChar, Comparison);
 }
 
-/// <summary>内核资源锁共用的纯 BCL 路径选区剥离与逐级符号链接解析。</summary>
+/// <summary>内核资源锁与工具路径共用的纯 BCL 路径规范化、选区剥离与逐级符号链接解析。</summary>
 public static class KernelPathResolver
 {
     private static readonly Regex ReadSelectorPattern = new(
@@ -190,10 +190,170 @@ public static class KernelPathResolver
 
     public static (string Path, string? Selector) SplitReadSelector(string raw)
     {
-        var match = ReadSelectorPattern.Match(raw);
+        var candidate = UnwrapPathDelimiters(raw, out _);
+        var match = ReadSelectorPattern.Match(candidate);
         if (!match.Success) return (raw, null);
         var path = match.Groups["path"].Value;
         return string.IsNullOrWhiteSpace(path) ? (raw, null) : (path, match.Groups["sel"].Value);
+    }
+
+    /// <summary>
+    /// 将工具/用户输入路径规范化为工作区或系统绝对路径：
+    /// 剥离外层成对引号/尖括号与 PowerShell <c>&amp;</c> 前缀、展开 <c>file://</c> URI 与 <c>~</c> 主目录、
+    /// 在 Windows 上转换 WSL <c>/mnt/c/</c> 与 MSYS <c>/c/</c> 路径，并规范裸盘符（<c>C:</c> → <c>C:\</c>）。
+    /// </summary>
+    public static bool TryResolvePath(string rawPath, string workspaceRoot, out string resolvedPath, out string error) =>
+        TryResolvePath(rawPath, workspaceRoot, out resolvedPath, out _, out error);
+
+    public static bool TryResolvePath(string rawPath, string workspaceRoot,
+        out string resolvedPath, out bool wasTransformed, out string error)
+    {
+        resolvedPath = string.Empty;
+        wasTransformed = false;
+        if (string.IsNullOrWhiteSpace(rawPath))
+        {
+            error = "路径不能为空。";
+            return false;
+        }
+
+        var trimmed = rawPath.Trim();
+        var candidate = UnwrapPathDelimiters(trimmed, out wasTransformed);
+        if (candidate.Length == 0 || candidate.IndexOfAny(['\0', '\r', '\n']) >= 0)
+        {
+            error = $"路径无效：'{rawPath}'。";
+            return false;
+        }
+
+        if (candidate.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!Uri.TryCreate(candidate, UriKind.Absolute, out var uri) || !uri.IsFile || string.IsNullOrWhiteSpace(uri.LocalPath))
+            {
+                error = $"无效的 file:// 路径：'{rawPath}'。";
+                return false;
+            }
+            candidate = uri.LocalPath;
+            wasTransformed = true;
+        }
+        else if (candidate == "~" || candidate.StartsWith("~/", StringComparison.Ordinal) || candidate.StartsWith("~\\", StringComparison.Ordinal))
+        {
+            var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (string.IsNullOrEmpty(home))
+            {
+                error = $"无法解析用户主目录：'{rawPath}'。";
+                return false;
+            }
+            candidate = candidate.Length == 1
+                ? home
+                : Path.Combine(home, candidate[2..]
+                    .Replace('/', Path.DirectorySeparatorChar)
+                    .Replace('\\', Path.DirectorySeparatorChar));
+            wasTransformed = true;
+        }
+        else if (OperatingSystem.IsWindows())
+        {
+            var converted = ConvertWindowsForeignPath(candidate, workspaceRoot);
+            if (!string.Equals(converted, candidate, StringComparison.Ordinal))
+            {
+                candidate = converted;
+                wasTransformed = true;
+            }
+        }
+
+        if (OperatingSystem.IsWindows())
+        {
+            if (candidate.Length == 2 && char.IsAsciiLetter(candidate[0]) && candidate[1] == ':')
+            {
+                candidate = $"{char.ToUpperInvariant(candidate[0])}:\\";
+                wasTransformed = true;
+            }
+            else if (candidate.Length >= 3 && char.IsAsciiLetter(candidate[0]) && candidate[1] == ':' &&
+                     candidate[2] is not ('\\' or '/'))
+            {
+                error = $"路径 '{rawPath}' 缺少盘符后的目录分隔符（请使用 '{char.ToUpperInvariant(candidate[0])}:\\...'）。";
+                return false;
+            }
+        }
+
+        try
+        {
+            var root = Path.GetFullPath(workspaceRoot);
+            resolvedPath = Path.GetFullPath(Path.Combine(root, candidate));
+            error = string.Empty;
+            return true;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            error = $"路径无法解析：'{rawPath}'（{ex.Message}）";
+            return false;
+        }
+    }
+
+    public static string ResolvePath(string rawPath, string workspaceRoot) =>
+        TryResolvePath(rawPath, workspaceRoot, out var resolved, out _, out var error)
+            ? resolved
+            : throw new ArgumentException(error, nameof(rawPath));
+
+    public static string ConvertWindowsForeignPath(string value, string? workspaceRoot = null)
+    {
+        if (string.IsNullOrEmpty(value)) return value;
+        // WSL: /mnt/c 或 /mnt/c/Users/... -> C:\ 或 C:\Users\...
+        if (value.Length >= 6 && value.StartsWith("/mnt/", StringComparison.OrdinalIgnoreCase) &&
+            char.IsAsciiLetter(value[5]) && (value.Length == 6 || value[6] == '/'))
+        {
+            var drive = char.ToUpperInvariant(value[5]);
+            var rest = value.Length <= 7 ? string.Empty : value[7..].Replace('/', '\\');
+            return $"{drive}:\\{rest}";
+        }
+        // Git Bash / MSYS2: /c 或 /c/Users/... -> C:\ 或 C:\Users\...
+        if (value.Length >= 2 && value[0] == '/' && char.IsAsciiLetter(value[1]) && (value.Length == 2 || value[2] == '/'))
+        {
+            // 若调用方恰好真在当前盘根建了单字母目录（如 C:\t\a.txt）且对应盘并不存在，则尊重当前盘根相对路径。
+            var drive = char.ToUpperInvariant(value[1]);
+            if (!string.IsNullOrWhiteSpace(workspaceRoot) && !Directory.Exists($"{drive}:\\"))
+            {
+                try
+                {
+                    var driveRelative = Path.GetFullPath(Path.Combine(Path.GetFullPath(workspaceRoot), value));
+                    if (Path.Exists(driveRelative))
+                        return value;
+                }
+                catch { }
+            }
+            var rest = value.Length <= 3 ? string.Empty : value[3..].Replace('/', '\\');
+            return $"{drive}:\\{rest}";
+        }
+        return value;
+    }
+
+    private static string UnwrapPathDelimiters(string raw, out bool stripped)
+    {
+        stripped = false;
+        var current = raw.Trim();
+        for (var pass = 0; pass < 2 && current.Length > 0; pass++)
+        {
+            var changed = false;
+            if (current.StartsWith("& ", StringComparison.Ordinal) ||
+                (current.StartsWith('&') && current.Length > 1 &&
+                 current[1] is '\'' or '"' or '\u2018' or '\u201c'))
+            {
+                current = current[1..].TrimStart();
+                changed = true;
+            }
+            if (current.Length >= 2 &&
+                ((current[0] == '"' && current[^1] == '"') ||
+                 (current[0] == '\'' && current[^1] == '\'') ||
+                 (current[0] == '<' && current[^1] == '>') ||
+                 (current[0] == '`' && current[^1] == '`') ||
+                 (current[0] == '\u201c' && current[^1] == '\u201d') ||
+                 (current[0] == '\u2018' && current[^1] == '\u2019')))
+            {
+                current = current[1..^1].Trim();
+                changed = true;
+            }
+            if (!changed) break;
+            stripped = true;
+        }
+        return current;
     }
 
     public static string ResolveRealPath(string path) => PlatformFs.ResolveRealPath(path);

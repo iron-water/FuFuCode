@@ -224,7 +224,7 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
     }
 
     private static string StripLineSelectorIfNeeded(string path, bool lineSelector) =>
-        lineSelector ? Regex.Replace(path, @":-?\d+(?:[-+,\d]*)$", "") : path;
+        lineSelector ? KernelPathResolver.SplitReadSelector(path).Path : path;
     private static IEnumerable<string> StringValues(JsonElement e)
     {
         if (e.ValueKind == JsonValueKind.String) yield return e.GetString()!;
@@ -251,7 +251,7 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
     }
     private SecurityAction FileAction(string path, string operation, SecuritySettings settings)
     {
-        var full = Path.GetFullPath(path, workspaceRoot);
+        var full = KernelPathResolver.ResolvePath(path, workspaceRoot);
         var real = RealPath(full);
         if (ManagedWorkspaceRoot is { } managed)
         {
@@ -327,7 +327,7 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
     {
         try
         {
-            var full = Path.GetFullPath(path, workspaceRoot);
+            var full = KernelPathResolver.ResolvePath(path, workspaceRoot);
             var real = RealPath(full);
             if (IsPrivateDataPath(path, full, real))
                 return new(SecurityAction.Deny, "kernel-data", operation is "write" or "delete"
@@ -354,7 +354,7 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
     private bool IsPrivateDataPath(string path, string? resolvedFull = null, string? resolvedReal = null)
     {
         if (ManagedWorkspaceRoot is not null) return false;
-        var full = resolvedFull ?? Path.GetFullPath(path, workspaceRoot);
+        var full = resolvedFull ?? KernelPathResolver.ResolvePath(path, workspaceRoot);
         var real = resolvedReal ?? RealPath(full);
         var dataRoot = RealPath(Path.GetDirectoryName(store.FilePath)!);
         bool IsPrivate(string candidate) => string.Equals(candidate, dataRoot, PlatformFs.PathComparison) ||

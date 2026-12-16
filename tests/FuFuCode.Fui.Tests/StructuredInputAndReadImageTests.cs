@@ -32,6 +32,7 @@ internal static class StructuredInputAndReadImageTests
         HtmlClipboardConversionAndInlineImages();
         await ClipboardPriorityAndFocusHintAsync();
         await MixedProsePasteWeirdPathsAndCjkMentionsAsync();
+        await ExternalDirectoryFullPathPreservationAsync();
         await ErrorLogAndExecutablePasteSafetyAsync();
         NonBlockingLargePasteAndRepeatCtrlVExpand();
         PromptDocumentIsolationAndPasteCacheHistory();
@@ -197,6 +198,135 @@ internal static class StructuredInputAndReadImageTests
             var mdAnalysis = SmartPasteRouter.AnalyzePaste($"请检查 ![err]({notePath}) 内容", projectDir);
             Require(mdAnalysis.HasEntities && mdAnalysis.Segments.Any(s => s.Kind == PasteSegmentKind.LocalPath),
                 "Markdown local image path extracted");
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
+    private static async Task ExternalDirectoryFullPathPreservationAsync()
+    {
+        var root = NewTempDir("extdir-full");
+        var proj = Directory.CreateDirectory(Path.Combine(root.FullName, "proj")).FullName;
+        var data = Directory.CreateDirectory(Path.Combine(root.FullName, "data")).FullName;
+        var extKubai = Directory.CreateDirectory(Path.Combine(root.FullName, "Great-notes", "Design", "Kubai")).FullName;
+        var extOtherKubai = Directory.CreateDirectory(Path.Combine(root.FullName, "Other", "Kubai")).FullName;
+        var spacedKubai = Directory.CreateDirectory(Path.Combine(root.FullName, "Program Files (x86)", "My Docs (v2)", "Kubai")).FullName;
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(extKubai, "readme.md"), "# Kubai");
+            await File.WriteAllTextAsync(Path.Combine(extOtherKubai, "other.md"), "# Other");
+            await File.WriteAllTextAsync(Path.Combine(spacedKubai, "notes.txt"), "hello spaced");
+            var extFile = Path.Combine(root.FullName, "Great-notes", "Design", "guide.md");
+            await File.WriteAllTextAsync(extFile, "# Guide");
+            var projSub = Directory.CreateDirectory(Path.Combine(proj, "nested")).FullName;
+            await File.WriteAllTextAsync(Path.Combine(projSub, "sub.txt"), "sub");
+
+            // 1. Pasting external directory C:\Great-notes\Design\Kubai must preserve full path in attachment, model prompt, envelope, and card link!
+            var session = new StructuredTestSession(proj);
+            var ui = new TuiController(session, CancellationToken.None, dataRoot: data);
+            Require(ui.PasteText(extKubai), "external directory paste accepted");
+            await WaitUntilAsync(() => { ui.Update(); return ui.View().Attachments is { Count: 1 }; });
+            Require(ui.View().Draft.Contains("[📁 #1 · Kubai/]", StringComparison.Ordinal),
+                $"composer chip stays concise, got [{ui.View().Draft}]");
+            Eq(extKubai, ui.View().Attachments![0].Path,
+                "external directory attachment retains full directory path instead of leaf Kubai/");
+
+            ui.Key(new('\r', ConsoleKey.Enter, false, false, true), 24, 24);
+            await WaitUntilAsync(() => { ui.Update(); return session.Payloads.Count == 1; });
+            var payload = session.Payloads[0];
+            Require(payload.Text.Contains(extKubai, StringComparison.Ordinal) &&
+                    payload.Text.Contains($"[外部目录：{extKubai}", StringComparison.Ordinal) &&
+                    !payload.Text.Contains("[项目目录：Kubai/", StringComparison.Ordinal),
+                $"model prompt & envelope carry exact external directory path:\n{payload.Text}");
+            Require(payload.Parts.Any(p => p.Kind == ChatInputPartKind.Directory && p.Path == extKubai),
+                "ChatInputPart.Path keeps full external directory path");
+
+            // 2. Transcript card rendering recognizes [外部目录：...] and suppresses redundant bare path prose even with spaces!
+            var spaceSession = new StructuredTestSession(proj);
+            var spaceUi = new TuiController(spaceSession, CancellationToken.None, dataRoot: data);
+            Require(spaceUi.PasteText($"看下 {spacedKubai} 这个目录"), "mixed prose with spaces + balanced parens accepted");
+            await WaitUntilAsync(() => { spaceUi.Update(); return spaceUi.View().Attachments is { Count: 1 }; });
+            Eq(spacedKubai, spaceUi.View().Attachments![0].Path,
+                "unquoted external path containing spaces and balanced parens resolved cleanly in mixed prose");
+
+            var spacedOnly = new TuiLine("user", $"{spacedKubai}\n\n[外部目录：{spacedKubai} · 1 文件]\n{spacedKubai}/\n[目录结束]");
+            var arranged = new TerminalLayout().Arrange(
+                new TuiView(proj, "S", "m", "就绪", [spacedOnly], "", 0, 0, null), 120, 24);
+            var arrangedText = string.Join('\n', arranged.Rows.Select(r => r.Text));
+            Require(arrangedText.Contains("╭─ 📁 ", StringComparison.Ordinal) &&
+                    !arranged.Rows.Any(r => r.Text.TrimStart(' ', '▌') == spacedKubai),
+                $"external spaced directory renders as card without duplicate bare path row:\n{arrangedText}");
+
+            // 3. Two external dirs with identical leaf name "Kubai" must NOT deduplicate into one!
+            var dupUi = new TuiController(new StructuredTestSession(proj), CancellationToken.None, dataRoot: data);
+            Require(dupUi.PasteText($"{extKubai}\n{extOtherKubai}"), "multi-line external dirs with same leaf name accepted");
+            await WaitUntilAsync(() => { dupUi.Update(); return dupUi.View().Attachments is { Count: 2 }; });
+            Require(dupUi.View().Attachments![0].Path != dupUi.View().Attachments![1].Path,
+                "same-named external directories retain distinct full paths");
+
+            // 4. External file preserves full path and uses [外部文件：...]
+            var files = new ProjectFiles(proj, data);
+            var extAtt = await files.ReadExternalAttachmentAsync(extFile, CancellationToken.None);
+            Eq(extFile, extAtt.Path, "external file attachment preserves full path");
+            var prepared = await files.PrepareAsync("check", [extAtt], CancellationToken.None);
+            Require(prepared.Text.Contains($"[外部文件：{extFile}]", StringComparison.Ordinal),
+                "external text file uses [外部文件：fullPath] envelope");
+
+            // 5. TryGetProjectRelativePath rejects ../ outside workspace and accepts subdir inside workspace.
+            Require(!files.TryGetProjectRelativePath("../outside/x.txt", out _),
+                "TryGetProjectRelativePath rejects ../ escape");
+            Require(files.TryGetProjectRelativePath(Path.Combine(projSub, "sub.txt"), out var relSub) && relSub == "nested/sub.txt",
+                "TryGetProjectRelativePath normalizes project subdir path");
+
+            // 6. CJK glued directly onto @directory (both external and workspace-relative) still resolves!
+            var cjkDirs = await ComposerInputExtractor.ExtractAsync(
+                $"看下@{extKubai}这个目录 以及 @nested这个子目录", [], files, proj, CancellationToken.None);
+            Require(cjkDirs.Attachments.Any(a => a.Path == extKubai) &&
+                    cjkDirs.Attachments.Any(a => a.Path == "nested/"),
+                $"@directory glued to CJK prose extracted both external & project directories, got [{string.Join(", ", cjkDirs.Attachments.Select(a => a.Path))}]");
+
+            // 7. Standalone quoted large external JSON (> 64 KiB, e.g. Explorer "Copy as path" on Downloads\XPorter_*.json),
+            //    even with Enter pressed immediately while async paste job is still running, preserves full path end-to-end!
+            var downloadsDir = Directory.CreateDirectory(Path.Combine(root.FullName, "Downloads")).FullName;
+            var largeJson = Path.Combine(downloadsDir, "XPorter_posts_Kubai087_exported_2026-12-17-at-00-36-40.json");
+            await File.WriteAllTextAsync(largeJson, "{\"items\":[" + new string('a', 90_000) + "]}");
+
+            var rapidSession = new StructuredTestSession(proj);
+            var rapidUi = new TuiController(rapidSession, CancellationToken.None, dataRoot: data);
+            Require(rapidUi.PasteText($"\"{largeJson}\""), "standalone quoted large JSON accepted");
+            rapidUi.Key(new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, true), 24, 0);
+            await WaitUntilAsync(() => { rapidUi.Update(); return rapidSession.Payloads.Count == 1; });
+            var rapidPayload = rapidSession.Payloads[0];
+            Require(rapidPayload.Text.Contains(largeJson, StringComparison.Ordinal) &&
+                    rapidPayload.Text.Contains($"[外部文件：{largeJson}", StringComparison.Ordinal) &&
+                    rapidPayload.Parts.Any(p => p.Path == largeJson),
+                $"rapid paste + Enter preserved full path of >64KiB JSON in payload & envelope:\n{rapidPayload.Text}");
+
+            // 8. Mixed CJK prose with glued ASCII quotes or Chinese smart quotes (“...” / ‘...’), plus rapid queued back-to-back pastes.
+            var proseSession = new StructuredTestSession(proj);
+            var proseUi = new TuiController(proseSession, CancellationToken.None, dataRoot: data);
+            Require(proseUi.PasteText($"它甚至连我贴入的\"{largeJson}\"这个都会找不到"), "glued ASCII quoted JSON in CJK prose accepted");
+            await WaitUntilAsync(() => { proseUi.Update(); return proseUi.View().Attachments is { Count: 1 }; });
+            Eq(largeJson, proseUi.View().Attachments![0].Path, "glued quoted external JSON preserves full path");
+            proseUi.Key(new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, true), 24, 0);
+            await WaitUntilAsync(() => { proseUi.Update(); return proseSession.Payloads.Count == 1; });
+            Require(proseSession.Payloads[0].Text.Contains(largeJson, StringComparison.Ordinal) &&
+                    proseSession.Payloads[0].Text.Contains($"[外部文件：{largeJson}", StringComparison.Ordinal),
+                "glued quoted external JSON retains full directory in modelPrompt & envelope");
+
+            var smartUi = new TuiController(new StructuredTestSession(proj), CancellationToken.None, dataRoot: data);
+            Require(smartUi.PasteText($"看看“{largeJson}”"), "smart-quoted JSON accepted");
+            Require(smartUi.PasteText($"以及‘{extFile}’"), "rapid second smart-quoted paste queued without loss");
+            await WaitUntilAsync(() => { smartUi.Update(); return smartUi.View().Attachments is { Count: 2 }; });
+            Require(smartUi.View().Attachments!.Any(a => a.Path == largeJson) &&
+                    smartUi.View().Attachments!.Any(a => a.Path == extFile),
+                $"rapid queued smart-quoted pastes preserved both full paths, got [{string.Join(", ", smartUi.View().Attachments!.Select(a => a.Path))}]");
+
+            // 9. Smart quotes in KernelPathResolver.ResolvePath.
+            Eq(largeJson, FuFuCode.Core.Backend.KernelPathResolver.ResolvePath($"“{largeJson}”", proj),
+                "KernelPathResolver unwraps Chinese smart quotes");
         }
         finally
         {

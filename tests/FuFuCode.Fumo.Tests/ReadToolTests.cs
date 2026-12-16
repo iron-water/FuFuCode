@@ -113,7 +113,111 @@ internal static class ReadToolTests
             var listed = await dispatcher.DispatchAsync(new("ls", "list_dir", "{}"));
             checks.Check(listed.Success && listed.Content.Contains("[DIR]  empty-dir") && listed.Content.Contains("[FILE] wide.txt"),
                 "list_dir keeps the [DIR]/[FILE] contract");
+
+            await CheckPathNormalizationAndDirectoryEdgesAsync(checks, root, dispatcher);
         }
         finally { TestTemp.Delete(root); }
+    }
+
+    private static async Task CheckPathNormalizationAndDirectoryEdgesAsync(Checks checks, string root, ProductionToolDispatcher dispatcher)
+    {
+        var extBase = TestTemp.Create("read-path-norm");
+        try
+        {
+            var kubai = Directory.CreateDirectory(Path.Combine(extBase, "Great-notes", "Design (v2)", "Kubai")).FullName;
+            await File.WriteAllTextAsync(Path.Combine(kubai, "spec.md"), "KUBAI_OK\n");
+
+            // 1. list_dir / glob_files / grep_search / read_file handle quoted paths & file:// URIs outside workspace.
+            var quotedList = await dispatcher.DispatchAsync(new("ls-q", "list_dir",
+                JsonSerializer.Serialize(new { path = $"\"{kubai}\"" })));
+            checks.Check(quotedList.Success && quotedList.Content.Contains("spec.md"),
+                "list_dir strips outer quotes on external path");
+
+            var uri = new Uri(kubai).AbsoluteUri;
+            var uriList = await dispatcher.DispatchAsync(new("ls-uri", "list_dir",
+                JsonSerializer.Serialize(new { path = uri })));
+            checks.Check(uriList.Success && uriList.Content.Contains("spec.md"),
+                "list_dir resolves file:// URI on external directory");
+
+            var globQuoted = await dispatcher.DispatchAsync(new("glob-q", "glob_files",
+                JsonSerializer.Serialize(new { path = $"'{kubai}'", pattern = "*.md" })));
+            checks.Check(globQuoted.Success && globQuoted.Content.Contains("spec.md"),
+                "glob_files strips quotes and finds files in external dir");
+
+            var grepQuoted = await dispatcher.DispatchAsync(new("grep-q", "grep_search",
+                JsonSerializer.Serialize(new { path = $"& \"{kubai}\"", pattern = "KUBAI_OK" })));
+            checks.Check(grepQuoted.Success && grepQuoted.Content.Contains("KUBAI_OK"),
+                "grep_search handles PowerShell-quoted external dir");
+
+            // 2. list_dir / glob_files report clearer diagnostic when path points to a file.
+            var fileAsDir = await dispatcher.DispatchAsync(new("ls-file", "list_dir",
+                JsonSerializer.Serialize(new { path = Path.Combine(kubai, "spec.md") })));
+            checks.Check(!fileAsDir.Success && fileAsDir.Content.Contains("文件而非目录", StringComparison.Ordinal),
+                "list_dir clarifies when target is a file instead of a directory");
+
+            var globFile = await dispatcher.DispatchAsync(new("glob-file", "glob_files",
+                JsonSerializer.Serialize(new { path = Path.Combine(kubai, "spec.md") })));
+            checks.Check(!globFile.Success && globFile.Content.Contains("文件而非目录", StringComparison.Ordinal),
+                "glob_files clarifies when target is a file");
+
+            // 3. KernelPathResolver: tilde, foreign Windows paths, bare drive normalization & malformed drive rejection.
+            var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (!string.IsNullOrEmpty(home))
+            {
+                checks.Equal(Path.GetFullPath(Path.Combine(home, "sub", "a.txt")),
+                    KernelPathResolver.ResolvePath("~/sub/a.txt", root),
+                    "ResolvePath expands ~/ relative to UserProfile");
+                checks.Equal(Path.GetFullPath(home),
+                    KernelPathResolver.ResolvePath("~", root),
+                    "ResolvePath expands bare ~ to UserProfile");
+            }
+            if (OperatingSystem.IsWindows())
+            {
+                checks.Equal(@"C:\", KernelPathResolver.ResolvePath("C:", root),
+                    "ResolvePath normalizes bare drive letter C: to drive root C:\\");
+                checks.Equal(@"C:\Great-notes\Design\Kubai",
+                    KernelPathResolver.ResolvePath("/mnt/c/Great-notes/Design/Kubai", root),
+                    "ResolvePath converts WSL /mnt/c/ path");
+                checks.Check(!KernelPathResolver.TryResolvePath("D:relpath", root, out _, out var relErr) &&
+                             relErr.Contains("分隔符", StringComparison.Ordinal),
+                    "ResolvePath rejects ambiguous drive-relative Windows path like D:relpath");
+            }
+
+            // 4. Physical ListDir / GlobFiles enforce SecurityReadable on denied target dir even without outer SecurityToolDispatcher.
+            var dataDir = TestTemp.Create("read-sec-data");
+            try
+            {
+                var deniedDir = Directory.CreateDirectory(Path.Combine(root, "private-sub")).FullName;
+                await File.WriteAllTextAsync(Path.Combine(deniedDir, "secret.txt"), "top-secret");
+                var store = new FuFuCode.Core.Security.SecurityPolicyStore(dataDir);
+                store.Update(s => s with
+                {
+                    Enabled = true,
+                    FileRules = [new FuFuCode.Core.Security.FileSecurityRule("private-sub/**", FuFuCode.Core.Security.SecurityAction.Deny, FuFuCode.Core.Security.SecurityAction.Deny, FuFuCode.Core.Security.SecurityAction.Deny)]
+                });
+                var secured = new ProductionToolDispatcher(root)
+                {
+                    SecurityEvaluator = new FuFuCode.Core.Security.SecurityPolicyEvaluator(store, root)
+                };
+                var secLs = await secured.DispatchAsync(new("sec-ls", "list_dir", """{"path":"private-sub"}"""));
+                var secGlob = await secured.DispatchAsync(new("sec-glob", "glob_files", """{"path":"\"private-sub\""}"""));
+                checks.Check(!secLs.Success && secLs.Content.Contains("访问被拒绝", StringComparison.Ordinal),
+                    "list_dir refuses denied target directory directly");
+                checks.Check(!secGlob.Success && secGlob.Content.Contains("访问被拒绝", StringComparison.Ordinal),
+                    "glob_files refuses denied quoted directory via identical KernelPathResolver rules");
+
+                var resolvedCwd = FuFuCode.Core.Security.CommandDirectoryGrants.Resolve(root, uri);
+                checks.Equal(Path.TrimEndingDirectorySeparator(kubai), resolvedCwd.Requested,
+                    "CommandDirectoryGrants resolves file:// URI consistently");
+            }
+            finally
+            {
+                TestTemp.Delete(dataDir);
+            }
+        }
+        finally
+        {
+            TestTemp.Delete(extBase);
+        }
     }
 }

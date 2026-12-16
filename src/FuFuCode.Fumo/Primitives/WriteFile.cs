@@ -80,7 +80,7 @@ public sealed partial class ProductionToolDispatcher
                     if (item.ValueKind != JsonValueKind.Object ||
                         ToolJsonArgs.ReadOptionalString(item, "path", "file_path")?.Trim() is not { Length: > 0 } pStr)
                         return [new("*", ResourceAccess.Barrier)];
-                    keys.Add(KernelPathResolver.ResolveRealPath(Path.GetFullPath(pStr, root)));
+                    keys.Add(KernelPathResolver.ResolveRealPath(KernelPathResolver.ResolvePath(pStr, root)));
                 }
                 return keys.Count > 0
                     ? keys.OrderBy(k => k, PathComparer).Select(k => new ResourceClaim(k, ResourceAccess.Write)).ToArray()
@@ -89,7 +89,7 @@ public sealed partial class ProductionToolDispatcher
 
             if (ToolJsonArgs.ReadOptionalString(doc.RootElement, "path", "file_path")?.Trim() is { Length: > 0 } sp)
             {
-                return [new(KernelPathResolver.ResolveRealPath(Path.GetFullPath(sp, root)), ResourceAccess.Write)];
+                return [new(KernelPathResolver.ResolveRealPath(KernelPathResolver.ResolvePath(sp, root)), ResourceAccess.Write)];
             }
             return [new("*", ResourceAccess.Barrier)];
         }

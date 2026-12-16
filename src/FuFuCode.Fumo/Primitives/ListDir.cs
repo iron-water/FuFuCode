@@ -63,11 +63,21 @@ public sealed partial class ProductionToolDispatcher
             return new PureToolResult(call.Id, false, $"参数 JSON 无效：{ex.Message}");
         }
 
-        var target = ResolveReadablePath(relPath, _workspaceRoot, out var error);
+        var target = ResolveReadablePath(relPath, _workspaceRoot, out var wasTransformed, out var error);
         if (target is null) return new PureToolResult(call.Id, false, error);
 
+        if (!SecurityReadable(target))
+            return new PureToolResult(call.Id, false, $"访问被拒绝：安全策略禁止读取 '{relPath}'。");
+
         if (!Directory.Exists(target))
-            return new PureToolResult(call.Id, false, $"目录不存在：'{relPath}'。");
+        {
+            if (File.Exists(target))
+                return new PureToolResult(call.Id, false, $"目录不存在：'{relPath}'（该路径是文件而非目录；查看文件内容请改用 read_file）。");
+            if (PlatformFs.TryReadLinkTarget(target) is not null)
+                return new PureToolResult(call.Id, false, $"目录链接指向不存在的目标：'{relPath}'。");
+            var resolvedNote = wasTransformed ? $"（解析为 '{target}'）" : string.Empty;
+            return new PureToolResult(call.Id, false, $"目录不存在：'{relPath}'{resolvedNote}。");
+        }
 
         FileSystemInfo[] entries;
         try

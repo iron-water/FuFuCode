@@ -61,14 +61,10 @@ internal sealed class ProjectFiles
     {
         relativePath = "";
         if (string.IsNullOrWhiteSpace(path)) return false;
-        if (!Path.IsPathRooted(path))
-        {
-            relativePath = path.Replace('\\', '/');
-            return true;
-        }
         try
         {
-            var full = Path.GetFullPath(path);
+            if (!FuFuCode.Core.Backend.KernelPathResolver.TryResolvePath(path, _root, out var full, out _))
+                return false;
             var rel = Path.GetRelativePath(_root, full);
             if (Path.IsPathRooted(rel) || rel == ".." ||
                 rel.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
@@ -169,10 +165,11 @@ internal sealed class ProjectFiles
         string? lineSelector = null, string? pageSelector = null)
     {
         ct.ThrowIfCancellationRequested();
-        var cleanPath = path.TrimEnd('/', '\\');
+        var effectivePath = TryGetProjectRelativePath(path, out var projRel) ? projRel : path;
+        var cleanPath = effectivePath == "." ? "." : effectivePath.TrimEnd('/', '\\');
         if (cleanPath.Length > 0 && TryResolveProjectDirectory(cleanPath, out var dirFull))
             return ReadProjectDirectoryAttachment(dirFull, ct);
-        return (await ReadFileAsync(path, allowImages: true, MaxAttachmentBytes, ct,
+        return (await ReadFileAsync(effectivePath, allowImages: true, MaxAttachmentBytes, ct,
             strictTextOnly: false, lineSelector: lineSelector, pageSelector: pageSelector)).File;
     }
 
@@ -201,7 +198,12 @@ internal sealed class ProjectFiles
     private FileAttachment ReadProjectDirectoryAttachment(string fullDirPath, CancellationToken ct)
     {
         var rel = Relative(fullDirPath);
-        if (rel == ".") rel = Path.GetFileName(_root);
+        if (rel == ".")
+        {
+            var trimmedRoot = Path.TrimEndingDirectorySeparator(_root);
+            rel = Path.GetFileName(trimmedRoot);
+            if (string.IsNullOrEmpty(rel)) rel = trimmedRoot;
+        }
         var extracted = DocumentExtractors.ExtractDirectory(rel, fullDirPath, _ => true, ct);
         var text = extracted.Text;
         var digest = SHA256.HashData(Utf8.GetBytes(text));
@@ -222,12 +224,12 @@ internal sealed class ProjectFiles
         var full = Path.GetFullPath(fullDirPath);
         if (!Directory.Exists(full))
             throw new DirectoryNotFoundException($"目录不存在：{full}");
-        var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(full));
-        if (string.IsNullOrEmpty(name)) name = full;
-        var extracted = DocumentExtractors.ExtractDirectory(name, full, _ => true, ct);
+        var normalized = Path.TrimEndingDirectorySeparator(full);
+        if (normalized.Length == 0) normalized = full;
+        var extracted = DocumentExtractors.ExtractDirectory(normalized, normalized, _ => true, ct);
         var text = extracted.Text;
         var digest = SHA256.HashData(Utf8.GetBytes(text));
-        return new(name.TrimEnd('/') + "/", text, digest,
+        return new(normalized, text, digest,
             FormatLabel: extracted.FormatLabel,
             Source: FileAttachmentSource.External,
             ByteCount: Utf8.GetByteCount(text),
@@ -262,10 +264,9 @@ internal sealed class ProjectFiles
             var sampleLen = (int)Math.Min(length, 256 * 1024);
             var sample = new byte[sampleLen];
             await stream.ReadExactlyAsync(sample, ct);
-            var displayName = Path.GetFileName(full);
-            var extResult = DocumentExtractors.ExtractFile(displayName, sample, length, lineSelector, pageSelector);
+            var extResult = DocumentExtractors.ExtractFile(full, sample, length, lineSelector, pageSelector);
             var selector = lineSelector ?? pageSelector;
-            return new(displayName, extResult.Text, SHA256.HashData(Utf8.GetBytes(extResult.Text)),
+            return new(full, extResult.Text, SHA256.HashData(Utf8.GetBytes(extResult.Text)),
                 FormatLabel: extResult.FormatLabel,
                 Source: FileAttachmentSource.External,
                 ByteCount: length,
@@ -287,7 +288,7 @@ internal sealed class ProjectFiles
             if (!ModelImage.TryInspect(bytes, extMime, out var w, out var h, out var fmt, out var decoded))
                 throw new InvalidDataException($"{fileName} 不是有效或与扩展名相符的图片文件。");
             var preview = decoded is not null ? ProjectImage.CreatePreview(decoded) : ProjectImage.CreatePreview(bytes, extMime);
-            return new(fileName, "", SHA256.HashData(bytes), extMime, bytes, w, h, fmt,
+            return new(full, "", SHA256.HashData(bytes), extMime, bytes, w, h, fmt,
                 Preview: preview, Payload: bytes, Source: FileAttachmentSource.External, ByteCount: bytes.Length,
                 Kind: FileAttachmentKind.Image);
         }
@@ -297,15 +298,15 @@ internal sealed class ProjectFiles
             ModelImage.TryInspect(bytes, sniffed, out var sw, out var sh, out var sfmt, out var sdec))
         {
             var preview = sdec is not null ? ProjectImage.CreatePreview(sdec) : ProjectImage.CreatePreview(bytes, sniffed);
-            return new(fileName, "", SHA256.HashData(bytes), sniffed, bytes, sw, sh, sfmt,
+            return new(full, "", SHA256.HashData(bytes), sniffed, bytes, sw, sh, sfmt,
                 Preview: preview, Payload: bytes, Source: FileAttachmentSource.External, ByteCount: bytes.Length,
                 Kind: FileAttachmentKind.Image);
         }
 
-        var extracted = DocumentExtractors.ExtractFile(fileName, bytes, length, lineSelector, pageSelector);
+        var extracted = DocumentExtractors.ExtractFile(full, bytes, length, lineSelector, pageSelector);
         var activeSelector = lineSelector ?? pageSelector;
         var textDigest = SHA256.HashData(Utf8.GetBytes(extracted.Text));
-        return new(fileName, extracted.Text, textDigest,
+        return new(full, extracted.Text, textDigest,
             FormatLabel: extracted.FormatLabel,
             Source: FileAttachmentSource.External,
             ByteCount: length,
@@ -705,11 +706,15 @@ internal sealed class ProjectFiles
         return new(body.ToString(), images, parts, displayText);
     }
 
-    private static (string OpenTag, string CloseTag, ChatInputPartKind Kind) FormatAttachmentEnvelope(FileAttachment file) =>
-        file.Kind switch
+    private static (string OpenTag, string CloseTag, ChatInputPartKind Kind) FormatAttachmentEnvelope(FileAttachment file)
+    {
+        var isExternal = file.Source == FileAttachmentSource.External;
+        var dirLabel = isExternal ? "外部目录" : "项目目录";
+        var fileLabel = isExternal ? "外部文件" : "项目文件";
+        return file.Kind switch
         {
             FileAttachmentKind.Directory => (
-                $"[项目目录：{file.Path}{(file.SummaryBadge is { Length: > 0 } b ? $" · {b}" : "")}]",
+                $"[{dirLabel}：{file.Path}{(file.SummaryBadge is { Length: > 0 } b ? $" · {b}" : "")}]",
                 "[目录结束]",
                 ChatInputPartKind.Directory),
             FileAttachmentKind.Document => (
@@ -725,18 +730,19 @@ internal sealed class ProjectFiles
                 "[文件结束]",
                 ChatInputPartKind.BinaryMetadata),
             _ when !string.IsNullOrEmpty(file.Selector) => (
-                $"[项目文件：{file.Path}{file.Selector}]",
+                $"[{fileLabel}：{file.Path}{file.Selector}]",
                 "[文件结束]",
                 ChatInputPartKind.File),
             _ when file.IsTruncated => (
-                $"[项目文件：{file.Path}（截断预览 · {file.TotalLines ?? 0} 行）]",
+                $"[{fileLabel}：{file.Path}（截断预览 · {file.TotalLines ?? 0} 行）]",
                 "[文件结束]",
                 ChatInputPartKind.File),
             _ => (
-                $"[项目文件：{file.Path}]",
+                $"[{fileLabel}：{file.Path}]",
                 "[文件结束]",
                 ChatInputPartKind.File)
         };
+    }
 
     public async Task<string> DiffAsync(string path, CancellationToken ct)
     {
