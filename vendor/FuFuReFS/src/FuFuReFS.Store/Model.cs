@@ -36,10 +36,16 @@ public sealed record StoreOptions
     /// <summary>Collect per-instance phase totals for SnapshotStore.TakeTimings. Off by default.</summary>
     public bool CollectTimings { get; init; }
     /// <summary>Maximum entries in the validated snapshot retained for reads, manifests and full-root forks. Zero disables reuse.</summary>
-    public int ReadIndexCacheEntries { get; init; } = 65_536;
+    public int ReadIndexCacheEntries { get; init; } = 131_072;
     /// <summary>Opt in to deduplicating new payloads smaller than 4096 bytes. Bounds SHA-256 owner
     /// hints per store instance and per capture. Zero (default) uses the ordinary import pipeline.</summary>
     public int SharedSmallFileEntries { get; init; }
+    /// <summary>Extend the bounded owner catalog to all file sizes, including ChangeSet outputs.
+    /// When no explicit entry budget is set, use 65,536 entries. May require additional verified reads.</summary>
+    public bool ShareWholeFiles { get; init; }
+    /// <summary>Consult explicitly built, verified page indexes for Stat and OpenRead.</summary>
+    public bool UsePageIndex { get; init; }
+    internal int OwnerCapacity => ShareWholeFiles && SharedSmallFileEntries == 0 ? 65_536 : SharedSmallFileEntries;
     /// <summary>Persist a bounded, disposable catalog for the next store instance. Requires a positive
     /// SharedSmallFileEntries. Every selected payload is reopened and verified before sharing.</summary>
     public bool PersistSmallFileHints { get; init; }
@@ -73,6 +79,10 @@ public sealed record PublishResult(bool Published, GenerationId Head, MergePlan?
 public sealed record RefreshReport(GenerationId Previous, GenerationId Current, int Updated, IReadOnlyList<string> Conflicts);
 internal sealed record Item(TreeEntry Entry, GenerationId? Owner, FileAttributes Attributes, EntryPolicy Policy)
 {
+    // Independent of a physical file ID, path or payload owner. Absent on older v2 manifests.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public Guid LogicalId { get; init; }
+    internal Guid Identity => LogicalId != Guid.Empty ? LogicalId : new Guid(SHA256.HashData(Encoding.UTF8.GetBytes("legacy-v2\0" + Path)).AsSpan(0, 16));
     internal string Path => Entry.RelativePath;
     // A namespace move can reuse the immutable bytes under their original owner-relative name.
     public string? OwnerPath { get; init; }
@@ -89,9 +99,17 @@ internal sealed record Revision(GenerationId Id, GenerationId? StorageParent, in
     // Old v2 readers cannot replay an identity overlay. Leave their RootId and Cursor null until compaction.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ForkTracking? Fork { get; init; }
+    // Optional audit metadata. Older v2 readers ignore a member they do not know and manifests written
+    // without it read back as null, so adding it does not change the format or the bytes of older manifests.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CommitMetadata? Commit { get; init; }
 }
 public sealed record RevisionInfo(GenerationId Id, GenerationId? StorageParent, int Depth,
-    IReadOnlyList<GenerationId> LogicalParents, DateTime CreatedUtc, bool HistoryTruncated, bool DataReclaimed);
+    IReadOnlyList<GenerationId> LogicalParents, DateTime CreatedUtc, bool HistoryTruncated, bool DataReclaimed)
+{
+    /// <summary>Audit metadata recorded in the generation manifest, or null when it recorded none.</summary>
+    public CommitMetadata? Commit { get; init; }
+}
 internal sealed record Binding(string Root, bool Owned, GenerationId Base, GenerationId Current, Guid? Identity, bool Incomplete = false)
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -228,8 +246,19 @@ public sealed partial class SnapshotStore
     {
         using var access = Enter();
         using var guard = LockBranch(branch, default);
+        EnsureAvailable(from);
         var chain = Options.ReadIndexCacheEntries == 0 ? null : new List<ManifestStamp>();
-        var index = LoadIndex(from, requireAvailable: true, out var revision, chain);
+        DirectoryIndex index;
+        Revision revision;
+        // The initial capture and earlier branch creation can leave an unbound, verified index.
+        // Recheck every manifest before reusing it, including after a concurrent history cut.
+        if (chain != null && TakeSpare(from, forFork: true) is { Proof: { } stamps } cached && Matches(stamps, default))
+        {
+            index = cached.Index;
+            revision = cached.Revision;
+            chain.AddRange(stamps);
+        }
+        else index = LoadIndex(from, requireAvailable: false, out revision, chain);
         var proof = RememberIndex(index, revision, chain, sharedWithWriter: true).Proof;
         Write(HeadPath(branch), new Pointer(branch, from), false);
         // A subsequent fork can verify the chain and take exclusive ownership of this mutable copy.
@@ -253,7 +282,10 @@ public sealed partial class SnapshotStore
         ct.ThrowIfCancellationRequested();
         Write(HeadPath(branch), new Pointer(branch, first.Revision.Id), false);
         RememberInitial(first.Revision, first.ManifestDigest);
-        ReleaseIndex(first.Revision, first.Index);
+        // A first import has a single storage manifest. Its digest authenticates exactly this index.
+        ManifestStamp[]? proof = Options.ReadIndexCacheEntries > 0 && first.Index.Items.Count <= Options.ReadIndexCacheEntries
+            ? [new(first.Revision.Id, first.ManifestDigest)] : null;
+        lock (spareGate) spare = (first.Revision, first.Index, proof);
         return first.Revision.Id;
     }
 }
