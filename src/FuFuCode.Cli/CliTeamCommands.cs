@@ -16,6 +16,7 @@ internal static partial class CliTeamCommands
         fufucode team send|steer <team> <member> <text...>
         fufucode team stop <team> <member>
         fufucode team publish <team> <member> [--verified-generation ID]
+        fufucode team batch <team> <member>              Read a JSON array of PowerShell steps from stdin (Windows, human only)
         fufucode team export <teamId> [memberId]           Export to the project working tree
         fufucode team delete <teamId>                      Delete the entire team only
         fufucode team wait <team> [member] [timeoutSeconds]
@@ -35,6 +36,9 @@ internal static partial class CliTeamCommands
         on failure or cancellation. No deadline unless --timeout (or invoke's timeoutSeconds) is given.
         Timing out stops waiting, not the members. Policy patches use named permission flags.
         --wait --json returns {teamId,members:[{id,name,state,result,outputWarning}]}.
+        Batch is a human opt-in for a fork member: one complete PowerShell 7 script runs as a single
+        foreground run_command in that member's view, every finished step seals a checkpoint and
+        nothing is published. Steps are never spliced from model tool calls.
         Status and bill include doneWhen, bill.publishChecks and bill.verifiedPublications.
         Policy patch example: {"requirePublishCheck":true,"transferable":"Publish, Introduce"}
         MCP: list teams, then attach using teamId only. This does not grant human control.
@@ -46,6 +50,7 @@ internal static partial class CliTeamCommands
         """;
 
     private const string DeleteUsage = "Usage: fufucode team delete <teamId>. Only whole teams can be deleted; do not specify a member or session.";
+    private const string BatchUsage = "Usage: fufucode team batch <team> <member>. Read a JSON array of complete PowerShell step scripts from stdin.";
 
     internal static readonly JsonSerializerOptions Wire = new(JsonSerializerDefaults.Web)
     {
@@ -90,6 +95,8 @@ internal static partial class CliTeamCommands
                 ["send" or "steer", var team, var member, _, ..] => new TeamCommand(args[0], team, member, Body: Text(3)),
                 ["publish", var team, var member, "--verified-generation", var generation] =>
                     new TeamCommand("publish", team, member, VerifiedGeneration: generation),
+                ["batch", var team, var member] when json != null =>
+                    new TeamCommand("batch", team, member) { Steps = ParseBatchSteps(json) },
                 ["stop" or "publish", var team, var member] => new TeamCommand(args[0], team, member),
                 ["attach", var team, var session] => new TeamCommand("attach", team, session),
                 ["attach", var team, var session, var owner] => new TeamCommand("attach", team, session, OtherId: owner),
@@ -116,6 +123,9 @@ internal static partial class CliTeamCommands
             if (command.Action == "publish" && (MissingId(command.TeamId) || MissingId(command.MemberId) ||
                 command.VerifiedGeneration is { } generationId && MissingId(generationId)))
                 throw new ArgumentException("Usage: fufucode team publish <team> <member> [--verified-generation ID]");
+            if (command.Action == "batch" && (MissingId(command.TeamId) || MissingId(command.MemberId) ||
+                command.Steps is not { Length: > 0 } batchSteps || batchSteps.Any(string.IsNullOrWhiteSpace)))
+                throw new ArgumentException(BatchUsage);
             if (command.Action == "connect" && (MissingId(command.TeamId) || MissingId(command.MemberId) ||
                 MissingId(command.OtherId) || command.MemberId == command.OtherId))
                 throw new ArgumentException("Expected a team ID and two different member IDs.");
@@ -156,6 +166,15 @@ internal static partial class CliTeamCommands
         return command;
     }
 
+    // One explicit list of complete PowerShell steps from the human; nothing is split or merged.
+    private static string[] ParseBatchSteps(string json)
+    {
+        var steps = JsonSerializer.Deserialize<string[]>(json, Invocation) ?? [];
+        if (steps.Length == 0 || steps.Any(string.IsNullOrWhiteSpace))
+            throw new ArgumentException("batch 需要 stdin 中的非空 PowerShell 步骤数组。");
+        return steps;
+    }
+
     public static async Task<int> RunAsync(CliOptions options, string? active, TextWriter output, CancellationToken ct,
         TextReader? input = null)
     {
@@ -172,7 +191,7 @@ internal static partial class CliTeamCommands
         var wait = false;
         if (!mcp)
         {
-            var json = args is ["invoke", ..] or ["policy", _, _] ? await (input ?? Console.In).ReadToEndAsync(ct) : null;
+            var json = args is ["invoke", ..] or ["policy", _, _] or ["batch", _, _] ? await (input ?? Console.In).ReadToEndAsync(ct) : null;
             (command, wait) = ParseCall(args, json, options.LiteralArguments);
             if (command.Action == "delete" && options.SessionId != null) throw new ArgumentException(DeleteUsage);
             if (command.Action == "summon")

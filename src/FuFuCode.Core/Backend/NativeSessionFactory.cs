@@ -19,6 +19,15 @@ public static class NativeSessionFactory
         Func<IEnumerable<Capability>>? extensionTools = null, Func<string?>? extensionPrompt = null,
         string? persistFilePath = null, string? apiKey = null,
         bool supportsImages = true, SkillRegistry? skills = null, McpManager? mcp = null,
+        KernelHost? host = null, Func<bool>? projectTrusted = null) =>
+        CreateBound(settings, sessionId, workspaceRoot, null, extensionTools, extensionPrompt, persistFilePath,
+            apiKey, supportsImages, skills, mcp, host, projectTrusted);
+
+    internal static IChatSession CreateBound(AppSettingsStore settings, string? sessionId, string? workspaceRoot,
+        Func<WorkspaceBranch.Lease>? logicalLeaseFactory,
+        Func<IEnumerable<Capability>>? extensionTools = null, Func<string?>? extensionPrompt = null,
+        string? persistFilePath = null, string? apiKey = null,
+        bool supportsImages = true, SkillRegistry? skills = null, McpManager? mcp = null,
         KernelHost? host = null, Func<bool>? projectTrusted = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
@@ -137,6 +146,7 @@ public static class NativeSessionFactory
             });
         var builtin = new ProductionToolDispatcher(workspaceRoot) { SecurityEvaluator = evaluator, CommandServices = host.ApplicationServices,
             ProcessEnvironment = host.ProcessEnvironment,
+            LogicalLeaseFactory = logicalLeaseFactory,
             WriteIsolation = call =>
             {
                 var policy = evaluator.Store.Current;
@@ -172,11 +182,34 @@ public static class NativeSessionFactory
             AgentGrantsProvider = CurrentGrants,
             OnChanged = (action, name, scope) => log.Append(new("mcp-changed", Detail: $"{action}:{scope}:{name}"))
         };
+        // 未物化的逻辑 fork 只有占位根路径（尚未实际创建）。mcp、动态脚本与外部扩展都先按需完整物化
+        // 成员自己的视图，再在同一目录内执行；物化失败返回工具错误，绝不改在真实项目目录或半成品目录上运行。
+        Capability Materialized(Capability capability, Func<PureToolCall, bool>? withoutSideEffects = null)
+        {
+            if (logicalLeaseFactory == null) return capability;
+            return capability with
+            {
+                Execute = async (call, ct) =>
+                {
+                    if (withoutSideEffects?.Invoke(call) == true)
+                        return await capability.Execute(call, ct).ConfigureAwait(false);
+                    try { await builtin.EnsureExecutionRootAsync(ct).ConfigureAwait(false); }
+                    catch (OperationCanceledException) { throw; }
+                    catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException
+                        or NotSupportedException or ObjectDisposedException or TimeoutException)
+                    {
+                        return new PureToolResult(call.Id, false,
+                            $"成员工作区尚未物化，未运行 {capability.Descriptor.Name}：{error.Message}");
+                    }
+                    return await capability.Execute(call, ct).ConfigureAwait(false);
+                }
+            };
+        }
         IEnumerable<Capability> BaseRoutes()
         {
             yield return kernelTool;
-            yield return scripts.Tool();
-            foreach (var script in scripts.Capabilities) yield return script;
+            yield return Materialized(scripts.Tool(), ScriptCatalog.IsReadOnlyCall);
+            foreach (var script in scripts.Capabilities) yield return Materialized(script);
             foreach (var c in builtin.Capabilities) yield return c;
             foreach (var tool in timeline.Tools()) yield return tool;
             // 纯 C# 宿主按会话注入的受管能力：保留宿主声明的效应与资源锁，严禁覆盖内置原语或元工具。
@@ -189,7 +222,7 @@ public static class NativeSessionFactory
                     {
                         if (ProductionToolDispatcher.IsBuiltinToolName(capability.Descriptor.Name))
                             throw new InvalidOperationException($"宿主能力 '{capability.Descriptor.Name}' 与 FUMO 内置保留工具同名。");
-                        yield return capability;
+                        yield return Materialized(capability);
                     }
                 }
             }
@@ -198,7 +231,7 @@ public static class NativeSessionFactory
             {
                 if (CapabilityNames.IsLabmen(c.Descriptor.Name))
                     throw new InvalidOperationException($"扩展不能注册宿主协作能力 '{c.Descriptor.Name}'。");
-                yield return c with
+                yield return Materialized(c with
                 {
                     Descriptor = c.Descriptor with
                     {
@@ -207,19 +240,19 @@ public static class NativeSessionFactory
                         Source = ToolSource.Extension,
                         Origin = c.Descriptor.Origin ?? "extension",
                     }
-                };
+                });
             }
             yield return new(CapabilityDescriptor.External(SkillRegistry.Definition, ToolSource.Meta, "gateway:skill") with
             {
                 MaxResultChars = 48 * 1024,
                 IsReadOnlyCall = SkillRegistry.IsReadOnlyCall
             }, skills.DispatchAsync);
-            yield return new(CapabilityDescriptor.External(McpGatewayDispatcher.Definition, ToolSource.Meta, "gateway:mcp") with
+            yield return Materialized(new(CapabilityDescriptor.External(McpGatewayDispatcher.Definition, ToolSource.Meta, "gateway:mcp") with
             {
                 Pools = [new("mcp", 4)],
                 MaxResultChars = 48 * 1024,
                 IsReadOnlyCall = McpGatewayDispatcher.IsReadOnlyCall
-            }, gateway.DispatchAsync);
+            }, gateway.DispatchAsync));
         }
         IEnumerable<Capability> Routes()
         {

@@ -257,10 +257,11 @@ public sealed partial class PersistentSessionManager
             // 先按“支持图片”创建会话，探测在后台完成后再更新能力位。
             var binding = BindKernel(project, session);
             var projectTrustKey = ProjectTrustState.PreferenceKey(SourceProject(project.Path).Id);
-            var chat = (NativeCSharpChatSession)NativeSessionFactory.Create(
+            var chat = (NativeCSharpChatSession)NativeSessionFactory.CreateBound(
                 _settings, session.Id, binding.Host.Workspace, persistFilePath: file, apiKey: apiKey,
                 extensionPrompt: binding.Prompt, extensionTools: binding.Tools, host: binding.Host,
-                projectTrusted: () => _metadata.GetPreference(projectTrustKey) == "trust");
+                projectTrusted: () => _metadata.GetPreference(projectTrustKey) == "trust",
+                logicalLeaseFactory: binding.LogicalLeaseFactory);
             if (AllowSharedNativeSessions)
                 chat.ConfigureSharedTurnLock(sessionDirectory, ClientName);
             if (endpoint is not null && !string.IsNullOrWhiteSpace(resolvedModel))

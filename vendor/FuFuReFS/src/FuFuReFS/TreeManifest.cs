@@ -24,7 +24,7 @@ public sealed class TreeManifest
     private sealed record Document(int Version, bool Windows, bool HashContents, TreeEntry[] Entries);
     private readonly Document document;
     private readonly Dictionary<string, Dictionary<string, TreeEntry>> children = new(ReFS.PathComparer);
-    private readonly Dictionary<string, byte[]> hashes = new(ReFS.PathComparer);
+    private readonly Lazy<Dictionary<string, byte[]>> hashes;
     public IReadOnlyList<TreeEntry> Entries { get; }
     public bool HashContents => document.HashContents;
     public long FileCount { get; }
@@ -62,12 +62,21 @@ public sealed class TreeManifest
         }
         return selected;
     }
-    public string RootHash => Convert.ToHexString(hashes[""]);
+    public string RootHash => Convert.ToHexString(hashes.Value[""]);
 
-    internal TreeManifest(TreeEntry[] entries, bool hashContents)
+    internal TreeManifest(TreeEntry[] entries, bool hashContents) : this(entries, hashContents, deferTreeHash: false) { }
+
+    internal TreeManifest(TreeEntry[] entries, bool hashContents, bool deferTreeHash)
     {
         document = new(1, OperatingSystem.IsWindows(), hashContents, entries);
-        Array.Sort(entries, (a, b) => StringComparer.Ordinal.Compare(a.RelativePath, b.RelativePath));
+        // Canonical manifests and freshly replayed full roots already have ordinal path order.
+        // Deltas and live walks can be unsorted. Keep the same sort and validation for those inputs.
+        for (int i = 1; i < entries.Length; i++)
+        {
+            if (string.CompareOrdinal(entries[i - 1].RelativePath, entries[i].RelativePath) <= 0) continue;
+            Array.Sort(entries, static (a, b) => string.CompareOrdinal(a.RelativePath, b.RelativePath));
+            break;
+        }
         Entries = Array.AsReadOnly(entries);
         children.Add("", new(ReFS.PathComparer));
         foreach (var e in entries)
@@ -92,6 +101,14 @@ public sealed class TreeManifest
                 if (e.InternalAbsolute && e.LinkTarget != ".") ReFS.CheckedRelative(e.LinkTarget);
             }
         }
+        // Store reads require all validation above, but only comparisons and RootHash consume directory digests.
+        hashes = new(BuildHashes);
+        if (!deferTreeHash) _ = hashes.Value;
+    }
+
+    private Dictionary<string, byte[]> BuildHashes()
+    {
+        var result = new Dictionary<string, byte[]>(children.Count, ReFS.PathComparer);
         // A parent sorts before its children. Hash bottom-up, excluding volume-specific file identities.
         using var h = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         var encoded = new ArrayBufferWriter<byte>(512);
@@ -106,10 +123,11 @@ public sealed class TreeManifest
                 JsonSerializer.Serialize(writer, item.FileId == null ? item : item with { FileId = null });
                 writer.Flush();
                 h.AppendData(encoded.WrittenSpan);
-                if (item.Kind == EntryKind.Directory) h.AppendData(hashes[item.RelativePath]);
+                if (item.Kind == EntryKind.Directory) h.AppendData(result[item.RelativePath]);
             }
-            hashes.Add(dir, h.GetHashAndReset());
+            result.Add(dir, h.GetHashAndReset());
         }
+        return result;
     }
 
     public void Save(Stream output) => JsonSerializer.Serialize(output, document);
@@ -131,12 +149,14 @@ public sealed class TreeManifest
     {
         ArgumentNullException.ThrowIfNull(other);
         if (HashContents != other.HashContents) throw new ArgumentException("Manifest hash modes must match.", nameof(other));
+        var leftHashes = hashes.Value;
+        var rightHashes = other.hashes.Value;
         var changed = new List<TreeChange>();
         var pending = new Stack<string>();
         pending.Push("");
         while (pending.TryPop(out var dir))
         {
-            if (hashes.TryGetValue(dir, out var a) && other.hashes.TryGetValue(dir, out var b) && a.AsSpan().SequenceEqual(b)) continue;
+            if (leftHashes.TryGetValue(dir, out var a) && rightHashes.TryGetValue(dir, out var b) && a.AsSpan().SequenceEqual(b)) continue;
             children.TryGetValue(dir, out var left);
             other.children.TryGetValue(dir, out var right);
             IEnumerable<string> names = left?.Keys.AsEnumerable() ?? [];
@@ -161,11 +181,20 @@ public static partial class ReFS
     internal static StringComparer PathComparer => OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
     internal static bool IsDigest(string? value) => value is { Length: 64 } && value.All(c => c is >= '0' and <= '9' or >= 'A' and <= 'F');
 
-    internal static string HashFile(string path, CancellationToken ct)
+    internal static string HashFile(string path, CancellationToken ct) => HashFile(path, ct, out _);
+
+    internal static string HashFile(string path, CancellationToken ct, out long bytesRead)
     {
         using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1);
+        return HashFile(file, ct, out bytesRead);
+    }
+
+    internal static string HashFile(FileStream file, CancellationToken ct, out long bytesRead, int bufferBytes = 128 * 1024)
+    {
+        bytesRead = 0;
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        var buffer = ArrayPool<byte>.Shared.Rent(128 * 1024);
+        ct.ThrowIfCancellationRequested();
+        var buffer = ArrayPool<byte>.Shared.Rent(bufferBytes);
         try
         {
             int n;
@@ -173,6 +202,7 @@ public static partial class ReFS
             {
                 ct.ThrowIfCancellationRequested();
                 hash.AppendData(buffer, 0, n);
+                bytesRead += n;
             }
             return Convert.ToHexString(hash.GetHashAndReset());
         }

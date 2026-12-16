@@ -251,7 +251,7 @@ internal sealed class GrepMatcher
     }
 
     /// <summary>流首块（≤8 KiB）含 NUL 且不是 UTF-16/32 BOM 文本即二进制，与 read_file 口径一致。</summary>
-    internal static bool IsBinary(FileStream stream)
+    internal static bool IsBinary(Stream stream)
     {
         Span<byte> buffer = stackalloc byte[8192];
         var read = stream.Read(buffer);

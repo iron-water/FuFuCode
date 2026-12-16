@@ -67,6 +67,14 @@ internal sealed partial class TeamRuntime
         {
             var current = _store.ForMember(origin);
             authorizeOrigin?.Invoke(current);
+            // A child would inherit this view or need a checkpoint of it. Neither is available
+            // while a foreground batch owns the fork, including the time spent awaiting approval.
+            if (current != null && Member(current, origin).ForkKey is { } forkKey)
+            {
+                lock (_gate)
+                    if (_batchViews.Contains((current.Id, forkKey)))
+                        throw new InvalidOperationException("该工作区正在执行前台批次，暂时不能调集成员。");
+            }
             var (parent, lease) = await _hub.AcquireAsync(origin, token);
             using var pin = lease;
             var host = CollaborationHost(parent);

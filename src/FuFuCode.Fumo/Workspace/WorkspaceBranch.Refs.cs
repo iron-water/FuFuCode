@@ -24,7 +24,14 @@ public abstract partial class WorkspaceBranch
             catch { WorkspaceFiles.DeleteTree(location); throw; }
         }
         else if (!store.TryHead(branch, out _)) throw new InvalidDataException("团队工作区分支已丢失。");
-        return new StoreBranch(store, branch);
+        // CreateProcessW limits the working directory even with long-path IO enabled. Keep the
+        // storage ID intact, and use the shadow adapter's 128-bit view keys for new Windows teams.
+        // Reopened teams (including all nested branches) retain their original directory layout.
+        var shortRoot = Path.Combine(location + ".views", WorkspaceFiles.Hash(branch)[..32]);
+        var shortKeys = source != null ? OperatingSystem.IsWindows() : Directory.Exists(shortRoot);
+        if (shortKeys && Directory.Exists(Path.Combine(location + ".views", WorkspaceFiles.Hash(branch))))
+            throw new InvalidDataException("工作区视图布局不唯一。");
+        return new StoreBranch(store, branch, shortKeys ? 32 : 64);
     }
 
     public WarmPool CreateWarmPool() => this is StoreBranch branch ? branch.CreatePool() :
@@ -55,8 +62,12 @@ public abstract partial class WorkspaceBranch
         }
     }
 
-    private sealed class StoreBranch(SnapshotStore store, string branch) : WorkspaceBranch(store.Root, branch)
+    private sealed partial class StoreBranch(SnapshotStore store, string branch, int viewKeyLength)
+        : WorkspaceBranch(store.Root, branch, viewKeyLength)
     {
+#if FUFUREFS_LOGICAL
+        private SnapshotStore Store => store;
+#endif
         internal WarmPool CreatePool() => new(store, Branch);
         public override string Backend => CheckpointBackends.Refs;
         public override string Head => store.Head(Branch).Value;
@@ -64,25 +75,41 @@ public abstract partial class WorkspaceBranch
         {
             if (checkpoint != null) AddReference(name, checkpoint);
             else if (!store.TryHead(name, out _)) throw new InvalidDataException("嵌套工作区分支已丢失。");
-            return new StoreBranch(store, name);
+            return new StoreBranch(store, name, keyLength);
         }
 
         internal override Lease Create(string root, string generation, bool deferred, CancellationToken ct)
         {
             var id = new GenerationId(generation);
+#if FUFUREFS_LOGICAL
+            // A member may already exist without a directory. Reserve its name across both fork
+            // kinds; export staging lives outside views and never names a member.
+            using var reservation = WorkspaceFiles.Comparer.Equals(Path.GetDirectoryName(root), views) ? AcquireLogical(root) : null;
+            if (reservation != null && (store.TryHead(LogicalBranchName(root), out _) || store.TryHead(LogicalBaseName(root), out _)))
+                throw new IOException("成员已有逻辑工作区绑定。");
+#endif
 #if FUFUREFS_DEFERRED
             if (deferred)
                 return new StoreLease(store, store.ForkDeferred(id, root, new() { InitialPaths = [".gitignore", "AGENTS.md", ".fumo"] }, ct));
 #endif
             return new StoreLease(store, store.Fork(id, root, ct));
         }
-        public override Lease Resume(string memberId) => new StoreLease(store, store.OpenWorkspace(MemberRoot(memberId)));
+        public override Lease Resume(string memberId)
+        {
+#if FUFUREFS_LOGICAL
+            if (ResumeLogical(memberId) is { } logical) return logical;
+#endif
+            return new StoreLease(store, store.OpenWorkspace(MemberRoot(memberId)));
+        }
 
         private static Merge Conflicts(MergePlan plan) => new(plan.Changes.Where(c => c.Strategy == MergeStrategy.Conflict)
             .Select(c => c.RelativePath).ToArray());
         public override Merge PlanMerge(string ours, string theirs) => Conflicts(store.PlanMerge(new(ours), new(theirs), new()));
         internal override Publication Advance(Lease member, string expected, CancellationToken ct)
         {
+#if FUFUREFS_LOGICAL
+            if (member is LogicalLease logical) return logical.Publish(expected, ct);
+#endif
             var result = store.Publish(((StoreLease)member).Workspace, Branch, new(expected), new MergeRules(), ct);
             return new(result.Published, result.Head.Value, result.Plan == null ? null : Conflicts(result.Plan), result.WorkspaceUpdateError);
         }
@@ -112,7 +139,7 @@ public abstract partial class WorkspaceBranch
         }
     }
 
-    private sealed class StoreLease(SnapshotStore store, Workspace workspace) : Lease
+    internal sealed class StoreLease(SnapshotStore store, Workspace workspace) : Lease
     {
         internal Workspace Workspace { get; } = workspace;
         public override string Root => Workspace.Root;

@@ -2,17 +2,17 @@
 
 Create independent, writable copies of files or directory trees. On the same Windows ReFS volume, complete clusters can share storage until either copy is changed. On NTFS, across volumes, or on non-Windows systems, `Auto` copies bytes instead. There are no hard links between regular files in the two trees.
 
-适合需要从一份基线创建多个可写副本的构建工具、测试运行器和本地工作区管理器。它是一个 **.NET 8+** 库，不依赖 Git、外部运行时或第三方 NuGet 包，也不会创建、格式化或挂载卷。
+适合需要从一份基线创建多个可写副本的构建工具、测试运行器和本地工作区管理器。它是一个 **.NET 11** 库，不依赖 Git、外部运行时或第三方 NuGet 包，也不会创建、格式化或挂载卷。
 
-[分代工作区使用指南](docs/FuFuReFS-分代工作区.md) · [后续提案验收](docs/FuFuReFS-后续提案验收.md) · [LayerFS 2.0 上游基准对照](docs/FuFuReFS-LayerFS-上游基准对照.md) · [分代交付记录](docs/FuFuReFS-分代交付.md) · [早期 Windows / WSL2 实测](docs/FuFuReFS-开发现状.md) · [历史性能数据](benchmarks/Final/summary.csv)
+[分代工作区示例](tests/FuFuReFS.Store.Tests/Program.cs) · [LayerFS 对照](benchmarks/LayerPair/README.md) · [历史性能数据](benchmarks/Final/summary.csv)
 
-`FuFuReFS.Store` 是可选的高层程序集，提供独立工作区、增量检查点、按代恢复、分支发布、三方合并和回收。仅需文件克隆或同步时，继续只引用 `FuFuReFS`。两个项目均以 .NET 8 为目标。
+`FuFuReFS.Store` 是可选的高层程序集，提供独立工作区、增量检查点、按代恢复、分支发布、三方合并和回收。仅需文件克隆或同步时，继续只引用 `FuFuReFS`。两个项目均只提供 `net11.0` 目标。使用旧版 .NET 的应用需要先升级目标框架，才能引用此版本。
 
 **升级提示**　本开发版首次打开同平台的 v1 分代库时会原地升级为 v2。先停用旧进程并保留完整副本，旧版无法再打开升级后的库。`MergeRules.ContentMerger` 改用流式回调。GC 默认保留每个受保护根最近 32 层的可还原内容，仍保留可达历史清单。`Fork` 继续返回完整目录，需要提前读取少量文件时可选 `ForkDeferred`。
 
 ## Use it
 
-From the parent of your application directory, clone the library alongside it:
+Use the .NET 11 SDK and an application targeting `net11.0` or later. From the parent of your application directory, clone the library alongside it:
 
 ```sh
 git clone https://github.com/iron-water/FuFuReFS.git
@@ -90,6 +90,8 @@ Use `new SyncTracker { UseJournalNames = true }` to try a read-only volume handl
 
 A restart, `Reset()`, changed roots, changed link mapping, directory topology changes and journal gaps trigger a full verified pass. `Tracking.FallbackReason` also reports unsupported volumes or unavailable journal access. `ReFS.GetUsnCursor` and `ReFS.ReadUsnChanges` expose the lower-level ReFS volume journal using file IDs. These APIs can throw if continuity is lost or access is denied. No API creates or resizes a journal.
 
+Persist the entire `UsnCursor`, including `MaximumSize`. ReFS can restart numbering on resize **without changing the journal ID**. A missing or changed capacity invalidates the cursor, including old v2 workspace cursors: by default the next checkpoint hashes the tree and establishes a fresh baseline. Capacity is not an epoch. After an external journal reset, even at the same size, drop active trackers and pools and rebuild stored baselines. `ReadUsnChanges` materializes at most one million records. `StoreOptions.JournalScanLimit` separately bounds each streaming workspace scan and registered reuse window (default 8,000,000 records). A smaller limit reduces worst-case scan time but increases fallback frequency. It does not reserve memory for that many records.
+
 ### Timings and content verification
 
 - `CollectTimings = true` fills `report.Timings` on clone and sync reports with wall time and accumulated worker time per phase. Leave it off on the throughput path.
@@ -148,7 +150,122 @@ long distinctVerified = store.Verify(id);
 
 Open the view before retiring the manifest. `OpenTree` loads and validates the entire manifest once. `GetEntry` uses the in-memory directory index. `DirectoryCount` excludes the tree root, `LinkCount` counts link entries, and `LogicalBytes` counts every regular file including duplicates. `OpenRead` opens regular files as read-only streams and rejects links. The view holds no GC lease or exclusive store lock. Retain its ID while in use. An already opened stream stays readable if its object is unlinked. `Verify` rehashes the primary objects and their active replicas, independent of the fast path for opening streams.
 
-See [large-tree measurements and LayerFS comparison](docs/FuFuReFS-scale-vs-LayerFS.md) and [the reproducible benchmark](benchmarks/Scale/README.md).
+See the [large-tree measurements](benchmarks/Scale/results/) and [reproducible benchmark](benchmarks/Scale/README.md).
+
+### Edit a branch without creating a working directory
+
+Reference `src/FuFuReFS.Store/FuFuReFS.Store.csproj`. The following example uses a new store, an existing source directory without a `notes` entry and a new execution path. Keep the three locations separate.
+
+```csharp
+using FuFuReFS.Store;
+
+var store = SnapshotStore.Open(args[0]);
+var seed = store.Initialize("main", args[1]);
+using var task = store.CreateLogicalWorkspace("job-42", seed);
+using var changes = task.BeginChanges();
+changes.CreateDirectory("notes");
+changes.Write("notes/draft.txt", "state=pending\n"u8);
+changes.Copy("notes/draft.txt", "notes/original.txt");
+changes.EditText("notes/draft.txt", "pending", "ready");
+changes.Move("notes/draft.txt", "notes/status.txt");
+var result = changes.Commit();
+if (!result.Published)
+{
+    Console.WriteLine($"Branch advanced to {result.Head}. Review changes before retrying.");
+    return;
+}
+
+foreach (var hit in task.FindText("ready", "notes/*.txt"))
+    Console.WriteLine($"{hit.Path} ({hit.Line}, {hit.Column})");
+
+// Only request a directory when an external tool needs ordinary files.
+string root = task.GetExecutionRoot(args[2]);
+File.AppendAllText(Path.Combine(root, "notes", "status.txt"), "checked\n");
+var published = task.PublishExecution();
+if (published.Published && published.WorkspaceUpdateError == null)
+    task.DiscardExecution();
+else
+    Console.WriteLine($"Review the checkpoint in {root} against {published.Head}.");
+```
+
+`OpenLogicalWorkspace(branch)` observes an existing branch. Each session has a single writer. `Stat`, `ListDirectory`, `Glob`, `Manifest`, `OpenRead`, `VisitFiles` and `FindText` see the last observed commit. Call `Refresh()` to observe another writer. `FindText` returns the first literal hit on each matching line, up to 100 by default, with one-based line and UTF-16 column numbers. It skips links, invalid UTF-8, NUL-containing files and files over the byte limit (default 4 MiB). Use `VisitFiles` to stream multiple files under one index validation.
+
+- `store.BeginChanges(branch, expectedHead)` also works without a session. The batch copies input bytes and checks operations in order at `Commit()`. Use exact names of tracked regular files and directories. Create parents first. Moves and default copies require absent destinations. `Copy(from, to, overwrite: true)` permits replacing another regular file. Directory operations reject links and protected descendants. Pass `recursive: true` to `Delete` for a nonempty directory.
+- A commit consumes the batch, including on cancellation, failure or conflict. A stale head returns `Published == false` with the observed branch head. Review the changes and create a fresh batch. An empty batch or a verified identical overwrite can succeed with the same head. A branch persists until explicitly retired with `DeleteBranch`. An old observation alone cannot keep historical content alive through collection.
+- `EditText` requires one exact UTF-8 match and defaults to a 4 MiB input limit. `ReplaceRange(path, offset, removeLength, replacement)` uses zero-based byte offsets in the current batch. It streams retained source bytes and can clone aligned ReFS clusters. The source, including removed bytes, and the flushed staged result still undergo full SHA-256 checks. Input buffers count toward memory use. Loading a cold index, moving a directory or compacting a revision can still touch the whole namespace.
+- `GetExecutionRoot` returns a complete writable directory. Repeating the same path preserves pending edits. Logical reads and edits resume after `DiscardExecution()`. Stop writers before `PublishExecution()`, which checkpoints and keeps the directory open even on a conflict. Check both `Published` and `WorkspaceUpdateError`. `TakeWorkspace()` ends the session and transfers ownership for explicit recovery or merge. Disposing the session releases its lease and leaves outstanding files recoverable with `OpenWorkspace`.
+- For sequential trusted tasks, enable [workspace reuse](#optional-workspace-cleanup-and-reuse) before acquiring the directory. Once all processes and handles are closed, `ReforkExecution()` discards unpublished edits and hands the same path to the next task at the current branch head. See the [workspace benchmark](benchmarks/WorkspaceReuse/README.md) for costs including cleanup.
+
+### Working view, concurrent edits and publication
+
+`CurrentManifest`, `OpenCurrentRead`, `ReadBytes`, `ReadLines`, `ListDirectoryPage`, `GlobPage` and `Grep` work both before and after materialization. They switch to the **working files**, not the last checkpoint. Stop external writers first. Physical queries may need a full scan. Use the returned `Next` cursor with the same query and snapshot; restart if either changes. Grep supports literal or timed regex matching, multiline searches, context, file and page budgets, and skipped-file counters. A byte budget stops between files and permits one file for progress.
+
+- `WriteCurrent(path, input)` publishes via strict CAS in logical mode (throws `WorkspacePublishConflictException` on a race); in a working directory it replaces one tracked file by rename, without publishing. `PublishAndRelease()` returns to logical mode on success; a conflict keeps the live directory. Check `WorkspaceUpdateError` separately. A workspace is not a security boundary. Keep directories private, quiescent and free of concurrent path substitution.
+- `WriteStream` and `AppendStream` consume from the current position to EOF at queue time, without closing the input. Budget temporary disk for delete-on-close spools until commit or disposal. `EditAll` replaces non-overlapping UTF-8 occurrences. `ReplaceLines` selects inclusive 1-based lines **including** their terminators. Supply the desired new terminators.
+- `Commit()` always checks the full branch head. Opt in to `CommitIfUnchanged()` for disjoint edits. It compares affected names, sources, destinations, ancestor directories, affected subtrees and additional `RequireUnchanged(path)` dependencies with the original generation. Independent sibling writes can proceed. This is a state comparison, not an event log. A conflict or exhausted retry budget consumes the batch. Pin historical inputs when needed.
+- `store.MergeBranches(source, destination, expectedHead, expectedSource: reviewedId)` publishes without a working directory. **Ours is the destination**, theirs the source. Use `expectedSource` to constrain a reviewed tip. Fast-forward, already-contained and three-way cases are distinguished by ancestry. Conflicting plans do not advance a branch. Content callbacks run outside the branch locks. Both tips are checked again before publication.
+
+### History, diagnostics and local backup
+
+`ListGenerations`, `GetFileHistory`, `GetFileContents`, `DiffLogical`, `DiffFile`, `GetFileBlame` and `RestoreFile` operate on stored generations. Blame follows a path, not inferred renames, and reports unverifiable boundaries instead of inventing origins. `RestoreFile(branch, expectedHead, path, from)` restores a tracked regular file or its absence with a strict head check. It reuses a verified immutable owner; an expired generation is not a restore source.
+
+Inspect `ListBranches()`, `ListWorkspaces()`, `InspectRetention()`, `InspectRecovery()`, `MeasurePayloads()` and `CheckIntegrity()` before maintenance. Use `CollectGarbage(new() { DryRun = true })` to preview collection. File lengths, distinct content bytes and stored owner bytes are **not** physical disk allocation on a CoW filesystem.
+
+```csharp
+var saved = store.BackupTo(privateBackupDirectory);
+LocalBackup.Verify(privateBackupDirectory, saved.SnapshotId);
+LocalBackup.Restore(privateBackupDirectory, saved.SnapshotId, newStoreDirectory);
+var restored = SnapshotStore.Open(newStoreDirectory);
+```
+
+Use private, disjoint directories and restore on the same platform into a **nonexistent** destination. Backups cover reachable Store data, not uncheckpointed working edits, ACLs or alternate streams. Original working paths are not rebound: otherwise unprotected working tips become recovery pins. Release these explicitly after recovery. The exclusive export rescans referenced data; incrementality means duplicate chunks are not rewritten, not zero reread cost. `LocalBackup.List` enumerates snapshots. `LocalBackup.Collect(root, keepSnapshots)` retires every snapshot outside the explicit keep set; omitting it keeps all snapshots.
+
+The standalone `ChunkStore` uses content-defined 64 KiB–1 MiB chunks, ordered Merkle roots and the SHA-256 of the original byte stream. Keep `Put` receipts durably. `CopyTo` verifies chunks, tree and full digest; use staging if partial output is unacceptable. Serialize root publication and `Collect(keep)` under your own lock. Checksums detect corruption, not malicious replacement of every root. This layer backs local backups and does not replace v2 online file owners or change ReFS block cloning.
+
+### Optional small-file sharing in SnapshotStore
+
+```csharp
+var store = SnapshotStore.Open(privateStoreDirectory, new StoreOptions
+{
+    SharedSmallFileEntries = 16_384,      // default 0: disabled
+    SharedSmallFileReadBytes = 4L << 20,  // per Apply; 0 keeps deduplication but disables shared reads
+});
+```
+
+Use this for repeated content, not just short files. `Initialize` and workspace checkpoints can reuse the same immutable v2 payload for files shorter than 4096 bytes. SHA-256 owner hints are bounded per instance and per capture. The instance catalog admits new digests by evicting the oldest entry when full. A stored candidate is checked again; a missing or stale hint is a miss. Aliased live files get a second content check; newly written owners are read back as usual. Sharing replaces the speculative initial-import pipeline. For mostly unique files keep it off.
+
+Existing aliases work after reopen without enabling the option. GC and backup follow the actual owners, not the hints. Independent or concurrent imports may still store duplicate bytes. On Windows, a fresh apply can read a repeated physical source once under the byte budget, verify its digest and write **separate, ordinary files** with their own timestamps and attributes. No hard links, no cross-lease data cache. Entry limits do not include the working tree index; the byte budget covers cached payload bytes, not dictionary overhead. `Checkpoint.SharedFiles` counts reused payloads, not skipped hashes. `ShareSmallFiles`, `Save` and `Apply` account for verification separately when `CollectTimings` is on.
+
+`PersistSmallFileHints = true` with positive `SharedSmallFileEntries` allows reuse after reopening, including in another process. The first eligible capture reads a disposable, checksummed `locks/small-owners.bin` (at most 16 MiB). New owners trigger an atomic rewrite; budget for this I/O, particularly for small subsequent edits. Concurrent stores can overwrite one another's hints. A miss, missing file, invalid checksum or interrupted write does not change the v2 data model. Do not back up the hints. The default is off.
+
+### Read and copy budgets
+
+`ReadIndexCacheEntries` (default 65,536, zero disables) limits the last validated snapshot by entries, including directories. `Manifest`, `OpenRead`, `VisitFiles` and full-root forks can reuse that immutable namespace. When creating sibling logical branches, keep the same `SnapshotStore` instance. While a sparse change set still shares the flat base, a sibling can reuse its validated index. A different index load, exceeding the budget or compacting the chain can evict it. Disk checksums are still verified for the storage chain, and mutable workspace indexes stay private. The limit is not a process memory ceiling. `MaxCopyWorkers` optionally caps concurrent Apply copy tasks **across operations on one store instance**; zero leaves each operation with its own parallelism. It does not cap hashing, synchronous deletion or other processes. See the [performance matrix](benchmarks/PerformanceMatrix/README.md) for the measured tradeoffs.
+
+### Optional workspace cleanup and reuse
+
+`workspace.Destroy()` remains synchronous. With all writers stopped, `workspace.DestroyDeferred()` frees an owned path by renaming it into a private store directory. Check `Queued` and `Reason` for synchronous fallback or detachment. `await store.DrainReclaimsAsync()` returns outstanding errors. Reopening the store resumes queued work. `MaxPendingReclaims` and `MaxPendingReclaimBytes` limit admission by count and logical size. An attached directory stays with its owner.
+
+For repeated **trusted** tasks on the same ReFS volume, opt in once per `SnapshotStore` instance and branch. Stop every process and close every handle before `Destroy()` or `Refork()`. Keep the pool private. This is not an isolation boundary.
+
+```csharp
+using var pool = store.EnableWorkspaceReuse("main"); // one idle tree, no speculative refill
+using var first = store.Fork("main", path);         // ordinary cold fork
+// Run task one; checkpoint and publish only the changes to keep.
+first.Destroy();                                   // frees path and synchronously repairs or discards
+using var second = store.Fork("main", anotherPath);
+// Run task two. If the next task can use this same path without a gap:
+using var third = second.Refork();                 // consumes second, discards unpublished edits
+third.Destroy();
+Console.WriteLine(pool.Snapshot());
+```
+
+- `Destroy()` still releases the caller's path. A successful return keeps a complete physical directory under `<store>.warm` (or `WarmPoolOptions.Directory`). Pool disposal unregisters the branch and removes owned idle trees; it does not revoke active workspaces. `Dispose()` on a workspace only releases its lease. Opened, attached, exact-generation and deferred forks do not participate.
+- `Refork()` is an alternative to a `Destroy()` / `Fork()` pair **only** when the same path may stay present. Use the returned handle, not the old one. Interruption after repair begins may consume the old handle. An incomplete binding after process loss can be detached or discarded with `DetachIncompleteFork` / `DiscardIncompleteFork`.
+- Reuse reconciles ordinary edits, additions, removals and moves directly to the observed branch head. It verifies the USN interval and file identities, reuses proven checkpoint hashes and reads replacements back. A journal gap, links, unsupported changes such as streams, excluded paths, a large branch delta or lack of room can force a synchronous discard and a cold fork. No idle proof survives process restart. Large initial forks check creation records in batches; no journal settings are changed.
+- `Snapshot()` distinguishes `ColdRents`, `Adopted`, `Recycled`, `Reforked` and `RecycleMisses`. File work counters cover successful returns and same-path handoffs, not cold builds or separate idle advances. Persistent v2 identity vectors can still scale with tree size. See the [cycle benchmark](benchmarks/WorkspaceReuse/README.md) for costs including final cleanup.
+
+The separate, manually constructed `WarmPool` still supports conservative `lease.ReturnForReuse()` with `AutoRefill = false`. Unexpected names force disposal there. A false result means the tree was discarded.
 
 ## Build and verify
 

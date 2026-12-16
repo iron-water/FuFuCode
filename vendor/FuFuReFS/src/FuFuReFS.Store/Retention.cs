@@ -142,16 +142,10 @@ public sealed partial class SnapshotStore
     public BackupPlan PlanBackup(CancellationToken ct = default)
     {
         using var guard = Enter(ct, true);
-        var live = Trace(null, ct);
-        var data = live.Files.GroupBy(f => f.Value.Entry.Sha256!).Select(g =>
-        {
-            ct.ThrowIfCancellationRequested();
-            var source = g.First();
-            if (ReFS.HashFile(source.Key, ct) != g.Key) throw new InvalidDataException("Damaged backup source: " + source.Key);
-            return new BackupFile(g.Key, source.Value.Entry.Length, source.Key,
-                g.Select(x => Path.GetRelativePath(Root, x.Key)).ToArray());
-        }).ToArray();
-        return new(live.Metadata, data);
+        var plan = LockedBackupPlan(ct);
+        foreach (var file in plan.Files)
+            if (ReFS.HashFile(file.Source, ct) != file.Sha256) throw new InvalidDataException("Damaged backup source: " + file.Source);
+        return plan;
     }
 
     private long Truncate(RevisionInfo info)
@@ -164,7 +158,8 @@ public sealed partial class SnapshotStore
         // Notify already-open writers before the atomic replacement. A failed replacement only causes a reload.
         Write(cut, true);
         WriteManifest(manifest, r with { Depth = 0, StorageParent = null, LogicalParents = [],
-            HistoryTruncated = true, Updates = entries, Removed = [] });
+            HistoryTruncated = true, Updates = entries, Removed = [], Fork = null,
+            RootId = r.Fork?.RootId ?? r.RootId, Cursor = r.Fork?.Cursor ?? r.Cursor });
         return new FileInfo(manifest).Length + new FileInfo(cut).Length - priorBytes;
     }
 
@@ -227,6 +222,7 @@ public sealed partial class SnapshotStore
                 Write(ExpiredPath(id), true, false);
                 total += new FileInfo(ExpiredPath(id)).Length;
             }
+            readView = null;
             lock (spareGate) spare = null;
         }
         // A budget limit or cancellation can stop the sweep at any entry. Drop retired owner manifests

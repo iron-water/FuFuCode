@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -14,13 +15,41 @@ public readonly record struct GenerationId(string Value)
 
 public sealed record StoreOptions
 {
+    /// <summary>Admission limits for explicit deferred destruction. Zero disables queuing.</summary>
+    public int MaxPendingReclaims { get; init; } = 16;
+    /// <summary>Maximum queued logical bytes, including modified and untracked regular files.</summary>
+    public long MaxPendingReclaimBytes { get; init; } = 8L << 30;
+    /// <summary>MaxParallelism bounds content hashing and copy workers per operation. Path policies run serially within a scan.</summary>
     public CloneOptions CloneOptions { get; init; } = new();
+    /// <summary>Limit concurrent file-copy tasks across Apply operations on this store. Zero leaves
+    /// scheduling to each operation. Does not limit hashing, enumeration or synchronous deletion.</summary>
+    public int MaxCopyWorkers { get; init; }
     public Func<string, EntryPolicy>? Policy { get; init; }
     /// <summary>Change this identifier when the path policy changes to force a fresh index.</summary>
     public string PolicyVersion { get; init; } = "1";
     public int CompactEvery { get; init; } = 32;
     public int RotateAfter { get; init; } = 8000;
     public bool UseJournalNames { get; init; }
+    /// <summary>Maximum volume records per streaming workspace scan or recycle window. This does not
+    /// increase the public materialized USN batch limit or change the volume's journal configuration.</summary>
+    public int JournalScanLimit { get; init; } = 8_000_000;
+    /// <summary>Collect per-instance phase totals for SnapshotStore.TakeTimings. Off by default.</summary>
+    public bool CollectTimings { get; init; }
+    /// <summary>Maximum entries in the validated snapshot retained for reads, manifests and full-root forks. Zero disables reuse.</summary>
+    public int ReadIndexCacheEntries { get; init; } = 65_536;
+    /// <summary>Opt in to deduplicating new payloads smaller than 4096 bytes. Bounds SHA-256 owner
+    /// hints per store instance and per capture. Zero (default) uses the ordinary import pipeline.</summary>
+    public int SharedSmallFileEntries { get; init; }
+    /// <summary>Persist a bounded, disposable catalog for the next store instance. Requires a positive
+    /// SharedSmallFileEntries. Every selected payload is reopened and verified before sharing.</summary>
+    public bool PersistSmallFileHints { get; init; }
+    /// <summary>Maximum payload bytes retained per Windows Apply to serve multiple paths from the same
+    /// verified small owner. Requires SharedSmallFileEntries; zero disables shared reads, not deduplication.</summary>
+    public long SharedSmallFileReadBytes { get; init; } = 4L << 20;
+    /// <summary>Optional synchronous read-ahead budget per direct Fork, in bytes. Zero (default) disables it.
+    /// Reads whole newly cloned files of at least 8 MiB that fit the remaining budget. Selection among concurrent
+    /// copies is unspecified. Only useful for consumers about to read large files; increases open time and I/O.</summary>
+    public long ForkReadAheadBytes { get; init; }
     /// <summary>Opt in to trusting identity, size and mtime without journal continuity. Can miss same-metadata edits.</summary>
     public bool TrustMetadataOnRescan { get; init; }
     public int MaxFiles { get; init; } = int.MaxValue;
@@ -29,6 +58,8 @@ public sealed record StoreOptions
 
 public sealed record Checkpoint(GenerationId Id, int ChangedPaths, bool Incremental, int JournalRecords, string? FallbackReason)
 {
+    /// <summary>New file payloads served by another verified small-file owner in this capture.</summary>
+    public int SharedFiles { get; init; }
     public int HashedFiles { get; init; }
     public int ReusedHashes { get; init; }
     public int ScannedDirectories { get; init; }
@@ -53,10 +84,22 @@ internal sealed record Item(TreeEntry Entry, GenerationId? Owner, FileAttributes
 }
 internal sealed record Revision(GenerationId Id, GenerationId? StorageParent, int Depth, UsnCursor? Cursor, Guid? RootId,
     string PolicyVersion, Item[] Updates, string[] Removed, GenerationId[] LogicalParents, DateTime CreatedUtc,
-    bool HistoryTruncated = false);
+    bool HistoryTruncated = false)
+{
+    // Old v2 readers cannot replay an identity overlay. Leave their RootId and Cursor null until compaction.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ForkTracking? Fork { get; init; }
+}
 public sealed record RevisionInfo(GenerationId Id, GenerationId? StorageParent, int Depth,
     IReadOnlyList<GenerationId> LogicalParents, DateTime CreatedUtc, bool HistoryTruncated, bool DataReclaimed);
-internal sealed record Binding(string Root, bool Owned, GenerationId Base, GenerationId Current, Guid? Identity, bool Incomplete = false);
+internal sealed record Binding(string Root, bool Owned, GenerationId Base, GenerationId Current, Guid? Identity, bool Incomplete = false)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ForkSeed { get; init; }
+    // Keep the v2 binary seed intact. Old bindings rebaseline once; old readers ignore this member.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public ulong ForkJournalBytes { get; init; }
+}
 internal sealed record Pointer(string Name, GenerationId Id);
 
 public sealed partial class SnapshotStore
@@ -80,35 +123,66 @@ public sealed partial class SnapshotStore
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
         return JsonSerializer.Deserialize<T>(stream) ?? throw new InvalidDataException(path);
     }
+    // The v2 marker is a fixed ASCII JSON string. Keep the exact same on-disk bytes and the full
+    // JSON parser for legacy, migrating or differently formatted markers. No user text is interpolated.
+    private static readonly string Platform = OperatingSystem.IsWindows() ? "Windows" : "Unix";
+    private static readonly string CurrentFormat = "FuFuReFS.Store/2/" + Platform;
+    private static readonly byte[] FormatBytes = Encoding.UTF8.GetBytes("\"" + CurrentFormat + "\"");
+
+    private static string ReadFormat(string path)
+    {
+        ReFS.NoLinks(path);
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        if (stream.Length == FormatBytes.Length)
+        {
+            Span<byte> bytes = stackalloc byte[FormatBytes.Length];
+            stream.ReadExactly(bytes);
+            if (bytes.SequenceEqual(FormatBytes)) return CurrentFormat;
+            stream.Position = 0;
+        }
+        return JsonSerializer.Deserialize<string>(stream) ?? throw new InvalidDataException(path);
+    }
+
     private SnapshotStore(string root, StoreOptions options)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(options.CompactEvery, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(options.RotateAfter, 1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(options.JournalScanLimit, 1);
         ArgumentOutOfRangeException.ThrowIfNegative(options.MaxFiles);
+        ArgumentOutOfRangeException.ThrowIfNegative(options.MaxCopyWorkers);
+        ArgumentOutOfRangeException.ThrowIfNegative(options.MaxPendingReclaims);
+        ArgumentOutOfRangeException.ThrowIfNegative(options.MaxPendingReclaimBytes);
+        ArgumentOutOfRangeException.ThrowIfNegative(options.ReadIndexCacheEntries);
+        ArgumentOutOfRangeException.ThrowIfNegative(options.SharedSmallFileEntries);
+        ArgumentOutOfRangeException.ThrowIfNegative(options.SharedSmallFileReadBytes);
+        ArgumentOutOfRangeException.ThrowIfNegative(options.ForkReadAheadBytes);
         ArgumentOutOfRangeException.ThrowIfNegative(options.MaxLogicalBytes);
         ArgumentOutOfRangeException.ThrowIfLessThan(options.CloneOptions.MaxParallelism, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(options.CloneOptions.CopyBufferBytes, 4096);
         ArgumentOutOfRangeException.ThrowIfNegative(options.CloneOptions.SmallFileBytes);
         if (!Enum.IsDefined(options.CloneOptions.Mode)) throw new ArgumentOutOfRangeException(nameof(options));
         Options = options;
+        if (options.MaxCopyWorkers > 0)
+            copyScheduler = new ConcurrentExclusiveSchedulerPair(TaskScheduler.Default, options.MaxCopyWorkers, 1).ConcurrentScheduler;
+        timings = options.CollectTimings ? [] : null;
         Root = ReFS.PrivateDirectory(Canonical(root));
         string marker = Path.Combine(Root, "format");
         using var init = AtomicFiles.Lock(Path.Combine(Root, ".open.lock"), default);
-        string platform = OperatingSystem.IsWindows() ? "Windows" : "Unix";
-        string format = "FuFuReFS.Store/2/" + platform;
+        string format = CurrentFormat;
         if (!File.Exists(marker))
         {
             if (Directory.EnumerateFileSystemEntries(Root).Any(p => Path.GetFileName(p) != ".open.lock"))
                 throw new IOException("SnapshotStore requires a private empty directory.");
-            Write(marker, format, false);
+            AtomicFiles.Write(marker, static file => file.Write(FormatBytes), false);
         }
-        string found = Read<string>(marker);
-        if (found != format && found != "FuFuReFS.Store/1/" + platform && found != format + "/migrating")
+        string found = ReadFormat(marker);
+        if (found != format && found != "FuFuReFS.Store/1/" + Platform && found != format + "/migrating")
             throw new InvalidDataException("Incompatible snapshot store format.");
         foreach (string area in new[] {"generations", "heads", "workspaces", "pins", "locks"})
             ReFS.PrivateDirectory(Path.Combine(Root, area));
-        if (!File.Exists(PathIn("locks", "gc"))) Write(PathIn("locks", "gc"), 1, false);
+        if (!File.Exists(PathIn("locks", "gc"))) AtomicFiles.Write(PathIn("locks", "gc"), static file => file.Write("1"u8), false);
         if (found != format) Upgrade(marker, format);
+        ResumeReclaims();
     }
     public static SnapshotStore Open(string root, StoreOptions? options = null) => new(root, options ?? new());
 
@@ -154,11 +228,12 @@ public sealed partial class SnapshotStore
     {
         using var access = Enter();
         using var guard = LockBranch(branch, default);
-        var revision = ReadAvailable(from);
-        var index = Load(revision);
+        var chain = Options.ReadIndexCacheEntries == 0 ? null : new List<ManifestStamp>();
+        var index = LoadIndex(from, requireAvailable: true, out var revision, chain);
+        var proof = RememberIndex(index, revision, chain, sharedWithWriter: true).Proof;
         Write(HeadPath(branch), new Pointer(branch, from), false);
-        // A subsequent deferred fork can take this already verified immutable index.
-        ReleaseIndex(revision, index);
+        // A subsequent fork can verify the chain and take exclusive ownership of this mutable copy.
+        lock (spareGate) spare = (revision, index, proof);
     }
     public bool DeleteBranch(string branch, GenerationId expected)
     {
@@ -177,6 +252,7 @@ public sealed partial class SnapshotStore
         var first = Capture(root, null, null, ct);
         ct.ThrowIfCancellationRequested();
         Write(HeadPath(branch), new Pointer(branch, first.Revision.Id), false);
+        RememberInitial(first.Revision, first.ManifestDigest);
         ReleaseIndex(first.Revision, first.Index);
         return first.Revision.Id;
     }

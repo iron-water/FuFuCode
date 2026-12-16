@@ -32,7 +32,7 @@ internal static class Program
             "sandbox", "read", "output", "sources", "microkernel", "kernel-events", "core-session-index", "kernel-locks", "team-grants", "checkpoint-backend",
             "security", "gitsnapshot", "contracts", "protocols", "sse",
             "loop", "shell", "longhorizon", "context", "catalog", "streaming", "concurrency", "inbound-wake", "kernel-inbound", "overnight",
-            "workspace-batch",
+            "workspace-batch", "logical-workspace",
         ];
 
         var requested = new List<string>();
@@ -129,6 +129,7 @@ internal static class Program
         "inbound-wake" => InboundWakeTests.RunAsync(checks),
         "overnight" => OvernightToolAlignmentTests.RunAsync(checks),
         "workspace-batch" => WorkspacePowerShellBatchTests.RunAsync(checks),
+        "logical-workspace" => LogicalWorkspaceToolTests.RunAsync(checks),
         _ => throw new InvalidOperationException("unknown case " + name),
     };
 

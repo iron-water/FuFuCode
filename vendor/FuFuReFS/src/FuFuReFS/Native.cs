@@ -83,6 +83,99 @@ internal static unsafe class Native
         finally { ArrayPool<char>.Shared.Return(rented); }
     }
 
+    // Store paths are already absolute. Refuse redirection in the kernel path walk, including
+    // intermediate junctions. Limit the native path to ordinary local drives on modern Windows.
+    [StructLayout(LayoutKind.Sequential)]
+    private struct UnicodeName { internal ushort Length, Capacity; internal char* Buffer; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ObjectAttributes
+    {
+        internal uint Size;
+        internal nint Root;
+        internal UnicodeName* Name;
+        internal uint Attributes;
+        internal nint Security, QualityOfService;
+    }
+    [DllImport("ntdll.dll", ExactSpelling = true)]
+    private static extern int NtCreateFile(out SafeFileHandle file, uint access, ref ObjectAttributes attributes,
+        nint* ioStatus, nint allocationSize, uint fileAttributes, uint share, uint disposition, uint options, nint ea, uint eaSize);
+    [DllImport("ntdll.dll", ExactSpelling = true)]
+    private static extern int RtlNtStatusToDosError(int status);
+
+    internal static SafeFileHandle OpenStoreFile(string longPath, bool create = false) =>
+        OpenStoreFile(longPath, create, out _);
+
+    internal static SafeFileHandle OpenStoreFile(string longPath, bool create, out FileAttributes attributes)
+    {
+        var native = TryStorePath(longPath, create, directory: false, out attributes);
+        if (native != null) return native;
+        ReFS.NoLinks(create ? Path.GetDirectoryName(longPath)! : longPath);
+        if (create) return CreateNewWrite(longPath);
+        var file = OpenRead(longPath);
+        try { attributes = File.GetAttributes(file); return file; }
+        catch { file.Dispose(); throw; }
+    }
+
+    internal static SafeFileHandle OpenStoreDirectory(string path)
+    {
+        var native = TryStorePath(LongPath(path), create: false, directory: true, out _);
+        if (native != null) return native;
+        ReFS.NoLinks(path);
+        return OpenDirectoryList(path);
+    }
+
+    internal static bool TryEnsureStoreDirectory(string path)
+    {
+        using var handle = TryStorePath(LongPath(path), create: true, directory: true, out _);
+        return handle != null;
+    }
+
+    private static SafeFileHandle? TryStorePath(string longPath, bool create, bool directory, out FileAttributes attributes,
+        bool delete = false)
+    {
+        attributes = default;
+        if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 17763) && longPath.Length is > 7 and < 32767 &&
+            longPath.StartsWith(@"\\?\", StringComparison.Ordinal) && char.IsAsciiLetter(longPath[4]) &&
+            longPath[5] == ':' && longPath[6] == '\\')
+        {
+            const uint caseInsensitive = 0x40, dontReparse = 0x1000;
+            const uint directoryOnly = 1, sequential = 4, synchronous = 0x20, nonDirectory = 0x40;
+            const uint open = 1, createNew = 2, openIf = 3;
+            string name = string.Concat(@"\??\", longPath.AsSpan(4));
+            fixed (char* ptr = name)
+            {
+                ushort bytes = checked((ushort)(name.Length * 2));
+                var text = new UnicodeName { Length = bytes, Capacity = bytes, Buffer = ptr };
+                var request = new ObjectAttributes { Size = (uint)sizeof(ObjectAttributes), Name = &text,
+                    Attributes = caseInsensitive | dontReparse };
+                nint* ioStatus = stackalloc nint[2];
+                uint access = delete ? DeleteAccess | FileReadAttributes :
+                    create ? (directory ? FileReadAttributes : FileWriteData | FileWriteAttributes)
+                    : FileReadData | FileReadAttributes; // FILE_LIST_DIRECTORY has the same value as FILE_READ_DATA.
+                uint share = directory ? FileShareAll : create ? 0 : FileShareRead;
+                uint disposition = !create ? open : directory ? openIf : createNew;
+                int status = NtCreateFile(out var handle, access | Synchronize, ref request, ioStatus, 0,
+                    FileAttributeNormal, share, disposition, synchronous | (directory ? directoryOnly : sequential | nonDirectory), 0, 0);
+                if (status == 0)
+                {
+                    if (create && !directory) return handle;
+                    try
+                    {
+                        attributes = File.GetAttributes(handle);
+                        if ((attributes & FileAttributes.ReparsePoint) == 0) return handle;
+                        throw new IOException("Root paths must not pass through links: " + longPath);
+                    }
+                    catch { handle.Dispose(); throw; }
+                }
+                handle.Dispose();
+                if (status == unchecked((int)0xC000050B)) throw new IOException("Root paths must not pass through links: " + longPath);
+                int error = RtlNtStatusToDosError(status);
+                if (error is not (1 or 50 or 87 or 120)) throw IoError(error, longPath);
+            }
+        }
+        return null;
+    }
+
     internal static SafeFileHandle OpenRead(string longPath)
     {
         var h = CreateFileW(longPath, FileReadData | FileReadAttributes | Synchronize, FileShareRead, 0, OpenExisting, SequentialScan, 0);
@@ -92,9 +185,11 @@ internal static unsafe class Native
         throw IoError(err, longPath);
     }
 
-    internal static SafeFileHandle CreateNewWrite(string longPath)
+    internal static SafeFileHandle CreateNewWrite(string longPath, bool readBack = false)
     {
-        var h = CreateFileW(longPath, FileWriteData | FileWriteAttributes | Synchronize, 0, 0, CreateNew, SequentialScan, 0);
+        uint access = FileWriteData | FileWriteAttributes | Synchronize;
+        if (readBack) access |= FileReadData | FileReadAttributes;
+        var h = CreateFileW(longPath, access, 0, 0, CreateNew, SequentialScan, 0);
         if (!h.IsInvalid) return h;
         int err = Marshal.GetLastPInvokeError();
         h.Dispose();
@@ -125,10 +220,12 @@ internal static unsafe class Native
         _ = SetSparseIo(handle, SetSparseCode, ref buf, sizeof(FileSetSparseBuffer), 0, 0, out _, 0);
     }
 
-    internal static void SetLastWriteTime(SafeFileHandle handle, long fileTimeUtc)
+    internal static void SetLastWriteTime(SafeFileHandle handle, long fileTimeUtc, FileAttributes? attributes = null)
     {
         // Zero fields leave CreationTime/LastAccessTime/ChangeTime/Attributes untouched without extra FCB state updates.
-        var info = new FileBasicInfo { LastWriteTime = fileTimeUtc };
+        // Explicitly empty portable flags must clear the default archive bit. Zero means leave unchanged.
+        var info = new FileBasicInfo { LastWriteTime = fileTimeUtc,
+            FileAttributes = attributes is null ? 0u : (uint)(attributes == 0 ? FileAttributes.Normal : attributes.Value) };
         Check(SetBasicInfo(handle, 0 /* FileBasicInfo */, ref info, sizeof(FileBasicInfo)));
     }
 
@@ -157,14 +254,16 @@ internal static unsafe class Native
         }
     }
 
-    internal static void CloneRanges(SafeFileHandle source, SafeFileHandle destination, long aligned, CancellationToken ct)
+    internal static void CloneRanges(SafeFileHandle source, SafeFileHandle destination, long aligned, CancellationToken ct,
+        long sourceOffset = 0, long destinationOffset = 0)
     {
         nint srcHandle = source.DangerousGetHandle();
         for (long offset = 0; offset < aligned;)
         {
             ct.ThrowIfCancellationRequested();
             long count = Math.Min(1L << 30, aligned - offset);
-            var range = new Duplicate { Source = srcHandle, From = offset, To = offset, Length = count };
+            var range = new Duplicate { Source = srcHandle, From = checked(sourceOffset + offset),
+                To = checked(destinationOffset + offset), Length = count };
             Check(DuplicateRanges(destination, DuplicateExtents, ref range, sizeof(Duplicate), 0, 0, out _, 0));
             offset += count;
         }
@@ -182,6 +281,18 @@ internal static unsafe class Native
     {
         if (!CreateDirectoryW(longPath, 0))
             throw IoError(Marshal.GetLastPInvokeError(), longPath, "Cannot create a new directory: ");
+    }
+
+    // A private incremental repair must remove the exact object it inspected. Never close and
+    // retry by name if this filesystem cannot honor the guarded open or POSIX disposition.
+    internal static void DeleteVerified(string path, Guid expected, bool directory)
+    {
+        using var handle = TryStorePath(LongPath(path), false, directory, out _, delete: true);
+        if (handle == null || expected == Guid.Empty || TryFileIdentity(handle) != expected)
+            throw new IOException("Cannot confirm entry identity for repair: " + path);
+        var disp = new FileDispositionInfoEx { Flags = DispositionDelete | DispositionPosix | DispositionIgnoreReadOnly };
+        if (!SetDispositionInfoEx(handle, 21, ref disp, sizeof(FileDispositionInfoEx)))
+            throw IoError(Marshal.GetLastPInvokeError(), path);
     }
 
     internal static void DeleteEntryWindows(string longPath, bool isDirectory)
@@ -285,6 +396,10 @@ internal static unsafe class Native
     }
 
     internal static SafeFileHandle OpenDirectoryList(string path) => OpenLink(path, FileReadData | FileReadAttributes);
+
+    // Used while the newly created destination is still open exclusively. No second path lookup.
+    internal static Guid? TryFileIdentity(SafeFileHandle handle) =>
+        GetFileInformationByHandleEx(handle, 18, out var info, sizeof(FileIdInfo)) && info.Id != Guid.Empty ? info.Id : null;
 
     internal static Guid FileIdentity(string path)
     {

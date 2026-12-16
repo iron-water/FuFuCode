@@ -142,6 +142,18 @@ internal static class GrepFileScanner
         Func<bool> stop, CancellationToken ct, bool strict, Encoding? fallbackEncoding = null)
     {
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 64 * 1024);
+        return ScanStream(stream, matcher, options, startAfter, stop, ct, strict, fallbackEncoding);
+    }
+
+    /// <summary>
+    /// 单文件扫描的共用核心：物理文件与逻辑快照流共用同一套超限/二进制判定、解码与输出块语义。
+    /// 只读取可定位的流并把位置归零；严格 UTF-8 的解码异常上抛，由调用方决定兼容代码页回退策略。
+    /// </summary>
+    internal static GrepFileResult ScanStream(Stream stream, GrepMatcher matcher, in GrepScanOptions options,
+        int startAfter, Func<bool> stop, CancellationToken ct, bool strict = true, Encoding? fallbackEncoding = null)
+    {
+        if (!stream.CanSeek) return GrepFileResult.Skip();
+        stream.Position = 0;
         var size = stream.Length;
         if (size > options.FileLimit) return GrepFileResult.OfOversize(size);
         if (GrepMatcher.IsBinary(stream)) return GrepFileResult.OfBinary(size);

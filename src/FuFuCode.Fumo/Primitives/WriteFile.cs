@@ -438,7 +438,7 @@ public sealed partial class ProductionToolDispatcher
 
     private sealed record WriteSpec(string RelPath, string Content, bool Append, string Target, string WriteTarget);
 
-    private async Task<PureToolResult> ExecuteWriteFileAsync(PureToolCall call, CancellationToken ct)
+    private PureToolResult? ParseWriteRequests(PureToolCall call, List<WriteSpec> specs)
     {
         using var doc = JsonDocument.Parse(call.ArgumentsJson);
         if (doc.RootElement.ValueKind != JsonValueKind.Object)
@@ -454,7 +454,6 @@ public sealed partial class ProductionToolDispatcher
         if (hasFiles && (hasPath || hasMeaningfulContent))
             return new PureToolResult(call.Id, false, "path/content 与 files 不能同时提供，请二选一。");
 
-        var specs = new List<WriteSpec>();
         if (hasFiles)
         {
             if (filesElem.ValueKind != JsonValueKind.Array || filesElem.GetArrayLength() == 0)
@@ -495,6 +494,13 @@ public sealed partial class ProductionToolDispatcher
             specs.Add(new(relPath, content, append, target, ResolveWriteTarget(target)));
         }
 
+        return null;
+    }
+
+    private async Task<PureToolResult> ExecuteWriteFileAsync(PureToolCall call, CancellationToken ct)
+    {
+        var specs = new List<WriteSpec>();
+        if (ParseWriteRequests(call, specs) is { } error) return error;
         using var lease = await AcquirePathsAsync(specs.Select(s => s.Target), ct).ConfigureAwait(false);
 
         // 先对全部目标做类型与权限预检，避免批写半途失败留下半成品。

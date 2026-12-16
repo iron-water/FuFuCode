@@ -93,6 +93,8 @@ internal static class DaemonTests
         await Case("labmen: recovery excludes live background commands", LabmenRecoveryTests.ReplyDuringCommandAsync);
         await Case("labmen: CLI and MCP", LabmenCliTests.RunAsync);
         await Case("labmen: workspace", LabmenWorkspaceTests.RunAsync);
+        await Case("labmen: workspace foreground batch", LabmenWorkspaceBatchTests.RunAsync);
+        await Case("labmen: logical workspace", LabmenLogicalWorkspaceTests.RunAsync);
         await Case("labmen: retirement and window lifetime", LabmenRetirementTests.RunAsync);
         await Case("labmen: publication verification", LabmenPublishCheckTests.RunAsync);
         await Case("labmen: conflict watch and revocation", LabmenConflictTests.RunAsync);

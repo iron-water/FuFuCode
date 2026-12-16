@@ -100,6 +100,10 @@ internal sealed partial class TeamRuntime : IDisposable
         token.ThrowIfCancellationRequested();
         if (command.Action is "wait" or "connect" && command.TimeoutSeconds is <= 0)
             throw new ArgumentException("timeoutSeconds 必须为正整数。");
+        // A foreground workspace batch is a human opt-in. No member, model parameter or external
+        // operator reaches it; the model-visible surface has neither the action nor the steps field.
+        if (command.Action == "batch" && actor != null)
+            throw new UnauthorizedAccessException("前台批次只能由人类发起。");
         if (command.Action == "list")
         {
             if (actor == null) return new(List().Select(t => View(t, null)).ToArray());
@@ -144,6 +148,7 @@ internal sealed partial class TeamRuntime : IDisposable
                 if (command.MemberId != null || command.TeamId == null) throw new ArgumentException("delete 仅接受团队 ID，不支持按成员删除。");
                 return await DeleteAsync(team.Id, token);
             case "publish": case "export": return await PublishOrExportAsync(team, command, actor, token);
+            case "batch": return await BatchAsync(team, command, token);
         }
         lock (_gate)
         {

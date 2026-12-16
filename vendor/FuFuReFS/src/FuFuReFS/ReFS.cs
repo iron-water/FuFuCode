@@ -547,121 +547,50 @@ public static partial class ReFS
     {
         var report = OperatingSystem.IsWindows()
             ? CopyFileWindows(meta.SourcePath, meta.DestPath, meta.Length, meta.FileTimeUtc, meta.IsSparse, cluster, o, ref buffer, verifyExactSize: false, local.Clock, ct)
-            : CopyFilePortable(meta.SourcePath, meta.DestPath, meta.LastWriteUtc, o, buffer ??= ArrayPool<byte>.Shared.Rent(InitialWorkerBufferBytes), local.Clock, ct);
+            : CopyFilePortable(meta.SourcePath, meta.DestPath, meta.LastWriteUtc, o,
+                buffer ??= RentPortableBuffer(o), local.Clock, ct);
         local.Add(report);
     }
 
     private static CloneReport CopyFileWindows(string longSrc, string longDest, long hintSize, long fileTimeUtc,
-        bool isSparse, uint cluster, CloneOptions options, ref byte[]? buffer, bool verifyExactSize, Meter? meter, CancellationToken ct)
+        bool isSparse, uint cluster, CloneOptions options, ref byte[]? buffer, bool verifyExactSize, Meter? meter, CancellationToken ct,
+        ManifestCopyWorker? track = null, FileAttributes? restore = null)
     {
         ct.ThrowIfCancellationRequested();
-        long cloneThreshold = cluster == 0 ? long.MaxValue : Math.Max((long)cluster, options.SmallFileBytes);
-
-        using var input = Native.OpenRead(longSrc);
+        FileAttributes sourceFlags = default;
+        using var input = restore == null ? Native.OpenRead(longSrc) : Native.OpenStoreFile(longSrc, false, out sourceFlags);
+        bool buffered = false;
+        if (restore != null)
+        {
+            // An exclusive regular-file read of length + 1 checks EOF before creating any target.
+            // A short read takes the original length-checked loop, including for non-local filesystems.
+            if (hintSize >= 0 && hintSize < Math.Min(InitialWorkerBufferBytes, options.CopyBufferBytes) &&
+                (cluster == 0 || hintSize < Math.Max((long)cluster, options.SmallFileBytes)))
+            {
+                EnsureBuffer(ref buffer, hintSize + 1, options.CopyBufferBytes);
+                int read = Native.ReadSequential(input, buffer!, (int)hintSize + 1);
+                buffered = read == hintSize;
+                if (!buffered) Native.SeekBegin(input, 0);
+            }
+            if (!buffered && Native.GetFileSize(input) != hintSize) throw new InvalidDataException("Invalid source length: " + longSrc);
+            if (track != null) track.SourceReadOnly = sourceFlags.HasFlag(FileAttributes.ReadOnly);
+        }
         SafeFileHandle output;
-        using (meter?.Time(Phase.Creation)) output = Native.CreateNewWrite(longDest);
+        using (meter?.Time(Phase.Creation)) output = restore == null
+            ? Native.CreateNewWrite(longDest) : Native.OpenStoreFile(longDest, create: true);
         try
         {
             using (output)
             {
-                long size = hintSize;
-                long cloned = 0, limit = 0;
-
-                if (verifyExactSize || hintSize >= cloneThreshold || hintSize >= LargeCopyPreallocThreshold)
-                    size = Native.GetFileSize(input);
-
-                if (size == 0)
+                if (track != null) track.DestinationId = Native.TryFileIdentity(output);
+                if (buffered)
                 {
-                    if (options.PreserveTimestamps)
-                        using (meter?.Time(Phase.Timestamps)) Native.SetLastWriteTime(output, fileTimeUtc);
-                    return new(1, 0, 0, 0, 0, 0);
+                    Native.WriteSequential(output, buffer!, (int)hintSize);
+                    Native.SetLastWriteTime(output, fileTimeUtc, restore);
+                    return new(1, 0, 0, 0, hintSize, 0);
                 }
-
-                if (size >= cloneThreshold)
-                {
-                    using (meter?.Time(Phase.BlockClone))
-                    {
-                        if (isSparse) Native.TrySetSparse(output);
-                        long aligned = size - size % cluster;
-                        Native.SetEndOfFile(output, size);
-                        try
-                        {
-                            Native.CloneRanges(input, output, aligned, ct);
-                            cloned = aligned;
-                        }
-                        catch (Win32Exception e) when (options.Mode == CloneMode.Auto && e.NativeErrorCode is 1 or 17 or 50 or 347)
-                        {
-                            // Drop partial references before bytewise retry.
-                            Native.SetEndOfFile(output, 0);
-                            limit = e.NativeErrorCode == 347 ? 1 : 0;
-                        }
-                    }
-                    if (cloned < size)
-                    {
-                        using var copy = meter?.Time(Phase.PhysicalCopy);
-                        EnsureBuffer(ref buffer, size - cloned, options.CopyBufferBytes);
-                        if (cloned > 0)
-                        {
-                            Native.SeekBegin(input, cloned);
-                            Native.SeekBegin(output, cloned);
-                        }
-                        CopyRemainingWindows(input, output, cloned, size, buffer!, ct);
-                    }
-                }
-                else if (!verifyExactSize && hintSize < Math.Min(InitialWorkerBufferBytes, options.CopyBufferBytes))
-                {
-                    using var copy = meter?.Time(Phase.PhysicalCopy);
-                    // Fast path for sub-cluster / small files: single ReadFile with +1 byte checks exact EOF without GetFileSizeEx.
-                    EnsureBuffer(ref buffer, hintSize + 1, options.CopyBufferBytes);
-                    int want = (int)hintSize + 1;
-                    int read = Native.ReadSequential(input, buffer!, want);
-                    if (read == hintSize)
-                    {
-                        Native.WriteSequential(output, buffer!, read);
-                        size = read;
-                    }
-                    else if (read < hintSize)
-                    {
-                        if (read > 0) Native.WriteSequential(output, buffer!, read);
-                        long total = read;
-                        while (total < hintSize)
-                        {
-                            ct.ThrowIfCancellationRequested();
-                            int n = Native.ReadSequential(input, buffer!, (int)(hintSize - total));
-                            if (n == 0) throw new EndOfStreamException("The source file changed while it was being copied.");
-                            Native.WriteSequential(output, buffer!, n);
-                            total += n;
-                        }
-                        size = total;
-                    }
-                    else
-                    {
-                        // File grew concurrently after enumeration; finish copying the full live stream.
-                        Native.WriteSequential(output, buffer!, read);
-                        long total = read;
-                        EnsureBuffer(ref buffer, options.CopyBufferBytes, options.CopyBufferBytes);
-                        while (true)
-                        {
-                            ct.ThrowIfCancellationRequested();
-                            int n = Native.ReadSequential(input, buffer!, buffer!.Length);
-                            if (n == 0) break;
-                            Native.WriteSequential(output, buffer!, n);
-                            total += n;
-                        }
-                        size = total;
-                    }
-                }
-                else
-                {
-                    using var copy = meter?.Time(Phase.PhysicalCopy);
-                    if (size >= LargeCopyPreallocThreshold) Native.TrySetAllocationSize(output, size);
-                    EnsureBuffer(ref buffer, size, options.CopyBufferBytes);
-                    CopyRemainingWindows(input, output, 0, size, buffer!, ct);
-                }
-
-                if (options.PreserveTimestamps)
-                    using (meter?.Time(Phase.Timestamps)) Native.SetLastWriteTime(output, fileTimeUtc);
-                return new(1, 0, 0, cloned, size - cloned, limit);
+                return CopyContentsWindows(input, output, hintSize, fileTimeUtc, isSparse, cluster, options, ref buffer,
+                    verifyExactSize, meter, ct, restore: restore);
             }
         }
         catch
@@ -669,6 +598,115 @@ public static partial class ReFS
             try { Native.DeleteEntryWindows(longDest, isDirectory: false); } catch { }
             throw;
         }
+    }
+
+    private static CloneReport CopyContentsWindows(SafeFileHandle input, SafeFileHandle output, long hintSize, long fileTimeUtc,
+        bool isSparse, uint cluster, CloneOptions options, ref byte[]? buffer, bool verifyExactSize, Meter? meter, CancellationToken ct,
+        TreeEntry? captured = null, FileAttributes? restore = null)
+    {
+        long cloneThreshold = cluster == 0 ? long.MaxValue : Math.Max((long)cluster, options.SmallFileBytes);
+        long size = hintSize;
+        long cloned = 0, limit = 0;
+        // Manifest restores checked the length on this same handle before creating the destination.
+        if (restore == null && (verifyExactSize || hintSize >= cloneThreshold || hintSize >= LargeCopyPreallocThreshold))
+            size = Native.GetFileSize(input);
+        if (captured != null && size != captured.Length)
+            throw new IOException("Source length changed during checkpoint: " + captured.RelativePath);
+
+        // Staging restores the timestamp together with the read-only flag after verifying the copy.
+        bool restoreTime = captured == null && options.PreserveTimestamps;
+        if (size == 0)
+        {
+            if (restoreTime)
+                using (meter?.Time(Phase.Timestamps)) Native.SetLastWriteTime(output, fileTimeUtc, restore);
+            return new(1, 0, 0, 0, 0, 0);
+        }
+
+        if (size >= cloneThreshold)
+        {
+            using (meter?.Time(Phase.BlockClone))
+            {
+                if (isSparse) Native.TrySetSparse(output);
+                long aligned = size - size % cluster;
+                Native.SetEndOfFile(output, size);
+                try
+                {
+                    Native.CloneRanges(input, output, aligned, ct);
+                    cloned = aligned;
+                }
+                catch (Win32Exception e) when (options.Mode == CloneMode.Auto && e.NativeErrorCode is 1 or 17 or 50 or 347)
+                {
+                    // Drop partial references before bytewise retry.
+                    Native.SetEndOfFile(output, 0);
+                    limit = e.NativeErrorCode == 347 ? 1 : 0;
+                }
+            }
+            if (cloned < size)
+            {
+                using var copy = meter?.Time(Phase.PhysicalCopy);
+                EnsureBuffer(ref buffer, size - cloned, options.CopyBufferBytes);
+                if (cloned > 0)
+                {
+                    Native.SeekBegin(input, cloned);
+                    Native.SeekBegin(output, cloned);
+                }
+                CopyRemainingWindows(input, output, cloned, size, buffer!, ct);
+            }
+        }
+        else if (!verifyExactSize && hintSize < Math.Min(InitialWorkerBufferBytes, options.CopyBufferBytes))
+        {
+            using var copy = meter?.Time(Phase.PhysicalCopy);
+            // Fast path for sub-cluster / small files: single ReadFile with +1 byte checks exact EOF without GetFileSizeEx.
+            EnsureBuffer(ref buffer, hintSize + 1, options.CopyBufferBytes);
+            int want = (int)hintSize + 1;
+            int read = Native.ReadSequential(input, buffer!, want);
+            if (read == hintSize)
+            {
+                Native.WriteSequential(output, buffer!, read);
+                size = read;
+            }
+            else if (read < hintSize)
+            {
+                if (read > 0) Native.WriteSequential(output, buffer!, read);
+                long total = read;
+                while (total < hintSize)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    int n = Native.ReadSequential(input, buffer!, (int)(hintSize - total));
+                    if (n == 0) throw new EndOfStreamException("The source file changed while it was being copied.");
+                    Native.WriteSequential(output, buffer!, n);
+                    total += n;
+                }
+                size = total;
+            }
+            else
+            {
+                // File grew concurrently after enumeration; finish copying the full live stream.
+                Native.WriteSequential(output, buffer!, read);
+                long total = read;
+                EnsureBuffer(ref buffer, options.CopyBufferBytes, options.CopyBufferBytes);
+                while (true)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    int n = Native.ReadSequential(input, buffer!, buffer!.Length);
+                    if (n == 0) break;
+                    Native.WriteSequential(output, buffer!, n);
+                    total += n;
+                }
+                size = total;
+            }
+        }
+        else
+        {
+            using var copy = meter?.Time(Phase.PhysicalCopy);
+            if (size >= LargeCopyPreallocThreshold) Native.TrySetAllocationSize(output, size);
+            EnsureBuffer(ref buffer, size, options.CopyBufferBytes);
+            CopyRemainingWindows(input, output, 0, size, buffer!, ct);
+        }
+
+        if (restoreTime)
+            using (meter?.Time(Phase.Timestamps)) Native.SetLastWriteTime(output, fileTimeUtc, restore);
+        return new(1, 0, 0, cloned, size - cloned, limit);
     }
 
     private static void EnsureBuffer(ref byte[]? buffer, long needed, int maxBytes)
@@ -692,6 +730,9 @@ public static partial class ReFS
         }
     }
 
+    private static byte[] RentPortableBuffer(CloneOptions options) =>
+        ArrayPool<byte>.Shared.Rent(Math.Min(InitialWorkerBufferBytes, options.CopyBufferBytes));
+
     private static CloneReport CopyFilePortable(string src, string dest, DateTime lastWriteUtc,
         CloneOptions options, byte[]? workerBuffer, Meter? meter, CancellationToken ct)
     {
@@ -709,13 +750,15 @@ public static partial class ReFS
                     using var copy = meter?.Time(Phase.PhysicalCopy);
                     byte[]? rented = null;
                     var buffer = workerBuffer ?? (rented = ArrayPool<byte>.Shared.Rent((int)Math.Min(options.CopyBufferBytes, size)));
+                    // ArrayPool may return a larger bucket than requested. Honor the configured transfer size.
+                    int chunk = Math.Min(buffer.Length, options.CopyBufferBytes);
                     try
                     {
                         long offset = 0;
                         while (offset < size)
                         {
                             ct.ThrowIfCancellationRequested();
-                            int count = RandomAccess.Read(input, buffer.AsSpan(0, (int)Math.Min(buffer.Length, size - offset)), offset);
+                            int count = RandomAccess.Read(input, buffer.AsSpan(0, (int)Math.Min(chunk, size - offset)), offset);
                             if (count == 0) throw new EndOfStreamException("The source file changed while it was being copied.");
                             RandomAccess.Write(output, buffer.AsSpan(0, count), offset);
                             offset += count;

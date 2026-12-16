@@ -138,7 +138,9 @@ internal sealed class HostRuntime : IAsyncDisposable
                 var baseIdentity = member is null ? new AgentIdentity(session.Id) : member.Identity
                     ?? throw new UnauthorizedAccessException("成员缺少宿主签发的身份，拒绝加载。");
                 if (baseIdentity.MemberId != session.Id) throw new InvalidDataException("成员身份与会话不匹配。");
-                var workingDir = teams.WorkingDirectory(member) ?? exec?.Workspace?.WorkingDirectory ?? project.Path;
+                // 同一次 Resume 取 (工作目录, 取租约工厂)：是否逻辑视图只看持久绑定，与当前 env 无关。
+                var memberWorkspace = teams.WorkspaceBinding(member);
+                var workingDir = memberWorkspace.Directory ?? exec?.Workspace?.WorkingDirectory ?? project.Path;
                 var allowedEffects = (exec?.AllowedEffects ?? ToolEffect.All) & baseIdentity.Permissions.Dispatch.AllowedEffects;
                 var allowedNames = exec?.AllowedToolNames is { Count: > 0 } names
                     ? new HashSet<string>(names, StringComparer.Ordinal)
@@ -183,9 +185,14 @@ internal sealed class HostRuntime : IAsyncDisposable
                     CapabilityProviders = delegated,
                     Authorize = member is null ? authorize : d => (authorize?.Invoke(d) ?? true) && TeamRuntime.Permitted(member, d),
                 };
-                return exec?.BlockAllTools == true
+                return (exec?.BlockAllTools == true
                     ? new ChatKernelBinding(kernelHost)
-                    : extensions.Bind(kernelHost);
+                    : extensions.Bind(kernelHost)) with
+                {
+                    // 只有持久绑定为逻辑视图的成员才有取租约工厂（每次调用重新 Resume）；
+                    // 会话本身不持有租约，物理/影子 Git 成员为 null。
+                    LogicalLeaseFactory = memberWorkspace.LogicalLease,
+                };
             };
             await extensions.StartAsync(null, cancellationToken).ConfigureAwait(false);
 

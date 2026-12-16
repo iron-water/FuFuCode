@@ -68,6 +68,7 @@ internal sealed partial class TeamRuntime
         var workspace = OpenFork(member, default);
         using var fork = workspace.Resume(member.ForkKey!);
         fork.Destroy();
+        NoteLogical(member.Id, false);
         if (!string.IsNullOrEmpty(member.ForkBranch)) workspace.RetireChild();
     }
 

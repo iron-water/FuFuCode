@@ -134,6 +134,13 @@ public sealed partial class ProductionToolDispatcher
 
     private async Task<PureToolResult> ExecuteEditFileAsync(PureToolCall call, CancellationToken ct)
     {
+        var requests = new List<FileEditRequest>();
+        if (ParseEditRequests(call, requests) is { } error) return error;
+        return await ExecuteEditRequestsAsync(call.Id, requests, ct).ConfigureAwait(false);
+    }
+
+    private PureToolResult? ParseEditRequests(PureToolCall call, List<FileEditRequest> requests)
+    {
         using var doc = JsonDocument.Parse(call.ArgumentsJson);
         var root = doc.RootElement;
         if (root.ValueKind != JsonValueKind.Object)
@@ -142,7 +149,6 @@ public sealed partial class ProductionToolDispatcher
         var hasFilesProp = root.TryGetProperty("files", out var filesElem) && filesElem.ValueKind != JsonValueKind.Null;
         var hasEmptyFilesArray = hasFilesProp && filesElem.ValueKind == JsonValueKind.Array && filesElem.GetArrayLength() == 0;
         var hasFiles = hasFilesProp && !hasEmptyFilesArray;
-        var requests = new List<FileEditRequest>();
 
         if (hasFiles)
         {
@@ -172,7 +178,7 @@ public sealed partial class ProductionToolDispatcher
             requests.Add(singleReq!);
         }
 
-        return await ExecuteEditRequestsAsync(call.Id, requests, ct).ConfigureAwait(false);
+        return null;
     }
 
     private static bool HasActiveSingleEditProperty(JsonElement obj)
@@ -360,6 +366,15 @@ public sealed partial class ProductionToolDispatcher
             }
         }
 
+        return await ApplyEditsAsync(callId, requests, buffers, ct).ConfigureAwait(false);
+    }
+
+    // Both physical and logical workspaces use the very same matching, overlap, preview and
+    // reporting rules. Only opening and committing all preflighted buffers depend on storage.
+    private async Task<PureToolResult> ApplyEditsAsync(string callId, IReadOnlyList<FileEditRequest> requests,
+        Dictionary<string, StagedEditableBuffer> buffers, CancellationToken ct,
+        Func<List<string>, PureToolResult?>? commitSnapshot = null)
+    {
         var allErrors = new List<string>();
         var totalSuppressedErrors = 0;
         var fileSummaries = new List<(string RelPath, int ReplacedCount, int SkippedNoOps, List<string> Previews, int OmittedPreviews, bool FilledEmpty)>(requests.Count);
@@ -372,6 +387,7 @@ public sealed partial class ProductionToolDispatcher
 
         foreach (var req in requests)
         {
+            ct.ThrowIfCancellationRequested();
             var buf = buffers[req.WriteTarget];
             var raw = buf.RawContent;
 
@@ -564,7 +580,11 @@ public sealed partial class ProductionToolDispatcher
         }
 
         var encodingNotes = new List<string>();
-        foreach (var buf in buffers.Values)
+        if (commitSnapshot != null)
+        {
+            if (commitSnapshot(encodingNotes) is { } failure) return failure;
+        }
+        else foreach (var buf in buffers.Values)
         {
             if (!buf.Dirty) continue;
             var commit = await WriteTextAtomicWithTargetAsync(

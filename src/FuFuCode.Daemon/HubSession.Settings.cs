@@ -335,6 +335,17 @@ internal sealed partial class HubSession
         return result;
     }
 
+    // Pin() prevents eviction but also contributes to Busy. Reserve real turn admission instead:
+    // this holds the same coordinator reservation used by idle maintenance until the job has exited.
+    internal Task<T> RunForegroundAsync<T>(Func<Task<T>> run, CancellationToken token) => MaintainAsync(() =>
+    {
+        lock (_gate)
+            if (_state.BackgroundCommands.Count != 0 || _approvals.Count != 0 || _dialogs.Count != 0)
+                throw new InvalidOperationException("成员有后台命令、审批或对话尚未结束。");
+        RefreshState();
+        return run();
+    }, token);
+
     private IDisposable ReserveIdle()
     {
         IDisposable reservation;

@@ -14,7 +14,7 @@ internal static class WorkspacePowerShellBatchTests
             Console.WriteLine("SKIP workspace-batch requires Windows and PowerShell 7");
             return;
         }
-        // Store appends three full-length hashes. Keep the native process start directory short.
+        // Keep the native process start directory short, including on legacy Store layouts.
         var home = Directory.CreateTempSubdirectory("fb");
         try
         {
@@ -43,7 +43,14 @@ internal static class WorkspacePowerShellBatchTests
             checks.Check(!Directory.Exists(lease.Root), "execution directory released");
             branch.RetireStorage();
         }
-        finally { home.Delete(recursive: true); }
+        finally
+        {
+            // The store owns read-only payloads until retirement. Don't mask the original assertion
+            // or teardown failure with DirectoryInfo.Delete's access-denied error on these files.
+            foreach (var file in Directory.EnumerateFiles(home.FullName, "*", SearchOption.AllDirectories))
+                File.SetAttributes(file, FileAttributes.Normal);
+            home.Delete(recursive: true);
+        }
     }
 
     private static async Task PublishAsync(Checks checks, WorkspaceBranch branch, WorkspaceBranch.Lease lease,

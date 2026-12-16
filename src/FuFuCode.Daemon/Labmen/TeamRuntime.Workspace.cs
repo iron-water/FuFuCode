@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Unicode;
@@ -8,6 +9,26 @@ namespace FuFuCode.Daemon;
 
 internal sealed partial class TeamRuntime
 {
+    // 逻辑开关只影响创建：这里决定新成员 fork 用逻辑还是物理；已有成员的视图类型只由其持久绑定决定。
+    private const string LogicalForkVariable = "FUFUCODE_LOGICAL_FORK";
+    private static bool LogicalForkOptIn =>
+        string.Equals(Environment.GetEnvironmentVariable(LogicalForkVariable), "1", StringComparison.Ordinal);
+
+    // 已观察到的逻辑成员（持久视图类型，不随当前 env 变化）。冲突监测只对它们多探一次租约，
+    // 物理与影子 Git 成员从不探针、也不多占锁。
+    private readonly ConcurrentDictionary<string, byte> _logicalMembers = new(StringComparer.Ordinal);
+    private void NoteLogical(string memberId, bool logical)
+    {
+        if (logical) _logicalMembers[memberId] = 1;
+        else _logicalMembers.TryRemove(memberId, out _);
+    }
+    internal bool IsLogicalMember(string memberId) => _logicalMembers.ContainsKey(memberId);
+
+    // 只有 Store refs 后端能交付尚未物化的成员视图；其他后端、未 opt-in 的宿主，以及未包含逻辑
+    // 物化组件的构建一律维持原物理 fork，不因为宿主 opt-in 而让调集失败。
+    private static WorkspaceBranch.Lease CreateMemberFork(WorkspaceBranch branch, string forkKey, CancellationToken token) =>
+        LogicalForkOptIn && branch.SupportsLogicalFork ? branch.ForkLogical(forkKey, token) : branch.Fork(forkKey, ct: token);
+
     private WorkspaceBranch OpenFork(TeamMember member, CancellationToken token, bool initialize = false)
     {
         if (member.Identity is not { } identity || identity.MemberId != member.Id ||
@@ -34,28 +55,49 @@ internal sealed partial class TeamRuntime
         if (owner.ForkKey == null)
         {
             var rootWs = OpenFork(member, token, initialize: true);
-            // Session tools and child processes can run immediately after creation. Hand off only a complete tree.
-            using var fork = rootWs.Fork(member.ForkKey!, ct: token);
+            // A logical member receives its durable binding here, never an empty execution tree.
+            using var fork = CreateMemberFork(rootWs, member.ForkKey!, token);
+            NoteLogical(member.Id, fork.IsLogical);
             return;
         }
         var parentWs = OpenFork(owner, token, initialize: false);
         using var ownerFork = parentWs.Resume(owner.ForkKey);
+        NoteLogical(owner.Id, ownerFork.IsLogical);
         var sharedWriterBusy = team.Members.Any(m => m.Id != owner.Id && m.ForkKey == owner.ForkKey && m.State == "running");
-        var baseCheckpoint = sharedWriterBusy ? ownerFork.Current : ownerFork.Checkpoint(token);
-        if (!sharedWriterBusy) RecordCheckpoint(owner, parentWs.Branch, baseCheckpoint);
+        // An unmaterialized logical parent has no local edits to seal: its durable current generation
+        // is already the exact tree a child forks from. Never materialize the parent just to branch it.
+        var sealedHere = !sharedWriterBusy && !ownerFork.IsLogical;
+        var baseCheckpoint = sealedHere ? ownerFork.Checkpoint(token) : ownerFork.Current;
+        if (sealedHere) RecordCheckpoint(owner, parentWs.Branch, baseCheckpoint);
         var childWs = parentWs.Child(member.ForkKey, baseCheckpoint);
-        try { using var childFork = childWs.Fork(member.ForkKey, ct: token); }
+        try
+        {
+            using var childFork = CreateMemberFork(childWs, member.ForkKey, token);
+            NoteLogical(member.Id, childFork.IsLogical);
+        }
         catch { childWs.RetireChild(); throw; }
     }
 
-    internal string? WorkingDirectory(TeamMember? member)
+    // 一次 Resume 同时给出成员工作目录与取租约工厂。视图类型只看持久绑定（Resume 返回的租约），
+    // 与当前宿主 env 无关：逻辑开关只影响创建，重启后未 opt-in 的宿主仍按逻辑租约处理，绝不把
+    // 尚未物化的占位根当普通目录跑原语。物理与影子 Git 租约不产生工厂，也不多占任何锁。
+    internal (string? Directory, Func<WorkspaceBranch.Lease>? LogicalLease) WorkspaceBinding(TeamMember? member)
     {
         // A shared child of an isolated member inherits its ForkKey. Never fall back to the original project.
-        if (member == null || member.ForkKey == null && member.Workspace != "fork") return null;
+        if (member == null || member.ForkKey == null && member.Workspace != "fork") return (null, null);
         var team = OpenFork(member, _shutdown.Token);
         using var fork = team.Resume(member.ForkKey!);
-        return fork.GetExecutionRootAsync(_shutdown.Token).AsTask().GetAwaiter().GetResult();
+        var logical = fork.IsLogical;
+        NoteLogical(member.Id, logical);
+        if (!logical) return (fork.GetExecutionRootAsync(_shutdown.Token).AsTask().GetAwaiter().GetResult(), null);
+        // 尚未物化的逻辑 fork 只有绝对占位根路径：按原样交出，由工具按需物化，绝不回落真实项目目录。
+        // Keep only the branch handle and its validated immutable read-index cache. Resume still
+        // rechecks the backing references and acquires a new exclusive lease for every call.
+        var key = member.ForkKey!;
+        return (fork.Root, () => { _shutdown.Token.ThrowIfCancellationRequested(); return team.Resume(key); });
     }
+
+    internal string? WorkingDirectory(TeamMember? member) => WorkspaceBinding(member).Directory;
 
     private void Checkpoint(TeamMember member)
     {
@@ -63,6 +105,9 @@ internal sealed partial class TeamRuntime
         var token = _shutdown.Token;
         var team = OpenFork(member, token);
         using var fork = team.Resume(member.ForkKey!);
+        NoteLogical(member.Id, fork.IsLogical);
+        // 逻辑租约同样在这里封存：逻辑工具可以在不物化目录的前提下提交变更，检查点由租约自己决定
+        // 是否需要物化，Daemon 不跳过、也不替它猜测。
         RecordCheckpoint(member, team.Branch, fork.Checkpoint(token));
     }
 
@@ -166,6 +211,7 @@ internal sealed partial class TeamRuntime
         // The store lease serializes checkpoints and publications of this member only. Never read
         // live files here: a running member may still be writing them. Publish the last sealed generation.
         using var fork = workspace.Resume(member.ForkKey!);
+        NoteLogical(member.Id, fork.IsLogical);
         if (fork.Current == fork.Base)
             throw new InvalidOperationException("尚无新的工作区检查点，请等待回合结束后发布。");
         var expected = workspace.Head;

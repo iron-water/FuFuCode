@@ -45,6 +45,10 @@ public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICap
     }
 
     public string WorkspaceRoot => _workspaceRoot;
+    /// <summary>Only a managed host can supply the short lease for an unmaterialized team member.</summary>
+    public Func<WorkspaceBranch.Lease>? LogicalLeaseFactory { get; init; }
+    private readonly SemaphoreSlim _logicalGate = new(1, 1);
+    private volatile bool _ordinaryFiles;
     /// <summary>记录实际进程的启动与退出，不参与放行决策。</summary>
     public Action<PureToolCall, string, int?>? HostExecutionAudit { get; set; }
     public Security.SecurityPolicyEvaluator? SecurityEvaluator { get; set; }
@@ -165,6 +169,16 @@ public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICap
         HostExecutionAudit?.Invoke(call, "dispatching", null);
         try
         {
+            if (LogicalLeaseFactory != null && !_ordinaryFiles && call.Name is
+                "read_file" or "list_dir" or "glob_files" or "grep_search" or "write_file" or "edit_file" or "run_command")
+            {
+                var logical = await DispatchLogicalAsync(call, cancellationToken).ConfigureAwait(false);
+                if (logical != null)
+                {
+                    HostExecutionAudit?.Invoke(call, logical.Success ? "completed" : "failed", null);
+                    return logical;
+                }
+            }
 #if FUFUREFS_DEFERRED
             if (DeferredRefsFork.IsLocal(_workspaceRoot))
             {
@@ -208,6 +222,43 @@ public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICap
             errorSpan.Fail(ex.GetType().Name);
             return new PureToolResult(call.Id, false, $"工具执行异常：{ex.Message}");
         }
+    }
+
+    /// <summary>For host capabilities that require a real workspace, cross the very same barrier
+    /// as run_command. Idempotent on ordinary and already materialized views.</summary>
+    public async Task EnsureExecutionRootAsync(CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (LogicalLeaseFactory != null && !_ordinaryFiles)
+            await DispatchLogicalAsync(null, ct).ConfigureAwait(false);
+        if (!Directory.Exists(_workspaceRoot)) throw new DirectoryNotFoundException("成员工作目录不可用。");
+    }
+
+    private async Task<PureToolResult?> DispatchLogicalAsync(PureToolCall? call, CancellationToken ct)
+    {
+        // A trusted batch already holds the exclusive lease for its entire lifetime, including ACKs.
+        // Binding is to this exact invocation, never to a model-controlled argument or a path alone.
+        if (call != null && WorkspacePowerShellBatch.OwnsExecution(call, _workspaceRoot)) return null;
+        await _logicalGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (_ordinaryFiles) return null;
+            using var lease = LogicalLeaseFactory!();
+            if (!WorkspaceFiles.Comparer.Equals(lease.Root, _workspaceRoot))
+                throw new IOException("成员租约与当前受管工作区不匹配。");
+#if FUFUREFS_LOGICAL
+            if (lease.IsLogical && call != null && call.Name != "run_command" &&
+                await TryLogicalAsync(lease, call, ct).ConfigureAwait(false) is { } result) return result;
+#endif
+            // No alternative tree or empty placeholder. Unsupported input (media, encoding, etc.) and
+            // external commands cross the same irreversible materialization barrier before dispatch.
+            string ready = await lease.GetExecutionRootAsync(ct).ConfigureAwait(false);
+            if (!WorkspaceFiles.Comparer.Equals(ready, _workspaceRoot) || !Directory.Exists(ready))
+                throw new IOException("执行目录未就绪或已更换。");
+            _ordinaryFiles = true;
+            return null;
+        }
+        finally { _logicalGate.Release(); }
     }
 
     /// <summary>

@@ -48,22 +48,17 @@ internal static class Rotation
         if (!Directory.Exists(files)) throw new DirectoryNotFoundException("Generation directory has no files area: " + root);
 
         // Validate each physical source once, but charge every destination against its clone limit.
-        var works = new List<Work>();
-        var seen = new Dictionary<string, Work>(ReFS.PathComparer);
+        items.TryGetNonEnumeratedCount(out int count);
+        var works = new List<Work>(count);
+        var seen = new Dictionary<string, Work>(count, ReFS.PathComparer);
         foreach (var item in items)
         {
-            string input = item.SourcePath;
-            ArgumentException.ThrowIfNullOrWhiteSpace(input);
-            if (Path.IsPathRooted(input)) throw new ArgumentException("Expected a generation-relative path: " + input, nameof(items));
-            if (input.EndsWith(Path.DirectorySeparatorChar) || input.EndsWith(Path.AltDirectorySeparatorChar))
-                throw new ArgumentException("Expected a file path, not a directory: " + input, nameof(items));
-            string path = Path.GetFullPath(Path.Combine(files, input));
-            if (!ReFS.Within(path, files)) throw new ArgumentException("Path escapes the generation files area: " + input, nameof(items));
-            string key = Path.GetRelativePath(files, path);
-            if (key == ".") throw new ArgumentException("Expected a file path: " + input, nameof(items));
+            // Validate each component before joining. CheckedRelative rejects rooted names, dots,
+            // empty segments and alternate streams without two full-path round trips per owner.
+            string key = ReFS.CheckedRelative(item.SourcePath);
             if (!seen.TryGetValue(key, out Work? work))
             {
-                work = new Work(key, path);
+                work = new Work(key, Path.Combine(files, key));
                 seen.Add(key, work);
                 works.Add(work);
             }
@@ -89,9 +84,13 @@ internal static class Rotation
             token = state.Token;
             try
             {
+                state.Files.EnsureCapacity(works.Count);
+                sources.EnsureCapacity(checked(sources.Count + count));
+                ReadBatchIdentities(works, ct);
                 foreach (Work work in works)
                 {
-                    var id = Identity(work.Path);
+                    ct.ThrowIfCancellationRequested();
+                    var id = work.Identity ?? Identity(work.Path);
                     if (!state.Files.TryGetValue(work.Key, out RotationEntry? entry))
                         entry = new RotationEntry(id.Length, id.Timestamp, id.Id, 0, null, null);
                     else if (!SameSource(entry, id.Length, id.Timestamp, id.Id))
@@ -258,6 +257,37 @@ internal static class Rotation
     private static bool ShouldPrepare(RotationEntry entry, int threshold) =>
         entry.Next is null && (entry.Active?.Uses ?? entry.Uses) >= threshold - Math.Max(1, threshold / 4);
 
+    // A Windows directory read returns length, mtime and the same 128-bit file ID as the
+    // per-file query. Consult only requested siblings, once, under the reservation lock.
+    private static void ReadBatchIdentities(List<Work> works, CancellationToken ct)
+    {
+        const int threshold = 16;
+        if (!OperatingSystem.IsWindows() || works.Count < threshold) return;
+        foreach (var siblings in works.GroupBy(w => Path.GetDirectoryName(w.Path)!, StringComparer.Ordinal))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (siblings.Count() < threshold) continue;
+            ReFS.NoLinks(siblings.Key);
+            var requested = siblings.ToDictionary(w => Path.GetFileName(w.Path), StringComparer.Ordinal);
+            try
+            {
+                // Do not walk a huge directory for a sparse reservation. Unseen files fall back individually.
+                DirectoryIdentities.VisitWindows(siblings.Key, entry =>
+                {
+                    if (!requested.TryGetValue(entry.Name, out var work)) return;
+                    if (entry.Link || entry.Directory || entry.Id == null || work.Identity != null)
+                        throw new InvalidDataException("Invalid generation source: " + work.Path);
+                    work.Identity = (entry.Length, entry.UtcTicks, entry.Id);
+                }, ct, maxEntries: 4L * requested.Count);
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or System.ComponentModel.Win32Exception { NativeErrorCode: 5 })
+            {
+                // File access does not require permission to list the parent. Preserve the per-file path.
+                foreach (var work in siblings) work.Identity = null;
+            }
+        }
+    }
+
     private static (long Length, long Timestamp, Guid? Id) Identity(string path)
     {
         ReFS.NoLinks(path);
@@ -335,6 +365,7 @@ internal static class Rotation
     {
         internal string Key { get; } = key;
         internal string Path { get; } = path;
+        internal (long Length, long Timestamp, Guid? Id)? Identity { get; set; }
         internal List<string> Destinations { get; } = [];
     }
 }

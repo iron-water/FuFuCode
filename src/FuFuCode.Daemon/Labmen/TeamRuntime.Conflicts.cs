@@ -16,6 +16,8 @@ internal sealed partial class TeamRuntime
         internal WorkspaceBranch.IConflictWatch? Source;
         internal bool Unavailable;
         internal readonly Dictionary<string, (WatchedFork Fork, string Root)> Roots = new(StringComparer.Ordinal);
+        // 已确认尚未物化的逻辑 fork：保留分支句柄，物化后无需重新打开存储即可加入监测。
+        internal readonly Dictionary<string, (WatchedFork Fork, WorkspaceBranch Branch)> Unmaterialized = new(StringComparer.Ordinal);
         internal readonly Dictionary<string, TeamNotice> Pending = new(OperatingSystem.IsWindows()
             ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         public void Dispose()
@@ -23,6 +25,7 @@ internal sealed partial class TeamRuntime
             Source?.Dispose();
             Source = null;
             Roots.Clear();
+            Unmaterialized.Clear();
             Pending.Clear();
         }
     }
@@ -172,10 +175,45 @@ internal sealed partial class TeamRuntime
                     source.Remove(old.Root);
                     group.Roots.Remove(id);
                 }
+                foreach (var id in group.Unmaterialized.Keys.Where(id =>
+                    !bindings.TryGetValue(id, out var live) || live != group.Unmaterialized[id].Fork).ToArray())
+                    group.Unmaterialized.Remove(id);
                 foreach (var (id, fork) in scope)
                 {
                     if (group.Roots.ContainsKey(id)) continue;
-                    var root = OpenFork(Member(team, id), token).MemberRoot(fork.Key);
+                    var workspace = group.Unmaterialized.TryGetValue(id, out var waiting)
+                        ? waiting.Branch
+                        : OpenFork(Member(team, id), token);
+                    var root = workspace.MemberRoot(fork.Key);
+                    // 成员视图还没有目录：未物化的逻辑 fork 就是这样（视图类型来自持久绑定，不随 env 变化）。
+                    // 记下分支句柄，等目录出现再判断，不为一个尚未物化的视图把整个范围判成监测不可用。
+                    if (!Directory.Exists(root))
+                    {
+                        group.Unmaterialized[id] = (fork, workspace);
+                        continue;
+                    }
+                    // 只为已观察到的逻辑成员多占一次租约：物化进行中目录已出现但租约仍是逻辑态（或其短租约
+                    // 正被占用）时没有稳定树可当基线。物理与影子 Git 成员从不探针，也不多占锁。
+                    if (IsLogicalMember(id))
+                    {
+                        try
+                        {
+                            using var probe = workspace.Resume(fork.Key);
+                            if (probe.IsLogical)
+                            {
+                                group.Unmaterialized[id] = (fork, workspace);
+                                continue;
+                            }
+                            NoteLogical(id, false);
+                        }
+                        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
+                            or NotSupportedException)
+                        {
+                            group.Unmaterialized[id] = (fork, workspace);
+                            continue;
+                        }
+                    }
+                    group.Unmaterialized.Remove(id);
                     source.Add(root, id);
                     group.Roots[id] = (fork, root);
                 }

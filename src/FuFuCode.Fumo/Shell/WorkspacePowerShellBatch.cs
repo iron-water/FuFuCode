@@ -86,6 +86,9 @@ public static partial class WorkspacePowerShellBatch
 
     // Only the matching in-process invocation can attach a controller. Tool arguments and stdout
     // carry no authority to request a host checkpoint. Use the actual process and command deadline.
+    internal static bool OwnsExecution(PureToolCall call, string root) => Current.Value is { } batch &&
+        batch.Call == call && WorkspaceFiles.Comparer.Equals(batch.ExecutionRoot, root);
+
     internal static void OnProcessStarted(PureToolCall call, ICommandProcess process, string cwd, CancellationToken ct)
     {
         if (Current.Value is { } batch && batch.Call == call) batch.Attach(process, cwd, ct);
@@ -96,6 +99,7 @@ public static partial class WorkspacePowerShellBatch
         CancellationTokenSource stop, CancellationToken finished)
     {
         internal PureToolCall Call { get; } = call;
+        internal string ExecutionRoot => root;
         internal Task? Monitor { get; private set; }
         internal int Completed { get; private set; }
 

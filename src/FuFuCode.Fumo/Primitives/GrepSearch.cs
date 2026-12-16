@@ -57,8 +57,12 @@ public sealed partial class ProductionToolDispatcher
         _ => null,
     };
 
-    private async Task<PureToolResult> ExecuteGrepSearchAsync(PureToolCall call, CancellationToken ct)
+    private sealed record GrepRequest(string Path, string Target, bool IncludeIgnored, GrepMatcher Matcher,
+        GrepSearchPage Page, CandidateFilter Filter);
+
+    private PureToolResult? ParseGrepRequest(PureToolCall call, bool physical, out GrepRequest request)
     {
+        request = null!;
         using var doc = JsonDocument.Parse(call.ArgumentsJson);
         var args = doc.RootElement;
         if (args.ValueKind != JsonValueKind.Object)
@@ -171,8 +175,7 @@ public sealed partial class ProductionToolDispatcher
         var targetDir = ResolveReadablePath(relPath, _workspaceRoot, out var pathError);
         if (targetDir is null) return new PureToolResult(call.Id, false, pathError);
 
-        var singleFile = File.Exists(targetDir);
-        if (!singleFile && !Directory.Exists(targetDir))
+        if (physical && !File.Exists(targetDir) && !Directory.Exists(targetDir))
             return new PureToolResult(call.Id, false, $"路径不存在：'{relPath}'。");
 
         var query = new GrepQuery(pattern, ignoreCase, literal, multiline, invert, onlyMatching, word, wholeLine);
@@ -193,6 +196,15 @@ public sealed partial class ProductionToolDispatcher
         if (!GrepCandidateFilter.TryCreate(ReadStringList(args, "glob"), ReadStringList(args, "type"), out var filter, out var filterError))
             return new PureToolResult(call.Id, false, filterError!);
 
+        request = new(relPath, targetDir, includeIgnored, matcher, page, filter);
+        return null;
+    }
+
+    private async Task<PureToolResult> ExecuteGrepSearchAsync(PureToolCall call, CancellationToken ct)
+    {
+        if (ParseGrepRequest(call, physical: true, out var request) is { } error) return error;
+        var (_, targetDir, includeIgnored, matcher, page, filter) = request;
+        var singleFile = File.Exists(targetDir);
         // 每次检索自带独立上下文：检索根、展示基准与从仓库根到检索根的 .gitignore 分层。
         var scope = CreateSearchScope(singleFile ? Path.GetDirectoryName(targetDir)! : targetDir, includeIgnored);
         var notes = new TraversalNotes();
@@ -212,6 +224,11 @@ public sealed partial class ProductionToolDispatcher
                 "正则匹配超时（灾难性回溯），搜索已中止。请简化正则表达式后重试。");
         }
 
+        return FormatGrepPage(call, page, notes);
+    }
+
+    private static PureToolResult FormatGrepPage(PureToolCall call, GrepSearchPage page, TraversalNotes notes)
+    {
         page.NoteTraversal(notes);
         if (page.CursorNotReached)
             return new PureToolResult(call.Id, false, "cursor 已失效或不在本次检索范围内；请从第一页重新搜索。");

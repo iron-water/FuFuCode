@@ -6,7 +6,11 @@ public sealed record TeamCommand(string Action, string? TeamId = null, string? M
     string? InReplyTo = null, string? OtherId = null, string[]? Refs = null, string[]? Tags = null,
     string[]? Supersedes = null, TeamTask[]? Tasks = null, string? DoneWhen = null,
     string? Workspace = null, bool Blocking = true, int? TimeoutSeconds = null, TeamPolicy? Policy = null,
-    string? VerifiedGeneration = null);
+    string? VerifiedGeneration = null)
+{
+    // Host-only; keep the public positional constructor/deconstruction contract intact.
+    public string[]? Steps { get; init; }
+}
 // Null leaves a field unchanged. An empty list means no tools. Only humans may change transferability, replace locks or reset to the prefill.
 public sealed record TeamPolicy(Backend.ApprovalLevel? Approval = null, Backend.ToolEffect? Effects = null,
     Backend.AgentGrants? Grants = null, Backend.AgentEdges? Edges = null, Backend.MemberWorkspaceFlags? Workspaces = null,

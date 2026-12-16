@@ -36,6 +36,10 @@ public abstract partial class WorkspaceBranch
         public abstract string Root { get; }
         public abstract string Base { get; }
         public abstract string Current { get; }
+        public virtual bool IsLogical => false;
+#if FUFUREFS_LOGICAL
+        internal virtual FuFuReFS.Store.LogicalWorkspace? Logical => null;
+#endif
         public abstract string Checkpoint(CancellationToken ct = default);
         public abstract Merge RefreshFrom(string newer, CancellationToken ct = default);
         public abstract void Destroy();
@@ -128,6 +132,9 @@ public abstract partial class WorkspaceBranch
     }
     public Lease Fork(string memberId, bool deferred = false, CancellationToken ct = default) =>
         Create(MemberRoot(memberId), Head, deferred, ct);
+    public virtual bool SupportsLogicalFork => false;
+    public virtual Lease ForkLogical(string memberId, CancellationToken ct = default) =>
+        throw new NotSupportedException("当前工作区后端不支持逻辑租约。");
     internal abstract Lease Create(string root, string generation, bool deferred, CancellationToken ct);
     public abstract Lease Resume(string memberId);
     public Publication Publish(Lease member, string expected, CancellationToken ct = default)
@@ -157,6 +164,7 @@ public abstract partial class WorkspaceBranch
         if (ValidId(generation)) RemoveReference(Reference(entryId, generation), generation);
     }
     public abstract void CollectGarbage(CancellationToken ct = default);
+    internal virtual void VerifyRetired() { }
 
     /// <summary>Only after durable team deletion, with all member sessions unloaded and views retired.</summary>
     public void RetireStorage()
@@ -167,6 +175,7 @@ public abstract partial class WorkspaceBranch
         var parent = Location + ".views";
         WorkspaceFiles.NoLinks(parent);
         _ = Head; // verify the binding before deleting a private store
+        VerifyRetired();
         foreach (var branch in Directory.EnumerateDirectories(parent))
         {
             WorkspaceFiles.NoLinks(branch);
