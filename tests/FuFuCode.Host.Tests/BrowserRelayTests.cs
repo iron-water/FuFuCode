@@ -517,6 +517,117 @@ internal static class BrowserRelayTests
             finally { CleanupTempDir(temp); }
         });
 
+        await RunCaseAsync("10. ExternalBrowserTools aliases, multimodal screenshot extraction & SPA drift tolerance", async () =>
+        {
+            var temp = CreateTempDir();
+            try
+            {
+                var layout = new AppDataLayout(temp);
+                var devices = new BrowserRelayDeviceStore(layout);
+                var (code, _) = devices.GeneratePairingCode();
+                var paired = devices.TryPair(code, "ToolsExt", null);
+
+                await using var server = new BrowserRelayServer(layout, devices)
+                {
+                    IsExternalBrowserEnabled = () => true,
+                    AllowEvaluate = () => true,
+                    ScreenshotPolicy = () => "allow",
+                    SitePermissionEvaluator = _ => "allow",
+                    ApprovalHandler = (_, _) => Task.FromResult(true),
+                };
+                Assert(await server.StartAsync(0, IPAddress.Loopback), "relay started");
+
+                using var ws = new ClientWebSocket();
+                ws.Options.AddSubProtocol("fufucode");
+                ws.Options.AddSubProtocol(paired.Token!);
+                await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{server.Port}/api/reverse-browser"), CancellationToken.None);
+                await ws.SendAsync(Encoding.UTF8.GetBytes("{\"t\":\"handshake\",\"clientId\":\"edge-tools\",\"browser\":\"Edge\",\"tabCount\":2,\"activeUrl\":\"https://docs.example/page?a=1\"}"),
+                    WebSocketMessageType.Text, true, CancellationToken.None);
+                await Task.Delay(50);
+
+                var tools = new ExternalBrowserTools(server, agentId: "session-a");
+                Assert(tools.Definitions.Count == 3, "exposes state/action/cdp tools");
+                Assert(ExternalBrowserTools.IsReadOnlyActionCall(new("c1", ExternalBrowserTools.ActionTool, "{\"action\":\"tabs\"}")), "tabs is read-only");
+                Assert(!ExternalBrowserTools.IsReadOnlyActionCall(new("c2", ExternalBrowserTools.ActionTool, "{\"action\":\"click\",\"selector\":\"#go\"}")), "click is not read-only");
+                Assert(ExternalBrowserTools.BuildPromptSection(server)?.Contains("edge-tools") == true, "prompt lists connected browser");
+
+                var buf = new byte[16 * 1024];
+
+                // 1) Action alias + flat snake_case args + browser_id routing
+                var navTask = tools.ExecuteAsync(new("call-1", ExternalBrowserTools.ActionTool,
+                    "{\"action\":\"open_url\",\"url\":\"https://docs.example/next\",\"wait_until\":\"domcontentloaded\",\"browser_id\":\"edge-tools\"}"),
+                    CancellationToken.None);
+                var navRecv = await ws.ReceiveAsync(buf, CancellationToken.None);
+                using (var navDoc = JsonDocument.Parse(Encoding.UTF8.GetString(buf, 0, navRecv.Count)))
+                {
+                    Assert(navDoc.RootElement.GetProperty("action").GetString() == "navigate", "open_url normalized to navigate");
+                    var navArgs = navDoc.RootElement.GetProperty("arguments");
+                    Assert(navArgs.GetProperty("url").GetString() == "https://docs.example/next", "flat url preserved");
+                    Assert(navArgs.GetProperty("waitUntil").GetString() == "domcontentloaded", "wait_until normalized to waitUntil");
+                    Assert(!navArgs.TryGetProperty("browserId", out _), "browserId stripped from extension payload");
+                    await ws.SendAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+                    {
+                        t = "result",
+                        id = navDoc.RootElement.GetProperty("id").GetString()!,
+                        ok = true,
+                        result = new { ok = true, tabId = 5, url = "https://docs.example/next" }
+                    })), WebSocketMessageType.Text, true, CancellationToken.None);
+                }
+                var navRes = await navTask;
+                Assert(navRes.Success && navRes.Content.Contains("docs.example/next"), "navigate returned success");
+
+                // 2) Screenshot extracts data URL into multimodal PureToolResult.Images by default
+                var png1x1 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+                var shotTask = tools.ExecuteAsync(new("call-2", ExternalBrowserTools.ActionTool,
+                    "{\"action\":\"screenshot\",\"full_page\":true,\"tab_id\":5}"), CancellationToken.None);
+                var shotRecv = await ws.ReceiveAsync(buf, CancellationToken.None);
+                using (var shotDoc = JsonDocument.Parse(Encoding.UTF8.GetString(buf, 0, shotRecv.Count)))
+                {
+                    var shotArgs = shotDoc.RootElement.GetProperty("arguments");
+                    Assert(shotArgs.GetProperty("fullPage").GetBoolean() && shotArgs.GetProperty("tabId").GetInt32() == 5,
+                        "full_page and tab_id normalized");
+                    await ws.SendAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+                    {
+                        t = "result",
+                        id = shotDoc.RootElement.GetProperty("id").GetString()!,
+                        ok = true,
+                        result = new { ok = true, url = "https://docs.example/next", image = png1x1 }
+                    })), WebSocketMessageType.Text, true, CancellationToken.None);
+                }
+                var shotRes = await shotTask;
+                Assert(shotRes.Success && shotRes.Images is { Count: 1 } && shotRes.Images[0].MimeType == "image/png" &&
+                       !shotRes.Content.Contains("iVBORw0KGgo"),
+                    "screenshot attached as multimodal image and stripped from JSON text");
+
+                // 3) Same-origin SPA route change during approval does not trigger false drift error
+                var spaTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                server.ApprovalHandler = async (_, ct) => await spaTcs.Task.WaitAsync(ct);
+                var evalTask = tools.ExecuteAsync(new("call-3", ExternalBrowserTools.ActionTool,
+                    "{\"action\":\"evaluate\",\"script\":\"document.title\"}"), CancellationToken.None);
+                await Task.Delay(30);
+                await ws.SendAsync(Encoding.UTF8.GetBytes("{\"t\":\"tabUpdated\",\"tab\":{\"tabId\":5,\"active\":true,\"url\":\"https://docs.example/next#section-2\"}}"),
+                    WebSocketMessageType.Text, true, CancellationToken.None);
+                await Task.Delay(30);
+                spaTcs.TrySetResult(true);
+                var evalRecv = await ws.ReceiveAsync(buf, CancellationToken.None);
+                using (var evalDoc = JsonDocument.Parse(Encoding.UTF8.GetString(buf, 0, evalRecv.Count)))
+                {
+                    await ws.SendAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+                    {
+                        t = "result",
+                        id = evalDoc.RootElement.GetProperty("id").GetString()!,
+                        ok = true,
+                        result = new { ok = true, value = "Docs" }
+                    })), WebSocketMessageType.Text, true, CancellationToken.None);
+                }
+                var evalRes = await evalTask;
+                Assert(evalRes.Success && evalRes.Content.Contains("Docs"), "same-origin SPA hash change allowed");
+
+                await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "ok", CancellationToken.None);
+            }
+            finally { CleanupTempDir(temp); }
+        });
+
         Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");
         if (failed > 0) throw new InvalidOperationException($"BrowserRelayTests failed ({failed} case(s)).");
     }

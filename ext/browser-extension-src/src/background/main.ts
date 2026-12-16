@@ -6,6 +6,7 @@ import type { InspectProResult, PendingConfirmationRequest, RelayHostEndpoint, S
 import type { TabGroupColor } from "./tab-groups";
 import { NativeRelayClient } from "./native-relay";
 import { callHostHttp, discoverAllHosts, loadRemoteProfiles, pairHostWithCode, saveRemoteProfiles, toWebSocketUrl } from "./remote-relay";
+import { pickReverseHost, reverseHostKey } from "./reverse-host";
 import {
   clearWorkingTab,
   ensureScriptInjected,
@@ -39,7 +40,7 @@ const RELAY_CAPS = ["dom", "cdp", "aria", "screenshot", "debugger", "downloads",
 const nativeRelay = new NativeRelayClient();
 const panelPorts = new Set<chrome.runtime.Port>();
 let hostsCache: RelayHostEndpoint[] = [], selectedHostId: string | null = null, activeSessionId: string | null = null, activeProjectPath: string | null = null;
-let reverseWs: WebSocket | null = null, reverseHostId: string | null = null, lpAbort: AbortController | null = null;
+let reverseWs: WebSocket | null = null, reverseHostId: string | null = null, reverseConnKey: string | null = null, lpAbort: AbortController | null = null;
 let reverseReconnectTimer: ReturnType<typeof setTimeout> | null = null, reverseBackoffMs = 1000;
 let sessionWs: WebSocket | null = null, sessionWsKey: string | null = null;
 let hydrateOnce: Promise<void> | null = null;
@@ -48,8 +49,16 @@ const pendingConfirms = new Map<string, { request: PendingConfirmationRequest; r
 const notifActions = new Map<string, { windowId?: number; tabId?: number }>();
 
 const broadcast = (p: unknown) => { for (const port of panelPorts) try { port.postMessage(p); } catch { panelPorts.delete(port); } };
-const activeTab = async () => (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0] ?? null;
+const activeTab = async (): Promise<chrome.tabs.Tab | null> => {
+  const focused = (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0] ?? null;
+  if (focused?.id && !isRestrictedTabUrl(focused.url)) return focused;
+  const normalActives = await chrome.tabs.query({ active: true, windowType: "normal" }).catch(() => []);
+  const usableActive = normalActives.find((t) => t.id && !isRestrictedTabUrl(t.url));
+  if (usableActive) return usableActive;
+  return focused ?? normalActives[0] ?? null;
+};
 const getHost = () => hostsCache.find((h) => h.id === selectedHostId) ?? hostsCache[0] ?? null;
+const getReverseHost = () => pickReverseHost(hostsCache, selectedHostId);
 const getSensitiveDomains = async (): Promise<string[]> => ((await chrome.storage.local.get(STORAGE_KEYS.sensitiveDomains))[STORAGE_KEYS.sensitiveDomains] as string[]) ?? [];
 
 interface PendingDraftQueue {
@@ -124,17 +133,23 @@ async function refreshHosts() {
   hostsCache = await discoverAllHosts(nativeRelay);
   const desired = (await chrome.storage.local.get(STORAGE_KEYS.activeTarget))[STORAGE_KEYS.activeTarget] as { hostId?: string; sessionId?: string; projectPath?: string } | undefined;
   if (!selectedHostId || !hostsCache.some((h) => h.id === selectedHostId)) {
-    selectedHostId = hostsCache.find((h) => h.id === desired?.hostId)?.id ?? hostsCache.find((h) => h.hostType === "app" || h.hostType === "fui")?.id ?? hostsCache[0]?.id ?? null;
+    selectedHostId =
+      hostsCache.find((h) => h.id === desired?.hostId)?.id ??
+      hostsCache.find((h) => h.hostType === "host")?.id ??
+      hostsCache.find((h) => h.hostType === "app" || h.hostType === "fui")?.id ??
+      hostsCache[0]?.id ??
+      null;
   }
   if (!activeSessionId && desired?.sessionId) activeSessionId = desired.sessionId;
   if (!activeProjectPath && desired?.projectPath) activeProjectPath = desired.projectPath;
-  const h = getHost();
-  if (h && h.hostType !== "native") void connectReverse(h); else closeReverse();
+  const revHost = getReverseHost();
+  if (revHost) void connectReverse(revHost); else closeReverse();
   return hostsCache;
 }
 
 const closeReverse = () => {
   reverseHostId = null;
+  reverseConnKey = null;
   if (reverseReconnectTimer) { clearTimeout(reverseReconnectTimer); reverseReconnectTimer = null; }
   reverseBackoffMs = 1000;
   try { reverseWs?.close(); } catch {}
@@ -155,23 +170,32 @@ function scheduleReverseReconnect(host: RelayHostEndpoint) {
   reverseBackoffMs = Math.min(10_000, reverseBackoffMs * 2);
   reverseReconnectTimer = setTimeout(() => {
     reverseReconnectTimer = null;
-    if (reverseHostId === host.id && (!reverseWs || reverseWs.readyState > WebSocket.OPEN)) {
-      void connectReverse(host);
+    if (!reverseWs || reverseWs.readyState > WebSocket.OPEN) {
+      // 重连前重新发现活跃宿主与最新 token，避免 FumoHost 重启后沿用旧端口或失效令牌。
+      void refreshHosts().then(() => {
+        const fresh = getReverseHost();
+        if (fresh && (!reverseWs || reverseWs.readyState > WebSocket.OPEN)) {
+          void connectReverse(fresh);
+        }
+      });
     }
   }, delay);
 }
 
 async function connectReverse(host: RelayHostEndpoint) {
-  if (reverseHostId === host.id && reverseWs && reverseWs.readyState <= WebSocket.OPEN) return;
-  const keepBackoff = reverseHostId === host.id;
+  const nextKey = reverseHostKey(host);
+  if (!nextKey) return;
+  if (reverseConnKey === nextKey && reverseWs && reverseWs.readyState <= WebSocket.OPEN) return;
+  const keepBackoff = reverseHostId === host.id && reverseConnKey === nextKey;
   if (!keepBackoff) reverseBackoffMs = 1000;
   if (reverseReconnectTimer) { clearTimeout(reverseReconnectTimer); reverseReconnectTimer = null; }
   try { reverseWs?.close(); } catch {}
   reverseHostId = host.id;
+  reverseConnKey = nextKey;
   lpAbort?.abort(); lpAbort = null;
   try {
     const clientId = await getClientInstanceId();
-    if (reverseHostId !== host.id) return;
+    if (reverseConnKey !== nextKey) return;
     const ws = new WebSocket(toWebSocketUrl(host.url, "/api/reverse-browser"), host.token ? ["fufucode", host.token] : ["fufucode"]);
     reverseWs = ws;
     ws.onopen = async () => {
@@ -200,7 +224,7 @@ async function connectReverse(host: RelayHostEndpoint) {
       if (reverseWs === ws) {
         reverseWs = null;
         broadcast({ t: "host:reverseState", connected: false });
-        if (reverseHostId === host.id) {
+        if (reverseConnKey === nextKey) {
           scheduleReverseReconnect(host);
           void startLongPoll(host);
         }
@@ -281,7 +305,8 @@ async function runReverseCommand(action: string, rawArgs: Record<string, unknown
     delete args.__owner; delete args.__preApproved; delete args.__confirmed; delete args.confirmed;
 
     const act = action.toLowerCase();
-    const sessionKey = activeSessionId || "default";
+    const isHostAgent = owner !== "browser-extension";
+    const sessionKey = isHostAgent ? "agent" : (activeSessionId || "default");
 
     // Tab management actions operate across tabs without requiring non-restricted activeTab first.
     if (act === "tabs") {
@@ -310,7 +335,7 @@ async function runReverseCommand(action: string, rawArgs: Record<string, unknown
       const tid = Number(args.tabId);
       if (!Number.isFinite(tid)) return reply(false, null, "缺少有效的 tabId");
       const tabOwner = getTabOwner(tid);
-      if (tabOwner && tabOwner !== sessionKey) return reply(false, null, `标签页正被另一会话 (${tabOwner}) 占用`);
+      if (!isHostAgent && tabOwner && tabOwner !== sessionKey) return reply(false, null, `标签页正被另一会话 (${tabOwner}) 占用`);
       const t = await chrome.tabs.update(tid, { active: true }).catch(() => null);
       if (!t) return reply(false, null, `未找到标签页 ${tid}`);
       if (t.windowId !== undefined) await chrome.windows.update(t.windowId, { focused: true }).catch(() => {});
@@ -320,14 +345,14 @@ async function runReverseCommand(action: string, rawArgs: Record<string, unknown
       const tid = Number(args.tabId);
       if (!Number.isFinite(tid)) return reply(false, null, "缺少有效的 tabId");
       const tabOwner = getTabOwner(tid);
-      if (tabOwner && tabOwner !== sessionKey) return reply(false, null, `标签页正被另一会话 (${tabOwner}) 占用`);
+      if (!isHostAgent && tabOwner && tabOwner !== sessionKey) return reply(false, null, `标签页正被另一会话 (${tabOwner}) 占用`);
       await detachDebugger(tid).catch(() => {});
       await removeTabClean(tid);
       return reply(true, { ok: true, closedTabId: tid });
     }
 
     let tab = typeof args.tabId === "number" ? await chrome.tabs.get(args.tabId).catch(() => null) : await activeTab();
-    if (typeof args.tabId !== "number" && (!tab?.id || isRestrictedTabUrl(tab.url) || (getTabOwner(tab.id) && getTabOwner(tab.id) !== sessionKey))) {
+    if (typeof args.tabId !== "number" && (!tab?.id || isRestrictedTabUrl(tab.url) || (!isHostAgent && getTabOwner(tab.id) && getTabOwner(tab.id) !== sessionKey))) {
       const ownTab = await findSessionTab(sessionKey);
       if (ownTab) tab = ownTab;
     }
@@ -337,7 +362,7 @@ async function runReverseCommand(action: string, rawArgs: Record<string, unknown
       if (navDir === "back" || navDir === "forward" || navDir === "reload") {
         if (!tab?.id || isRestrictedTabUrl(tab.url)) return reply(false, null, "无可用的非受保护标签页");
         const activeOwner = getTabOwner(tab.id);
-        if (activeOwner && activeOwner !== sessionKey) return reply(false, null, `目标标签页正被另一会话 (${activeOwner}) 占用`);
+        if (!isHostAgent && activeOwner && activeOwner !== sessionKey) return reply(false, null, `目标标签页正被另一会话 (${activeOwner}) 占用`);
         const gLabel = await ensureTabInChatGroup(tab.id, sessionKey);
         await setWorkingTab(tab.id, `FuFuCode · ${navDir}`, gLabel);
         try {
@@ -348,7 +373,7 @@ async function runReverseCommand(action: string, rawArgs: Record<string, unknown
       const url = String(args.url || "");
       if (!/^https?:\/\//i.test(url)) return reply(false, null, "仅允许 http/https 地址");
       const activeOwner = tab?.id ? getTabOwner(tab.id) : null;
-      const shouldCreate = !tab?.id || isRestrictedTabUrl(tab.url) || (activeOwner && activeOwner !== sessionKey);
+      const shouldCreate = !tab?.id || isRestrictedTabUrl(tab.url) || (!isHostAgent && activeOwner && activeOwner !== sessionKey);
       tab = shouldCreate ? await chrome.tabs.create({ url, active: true }) : ((await chrome.tabs.update(tab!.id!, { url })) ?? tab);
       if (tab?.id) {
         const navTabId = tab.id;
@@ -364,9 +389,24 @@ async function runReverseCommand(action: string, rawArgs: Record<string, unknown
       return reply(true, { ok: true, tabId: tab?.id, url: redactUrl(tab?.url || url), title: tab?.title || "" });
     }
 
-    if (!tab?.id || isRestrictedTabUrl(tab.url)) return reply(false, null, "无可用的非受保护标签页");
+    if (!tab?.id || isRestrictedTabUrl(tab.url)) {
+      if (act === "state" || act === "snapshot") {
+        return reply(true, {
+          ok: true,
+          state: {
+            restrictedActiveTab: true,
+            tabId: tab?.id ?? null,
+            url: tab?.url || "",
+            title: tab?.title || "",
+            message: "当前活动标签页为浏览器受保护页面（无法注入脚本）；请调用 navigate 打开网页，或指定下方普通标签页的 tabId。",
+            tabs: await listOpenTabs()
+          }
+        });
+      }
+      return reply(false, null, "无可用的非受保护标签页（请先调用 navigate / open_tab 或指定普通网页的 tabId）");
+    }
     const existingOwner = getTabOwner(tab.id);
-    if (existingOwner && existingOwner !== sessionKey) {
+    if (!isHostAgent && existingOwner && existingOwner !== sessionKey) {
       return reply(false, null, `目标标签页正被另一会话 (${existingOwner}) 占用，请使用 open_tab 新建标签页或在面板点击「接管」。`);
     }
 
@@ -390,8 +430,8 @@ async function runReverseCommand(action: string, rawArgs: Record<string, unknown
     });
 
     if (risk.required && !hostConfirmed) {
-      if (owner && owner !== "browser-extension") {
-        // Turn belongs to Desktop App or FUI: escalate back so ONLY the owning host UI pops up.
+      if (isHostAgent || panelPorts.size === 0) {
+        // Turn belongs to FUMO/App/FUI/CLI or side panel is closed: escalate back to host instead of timing out in hidden panel.
         return reply(true, { ok: false, needsConfirmation: true, reason: risk.reason, text: peek?.text || risk.reason, url: redactUrl(tab.url || "") });
       }
       if (!preApproved || risk.highRisk) {
@@ -443,7 +483,10 @@ export const rpcHandlers = {
   selectHost: async (hostId: string) => {
     await ensureHydrated();
     selectedHostId = hostId; persistActiveTarget();
-    const h = getHost(); if (h && h.hostType !== "native") void connectReverse(h); else closeReverse(); closeSessionWs(); return h;
+    const revHost = getReverseHost();
+    if (revHost) void connectReverse(revHost); else closeReverse();
+    closeSessionWs();
+    return getHost();
   },
   pairRemote: async (url: string, code: string, label: string): Promise<{ ok: boolean; error?: string; profile?: unknown }> => {
     const clean = url.trim().replace(/\/+$/, ""), r = await pairHostWithCode({ url: clean, code, label });
@@ -541,14 +584,15 @@ void adoptOrphanDebuggers();
 chrome.alarms?.create?.(KEEPALIVE_ALARM, { periodInMinutes: 0.5 });
 chrome.alarms?.onAlarm?.addListener((alarm) => {
   if (alarm.name !== KEEPALIVE_ALARM) return;
-  void ensureHydrated().then(() => {
-    const h = getHost();
-    if (h && h.hostType !== "native") {
-      if (reverseWs?.readyState === WebSocket.OPEN) {
-        pushReverseTelemetry("ping", { ts: Date.now() });
-      } else {
-        void connectReverse(h);
-      }
+  void ensureHydrated().then(async () => {
+    if (reverseWs?.readyState === WebSocket.OPEN) {
+      pushReverseTelemetry("ping", { ts: Date.now() });
+      return;
+    }
+    await refreshHosts();
+    const revHost = getReverseHost();
+    if (revHost && (!reverseWs || reverseWs.readyState > WebSocket.OPEN)) {
+      void connectReverse(revHost);
     }
   });
 });
@@ -643,7 +687,13 @@ const regMenus = () => chrome.contextMenus.removeAll(() => {
   chrome.contextMenus.create({ id: "inspect-element", title: "Inspect Pro 拾取元素", contexts: ["page", "selection"] });
   chrome.contextMenus.create({ id: "capture-region", title: "区域截图与标注", contexts: ["page"] });
 });
-chrome.runtime.onInstalled.addListener(regMenus); chrome.runtime.onStartup.addListener(regMenus);
+const onBootOrInstall = () => {
+  regMenus();
+  chrome.alarms?.create?.(KEEPALIVE_ALARM, { periodInMinutes: 0.5 });
+  void ensureHydrated().then(() => refreshHosts());
+};
+chrome.runtime.onInstalled.addListener(onBootOrInstall);
+chrome.runtime.onStartup.addListener(onBootOrInstall);
 chrome.contextMenus.onClicked.addListener((info, tab) => tab && void triggerCmdOrMenu(String(info.menuItemId), tab, info.selectionText).catch((e) => notifyUser("采集失败", String(e), 2)));
 
 initScheduleListener(async (sc) => {

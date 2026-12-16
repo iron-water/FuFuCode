@@ -307,6 +307,23 @@
     return u.protocol = u.protocol === "https:" ? "wss:" : "ws:", u.pathname = path, u.toString();
   };
 
+  // src/background/reverse-host.ts
+  function isReverseCapableHost(host) {
+    return !!(host && host.hostType !== "native" && /^https?:\/\//i.test(host.url || ""));
+  }
+  function reverseHostKey(host) {
+    return isReverseCapableHost(host) ? `${host.id}|${host.url}|${host.token || ""}` : null;
+  }
+  function pickReverseHost(hosts, preferredHostId) {
+    let candidates = hosts.filter(isReverseCapableHost);
+    if (!candidates.length) return null;
+    if (preferredHostId) {
+      let preferred = candidates.find((h) => h.id === preferredHostId);
+      if (preferred) return preferred;
+    }
+    return candidates.find((h) => h.hostType === "host") ?? candidates.find((h) => h.hostType === "app" || h.hostType === "fui") ?? candidates[0] ?? null;
+  }
+
   // src/background/tab-groups.ts
   var TAB_STATE_KEY = "fufucode.tabState.v1", tabOwners = /* @__PURE__ */ new Map(), chatGroups = /* @__PURE__ */ new Map(), workingTabs = /* @__PURE__ */ new Map(), lastNotifAt = 0, hydratePromise = null;
   function ensureTabStateHydrated() {
@@ -1289,7 +1306,7 @@
       await overlayCall(tabId, { t: "overlay:conceal" });
       try {
         let dataUrl;
-        if (args.fullPage === !0 || args.selector || args.ref || args.clip) {
+        if (args.fullPage === !0 || !!(args.selector || args.ref || args.clip) || typeof args.tabId == "number" || !tab.active) {
           let clip = args.clip;
           if (!clip && (args.selector || args.ref)) {
             let hit = await resolveTargetInDom(tabId, args);
@@ -1302,17 +1319,22 @@
             ), sx = scroll?.result?.value?.sx ?? 0, sy = scroll?.result?.value?.sy ?? 0, w = Math.max(1, hit.width || 100), h = Math.max(1, hit.height || 40);
             clip = { x: Math.max(0, hit.x - w / 2 + sx), y: Math.max(0, hit.y - h / 2 + sy), width: w, height: h, scale: 1 };
           }
-          let shot = await sendCdpCommand(tabId, "Page.captureScreenshot", {
-            format,
-            ...format === "jpeg" ? { quality } : {},
-            fromSurface: !0,
-            captureBeyondViewport: args.fullPage === !0 || !!clip,
-            ...clip ? { clip: { ...clip, scale: clip.scale || 1 } } : {}
-          });
-          dataUrl = `data:image/${format};base64,${shot.data}`;
+          try {
+            let shot = await sendCdpCommand(tabId, "Page.captureScreenshot", {
+              format,
+              ...format === "jpeg" ? { quality } : {},
+              fromSurface: !0,
+              captureBeyondViewport: args.fullPage === !0 || !!clip,
+              ...clip ? { clip: { ...clip, scale: clip.scale || 1 } } : {}
+            });
+            dataUrl = `data:image/${format};base64,${shot.data}`;
+          } catch (cdpErr) {
+            if (args.fullPage === !0 || args.selector || args.ref || args.clip || !tab.active) throw cdpErr;
+            dataUrl = await captureVisibleTabPng(tabId);
+          }
         } else
           dataUrl = await captureVisibleTabPng(tabId);
-        return await recordRunScreenshot(sessionKey, dataUrl), { ok: !0, url: redactUrl(tab.url || ""), title: tab.title || "", image: dataUrl };
+        return await recordRunScreenshot(sessionKey, dataUrl), { ok: !0, tabId, url: redactUrl(tab.url || ""), title: tab.title || "", image: dataUrl };
       } finally {
         await overlayCall(tabId, { t: "overlay:reveal" });
       }
@@ -1600,13 +1622,18 @@
   }
 
   // src/background/main.ts
-  var PENDING_DRAFTS_KEY = "fufucode.pendingDrafts.v1", KEEPALIVE_ALARM = "fufucode-relay-keepalive", RELAY_CAPS = ["dom", "cdp", "aria", "screenshot", "debugger", "downloads", "emulation", "cookies", "inspect-pro", "tab-groups", "tabs"], nativeRelay = new NativeRelayClient(), panelPorts = /* @__PURE__ */ new Set(), hostsCache = [], selectedHostId = null, activeSessionId = null, activeProjectPath = null, reverseWs = null, reverseHostId = null, lpAbort = null, reverseReconnectTimer = null, reverseBackoffMs = 1e3, sessionWs = null, sessionWsKey = null, hydrateOnce = null, lastSeqMap = /* @__PURE__ */ new Map(), pendingConfirms = /* @__PURE__ */ new Map(), notifActions = /* @__PURE__ */ new Map(), broadcast = (p) => {
+  var PENDING_DRAFTS_KEY = "fufucode.pendingDrafts.v1", KEEPALIVE_ALARM = "fufucode-relay-keepalive", RELAY_CAPS = ["dom", "cdp", "aria", "screenshot", "debugger", "downloads", "emulation", "cookies", "inspect-pro", "tab-groups", "tabs"], nativeRelay = new NativeRelayClient(), panelPorts = /* @__PURE__ */ new Set(), hostsCache = [], selectedHostId = null, activeSessionId = null, activeProjectPath = null, reverseWs = null, reverseHostId = null, reverseConnKey = null, lpAbort = null, reverseReconnectTimer = null, reverseBackoffMs = 1e3, sessionWs = null, sessionWsKey = null, hydrateOnce = null, lastSeqMap = /* @__PURE__ */ new Map(), pendingConfirms = /* @__PURE__ */ new Map(), notifActions = /* @__PURE__ */ new Map(), broadcast = (p) => {
     for (let port of panelPorts) try {
       port.postMessage(p);
     } catch {
       panelPorts.delete(port);
     }
-  }, activeTab = async () => (await chrome.tabs.query({ active: !0, lastFocusedWindow: !0 }))[0] ?? null, getHost = () => hostsCache.find((h) => h.id === selectedHostId) ?? hostsCache[0] ?? null, getSensitiveDomains = async () => (await chrome.storage.local.get(STORAGE_KEYS.sensitiveDomains))[STORAGE_KEYS.sensitiveDomains] ?? [];
+  }, activeTab = async () => {
+    let focused = (await chrome.tabs.query({ active: !0, lastFocusedWindow: !0 }))[0] ?? null;
+    if (focused?.id && !isRestrictedTabUrl(focused.url)) return focused;
+    let normalActives = await chrome.tabs.query({ active: !0, windowType: "normal" }).catch(() => []), usableActive = normalActives.find((t) => t.id && !isRestrictedTabUrl(t.url));
+    return usableActive || (focused ?? normalActives[0] ?? null);
+  }, getHost = () => hostsCache.find((h) => h.id === selectedHostId) ?? hostsCache[0] ?? null, getReverseHost = () => pickReverseHost(hostsCache, selectedHostId), getSensitiveDomains = async () => (await chrome.storage.local.get(STORAGE_KEYS.sensitiveDomains))[STORAGE_KEYS.sensitiveDomains] ?? [];
   async function enqueuePendingDraft(patch) {
     try {
       let cur = (await chrome.storage.session.get(PENDING_DRAFTS_KEY))[PENDING_DRAFTS_KEY] ?? { attachments: [] };
@@ -1657,12 +1684,12 @@
   async function refreshHosts() {
     hostsCache = await discoverAllHosts(nativeRelay);
     let desired = (await chrome.storage.local.get(STORAGE_KEYS.activeTarget))[STORAGE_KEYS.activeTarget];
-    (!selectedHostId || !hostsCache.some((h2) => h2.id === selectedHostId)) && (selectedHostId = hostsCache.find((h2) => h2.id === desired?.hostId)?.id ?? hostsCache.find((h2) => h2.hostType === "app" || h2.hostType === "fui")?.id ?? hostsCache[0]?.id ?? null), !activeSessionId && desired?.sessionId && (activeSessionId = desired.sessionId), !activeProjectPath && desired?.projectPath && (activeProjectPath = desired.projectPath);
-    let h = getHost();
-    return h && h.hostType !== "native" ? connectReverse(h) : closeReverse(), hostsCache;
+    (!selectedHostId || !hostsCache.some((h) => h.id === selectedHostId)) && (selectedHostId = hostsCache.find((h) => h.id === desired?.hostId)?.id ?? hostsCache.find((h) => h.hostType === "host")?.id ?? hostsCache.find((h) => h.hostType === "app" || h.hostType === "fui")?.id ?? hostsCache[0]?.id ?? null), !activeSessionId && desired?.sessionId && (activeSessionId = desired.sessionId), !activeProjectPath && desired?.projectPath && (activeProjectPath = desired.projectPath);
+    let revHost = getReverseHost();
+    return revHost ? connectReverse(revHost) : closeReverse(), hostsCache;
   }
   var closeReverse = () => {
-    reverseHostId = null, reverseReconnectTimer && (clearTimeout(reverseReconnectTimer), reverseReconnectTimer = null), reverseBackoffMs = 1e3;
+    reverseHostId = null, reverseConnKey = null, reverseReconnectTimer && (clearTimeout(reverseReconnectTimer), reverseReconnectTimer = null), reverseBackoffMs = 1e3;
     try {
       reverseWs?.close();
     } catch {
@@ -1687,20 +1714,24 @@
     if (reverseHostId !== host.id || reverseReconnectTimer) return;
     let delay = reverseBackoffMs;
     reverseBackoffMs = Math.min(1e4, reverseBackoffMs * 2), reverseReconnectTimer = setTimeout(() => {
-      reverseReconnectTimer = null, reverseHostId === host.id && (!reverseWs || reverseWs.readyState > WebSocket.OPEN) && connectReverse(host);
+      reverseReconnectTimer = null, (!reverseWs || reverseWs.readyState > WebSocket.OPEN) && refreshHosts().then(() => {
+        let fresh = getReverseHost();
+        fresh && (!reverseWs || reverseWs.readyState > WebSocket.OPEN) && connectReverse(fresh);
+      });
     }, delay);
   }
   async function connectReverse(host) {
-    if (reverseHostId === host.id && reverseWs && reverseWs.readyState <= WebSocket.OPEN) return;
-    reverseHostId === host.id || (reverseBackoffMs = 1e3), reverseReconnectTimer && (clearTimeout(reverseReconnectTimer), reverseReconnectTimer = null);
+    let nextKey = reverseHostKey(host);
+    if (!nextKey || reverseConnKey === nextKey && reverseWs && reverseWs.readyState <= WebSocket.OPEN) return;
+    reverseHostId === host.id && reverseConnKey === nextKey || (reverseBackoffMs = 1e3), reverseReconnectTimer && (clearTimeout(reverseReconnectTimer), reverseReconnectTimer = null);
     try {
       reverseWs?.close();
     } catch {
     }
-    reverseHostId = host.id, lpAbort?.abort(), lpAbort = null;
+    reverseHostId = host.id, reverseConnKey = nextKey, lpAbort?.abort(), lpAbort = null;
     try {
       let clientId = await getClientInstanceId();
-      if (reverseHostId !== host.id) return;
+      if (reverseConnKey !== nextKey) return;
       let ws = new WebSocket(toWebSocketUrl(host.url, "/api/reverse-browser"), host.token ? ["fufucode", host.token] : ["fufucode"]);
       reverseWs = ws, ws.onopen = async () => {
         reverseBackoffMs = 1e3;
@@ -1722,7 +1753,7 @@
           });
         });
       }, ws.onclose = () => {
-        reverseWs === ws && (reverseWs = null, broadcast({ t: "host:reverseState", connected: !1 }), reverseHostId === host.id && (scheduleReverseReconnect(host), startLongPoll(host)));
+        reverseWs === ws && (reverseWs = null, broadcast({ t: "host:reverseState", connected: !1 }), reverseConnKey === nextKey && (scheduleReverseReconnect(host), startLongPoll(host)));
       };
     } catch {
       scheduleReverseReconnect(host), startLongPoll(host);
@@ -1805,7 +1836,7 @@
       await ensureHydrated();
       let args = { ...rawArgs || {} }, owner = typeof args.__owner == "string" ? args.__owner : void 0, preApproved = args.__preApproved === !0, hostConfirmed = args.__confirmed === !0 || args.confirmed === !0;
       delete args.__owner, delete args.__preApproved, delete args.__confirmed, delete args.confirmed;
-      let act = action.toLowerCase(), sessionKey = activeSessionId || "default";
+      let act = action.toLowerCase(), isHostAgent = owner !== "browser-extension", sessionKey = isHostAgent ? "agent" : activeSessionId || "default";
       if (act === "tabs")
         return reply(!0, { ok: !0, tabs: await listOpenTabs() });
       if (act === "group_tabs") {
@@ -1828,7 +1859,7 @@
         let tid = Number(args.tabId);
         if (!Number.isFinite(tid)) return reply(!1, null, "\u7F3A\u5C11\u6709\u6548\u7684 tabId");
         let tabOwner = getTabOwner(tid);
-        if (tabOwner && tabOwner !== sessionKey) return reply(!1, null, `\u6807\u7B7E\u9875\u6B63\u88AB\u53E6\u4E00\u4F1A\u8BDD (${tabOwner}) \u5360\u7528`);
+        if (!isHostAgent && tabOwner && tabOwner !== sessionKey) return reply(!1, null, `\u6807\u7B7E\u9875\u6B63\u88AB\u53E6\u4E00\u4F1A\u8BDD (${tabOwner}) \u5360\u7528`);
         let t = await chrome.tabs.update(tid, { active: !0 }).catch(() => null);
         return t ? (t.windowId !== void 0 && await chrome.windows.update(t.windowId, { focused: !0 }).catch(() => {
         }), reply(!0, { ok: !0, tabId: t.id, title: t.title || "", url: redactUrl(t.url || "") })) : reply(!1, null, `\u672A\u627E\u5230\u6807\u7B7E\u9875 ${tid}`);
@@ -1837,11 +1868,11 @@
         let tid = Number(args.tabId);
         if (!Number.isFinite(tid)) return reply(!1, null, "\u7F3A\u5C11\u6709\u6548\u7684 tabId");
         let tabOwner = getTabOwner(tid);
-        return tabOwner && tabOwner !== sessionKey ? reply(!1, null, `\u6807\u7B7E\u9875\u6B63\u88AB\u53E6\u4E00\u4F1A\u8BDD (${tabOwner}) \u5360\u7528`) : (await detachDebugger(tid).catch(() => {
+        return !isHostAgent && tabOwner && tabOwner !== sessionKey ? reply(!1, null, `\u6807\u7B7E\u9875\u6B63\u88AB\u53E6\u4E00\u4F1A\u8BDD (${tabOwner}) \u5360\u7528`) : (await detachDebugger(tid).catch(() => {
         }), await removeTabClean(tid), reply(!0, { ok: !0, closedTabId: tid }));
       }
       let tab = typeof args.tabId == "number" ? await chrome.tabs.get(args.tabId).catch(() => null) : await activeTab();
-      if (typeof args.tabId != "number" && (!tab?.id || isRestrictedTabUrl(tab.url) || getTabOwner(tab.id) && getTabOwner(tab.id) !== sessionKey)) {
+      if (typeof args.tabId != "number" && (!tab?.id || isRestrictedTabUrl(tab.url) || !isHostAgent && getTabOwner(tab.id) && getTabOwner(tab.id) !== sessionKey)) {
         let ownTab = await findSessionTab(sessionKey);
         ownTab && (tab = ownTab);
       }
@@ -1850,7 +1881,7 @@
         if (navDir === "back" || navDir === "forward" || navDir === "reload") {
           if (!tab?.id || isRestrictedTabUrl(tab.url)) return reply(!1, null, "\u65E0\u53EF\u7528\u7684\u975E\u53D7\u4FDD\u62A4\u6807\u7B7E\u9875");
           let activeOwner2 = getTabOwner(tab.id);
-          if (activeOwner2 && activeOwner2 !== sessionKey) return reply(!1, null, `\u76EE\u6807\u6807\u7B7E\u9875\u6B63\u88AB\u53E6\u4E00\u4F1A\u8BDD (${activeOwner2}) \u5360\u7528`);
+          if (!isHostAgent && activeOwner2 && activeOwner2 !== sessionKey) return reply(!1, null, `\u76EE\u6807\u6807\u7B7E\u9875\u6B63\u88AB\u53E6\u4E00\u4F1A\u8BDD (${activeOwner2}) \u5360\u7528`);
           let gLabel2 = await ensureTabInChatGroup(tab.id, sessionKey);
           await setWorkingTab(tab.id, `FuFuCode \xB7 ${navDir}`, gLabel2);
           try {
@@ -1863,7 +1894,7 @@
         let url = String(args.url || "");
         if (!/^https?:\/\//i.test(url)) return reply(!1, null, "\u4EC5\u5141\u8BB8 http/https \u5730\u5740");
         let activeOwner = tab?.id ? getTabOwner(tab.id) : null;
-        if (tab = !tab?.id || isRestrictedTabUrl(tab.url) || activeOwner && activeOwner !== sessionKey ? await chrome.tabs.create({ url, active: !0 }) : await chrome.tabs.update(tab.id, { url }) ?? tab, tab?.id) {
+        if (tab = !tab?.id || isRestrictedTabUrl(tab.url) || !isHostAgent && activeOwner && activeOwner !== sessionKey ? await chrome.tabs.create({ url, active: !0 }) : await chrome.tabs.update(tab.id, { url }) ?? tab, tab?.id) {
           let navTabId = tab.id, gLabel2 = await ensureTabInChatGroup(navTabId, sessionKey);
           await setWorkingTab(navTabId, "FuFuCode \xB7 navigate", gLabel2);
           try {
@@ -1874,9 +1905,20 @@
         }
         return reply(!0, { ok: !0, tabId: tab?.id, url: redactUrl(tab?.url || url), title: tab?.title || "" });
       }
-      if (!tab?.id || isRestrictedTabUrl(tab.url)) return reply(!1, null, "\u65E0\u53EF\u7528\u7684\u975E\u53D7\u4FDD\u62A4\u6807\u7B7E\u9875");
+      if (!tab?.id || isRestrictedTabUrl(tab.url))
+        return act === "state" || act === "snapshot" ? reply(!0, {
+          ok: !0,
+          state: {
+            restrictedActiveTab: !0,
+            tabId: tab?.id ?? null,
+            url: tab?.url || "",
+            title: tab?.title || "",
+            message: "\u5F53\u524D\u6D3B\u52A8\u6807\u7B7E\u9875\u4E3A\u6D4F\u89C8\u5668\u53D7\u4FDD\u62A4\u9875\u9762\uFF08\u65E0\u6CD5\u6CE8\u5165\u811A\u672C\uFF09\uFF1B\u8BF7\u8C03\u7528 navigate \u6253\u5F00\u7F51\u9875\uFF0C\u6216\u6307\u5B9A\u4E0B\u65B9\u666E\u901A\u6807\u7B7E\u9875\u7684 tabId\u3002",
+            tabs: await listOpenTabs()
+          }
+        }) : reply(!1, null, "\u65E0\u53EF\u7528\u7684\u975E\u53D7\u4FDD\u62A4\u6807\u7B7E\u9875\uFF08\u8BF7\u5148\u8C03\u7528 navigate / open_tab \u6216\u6307\u5B9A\u666E\u901A\u7F51\u9875\u7684 tabId\uFF09");
       let existingOwner = getTabOwner(tab.id);
-      if (existingOwner && existingOwner !== sessionKey)
+      if (!isHostAgent && existingOwner && existingOwner !== sessionKey)
         return reply(!1, null, `\u76EE\u6807\u6807\u7B7E\u9875\u6B63\u88AB\u53E6\u4E00\u4F1A\u8BDD (${existingOwner}) \u5360\u7528\uFF0C\u8BF7\u4F7F\u7528 open_tab \u65B0\u5EFA\u6807\u7B7E\u9875\u6216\u5728\u9762\u677F\u70B9\u51FB\u300C\u63A5\u7BA1\u300D\u3002`);
       let peek;
       if (["click", "dblclick", "rightclick", "drag", "type", "fill", "input", "press_key", "key", "submit"].includes(act)) {
@@ -1895,7 +1937,7 @@
         customSensitiveDomains: await getSensitiveDomains()
       });
       if (risk.required && !hostConfirmed) {
-        if (owner && owner !== "browser-extension")
+        if (isHostAgent || panelPorts.size === 0)
           return reply(!0, { ok: !1, needsConfirmation: !0, reason: risk.reason, text: peek?.text || risk.reason, url: redactUrl(tab.url || "") });
         if (!preApproved || risk.highRisk) {
           let summary = typeof args.method == "string" ? `${action} ${args.method} ${JSON.stringify(args.params ?? {}).slice(0, 80)}` : Array.isArray(args.files) ? `${action} ${args.files.join(", ").slice(0, 100)}` : `${action} ${JSON.stringify(args).slice(0, 120)}`;
@@ -1943,8 +1985,8 @@
     refreshHosts: async () => (await ensureHydrated(), refreshHosts()),
     selectHost: async (hostId) => {
       await ensureHydrated(), selectedHostId = hostId, persistActiveTarget();
-      let h = getHost();
-      return h && h.hostType !== "native" ? connectReverse(h) : closeReverse(), closeSessionWs(), h;
+      let revHost = getReverseHost();
+      return revHost ? connectReverse(revHost) : closeReverse(), closeSessionWs(), getHost();
     },
     pairRemote: async (url, code, label) => {
       let clean = url.trim().replace(/\/+$/, ""), r = await pairHostWithCode({ url: clean, code, label });
@@ -2052,9 +2094,14 @@
   adoptOrphanDebuggers();
   chrome.alarms?.create?.(KEEPALIVE_ALARM, { periodInMinutes: 0.5 });
   chrome.alarms?.onAlarm?.addListener((alarm) => {
-    alarm.name === KEEPALIVE_ALARM && ensureHydrated().then(() => {
-      let h = getHost();
-      h && h.hostType !== "native" && (reverseWs?.readyState === WebSocket.OPEN ? pushReverseTelemetry("ping", { ts: Date.now() }) : connectReverse(h));
+    alarm.name === KEEPALIVE_ALARM && ensureHydrated().then(async () => {
+      if (reverseWs?.readyState === WebSocket.OPEN) {
+        pushReverseTelemetry("ping", { ts: Date.now() });
+        return;
+      }
+      await refreshHosts();
+      let revHost = getReverseHost();
+      revHost && (!reverseWs || reverseWs.readyState > WebSocket.OPEN) && connectReverse(revHost);
     });
   });
   setTeachListener(() => broadcast({ t: "teach:state", state: getTeachState() }));
@@ -2124,9 +2171,11 @@
   });
   var regMenus = () => chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({ id: "send-selection", title: "\u53D1\u9001\u9009\u4E2D\u5185\u5BB9\u5230 FuFuCode", contexts: ["selection"] }), chrome.contextMenus.create({ id: "collect-page", title: "\u91C7\u96C6\u6574\u9875 Markdown \u5230 FuFuCode", contexts: ["page"] }), chrome.contextMenus.create({ id: "inspect-element", title: "Inspect Pro \u62FE\u53D6\u5143\u7D20", contexts: ["page", "selection"] }), chrome.contextMenus.create({ id: "capture-region", title: "\u533A\u57DF\u622A\u56FE\u4E0E\u6807\u6CE8", contexts: ["page"] });
-  });
-  chrome.runtime.onInstalled.addListener(regMenus);
-  chrome.runtime.onStartup.addListener(regMenus);
+  }), onBootOrInstall = () => {
+    regMenus(), chrome.alarms?.create?.(KEEPALIVE_ALARM, { periodInMinutes: 0.5 }), ensureHydrated().then(() => refreshHosts());
+  };
+  chrome.runtime.onInstalled.addListener(onBootOrInstall);
+  chrome.runtime.onStartup.addListener(onBootOrInstall);
   chrome.contextMenus.onClicked.addListener((info, tab) => tab && void triggerCmdOrMenu(String(info.menuItemId), tab, info.selectionText).catch((e) => notifyUser("\u91C7\u96C6\u5931\u8D25", String(e), 2)));
   initScheduleListener(async (sc) => {
     await ensureHydrated(), await refreshHosts();

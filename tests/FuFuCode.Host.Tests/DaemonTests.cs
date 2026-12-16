@@ -1374,6 +1374,122 @@ internal static class DaemonTests
             }
         });
 
+        await Case("h7: FumoHost mounts external_browser_* tools in FUMO sessions & full mode approves escalation", async () =>
+        {
+            var root = Fixture.NewRoot("h7-fumo-tools");
+            var project = Directory.CreateDirectory(Path.Combine(root, "project")).FullName;
+            var layout = new AppDataLayout(Path.Combine(root, "data"));
+            var cred = "FUFU_H7_FUMO_" + Guid.NewGuid().ToString("N")[..8];
+            await using var model = new FakeModelServer();
+            Environment.SetEnvironmentVariable(cred, "loopback-fixture");
+            try
+            {
+                new AppSettingsStore(layout).Update(s => s with
+                {
+                    Endpoint = new CompatibleEndpoint("loopback", model.BaseUrl, "main-chat-model", cred, Api: ModelApi.OpenAiCompletions),
+                });
+                await using var runtime = await HostRuntime.StartAsync(new(layout)
+                {
+                    ExtensionRoots = [],
+                    SchedulePollInterval = TimeSpan.Zero,
+                    BrowserRelayEnabled = true,
+                    BrowserRelayPort = 0,
+                    BrowserRelayAutoApprove = false,
+                });
+                var opts = new RemoteSessionOptions(layout, "fui") { StartHost = false, ClientId = "fui-1" };
+                var hostClient = new RemoteHostClient(opts);
+                var status = await hostClient.BrowserRelayStatusAsync();
+                var pair = await hostClient.BrowserRelayPairAsync();
+                using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{status.Port}/") };
+                using var pairResp = await http.PostAsync("/api/pair",
+                    new StringContent(JsonSerializer.Serialize(new { code = pair.Code, label = "EdgeLive" }), Encoding.UTF8, "application/json"));
+                pairResp.EnsureSuccessStatusCode();
+                var token = JsonDocument.Parse(await pairResp.Content.ReadAsStringAsync()).RootElement.GetProperty("token").GetString()!;
+
+                using var ws = new ClientWebSocket();
+                ws.Options.SetRequestHeader("Authorization", "Bearer " + token);
+                await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{status.Port}/api/reverse-browser"), CancellationToken.None);
+                await ws.SendAsync(Encoding.UTF8.GetBytes("{\"t\":\"handshake\",\"clientId\":\"edge-live\",\"browser\":\"Edge\",\"tabCount\":3,\"activeUrl\":\"https://example.org/\"}"),
+                    WebSocketMessageType.Text, true, CancellationToken.None);
+                await Task.Delay(50);
+
+                // Mock browser loop: first command asks for escalation confirmation; confirmed retry returns value.
+                var sawFirst = false;
+                var sawConfirmed = false;
+                using var wsLoopCts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                var wsLoop = Task.Run(async () =>
+                {
+                    var buf = new byte[16 * 1024];
+                    while (!wsLoopCts.IsCancellationRequested && ws.State == WebSocketState.Open)
+                    {
+                        WebSocketReceiveResult r;
+                        try { r = await ws.ReceiveAsync(buf, wsLoopCts.Token); }
+                        catch { break; }
+                        if (r.MessageType == WebSocketMessageType.Close) break;
+                        using var doc = JsonDocument.Parse(Encoding.UTF8.GetString(buf, 0, r.Count));
+                        if (doc.RootElement.GetProperty("t").GetString() != "command") continue;
+                        var id = doc.RootElement.GetProperty("id").GetString()!;
+                        var args = doc.RootElement.GetProperty("arguments");
+                        var confirmed = args.TryGetProperty("__confirmed", out var cEl) && cEl.ValueKind == JsonValueKind.True;
+                        if (!confirmed)
+                        {
+                            sawFirst = true;
+                            await ws.SendAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+                            {
+                                t = "result",
+                                id,
+                                ok = true,
+                                result = new { ok = false, needsConfirmation = true, reason = "远程执行 JS", text = "evaluate" }
+                            })), WebSocketMessageType.Text, true, wsLoopCts.Token);
+                        }
+                        else
+                        {
+                            sawConfirmed = true;
+                            await ws.SendAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+                            {
+                                t = "result",
+                                id,
+                                ok = true,
+                                result = new { ok = true, value = "Example Domain" }
+                            })), WebSocketMessageType.Text, true, wsLoopCts.Token);
+                            break;
+                        }
+                    }
+                });
+
+                model.ToolCalls.Enqueue(("external_browser_action", "{\"action\":\"evaluate\",\"script\":\"document.title\"}"));
+                model.Chunks = ["已读取网页标题：Example Domain"];
+
+                await using var client = await FumoHostClient.ConnectAsync(layout, "fui:1:main");
+                var sInfo = await client.RequestAsync<HostSessionInfo>(HostProtocol.Ops.Create,
+                    new HostCreateArgs(project, Trust: true, ExecutionMode: "full"));
+                await Subscribe(client, sInfo.Id);
+                await client.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(sInfo.Id, "读取当前浏览器标题"));
+                _ = await ReadUntilSettledAsync(client, sInfo.Id);
+
+                await wsLoop.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert(sawFirst && sawConfirmed, "full 模式下 FUMO 工具调用应自动批准扩展升级确认并完成重试");
+
+                var reqBodies = model.Requests.ToArray();
+                Assert(reqBodies.Length >= 2, $"应完成工具调用续轮，实为 {reqBodies.Length} 轮");
+                Assert(reqBodies[0].Contains("external_browser_state") &&
+                       reqBodies[0].Contains("external_browser_action") &&
+                       reqBodies[0].Contains("external_browser_cdp"),
+                    "FUMO 会话首轮应向模型暴露全部 3 个 external_browser_* 工具");
+                Assert(reqBodies[0].Contains("edge-live"),
+                    "FUMO 系统提示词应包含已连接的外部浏览器实时状态");
+                Assert(reqBodies[1].Contains("Example Domain"),
+                    "工具执行结果应完整回填给下一轮模型");
+
+                await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "bye", CancellationToken.None);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(cred, null);
+                Fixture.TryDelete(root);
+            }
+        });
+
         await Case("h8: HostLauncher resolves current.txt layouts, HostLog rotates at runtime & autostart renders unit", async () =>
         {
             var root = Fixture.NewRoot("h8-ops");

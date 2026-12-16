@@ -268,7 +268,9 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
     public Func<bool>? AllowEvaluate { get; set; }
     public Func<string>? ScreenshotPolicy { get; set; }
     public Func<string?>? ApprovalOwnerResolver { get; set; }
+    public Func<string?, string?>? ApprovalOwnerForAgentResolver { get; set; }
     public Func<string?>? ExecutionModeResolver { get; set; }
+    public Func<string?, string?>? ExecutionModeForAgentResolver { get; set; }
     public Func<BrowserRelayCollectRequest, Task<string>>? CollectHandler { get; set; }
     public Func<BrowserRelayApprovalRequest, CancellationToken, Task<bool>>? ApprovalHandler { get; set; }
 
@@ -379,7 +381,7 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (IsExternalBrowserEnabled is { } enabled && !enabled())
-            return Error("外部浏览器控制未开启。");
+            return Error("外部浏览器控制未开启（请在 browser-settings.json 将 externalBrowserEnabled 设为 true）。");
         if (!IsConnected)
             return Error("设备浏览器扩展未连接或握手已失效。");
         if (string.IsNullOrWhiteSpace(action))
@@ -421,14 +423,16 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
 
         var targetUrl = ReadString(args, "url");
         var sourceUrl = target is not null ? ReadBrowserUrl(target) : _lastUrl;
+        var sourceOrigin = OriginOf(sourceUrl);
         var sourceClient = target is not null ? target.BrowserId : _clientId;
         var address = !string.IsNullOrWhiteSpace(targetUrl) ? targetUrl : sourceUrl;
+        var trackPageDrift = RequiresStablePageOrigin(action, args);
         var gate = target is not null ? target.Gate : _executeGate;
         // timeoutMs 是传给扩展的动作参数，不可把排队、两次人工确认或回传等待计入动作期限。
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _cts?.Token ?? CancellationToken.None);
         var token = lifetime.Token;
 
-        string? Denial()
+        string? Denial(bool checkPageDrift)
         {
             token.ThrowIfCancellationRequested();
             if (IsExternalBrowserEnabled is { } chk && !chk()) return "外部浏览器控制已关闭。";
@@ -438,7 +442,8 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
             {
                 if (!Running || !IsBrowserAlive(target, DateTimeOffset.UtcNow, out _))
                     return "设备浏览器页面或连接已改变，请重新请求。";
-                if (sourceUrl is not null && ReadBrowserUrl(target) != sourceUrl)
+                if (checkPageDrift && trackPageDrift && sourceOrigin is not null &&
+                    !string.Equals(OriginOf(ReadBrowserUrl(target)), sourceOrigin, StringComparison.OrdinalIgnoreCase))
                     return "设备浏览器页面或连接已改变，请重新请求。";
                 lock (_claimGate)
                 {
@@ -447,7 +452,10 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
                         return $"浏览器 {target.BrowserId} 正被代理 {owner} 占用。";
                 }
             }
-            else if (!IsConnected || (_clientId != sourceClient && sourceClient is not null) || (_lastUrl != sourceUrl && sourceUrl is not null))
+            else if (!IsConnected ||
+                     (_clientId != sourceClient && sourceClient is not null) ||
+                     (checkPageDrift && trackPageDrift && sourceOrigin is not null &&
+                      !string.Equals(OriginOf(_lastUrl), sourceOrigin, StringComparison.OrdinalIgnoreCase)))
             {
                 return "设备浏览器页面或连接已改变，请重新请求。";
             }
@@ -466,7 +474,9 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
             if (ApprovalHandler is null) return false;
             try
             {
-                var approved = await ApprovalHandler(new BrowserRelayApprovalRequest(desc, HostOf(address) ?? "设备浏览器", address ?? string.Empty, isEscalation), token)
+                var approved = await ApprovalHandler(
+                        new BrowserRelayApprovalRequest(desc, HostOf(address) ?? "设备浏览器", address ?? string.Empty, isEscalation, normalizedAgent),
+                        token)
                     .WaitAsync(token).ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
                 return approved;
@@ -477,11 +487,11 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
 
         try
         {
-            if (Denial() is { } early) return Error(early);
+            if (Denial(checkPageDrift: false) is { } early) return Error(early);
             await gate.WaitAsync(token).ConfigureAwait(false);
             try
             {
-                if (Denial() is { } queued) return Error(queued);
+                if (Denial(checkPageDrift: false) is { } queued) return Error(queued);
                 var perm = SitePermissionEvaluator?.Invoke(address) ?? "approval";
                 var ssMode = ScreenshotPolicy?.Invoke() ?? "ask";
                 var highRiskAction = action.Equals(ExternalBrowserActions.Evaluate, StringComparison.OrdinalIgnoreCase) ||
@@ -495,10 +505,17 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
                     (string.Equals(action, ExternalBrowserActions.Screenshot, StringComparison.OrdinalIgnoreCase) && ssMode == "ask");
                 if (needsApproval && !await ApproveAsync(action).ConfigureAwait(false))
                     return Error("外部浏览器动作未获批准。");
-                if (Denial() is { } postApprove) return Error(postApprove);
+                if (Denial(checkPageDrift: needsApproval) is { } postApprove) return Error(postApprove);
 
-                var owner = ApprovalOwnerResolver?.Invoke();
-                var preApproved = needsApproval || string.Equals(ExecutionModeResolver?.Invoke(), "manual", StringComparison.OrdinalIgnoreCase);
+                var owner = ApprovalOwnerForAgentResolver is not null
+                    ? ApprovalOwnerForAgentResolver(normalizedAgent)
+                    : ApprovalOwnerResolver?.Invoke();
+                var execMode = ExecutionModeForAgentResolver is not null
+                    ? ExecutionModeForAgentResolver(normalizedAgent)
+                    : ExecutionModeResolver?.Invoke();
+                var preApproved = needsApproval ||
+                    string.Equals(execMode, "manual", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(execMode, "full", StringComparison.OrdinalIgnoreCase);
                 var dispatchArgs = WithControlMeta(args, owner, preApproved, confirmed: false);
                 var result = await DispatchCommandAsync(action, dispatchArgs, target, token).ConfigureAwait(false);
                 using (var resp = JsonDocument.Parse(result))
@@ -510,7 +527,7 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
                         var reasonText = ReadString(result, "text") ?? ReadString(result, "reason") ?? action;
                         if (!await ApproveAsync("敏感操作：" + reasonText, isEscalation: true).ConfigureAwait(false))
                             return Error("用户拒绝了敏感操作。");
-                        if (Denial() is { } postSensitive) return Error(postSensitive);
+                        if (Denial(checkPageDrift: true) is { } postSensitive) return Error(postSensitive);
                         result = await DispatchCommandAsync(action, WithControlMeta(args, owner, preApproved: true, confirmed: true), target, token).ConfigureAwait(false);
                     }
                 }
@@ -1365,6 +1382,31 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
         Uri.TryCreate(url, UriKind.Absolute, out var u) && (u.Scheme == "http" || u.Scheme == "https")
             ? u.Host.ToLowerInvariant()
             : null;
+
+    private static string? OriginOf(string? url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var u) && (u.Scheme == "http" || u.Scheme == "https")
+            ? $"{u.Scheme.ToLowerInvariant()}://{u.Host.ToLowerInvariant()}:{u.Port}"
+            : null;
+
+    private static bool RequiresStablePageOrigin(string action, string argsJson)
+    {
+        var act = action.Trim().ToLowerInvariant();
+        if (act is ExternalBrowserActions.Tabs or ExternalBrowserActions.OpenTab or ExternalBrowserActions.ActivateTab or
+            ExternalBrowserActions.CloseTab or ExternalBrowserActions.GroupTabs or ExternalBrowserActions.UngroupTabs or
+            ExternalBrowserActions.Navigate or "open_url" or ExternalBrowserActions.Back or ExternalBrowserActions.Forward or
+            ExternalBrowserActions.Reload or ExternalBrowserActions.State or "snapshot" or ExternalBrowserActions.AriaSnapshot or
+            ExternalBrowserActions.Downloads or ExternalBrowserActions.CdpTargets or ExternalBrowserActions.CdpDetach)
+            return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(argsJson);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                (doc.RootElement.TryGetProperty("tabId", out _) || doc.RootElement.TryGetProperty("tab_id", out _)))
+                return false;
+        }
+        catch { }
+        return true;
+    }
 
     private static string WithControlMeta(string argsJson, string? owner, bool preApproved, bool confirmed)
     {

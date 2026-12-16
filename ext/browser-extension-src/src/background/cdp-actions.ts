@@ -359,7 +359,8 @@ export async function runCdpEnhancedAction(
     await overlayCall(tabId, { t: "overlay:conceal" });
     try {
       let dataUrl: string;
-      if (args.fullPage === true || args.selector || args.ref || args.clip) {
+      const needsCdp = args.fullPage === true || Boolean(args.selector || args.ref || args.clip) || typeof args.tabId === "number" || !tab.active;
+      if (needsCdp) {
         let clip = args.clip as { x: number; y: number; width: number; height: number; scale?: number } | undefined;
         if (!clip && (args.selector || args.ref)) {
           const hit = await resolveTargetInDom(tabId, args);
@@ -375,19 +376,24 @@ export async function runCdpEnhancedAction(
           const h = Math.max(1, hit.height || 40);
           clip = { x: Math.max(0, hit.x - w / 2 + sx), y: Math.max(0, hit.y - h / 2 + sy), width: w, height: h, scale: 1 };
         }
-        const shot = await sendCdpCommand<{ data: string }>(tabId, "Page.captureScreenshot", {
-          format,
-          ...(format === "jpeg" ? { quality } : {}),
-          fromSurface: true,
-          captureBeyondViewport: args.fullPage === true || Boolean(clip),
-          ...(clip ? { clip: { ...clip, scale: clip.scale || 1 } } : {})
-        });
-        dataUrl = `data:image/${format};base64,${shot.data}`;
+        try {
+          const shot = await sendCdpCommand<{ data: string }>(tabId, "Page.captureScreenshot", {
+            format,
+            ...(format === "jpeg" ? { quality } : {}),
+            fromSurface: true,
+            captureBeyondViewport: args.fullPage === true || Boolean(clip),
+            ...(clip ? { clip: { ...clip, scale: clip.scale || 1 } } : {})
+          });
+          dataUrl = `data:image/${format};base64,${shot.data}`;
+        } catch (cdpErr) {
+          if (args.fullPage === true || args.selector || args.ref || args.clip || !tab.active) throw cdpErr;
+          dataUrl = await captureVisibleTabPng(tabId);
+        }
       } else {
         dataUrl = await captureVisibleTabPng(tabId);
       }
       await recordRunScreenshot(sessionKey, dataUrl);
-      return { ok: true, url: redactUrl(tab.url || ""), title: tab.title || "", image: dataUrl };
+      return { ok: true, tabId, url: redactUrl(tab.url || ""), title: tab.title || "", image: dataUrl };
     } finally {
       await overlayCall(tabId, { t: "overlay:reveal" });
     }

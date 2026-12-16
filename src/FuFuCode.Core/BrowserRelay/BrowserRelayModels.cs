@@ -63,7 +63,8 @@ public sealed record BrowserRelayApprovalRequest(
     string Action,
     string Host,
     string Address,
-    bool IsExtensionEscalation = false);
+    bool IsExtensionEscalation = false,
+    string? AgentId = null);
 
 /// <summary>已连接到统一浏览器网关的单个浏览器实例状态（H7 多浏览器与单代理独占）。</summary>
 public sealed record BrowserRelayClientInfo(

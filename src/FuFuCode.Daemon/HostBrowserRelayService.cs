@@ -82,16 +82,10 @@ internal sealed class HostBrowserRelayService : IAsyncDisposable
             AllowEvaluate = () => ReadLegacySettings(layout).AllowEvaluate ?? true,
             ScreenshotPolicy = () => ReadLegacySettings(layout).ScreenshotMode ?? "allow",
             SitePermissionEvaluator = _ => "allow",
-            ApprovalOwnerResolver = () =>
-            {
-                var owner = hub.FindActiveLive()?.OnlineTurnOwner;
-                return string.Equals(owner, HubSession.BrowserExtensionClient, StringComparison.Ordinal)
-                    ? HubSession.BrowserExtensionClient
-                    : owner is not null
-                        ? "host-ui"
-                        : null;
-            },
-            ExecutionModeResolver = () => hub.FindActiveLive()?.State.ExecutionMode,
+            ApprovalOwnerResolver = () => ResolveApprovalOwner(null),
+            ApprovalOwnerForAgentResolver = ResolveApprovalOwner,
+            ExecutionModeResolver = () => ResolveLiveSession(null)?.State.ExecutionMode,
+            ExecutionModeForAgentResolver = agentId => ResolveLiveSession(agentId)?.State.ExecutionMode,
             ApprovalHandler = HandleApprovalAsync,
             CollectHandler = HandleCollectAsync,
         };
@@ -100,6 +94,21 @@ internal sealed class HostBrowserRelayService : IAsyncDisposable
     internal BrowserRelayServer Server => _server;
 
     internal string HostToken => _hostToken;
+
+    internal ExternalBrowserTools CreateToolsForSession(string sessionId) => new(_server, sessionId);
+
+    internal string? BuildPromptSection() => ExternalBrowserTools.BuildPromptSection(_server);
+
+    private HubSession? ResolveLiveSession(string? agentId) =>
+        (!string.IsNullOrWhiteSpace(agentId) ? _hub.FindLive(agentId) : null) ?? _hub.FindActiveLive();
+
+    private string ResolveApprovalOwner(string? agentId)
+    {
+        var owner = ResolveLiveSession(agentId)?.OnlineTurnOwner;
+        return string.Equals(owner, HubSession.BrowserExtensionClient, StringComparison.Ordinal)
+            ? HubSession.BrowserExtensionClient
+            : "host-ui";
+    }
 
     public static async Task<HostBrowserRelayService> StartAsync(
         AppDataLayout layout,
@@ -208,7 +217,7 @@ internal sealed class HostBrowserRelayService : IAsyncDisposable
         if (cancellationToken.IsCancellationRequested) return false;
         if (_autoApprove) return true;
 
-        var live = _hub.FindActiveLive();
+        var live = ResolveLiveSession(request.AgentId);
         if (live is null) return false;
 
         var owner = live.OnlineTurnOwner;
@@ -219,12 +228,17 @@ internal sealed class HostBrowserRelayService : IAsyncDisposable
         }
 
         var mode = live.State.ExecutionMode;
+        if (string.Equals(mode, "full", StringComparison.OrdinalIgnoreCase))
+        {
+            // Full 全自动授权档位：无需逐次请求人类确认，包括扩展上报的二次确认升级。
+            return true;
+        }
+
         if (!request.IsExtensionEscalation)
         {
-            // manual 模式下 SharedApprovalGate 已向宿主活跃客户端弹过工具审批；full 模式全放行；
-            // auto 模式仅在 evaluate 或 ask 策略截图时请求宿主确认。
-            if (string.Equals(mode, "manual", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(mode, "full", StringComparison.OrdinalIgnoreCase))
+            // manual 模式下 SharedApprovalGate 已向宿主活跃客户端弹过工具审批；
+            // auto 模式仅在 evaluate/cdp/upload/cookies/dialog 或 ask 策略截图时请求宿主确认。
+            if (string.Equals(mode, "manual", StringComparison.OrdinalIgnoreCase))
                 return true;
             var isProtected =
                 string.Equals(request.Action, ExternalBrowserActions.Evaluate, StringComparison.OrdinalIgnoreCase) ||
