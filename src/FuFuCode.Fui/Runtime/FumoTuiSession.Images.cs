@@ -25,10 +25,10 @@ internal sealed partial class FumoTuiSession
     }
 
     public Task SteerWithImagesAsync(string text, IReadOnlyList<ChatImage> images, CancellationToken ct) =>
-        images.Count == 0 ? SteerAsync(text, ct) : SubmitAsync(text, HostDelivery.Steer, images, null, null, ct);
+        images.Count == 0 ? SteerAsync(text, ct) : SubmitAsync(text, HostDelivery.Steer, images, null, ToDisplayImages(images), ct);
 
     public Task QueueWithImagesAsync(string text, IReadOnlyList<ChatImage> images, CancellationToken ct) =>
-        images.Count == 0 ? QueueAsync(text, ct) : SubmitAsync(text, HostDelivery.FollowUp, images, null, null, ct);
+        images.Count == 0 ? QueueAsync(text, ct) : SubmitAsync(text, HostDelivery.FollowUp, images, null, ToDisplayImages(images), ct);
 
     private static TuiImage[] ToDisplayImages(IReadOnlyList<ChatImage> images)
     {

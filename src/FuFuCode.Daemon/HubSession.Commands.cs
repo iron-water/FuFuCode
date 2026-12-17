@@ -8,7 +8,7 @@ namespace FuFuCode.Daemon;
 
 /// <summary>
 /// 发送、停止与队列。回合不绑任何连接的取消令牌：只随显式停止或宿主退出结束。
-/// 立即发送要求会话空闲；插话与后续消息要求有回合在跑，避免一条插话在回合交接时悄悄变成后续消息。
+/// 立即发送要求会话空闲；插话与后续消息在回合刚结束或已空闲时自动降级为新回合立即发送。
 /// </summary>
 internal sealed partial class HubSession
 {
@@ -100,50 +100,149 @@ internal sealed partial class HubSession
             }
             probedImages = await ProbeImagesAsync().ConfigureAwait(false);
         }
-        // 刚落定的回合还没放手时，先等它，免得立即发送被误判为忙。
+        // 立即发送要求空闲并占槽；插话/排队在运行中直接挂载，若回合正在收尾或已空闲则自动降级为立即发送。
         IDisposable? acquiredSlot = null;
-        if (args.Delivery == HostDelivery.Immediate)
-        {
-            await _settling.WaitAsync(_lifetime.Token).ConfigureAwait(false);
-            lock (_gate)
-            {
-                if (_closed) throw new InvalidOperationException("会话已卸载。");
-                RequireIdleLocked();
-            }
-            acquiredSlot = await _services.Resources.AcquireTurnSlotAsync(_lifetime.Token).ConfigureAwait(false);
-        }
-
+        var effectiveDelivery = args.Delivery;
         Task submitted;
         Origin origin;
         try
         {
-            if (args.Delivery == HostDelivery.Immediate) _services.Teams?.PrepareTurn(this);
-            lock (_gate)
+            while (true)
             {
-                if (_closed) throw new InvalidOperationException("会话已卸载。");
-                if (expectedRevision is { } expected &&
-                    (_turnRevision != expected || (probedImages is { } p && Session.Chat.CurrentModel != p.Model)))
-                    throw new InvalidOperationException("模型或回合已切换；请重新发送。");
-                if (probedImages is { } checkedImages)
-                    VerifyImagesAllowed(checkedImages.Model, checkedImages.Declared);
-                if (args.Delivery == HostDelivery.Immediate) RequireIdleLocked();
-                else RequireRunningLocked();
-                _turnRevision++;
-                origin = new(client, args.Text.Trim(), args.Delivery);
-                _origins.Add(origin);
-                var wasPending = _workerPending;
-                _workerPending = true;
-                try { submitted = Submit(args, images); }
-                catch
+                Task? waitSettling = null;
+                var needSlot = false;
+                lock (_gate)
                 {
-                    _origins.Remove(origin);
-                    _workerPending = wasPending;
-                    throw;
+                    if (_closed) throw new InvalidOperationException("会话已卸载。");
+                    if (args.Delivery == HostDelivery.Immediate)
+                    {
+                        if (!_settling.IsCompleted)
+                        {
+                            waitSettling = _settling;
+                        }
+                        else
+                        {
+                            RequireIdleLocked();
+                            effectiveDelivery = HostDelivery.Immediate;
+                            if (acquiredSlot is null) needSlot = true;
+                        }
+                    }
+                    else
+                    {
+                        if (_activity == SessionActivity.Cancelling)
+                            throw new InvalidOperationException("正在停止当前回合，暂不接受新消息。");
+                        if (!_settling.IsCompleted)
+                        {
+                            waitSettling = _settling;
+                        }
+                        else if (IsRunningForBusyDeliveryLocked())
+                        {
+                            effectiveDelivery = args.Delivery;
+                        }
+                        else if (_inboundAdmission is not null)
+                        {
+                            throw new InvalidOperationException("会话正在唤醒中，请稍候再发送。");
+                        }
+                        else
+                        {
+                            RequireIdleLocked();
+                            effectiveDelivery = HostDelivery.Immediate;
+                            if (acquiredSlot is null) needSlot = true;
+                        }
+                    }
                 }
-                if (acquiredSlot is not null)
+
+                if (waitSettling is not null)
                 {
-                    ReplaceTurnSlot(acquiredSlot);
+                    acquiredSlot?.Dispose();
                     acquiredSlot = null;
+                    await waitSettling.WaitAsync(_lifetime.Token).ConfigureAwait(false);
+                    continue;
+                }
+                if (needSlot)
+                {
+                    acquiredSlot = await _services.Resources.AcquireTurnSlotAsync(_lifetime.Token).ConfigureAwait(false);
+                    continue;
+                }
+
+                if (effectiveDelivery == HostDelivery.Immediate)
+                    _services.Teams?.PrepareTurn(this);
+
+                var retry = false;
+                lock (_gate)
+                {
+                    if (_closed) throw new InvalidOperationException("会话已卸载。");
+                    if (expectedRevision is { } expected &&
+                        (_turnRevision != expected || (probedImages is { } p && Session.Chat.CurrentModel != p.Model)))
+                        throw new InvalidOperationException("模型或回合已切换；请重新发送。");
+                    if (probedImages is { } checkedImages)
+                        VerifyImagesAllowed(checkedImages.Model, checkedImages.Declared);
+
+                    if (args.Delivery == HostDelivery.Immediate)
+                    {
+                        if (!_settling.IsCompleted)
+                        {
+                            retry = true;
+                        }
+                        else
+                        {
+                            RequireIdleLocked();
+                            effectiveDelivery = HostDelivery.Immediate;
+                        }
+                    }
+                    else
+                    {
+                        if (_activity == SessionActivity.Cancelling)
+                            throw new InvalidOperationException("正在停止当前回合，暂不接受新消息。");
+                        if (!_settling.IsCompleted)
+                        {
+                            retry = true;
+                        }
+                        else if (IsRunningForBusyDeliveryLocked())
+                        {
+                            effectiveDelivery = args.Delivery;
+                        }
+                        else if (_inboundAdmission is not null)
+                        {
+                            throw new InvalidOperationException("会话正在唤醒中，请稍候再发送。");
+                        }
+                        else
+                        {
+                            RequireIdleLocked();
+                            effectiveDelivery = HostDelivery.Immediate;
+                            if (acquiredSlot is null) retry = true;
+                        }
+                    }
+
+                    if (!retry)
+                    {
+                        if (effectiveDelivery != HostDelivery.Immediate && acquiredSlot is not null)
+                        {
+                            acquiredSlot.Dispose();
+                            acquiredSlot = null;
+                        }
+                        var effectiveArgs = effectiveDelivery == args.Delivery
+                            ? args
+                            : args with { Delivery = effectiveDelivery };
+                        _turnRevision++;
+                        origin = new(client, effectiveArgs.Text.Trim(), effectiveDelivery);
+                        _origins.Add(origin);
+                        var wasPending = _workerPending;
+                        _workerPending = true;
+                        try { submitted = Submit(effectiveArgs, images); }
+                        catch
+                        {
+                            _origins.Remove(origin);
+                            _workerPending = wasPending;
+                            throw;
+                        }
+                        if (acquiredSlot is not null)
+                        {
+                            ReplaceTurnSlot(acquiredSlot);
+                            acquiredSlot = null;
+                        }
+                        break;
+                    }
                 }
             }
         }
@@ -176,7 +275,7 @@ internal sealed partial class HubSession
             metadata.TouchSession(Info.Id);
         }
         catch (Exception e) when (e is IOException or InvalidOperationException) { _services.Log.Write($"Touch {Info.Id}: {e.Message}"); }
-        Publish(HostProtocol.Frames.Sent, HostProtocol.ToElement(new HostSent(client, args.Text, args.Delivery, images.Count)));
+        Publish(HostProtocol.Frames.Sent, HostProtocol.ToElement(new HostSent(client, args.Text, effectiveDelivery, images.Count)));
         RefreshState();
     }
 
@@ -242,12 +341,10 @@ internal sealed partial class HubSession
             throw new InvalidOperationException("busy");
     }
 
-    private void RequireRunningLocked()
-    {
-        if (!_workerPending || !_settling.IsCompleted ||
-            _activity is not (SessionActivity.Running or SessionActivity.Compacting or SessionActivity.Retrying))
-            throw new InvalidOperationException("仅能向运行中的会话插话或排队。");
-    }
+    private bool IsRunningForBusyDeliveryLocked() =>
+        _workerPending && _settling.IsCompleted && _activity != SessionActivity.Cancelling &&
+        (_activity is SessionActivity.Running or SessionActivity.Compacting or SessionActivity.Retrying ||
+         (_activity == SessionActivity.Idle && _inboundAdmission is null));
 
     public async Task StopAsync()
     {

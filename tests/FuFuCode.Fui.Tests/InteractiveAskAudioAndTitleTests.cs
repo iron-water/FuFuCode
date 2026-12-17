@@ -22,6 +22,7 @@ internal static class InteractiveAskAudioAndTitleTests
         AskUserToolCardProjection();
         MutedGrayContrastAndNoDoubleDimming();
         await HostElevationHeaderDialogAndRestartAsync();
+        await SteerAndQueueGracefulDegradationAsync();
     }
 
     private static void AudioSynthesizerProducesValidWavForAllPresets()
@@ -616,6 +617,132 @@ internal static class InteractiveAskAudioAndTitleTests
         }
     }
 
+    private static async Task SteerAndQueueGracefulDegradationAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("fui-steer-degrade-");
+        var previousRoot = Environment.GetEnvironmentVariable(AppDataLayout.RootEnvironmentVariable);
+        var layout = new AppDataLayout(Path.Combine(root.FullName, "data"));
+        var credential = "FUFUCODE_STEER_TEST_" + Guid.NewGuid().ToString("N");
+        Environment.SetEnvironmentVariable(AppDataLayout.RootEnvironmentVariable, layout.Root);
+        Environment.SetEnvironmentVariable(credential, "loopback-fixture");
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            var ct = cts.Token;
+            var project = root.CreateSubdirectory("project").FullName;
+            await using var endpoint = new RuntimeTests.Loopback
+            {
+                Models = """{"data":[{"id":"fixture-model","input_modalities":["text","image"]}]}"""
+            };
+            new AppSettingsStore(layout).Update(s => s with
+            {
+                Endpoint = new("fixture", endpoint.Url, "fixture-model", credential)
+            });
+            await using var host = await FuFuCode.Daemon.HostRuntime.StartAsync(new(layout) { ExtensionRoots = [] }, ct);
+            await using var session = await FumoTuiSession.OpenAsync(project, layout.Root, null, false, ct);
+
+            // 1. Steer on an idle session degrades cleanly to a fresh immediate turn (never throws "仅能向运行中的会话插话或排队。").
+            endpoint.When("idle steer", false, RuntimeTests.Frame(new { content = "idle steer ok" }, "stop"));
+            await session.SteerAsync("idle steer", ct);
+            var idleSteerEvents = await RuntimeTests.Settled(session, ct);
+            Require(idleSteerEvents.OfType<TuiEvent.Message>().Any(m => m.Kind == "assistant" && m.Text.Contains("idle steer ok", StringComparison.Ordinal)),
+                "idle SteerAsync degrades to a normal turn and receives assistant reply");
+
+            // 2. Queue on an idle session also degrades cleanly to a fresh immediate turn.
+            endpoint.When("idle queue", false, RuntimeTests.Frame(new { content = "idle queue ok" }, "stop"));
+            await session.QueueAsync("idle queue", ct);
+            var idleQueueEvents = await RuntimeTests.Settled(session, ct);
+            Require(idleQueueEvents.OfType<TuiEvent.Message>().Any(m => m.Kind == "assistant" && m.Text.Contains("idle queue ok", StringComparison.Ordinal)),
+                "idle QueueAsync degrades to a normal turn and receives assistant reply");
+
+            // 3. Immediate follow-up/steer right after SendAsync (before ActivityChanged(Running) propagates) succeeds without error.
+            var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            endpoint.When("rapid first", false, RuntimeTests.Frame(new { content = "rapid-1" }), releaseFirst.Task, RuntimeTests.Frame(new { content = " done" }, "stop"));
+            endpoint.When("rapid second", false, RuntimeTests.Frame(new { content = "rapid-2 ok" }, "stop"));
+            await session.SendAsync("rapid first", ct);
+            await session.QueueAsync("rapid second", ct);
+            releaseFirst.SetResult();
+            var rapidEvents = new List<TuiEvent>();
+            await WaitUntilAsync(() =>
+            {
+                while (session.Events.TryRead(out var ev)) rapidEvents.Add(ev);
+                return rapidEvents.OfType<TuiEvent.Message>().Any(m => m.Kind == "assistant" && m.Text.Contains("rapid-2 ok", StringComparison.Ordinal)) &&
+                       rapidEvents.OfType<TuiEvent.Status>().LastOrDefault() is { Busy: false };
+            }, timeoutMs: 8000);
+
+            // 4. Steer submitted during host worker handoff / _settling waits for settlement and starts cleanly as a new turn.
+            var live = host.Hub.FindLive(session.Id) ?? throw new InvalidOperationException("host live session missing");
+            using var releaseHandoff = new ManualResetEventSlim();
+            var handoffEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void HoldWorker() { handoffEntered.TrySetResult(); releaseHandoff.Wait(ct); }
+            var worker = (IPromptHandledSession)live.Session.Chat;
+            worker.PromptHandled += HoldWorker;
+            Task handoffSteerTask;
+            try
+            {
+                endpoint.When("handoff turn 1", false, RuntimeTests.Frame(new { content = "turn-1 done" }, "stop"));
+                endpoint.When("handoff turn 2", false, RuntimeTests.Frame(new { content = "turn-2 ok" }, "stop"));
+                await session.SendAsync("handoff turn 1", ct);
+                await handoffEntered.Task.WaitAsync(ct);
+                handoffSteerTask = session.SteerAsync("handoff turn 2", ct);
+                await Task.Delay(30, ct);
+                Require(!handoffSteerTask.IsFaulted, "steer during worker handoff does not fault immediately");
+            }
+            finally
+            {
+                worker.PromptHandled -= HoldWorker;
+                releaseHandoff.Set();
+            }
+            await handoffSteerTask.WaitAsync(ct);
+            var handoffEvents = new List<TuiEvent>();
+            await WaitUntilAsync(() =>
+            {
+                while (session.Events.TryRead(out var ev)) handoffEvents.Add(ev);
+                return handoffEvents.OfType<TuiEvent.Message>().Any(m => m.Kind == "assistant" && m.Text.Contains("turn-2 ok", StringComparison.Ordinal)) &&
+                       handoffEvents.OfType<TuiEvent.Status>().LastOrDefault() is { Busy: false };
+            }, timeoutMs: 8000);
+
+            // 5. SteerWithImages on an idle session degrades cleanly and delivers image to model.
+            endpoint.When("idle img steer", false, RuntimeTests.Frame(new { content = "img steer ok" }, "stop"));
+            await session.SteerWithImagesAsync("idle img steer", [ImageAttachmentTests.Png], ct);
+            var imgEvents = await RuntimeTests.Settled(session, ct);
+            Require(imgEvents.OfType<TuiEvent.Message>().Any(m => m.Kind == "assistant" && m.Text.Contains("img steer ok", StringComparison.Ordinal)),
+                "idle SteerWithImagesAsync degrades cleanly to immediate image send");
+
+            // 6. TuiController: Status(Busy: false) arriving while _busyPrompt is in flight must NOT cancel it,
+            //    and /steer <text> while idle executes instead of rejecting.
+            var ctrlSession = new WaveDialogSession();
+            var steerGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            ctrlSession.SteerGate = steerGate;
+            var ui = new TuiController(ctrlSession, CancellationToken.None, dataRoot: root.FullName);
+            ctrlSession.Emit(new TuiEvent.Status("运行中", true));
+            ui.Update();
+            Type(ui, "race steer prompt");
+            ui.Key(new('\r', ConsoleKey.Enter, false, false, true), 20, 0); // Ctrl+Enter -> Steer while busy
+            ui.Update();
+            // Turn 1 settles while the steer RPC is still in flight: must NOT abort _busyPrompt!
+            ctrlSession.Emit(new TuiEvent.Status("已完成", false));
+            ui.Update();
+            steerGate.SetResult();
+            await WaitUntilAsync(() => { ui.Update(); return ui.View().Draft == ""; });
+            Eq("race steer prompt", ctrlSession.LastSteerText, "in-flight busy steer survives Turn 1 settling without cancellation");
+            Require(!ui.View().Lines.Any(l => l.Kind == "error"), "no red error box emitted when turn settles mid-steer");
+
+            // /steer <text> while idle executes directly instead of rejecting with "仅能向运行中的回合插话。".
+            ctrlSession.ExecutedCommands.Clear();
+            Type(ui, "/steer idle slash steer");
+            Submit(ui);
+            await WaitUntilAsync(() => { ui.Update(); return ctrlSession.ExecutedCommands.Contains(("steer", "idle slash steer")); });
+            Require(!ui.View().Lines.Any(l => l.Kind == "error"), "/steer <text> while idle succeeds cleanly without error");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(AppDataLayout.RootEnvironmentVariable, previousRoot);
+            Environment.SetEnvironmentVariable(credential, null);
+            try { root.Delete(true); } catch { }
+        }
+    }
+
     private static void Type(TuiController ui, string text)
     {
         foreach (var ch in text)
@@ -647,7 +774,7 @@ internal static class InteractiveAskAudioAndTitleTests
             throw new InvalidOperationException($"{message}: expected <{expected}>, got <{actual}>");
     }
 
-    private sealed class WaveDialogSession : ITuiSession, IFuiDialogSession, IFuiSessionTitleSession, IFuiSessionSyncSession, IFuiWorkbenchSession, IFuiStatusProvider, IFuiHostControlSession
+    private sealed class WaveDialogSession : ITuiSession, IFuiDialogSession, IFuiSessionTitleSession, IFuiSessionSyncSession, IFuiWorkbenchSession, IFuiStatusProvider, IFuiHostControlSession, IFuiBusyPromptSession
     {
         private readonly Channel<TuiEvent> _events = Channel.CreateUnbounded<TuiEvent>();
         public string Project => @"C:\Projects\FuFuCode";
@@ -664,9 +791,18 @@ internal static class InteractiveAskAudioAndTitleTests
         public int RestartCalls { get; private set; }
         public bool LastRestartForce { get; private set; }
         public PiExtensionUiResponse? LastDialogResponse { get; private set; }
+        public TaskCompletionSource? SteerGate { get; set; }
+        public string? LastSteerText { get; private set; }
+        public List<(string Command, string Argument)> ExecutedCommands { get; } = [];
 
         public void Emit(TuiEvent ev) => _events.Writer.TryWrite(ev);
         public Task SendAsync(string text, CancellationToken ct) => Task.CompletedTask;
+        public async Task SteerAsync(string text, CancellationToken ct)
+        {
+            if (SteerGate is { } gate) await gate.Task.WaitAsync(ct);
+            LastSteerText = text;
+        }
+        public Task QueueAsync(string text, CancellationToken ct) => Task.CompletedTask;
         public Task StopAsync(CancellationToken ct) => Task.CompletedTask;
         public Task RespondAsync(string id, bool allow, CancellationToken ct) => Task.CompletedTask;
         public Task RespondDialogAsync(string id, PiExtensionUiResponse response, CancellationToken ct)
@@ -697,8 +833,11 @@ internal static class InteractiveAskAudioAndTitleTests
         public void MarkAutoTitleAttempted() { }
         public Task<IReadOnlyList<FuiChoice>> ChoicesAsync(string command, CancellationToken ct) =>
             Task.FromResult<IReadOnlyList<FuiChoice>>([]);
-        public Task<FuiActionResult> ExecuteAsync(string command, string argument, CancellationToken ct) =>
-            Task.FromResult(new FuiActionResult("ok"));
+        public Task<FuiActionResult> ExecuteAsync(string command, string argument, CancellationToken ct)
+        {
+            ExecutedCommands.Add((command, argument));
+            return Task.FromResult(new FuiActionResult("ok"));
+        }
         public Task<FuiHostElevationSnapshot> ReadHostElevationAsync(CancellationToken ct) =>
             Task.FromResult(new FuiHostElevationSnapshot(
                 HostElevation.IsCurrentProcessElevated(),

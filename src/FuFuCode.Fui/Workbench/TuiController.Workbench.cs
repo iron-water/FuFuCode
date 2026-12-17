@@ -623,7 +623,7 @@ internal sealed partial class TuiController
         if (_job is not null) { Error("上一项操作尚未结束。"); return false; }
         var isSessionOp = c.Kind == CommandKind.Session || (c.Id == "context" && IsContextSessionSubcommand(argument));
         if (isSessionOp && _active is not IFuiWorkbenchSession) { Error("当前会话未提供此操作。"); return false; }
-        if (c.Id == "steer" && !_busy) { Error("仅能向运行中的回合插话。"); return false; }
+        if (c.Id == "steer" && argument.Length == 0 && !_busy) { Error("仅能向运行中的回合插话。"); return false; }
         var browsing = IsBrowsingSessionCommand(c, argument);
         if (!browsing && (c.Id is ("new" or "resume" or "fork" or "rename" or "model" or "thinking" or "compact" or "kernel")
             || (c.Id == "context" && IsContextExportArgument(argument))))

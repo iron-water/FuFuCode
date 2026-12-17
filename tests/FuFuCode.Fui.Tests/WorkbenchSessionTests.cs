@@ -155,7 +155,7 @@ internal static class WorkbenchSessionTests
                   persistedAfterSwitch.ThinkingLevel == "high",
                 "model switch must persist the new default model and its default thinking tier");
             Check((await parent.ExecuteAsync("usage", "", ct)).Notice!.Contains("输入 未提供"), "empty history fabricated usage");
-            await Reject<InvalidOperationException>(() => parent.ExecuteAsync("queue", "follow", ct));
+            Check((await parent.ExecuteAsync("queue", "", ct)).Notice == "队列为空", "idle queue starts empty");
 
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             api.When("first", false, Frame(new { content = "live" }), release.Task, Frame(new { content = " final" }, "stop") +

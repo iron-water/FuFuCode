@@ -413,20 +413,78 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     }
 
     /// <summary>
-    /// 本地先做与宿主相同的空闲 / 运行中检查给出可读的提示；宿主是最终裁决者。
+    /// 立即发送要求当前空闲；插话与排队在运行中直接挂载，若回合已结束或刚进入收尾则自动降级为新回合立即发送。
     /// 立即发送在请求发出前就标记回合与待显示的图片：宿主可能在应答之前就推来这条用户消息。
     /// </summary>
     private async Task SubmitAsync(string text, HostDelivery delivery, IReadOnlyList<ChatImage>? images,
         IReadOnlyList<string?>? imageHashes, IReadOnlyList<TuiImage>? display, CancellationToken ct)
     {
-        var immediate = delivery == HostDelivery.Immediate;
-        var reserveTurn = immediate && images is not { Count: > 0 };
+        if (delivery == HostDelivery.Immediate)
+        {
+            await SendSingleAttemptAsync(text, HostDelivery.Immediate, images, imageHashes, display, requireIdle: true, ct)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        HostDelivery initialDelivery;
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_closing, this);
             ct.ThrowIfCancellationRequested();
-            if (immediate) EnsureIdleLocked();
-            else EnsureRunningLocked();
+            if (_remote.State.Activity == SessionActivity.Cancelling)
+                throw new InvalidOperationException("正在停止当前回合，暂不接受新消息。");
+            initialDelivery = IsRunningForBusyDeliveryLocked() ? delivery : HostDelivery.Immediate;
+        }
+
+        try
+        {
+            await SendSingleAttemptAsync(text, initialDelivery, images, imageHashes, display, requireIdle: false, ct)
+                .ConfigureAwait(false);
+            if (initialDelivery == HostDelivery.Immediate) AnnounceDegradedImmediateStart();
+            return;
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested && initialDelivery != HostDelivery.Immediate && IsHostNotRunningError(ex))
+        {
+            // 兼容尚未重启的旧 FumoHost：插话/排队撞上回合刚结束时降级为新回合立即发送。
+            try
+            {
+                await SendSingleAttemptAsync(text, HostDelivery.Immediate, images, imageHashes, display, requireIdle: false, ct)
+                    .ConfigureAwait(false);
+                AnnounceDegradedImmediateStart();
+                return;
+            }
+            catch (Exception retryEx) when (!ct.IsCancellationRequested && IsHostBusyError(retryEx))
+            {
+                // 旧宿主刚接收完上一条立即发送、ActivityChanged(Running) 尚未回传的毫秒空窗：短暂让出后重试原投递。
+                await Task.Delay(25, ct).ConfigureAwait(false);
+                await SendSingleAttemptAsync(text, delivery, images, imageHashes, display, requireIdle: false, ct)
+                    .ConfigureAwait(false);
+                return;
+            }
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested && initialDelivery == HostDelivery.Immediate && IsHostBusyError(ex))
+        {
+            // 降级为立即发送期间另一端恰好开了新回合：退回原插话/排队语义挂载上去。
+            await SendSingleAttemptAsync(text, delivery, images, imageHashes, display, requireIdle: false, ct)
+                .ConfigureAwait(false);
+        }
+    }
+
+    private async Task SendSingleAttemptAsync(string text, HostDelivery delivery, IReadOnlyList<ChatImage>? images,
+        IReadOnlyList<string?>? imageHashes, IReadOnlyList<TuiImage>? display, bool requireIdle, CancellationToken ct)
+    {
+        var immediate = delivery == HostDelivery.Immediate;
+        var reserveTurn = immediate && images is not { Count: > 0 };
+        var expectedImages = immediate && display is { Count: > 0 };
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_closing, this);
+            ct.ThrowIfCancellationRequested();
+            if (immediate)
+            {
+                if (requireIdle) EnsureIdleLocked();
+                else FlushSettledLocked();
+            }
             if (reserveTurn)
             {
                 _inflight++;
@@ -434,7 +492,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
                 _sawHostBusy = false;
                 _settledWhileInflight = false;
             }
-            if (immediate) _projection.ExpectUserImages(display);
+            if (expectedImages) _projection.ExpectUserImages(display);
         }
         try
         {
@@ -444,9 +502,9 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         {
             lock (_gate)
             {
+                if (expectedImages) _projection.ExpectUserImages(null);
                 if (reserveTurn)
                 {
-                    _projection.ExpectUserImages(null);
                     _workerPending = _remote.State.Busy;
                     _sawHostBusy = _workerPending;
                 }
@@ -469,6 +527,15 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         }
     }
 
+    private void AnnounceDegradedImmediateStart()
+    {
+        lock (_gate)
+        {
+            if (_closing || _sawHostBusy || !_workerPending) return;
+            _events.Writer.TryWrite(new TuiEvent.Status("运行中", true));
+        }
+    }
+
     private void EnsureIdleLocked()
     {
         var state = _remote.State;
@@ -476,12 +543,24 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
             throw new InvalidOperationException("会话仍在运行；请使用 /queue 排队或 /steer 插话。");
     }
 
-    private void EnsureRunningLocked()
+    private bool IsRunningForBusyDeliveryLocked()
     {
-        if (!_workerPending || _settled is not null ||
-            _remote.State.Activity is not (SessionActivity.Running or SessionActivity.Compacting or SessionActivity.Retrying))
-            throw new InvalidOperationException("仅能向运行中的会话插话或排队。");
+        var state = _remote.State;
+        if (_settled is not null || state.Activity == SessionActivity.Cancelling)
+            return false;
+        if (state.Activity is SessionActivity.Running or SessionActivity.Compacting or SessionActivity.Retrying)
+            return _workerPending || state.Busy;
+        // 刚提交完上一条立即发送、宿主尚未推回 ActivityChanged(Running) 时仍视为运行中，避免误报。
+        return (_workerPending || state.Busy) && state.Activity == SessionActivity.Idle;
     }
+
+    private static bool IsHostBusyError(Exception ex) =>
+        ex is HostRequestException { Error: "busy" } ||
+        ex.InnerException is HostRequestException { Error: "busy" };
+
+    private static bool IsHostNotRunningError(Exception ex) =>
+        (ex is HostRequestException hre && hre.Error.Contains("仅能向运行中的会话插话或排队", StringComparison.Ordinal)) ||
+        (ex.InnerException is HostRequestException inner && inner.Error.Contains("仅能向运行中的会话插话或排队", StringComparison.Ordinal));
 
     public async Task<FuiDequeuedPrompt?> DequeueLastAsync(CancellationToken ct)
     {

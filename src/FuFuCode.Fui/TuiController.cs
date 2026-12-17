@@ -455,7 +455,6 @@ internal sealed partial class TuiController
                         _stopping = false;
                         _liveThinkingLine = null;
                         _liveWorkingLabel = null;
-                        CancelPendingBusyPrompt();
                     }
                     else
                     {

@@ -378,12 +378,28 @@ internal static class RuntimeTests
                 Check(e is not TuiEvent.Status { Busy: false }, "FUI announced idle while an ordinary submission would still be queued");
             await Reject<InvalidOperationException>(() => session.SendAsync("must not queue", ct));
             await Reject<InvalidOperationException>(() => session.SendWithImagesAsync("", [ImageAttachmentTests.Png], ct));
-            await Reject<InvalidOperationException>(() => session.ExecuteAsync("queue", "missed turn", ct));
-            await Reject<InvalidOperationException>(() => session.ExecuteAsync("steer", "missed turn", ct));
+            // Steer/queue during worker handoff waits for settlement and starts a fresh turn instead of rejecting.
+            endpoint.When("handoff steer", false, Frame(new { content = "handoff steer ran" }, "stop"));
+            var degradedSteer = session.ExecuteAsync("steer", "handoff steer", ct);
             Check((await session.ExecuteAsync("queue", "", ct)).Notice == "队列为空", "submission after turn settlement entered the queue");
+            worker.PromptHandled -= HoldWorker;
+            release.Set();
+            await degradedSteer;
         }
         finally { worker.PromptHandled -= HoldWorker; release.Set(); }
-        await Settled(session, ct);
+        var handoffEvents = new List<TuiEvent>();
+        while (session.Events.TryRead(out var ev)) handoffEvents.Add(ev);
+        if (!handoffEvents.OfType<TuiEvent.Message>().Any(m => m.Text == "handoff steer ran"))
+        {
+            handoffEvents.AddRange(await Until(session, e => e is TuiEvent.Message { Text: "handoff steer ran" }, ct, endpoint));
+            handoffEvents.AddRange(await Settled(session, ct));
+        }
+        else if (handoffEvents.OfType<TuiEvent.Status>().LastOrDefault() is not { Busy: false })
+        {
+            handoffEvents.AddRange(await Settled(session, ct));
+        }
+        Check(handoffEvents.OfType<TuiEvent.Message>().Any(m => m.Text == "handoff steer ran"),
+            "steer submitted during worker handoff degraded to a fresh turn");
         endpoint.When("next ordinary turn", false, Frame(new { content = "next turn ran" }, "stop"));
         await session.SendAsync("next ordinary turn", ct);
         Check((await Settled(session, ct)).OfType<TuiEvent.Message>().Any(m => m.Text == "next turn ran"),
