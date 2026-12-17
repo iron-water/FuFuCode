@@ -161,7 +161,8 @@ public sealed partial class WorkbenchSectionsView : UserControl
             case "functions.floating": RenderFloating(vm, rows); break;
             case "browser": RenderBrowserSettings(vm, rows); break;
             case "terminal" or "files": RenderFeatureStatus(vm, rows); break;
-            default: RenderConfig(vm, rows); break;
+            case "config": RenderConfig(vm, rows); break;
+            default: break;
         }
         _rows = rows;
         _builtPage = Page;
