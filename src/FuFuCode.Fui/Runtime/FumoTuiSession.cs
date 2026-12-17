@@ -290,6 +290,27 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         }
     }
 
+    private static bool ShouldSkipForContinue(AppDataLayout layout, SessionRecord record)
+    {
+        var path = NativeSessionFactory.SessionFilePath(layout, record.ProjectId, record.Id);
+        if (!File.Exists(path))
+            return string.IsNullOrWhiteSpace(record.Name) && string.IsNullOrWhiteSpace(record.FilePath);
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
+                64 * 1024, FileOptions.SequentialScan);
+            var summary = KernelEventLog.InspectSummary(stream);
+            if (summary.MessageCount == 0 && string.IsNullOrWhiteSpace(record.Name))
+                return true;
+            // 跳过从未与人类直接对话过的团队子成员（仅含非人类入站），避免 --continue 落到自动调集的子代理上。
+            return summary.HasNonHumanInbound && !summary.HasHumanMessage;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private static SessionRecord? SelectSession(FumoClientRuntime runtime, string project,
         string? id, bool resumeLatest, bool allowOtherProjects = false)
     {
@@ -329,14 +350,15 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
                 throw new DirectoryNotFoundException($"会话所属项目目录已不存在：{recordProject.Path}");
             return record;
         }
-        // ListSessions is ordered by last_opened_utc. Skip known-empty ghost sessions so --continue
-        // lands on a real conversation, while never hiding corrupt or missing persisted files.
+        // ListSessions is ordered by last_opened_utc. Skip known-empty ghost sessions and untouched
+        // non-human team members so --continue lands on a real conversation, while never hiding
+        // corrupt or missing persisted files.
         if (owner is not null)
         {
             var candidates = metadata.ListSessions(owner.Id)
                 .Where(record => record.Backend == BackendId.NativeCSharp)
                 .ToArray();
-            var nonEmpty = candidates.FirstOrDefault(record => !IsKnownEmptySession(runtime.Layout, record));
+            var nonEmpty = candidates.FirstOrDefault(record => !ShouldSkipForContinue(runtime.Layout, record));
             if (nonEmpty is not null) return nonEmpty;
             var fallback = candidates.FirstOrDefault();
             if (fallback is not null) return fallback;

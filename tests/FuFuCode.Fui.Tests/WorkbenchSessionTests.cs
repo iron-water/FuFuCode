@@ -334,6 +334,8 @@ internal static class WorkbenchSessionTests
             try { await nextLaunch.ExecuteAsync("model", "vendor/multi-model persistent", ct); }
             catch (ArgumentException) { badEffortRejected = true; }
             Check(badEffortRejected, "/model rejects effort not declared by target model");
+
+            await VerifyResumeHidesUntouchedTeamMembersAsync(nextLaunch, project, layout, metadata, api, active, ct);
         }
         finally
         {
@@ -417,6 +419,87 @@ internal static class WorkbenchSessionTests
             }
         }
         finally { await ui.FinishAsync(); }
+    }
+
+    private static async Task VerifyResumeHidesUntouchedTeamMembersAsync(
+        FumoTuiSession rootSession,
+        string project,
+        AppDataLayout layout,
+        DesktopMetadataStore metadata,
+        Loopback api,
+        List<ITuiSession> active,
+        CancellationToken ct)
+    {
+        api.When("root-human-turn", false, Frame(new { content = "root ok" }, "stop"));
+        api.When("worker-audit-task", false, Frame(new { content = "worker audit finished" }, "stop"));
+        api.When("human-followup-to-worker", false, Frame(new { content = "worker answered human" }, "stop"));
+
+        await rootSession.SendAsync("root-human-turn", ct);
+        await Settled(rootSession, ct);
+
+        var teamClient = ((IFuiExtensionSession)rootSession).TeamClient!;
+        var summoned = await teamClient.TeamAsync(new FuFuCode.Core.Hosting.TeamCommand(
+            "summon",
+            MemberId: rootSession.Id,
+            Goal: "审查简历过滤",
+            Tasks: [new FuFuCode.Core.Hosting.TeamTask("worker-audit-task", Name: "未对话子成员", Workspace: "shared_ro")]), ct);
+        var childId = summoned.CreatedMemberIds!.Single();
+        var teamId = summoned.Teams.Single().Id;
+
+        // 等子成员在宿主内跑完（仅收到操作者入站，人类从未与该子成员对话）。
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(15);
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            var snap = await teamClient.TeamAsync(new FuFuCode.Core.Hosting.TeamCommand("status", TeamId: teamId), ct);
+            var member = snap.Teams.Single().Members.Single(m => m.Id == childId);
+            if (member.State == "idle") break;
+            await Task.Delay(30, ct);
+        }
+
+        // 同时构造一条已不在活跃团队里的历史孤儿非人类入站会话。
+        var owner = metadata.GetOrCreateProject(project);
+        var orphan = metadata.CreateSession(owner, "历史未对话成员");
+        var orphanPath = NativeSessionFactory.SessionFilePath(layout, owner.Id, orphan.Id);
+        var orphanLog = new KernelEventLog();
+        orphanLog.Bind(orphanPath);
+        orphanLog.DeliverInbound(new("old-op", rootSession.Id, "旧团队任务", InboundAuthority.Operator, InboundDelivery.Wake));
+        orphanLog.Append(new("message", new PureAgentMessage(PureAgentRole.User, "[操作者指令，受当前授权限制] {\"From\":\"root\",\"Id\":\"old-op\",\"Body\":\"旧团队任务\"}"))
+        {
+            ConsumedInboundId = "old-op"
+        });
+        orphanLog.Append(new("message", new PureAgentMessage(PureAgentRole.Assistant, "done")));
+        metadata.UpdateSessionFile(orphan.Id, orphanPath);
+
+        // 1) 默认 /resume 隐藏未与人类对话过的团队子成员与历史孤儿非人类入站会话，但保留主会话。
+        var defaultResume = await rootSession.ChoicesAsync("resume", ct);
+        Check(defaultResume.Any(c => c.Value == rootSession.Id), "default /resume keeps human root session");
+        Check(defaultResume.All(c => c.Value != childId), "default /resume hides untouched active team child");
+        Check(defaultResume.All(c => c.Value != orphan.Id), "default /resume hides untouched historical non-human session");
+
+        // 2) /resume all 仍可查看这些团队成员，并标注为团队成员。
+        var allResume = await rootSession.ChoicesAsync("resume-all", ct);
+        var childAllChoice = allResume.FirstOrDefault(c => c.Value == childId);
+        Check(childAllChoice is not null && childAllChoice.Detail?.Contains("团队成员", StringComparison.Ordinal) == true,
+            "/resume all keeps untouched team child accessible and labeled");
+        Check(allResume.Any(c => c.Value == orphan.Id && c.Detail?.Contains("团队成员", StringComparison.Ordinal) == true),
+            "/resume all keeps untouched historical non-human session accessible");
+
+        // 3) --continue 跳过最新但未对话过的团队子成员/孤儿会话，落回真实人类会话。
+        await using (var continued = await FumoTuiSession.OpenAsync(project, layout.Root, null, resumeLatest: true, ct))
+        {
+            Check(continued.Id != childId && continued.Id != orphan.Id,
+                $"--continue must skip untouched team members, landed on {continued.Id}");
+        }
+
+        // 4) 显式按 ID 打开子成员并由人类直接发送消息后，该子成员应立即出现在默认 /resume 列表中。
+        var childOpened = await FumoTuiSession.OpenAsync(project, layout.Root, childId, resumeLatest: false, ct);
+        active.Add(childOpened);
+        await childOpened.SendAsync("human-followup-to-worker", ct);
+        await Settled(childOpened, ct);
+
+        var resumeAfterHumanChat = await rootSession.ChoicesAsync("resume", ct);
+        Check(resumeAfterHumanChat.Any(c => c.Value == childId),
+            "team child appears in default /resume once the human actually talks to it");
     }
 
     private sealed class CountingExtension : IExtension

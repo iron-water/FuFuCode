@@ -2,14 +2,21 @@ using System.Text.Json;
 
 namespace FuFuCode.Core;
 
-public sealed record SessionSummaryEntry(long Length, long LastWriteTicksUtc, bool Readable, int Count, string? Preview);
+public sealed record SessionSummaryEntry(
+    long Length,
+    long LastWriteTicksUtc,
+    bool Readable,
+    int Count,
+    string? Preview,
+    bool HasHumanMessage = false,
+    bool HasNonHumanInbound = false);
 
 /// <summary>
 /// 历史检索的日志摘要缓存。读取方按文件长度和最后写入时间校验，失效时重新扫描事件日志。
 /// </summary>
 public static class SessionSummaryCache
 {
-    private const string Key = "session:summaries:v1";
+    private const string Key = "session:summaries:v2";
 
     public static Dictionary<string, SessionSummaryEntry> Load(DesktopMetadataStore store)
     {

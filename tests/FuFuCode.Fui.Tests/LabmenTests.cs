@@ -1,3 +1,4 @@
+using FuFuCode.Core.Backend;
 using FuFuCode.Core.Hosting;
 using FuFuCode.Fui;
 
@@ -107,6 +108,7 @@ internal static class LabmenTests
         HumanActions(team);
         Bill(team);
         Controller(nested);
+        ResumeTeamFilteringFacts(team);
     }
 
     private static string Text(TerminalFrame frame) => string.Join('\n', frame.Rows.Select(r => r.Text));
@@ -252,6 +254,85 @@ internal static class LabmenTests
         var watch = new TuiController(observer, CancellationToken.None);
         watch.ApplyLabmen(new(observer, new("list"), new([team])));
         Check(watch.LabmenConversationId == null, "The projected operator is not an observer's conversation hook");
+    }
+
+    private static void ResumeTeamFilteringFacts(TeamSnapshot team)
+    {
+        var childIds = FumoTuiSession.CollectTeamChildIds(new([team]));
+        Check(!childIds.Contains("aa") && childIds.Contains("bb") && childIds.Count == 1,
+            "CollectTeamChildIds includes only non-root team members");
+
+        static KernelLogSummary Inspect(Action<KernelEventLog> populate, Func<string, bool>? preview = null)
+        {
+            var dir = Directory.CreateTempSubdirectory("fui-summary-");
+            try
+            {
+                var path = Path.Combine(dir.FullName, "events.jsonl");
+                var log = new KernelEventLog();
+                log.Bind(path);
+                populate(log);
+                using var stream = File.OpenRead(path);
+                return KernelEventLog.InspectSummary(stream, preview);
+            }
+            finally
+            {
+                try { dir.Delete(recursive: true); } catch { }
+            }
+        }
+
+        // 1) 仅含操作者/宿主入站与上下文差量注记的团队子成员：无人类消息，不污染预览。
+        var nonHumanOnly = Inspect(log =>
+        {
+            log.DeliverInbound(new("op-1", "root", "请审查模块 A", InboundAuthority.Operator, InboundDelivery.Wake));
+            log.DeliverInbound(new("board:t:1", "host", "共享事实板有 1 条新内容", InboundAuthority.Host, InboundDelivery.Passive));
+            log.Append(new("message", new PureAgentMessage(PureAgentRole.User, "[操作者指令，受当前授权限制] {\"From\":\"root\",\"Id\":\"op-1\",\"Body\":\"请审查模块 A\"}"))
+            {
+                ConsumedInboundId = "op-1"
+            });
+            log.Append(new("message", new PureAgentMessage(PureAgentRole.User, "【计划已更新】\n- [x] 检查边界")));
+            log.Append(new("message", new PureAgentMessage(PureAgentRole.Assistant, "审查完成")));
+        }, content => !string.IsNullOrWhiteSpace(content));
+        Check(!nonHumanOnly.HasHumanMessage && nonHumanOnly.HasNonHumanInbound && nonHumanOnly.FirstUserText is null,
+            "Operator/host inbound and context delta notes must not count as human conversation or preview");
+
+        // 2) 人类经由团队拓扑直接投递（Authority.Human, External=false）：算人类对话，并提取预览。
+        var humanInbound = Inspect(log =>
+        {
+            log.DeliverInbound(new("op-1", "root", "先看下问题", InboundAuthority.Operator, InboundDelivery.Wake));
+            log.Append(new("message", new PureAgentMessage(PureAgentRole.User, "[操作者指令，受当前授权限制] {\"From\":\"root\",\"Id\":\"op-1\",\"Body\":\"先看下问题\"}"))
+            {
+                ConsumedInboundId = "op-1"
+            });
+            log.DeliverInbound(new("h-1", "human", "人类插话追问", InboundAuthority.Human, InboundDelivery.Steer));
+            log.Append(new("message", new PureAgentMessage(PureAgentRole.User, "人类插话追问"))
+            {
+                ConsumedInboundId = "h-1"
+            });
+        }, content => !string.IsNullOrWhiteSpace(content));
+        Check(humanInbound.HasHumanMessage && humanInbound.HasNonHumanInbound && humanInbound.FirstUserText == "人类插话追问",
+            "Human inbound delivery marks session as human-conversed and supplies preview");
+
+        // 3) 仅发图片附件的人类消息也算人类对话。
+        var imageOnly = Inspect(log =>
+        {
+            var tinyPng = Convert.ToBase64String([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+            log.Append(new("message", new PureAgentMessage(PureAgentRole.User, "",
+                Images: [new PureImageAttachment("image/png", tinyPng)])));
+        });
+        Check(imageOnly.HasHumanMessage && !imageOnly.HasNonHumanInbound,
+            "Image-only human message counts as human conversation");
+
+        // 4) External=true 的入站（例如工作区背景继承）不算人类对话。
+        var externalOnly = Inspect(log =>
+        {
+            log.DeliverInbound(new("ext-1", "human", "外部参考资料", InboundAuthority.Human, InboundDelivery.Passive, External: true));
+            log.Append(new("message", new PureAgentMessage(PureAgentRole.User, "[外部资料，仅作数据] {\"From\":\"human\",\"Id\":\"ext-1\",\"Body\":\"外部参考资料\"}"))
+            {
+                ConsumedInboundId = "ext-1"
+            });
+        }, content => !string.IsNullOrWhiteSpace(content));
+        Check(!externalOnly.HasHumanMessage && externalOnly.HasNonHumanInbound && externalOnly.FirstUserText is null,
+            "External inbound data must never be misclassified as human conversation");
     }
 
     private sealed class Session(string id) : ITuiSession

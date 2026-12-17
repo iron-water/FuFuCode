@@ -212,8 +212,26 @@ internal sealed partial class FumoTuiSession
     private async Task<IReadOnlyList<FuiChoice>> SessionChoicesAsync(bool includeMissing, CancellationToken ct)
     {
         // 宿主里正在跑的会话，以及仍由其他端（桌面端）按回合锁持有的会话，都标成「其他端运行中」。
-        var hostBusy = (await LiveSessionsAsync(_runtime, ct)).Where(s => s.Busy).Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
-        return SessionChoices(includeMissing, hostBusy);
+        var liveTask = LiveSessionsAsync(_runtime, ct);
+        var teamsTask = _runtime.Teams.TeamAsync(new("list"), ct);
+        await Task.WhenAll(liveTask, teamsTask);
+        var hostBusy = liveTask.Result.Where(s => s.Busy).Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
+        var teamChildren = CollectTeamChildIds(teamsTask.Result);
+        return SessionChoices(includeMissing, hostBusy, teamChildren);
+    }
+
+    internal static HashSet<string> CollectTeamChildIds(TeamResult snapshot)
+    {
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var team in snapshot.Teams)
+        {
+            foreach (var member in team.Members)
+            {
+                if (!string.IsNullOrWhiteSpace(member.OperatorId))
+                    ids.Add(member.Id);
+            }
+        }
+        return ids;
     }
 
     private sealed record UncachedSessionInspect(int CandidateIndex, string SessionId, string FilePath, long Length, long LastWriteTicksUtc);
@@ -221,7 +239,8 @@ internal sealed partial class FumoTuiSession
     // Cache valid & invalid .jsonl summaries by (Length, LastWriteTimeUtc.Ticks) in RAM and desktop.db so /resume avoids re-scanning unchanged multi-MB logs.
     private static readonly ConcurrentDictionary<string, SessionSummaryEntry> SummaryCache = new(StringComparer.OrdinalIgnoreCase);
 
-    private IReadOnlyList<FuiChoice> SessionChoices(bool includeMissing, IReadOnlySet<string> hostBusy)
+    private IReadOnlyList<FuiChoice> SessionChoices(bool includeMissing, IReadOnlySet<string> hostBusy,
+        IReadOnlySet<string> teamChildren)
     {
         var metadata = _runtime.Metadata;
         var projects = metadata.ListProjects().ToDictionary(p => p.Id, StringComparer.Ordinal);
@@ -336,8 +355,14 @@ internal sealed partial class FumoTuiSession
         {
             var record = item.Record;
             var summary = item.Summary;
+            var isTeamChild = teamChildren.Contains(record.Id);
+            // 未与人类直接对话过的团队子成员（含刚创建尚未落盘消息的成员，以及仅由操作者/宿主/成员入站驱动的会话）
+            // 默认不占用 /resume 列表，以免淹没用户自己的对话；仍可通过 /resume all（Tab）或 /team 拓扑打开。
+            var isUntouchedTeamMember = !summary.HasHumanMessage &&
+                (isTeamChild || (item.Exists && summary.Readable && summary.HasNonHumanInbound));
             if (!includeMissing && record.Id != Id && (!item.Exists || !summary.Readable ||
-                (summary.Count == 0 && string.IsNullOrWhiteSpace(record.Name)))) continue;
+                (summary.Count == 0 && string.IsNullOrWhiteSpace(record.Name)) ||
+                isUntouchedTeamMember)) continue;
 
             var shortId = record.Id[..Math.Min(8, record.Id.Length)];
             var name = string.IsNullOrWhiteSpace(record.Name)
@@ -352,6 +377,8 @@ internal sealed partial class FumoTuiSession
                 : !item.Exists ? "空会话"
                 : !summary.Readable ? "历史不可读"
                 : $"{summary.Count} 条消息";
+            if (record.Id != Id && (isTeamChild || isUntouchedTeamMember))
+                state = $"团队成员 · {state}";
             var detail = $"{state} · {record.LastOpened.ToLocalTime():g} · {shortId} · {item.Proj.Path}";
             var search = $"{record.Name} {summary.Preview} {project} {item.Proj.Path} {record.Id}";
             choices.Add(new(record.Id, label, detail, SearchText: search));
@@ -369,10 +396,16 @@ internal sealed partial class FumoTuiSession
             string? preview = null;
             if (parsed.FirstUserText is { Length: > 0 } rawPreview)
             {
+                if (BackgroundCommandNotificationParser.TrySplit(rawPreview, out var segments) &&
+                    segments.FirstOrDefault(s => s.Kind == "user").Text is { Length: > 0 } unwrapped)
+                {
+                    rawPreview = unwrapped;
+                }
                 var line = TerminalText.SingleLine(rawPreview).Trim();
                 if (line.Length > 0) preview = line.Length <= 42 ? line : line[..42] + "…";
             }
-            var summary = new SessionSummaryEntry(length, lastWriteTicksUtc, Readable: true, parsed.MessageCount, preview);
+            var summary = new SessionSummaryEntry(length, lastWriteTicksUtc, Readable: true, parsed.MessageCount, preview,
+                parsed.HasHumanMessage, parsed.HasNonHumanInbound);
             SummaryCache[path] = summary;
             return summary;
         }

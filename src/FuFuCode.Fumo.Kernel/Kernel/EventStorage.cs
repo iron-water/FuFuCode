@@ -5,7 +5,12 @@ using System.Text.Json.Serialization;
 
 namespace FuFuCode.Core.Backend;
 
-public sealed record KernelLogSummary(long EventCount, int MessageCount, string? FirstUserText);
+public sealed record KernelLogSummary(
+    long EventCount,
+    int MessageCount,
+    string? FirstUserText,
+    bool HasHumanMessage = false,
+    bool HasNonHumanInbound = false);
 
 [JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(KernelEvent))]
@@ -156,6 +161,9 @@ public sealed partial class KernelEventLog
             long count = 0;
             var messages = 0;
             string? preview = null;
+            HashSet<string>? humanInboundIds = null;
+            var hasHumanMessage = false;
+            var hasNonHumanInbound = false;
             var lineLength = 0;
 
             while (true)
@@ -189,7 +197,8 @@ public sealed partial class KernelEventLog
                         lineSpan = lineSpan[..^1];
                     if (count == 0 && lineSpan.Length >= 3 && lineSpan[0] == 0xEF && lineSpan[1] == 0xBB && lineSpan[2] == 0xBF)
                         lineSpan = lineSpan[3..];
-                    InspectSummaryLine(lineSpan, ref after, ref count, ref messages, ref preview, isPreviewCandidate);
+                    InspectSummaryLine(lineSpan, ref after, ref count, ref messages, ref preview,
+                        ref humanInboundIds, ref hasHumanMessage, ref hasNonHumanInbound, isPreviewCandidate);
                     chunk = chunk[(nl + 1)..];
                 }
             }
@@ -199,10 +208,11 @@ public sealed partial class KernelEventLog
                 var span = lineBuffer.AsSpan(0, lineLength);
                 if (count == 0 && span.Length >= 3 && span[0] == 0xEF && span[1] == 0xBB && span[2] == 0xBF)
                     span = span[3..];
-                InspectSummaryLine(span, ref after, ref count, ref messages, ref preview, isPreviewCandidate);
+                InspectSummaryLine(span, ref after, ref count, ref messages, ref preview,
+                    ref humanInboundIds, ref hasHumanMessage, ref hasNonHumanInbound, isPreviewCandidate);
             }
 
-            return new(count, messages, preview);
+            return new(count, messages, preview, hasHumanMessage, hasNonHumanInbound);
         }
         finally
         {
@@ -229,7 +239,8 @@ public sealed partial class KernelEventLog
     }
 
     private static void InspectSummaryLine(ReadOnlySpan<byte> utf8Line, ref long after, ref long count,
-        ref int messages, ref string? preview, Func<string, bool>? isPreviewCandidate)
+        ref int messages, ref string? preview, ref HashSet<string>? humanInboundIds,
+        ref bool hasHumanMessage, ref bool hasNonHumanInbound, Func<string, bool>? isPreviewCandidate)
     {
         if (utf8Line.IsEmpty) throw new JsonException("事件日志包含空行。");
         var reader = new Utf8JsonReader(utf8Line, new JsonReaderOptions
@@ -245,8 +256,13 @@ public sealed partial class KernelEventLog
         long sequence = 0;
         long generation = 0;
         var userRole = false;
+        var hasImages = false;
         string? candidateContent = null;
-        var extractPreview = preview is null && isPreviewCandidate is not null;
+        string? consumedInboundId = null;
+        var hasInbound = false;
+        string? inboundId = null;
+        var inboundHumanDirect = false;
+        var inspectMessage = !hasHumanMessage || (preview is null && isPreviewCandidate is not null);
 
         while (reader.Read())
         {
@@ -283,11 +299,32 @@ public sealed partial class KernelEventLog
                 else
                     reader.Skip();
             }
-            else if (extractPreview && reader.ValueTextEquals("Message"u8))
+            else if (reader.ValueTextEquals("Inbound"u8))
+            {
+                if (!reader.Read()) throw new JsonException("Inbound 值不完整。");
+                if (reader.TokenType == JsonTokenType.StartObject)
+                {
+                    hasInbound = true;
+                    ReadInboundMetaFields(ref reader, out inboundId, out inboundHumanDirect);
+                }
+                else
+                {
+                    reader.Skip();
+                }
+            }
+            else if (reader.ValueTextEquals("ConsumedInboundId"u8))
+            {
+                if (!reader.Read()) throw new JsonException("ConsumedInboundId 值不完整。");
+                if (reader.TokenType == JsonTokenType.String)
+                    consumedInboundId = reader.GetString();
+                else
+                    reader.Skip();
+            }
+            else if (inspectMessage && reader.ValueTextEquals("Message"u8))
             {
                 if (!reader.Read()) throw new JsonException("Message 值不完整。");
                 if (reader.TokenType == JsonTokenType.StartObject)
-                    ReadUserPreviewFields(ref reader, out userRole, out candidateContent);
+                    ReadUserPreviewFields(ref reader, out userRole, out candidateContent, out hasImages);
                 else
                     reader.Skip();
             }
@@ -304,21 +341,108 @@ public sealed partial class KernelEventLog
             throw new InvalidDataException("事件日志格式或序号无效；原文件未改动。");
 
         count++;
+        if (hasInbound)
+        {
+            if (inboundHumanDirect)
+            {
+                hasHumanMessage = true;
+                if (!string.IsNullOrEmpty(inboundId))
+                    (humanInboundIds ??= new HashSet<string>(StringComparer.Ordinal)).Add(inboundId);
+            }
+            else
+            {
+                hasNonHumanInbound = true;
+            }
+        }
+
         if (isMessage)
         {
             messages++;
-            if (preview is null && userRole && candidateContent is not null &&
-                (isPreviewCandidate is null || isPreviewCandidate(candidateContent)))
+            if (userRole)
             {
-                preview = candidateContent;
+                if (consumedInboundId is not null)
+                {
+                    if (humanInboundIds?.Contains(consumedInboundId) == true)
+                    {
+                        hasHumanMessage = true;
+                        if (preview is null && candidateContent is not null &&
+                            (isPreviewCandidate is null || isPreviewCandidate(candidateContent)))
+                        {
+                            preview = candidateContent;
+                        }
+                    }
+                    else
+                    {
+                        hasNonHumanInbound = true;
+                    }
+                }
+                else
+                {
+                    if (hasImages)
+                        hasHumanMessage = true;
+                    if (candidateContent is not null && !IsInternalUserNote(candidateContent) &&
+                        (isPreviewCandidate is null || isPreviewCandidate(candidateContent)))
+                    {
+                        hasHumanMessage = true;
+                        preview ??= candidateContent;
+                    }
+                }
             }
         }
     }
 
-    private static void ReadUserPreviewFields(ref Utf8JsonReader reader, out bool userRole, out string? content)
+    private static void ReadInboundMetaFields(ref Utf8JsonReader reader, out string? id, out bool humanDirect)
+    {
+        id = null;
+        var isHumanAuthority = false;
+        var external = false;
+        while (reader.Read())
+        {
+            if (reader.TokenType == JsonTokenType.EndObject)
+            {
+                humanDirect = isHumanAuthority && !external;
+                return;
+            }
+            if (reader.TokenType != JsonTokenType.PropertyName)
+                throw new JsonException("Inbound 对象格式无效。");
+
+            if (reader.ValueTextEquals("Id"u8))
+            {
+                if (!reader.Read()) throw new JsonException("Inbound.Id 值不完整。");
+                if (reader.TokenType == JsonTokenType.String) id = reader.GetString();
+                else reader.Skip();
+            }
+            else if (reader.ValueTextEquals("Authority"u8))
+            {
+                if (!reader.Read()) throw new JsonException("Inbound.Authority 值不完整。");
+                isHumanAuthority = reader.TokenType == JsonTokenType.Number
+                    ? reader.TryGetInt32(out var auth) && auth == (int)InboundAuthority.Human
+                    : reader.TokenType == JsonTokenType.String && reader.ValueTextEquals("Human"u8);
+                if (reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray) reader.Skip();
+            }
+            else if (reader.ValueTextEquals("External"u8))
+            {
+                if (!reader.Read()) throw new JsonException("Inbound.External 值不完整。");
+                if (reader.TokenType == JsonTokenType.True) external = true;
+                else if (reader.TokenType == JsonTokenType.False) external = false;
+                else reader.Skip();
+            }
+            else
+            {
+                if (!reader.Read()) throw new JsonException("Inbound 字段值不完整。");
+                reader.Skip();
+            }
+        }
+        throw new JsonException("Inbound 对象未闭合。");
+    }
+
+    private static void ReadUserPreviewFields(ref Utf8JsonReader reader, out bool userRole, out string? content,
+        out bool hasImages)
     {
         userRole = false;
         content = null;
+        hasImages = false;
+        var seenRole = false;
         while (reader.Read())
         {
             if (reader.TokenType == JsonTokenType.EndObject) return;
@@ -328,18 +452,43 @@ public sealed partial class KernelEventLog
             if (reader.ValueTextEquals("Role"u8))
             {
                 if (!reader.Read()) throw new JsonException("Role 值不完整。");
+                seenRole = true;
                 userRole = reader.TokenType == JsonTokenType.Number
                     ? reader.TryGetInt32(out var role) && role == (int)PureAgentRole.User
                     : reader.TokenType == JsonTokenType.String && reader.ValueTextEquals("User"u8);
                 if (reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray) reader.Skip();
             }
-            else if (reader.ValueTextEquals("Content"u8))
+            else if ((!seenRole || userRole) && reader.ValueTextEquals("Content"u8))
             {
                 if (!reader.Read()) throw new JsonException("Content 值不完整。");
                 if (reader.TokenType == JsonTokenType.String)
                     content = reader.GetString();
                 else
                     reader.Skip();
+            }
+            else if ((!seenRole || userRole) && reader.ValueTextEquals("Images"u8))
+            {
+                if (!reader.Read()) throw new JsonException("Images 值不完整。");
+                if (reader.TokenType == JsonTokenType.StartArray)
+                {
+                    if (!reader.Read()) throw new JsonException("Images 数组不完整。");
+                    if (reader.TokenType != JsonTokenType.EndArray)
+                    {
+                        hasImages = true;
+                        var depth = 1;
+                        while (depth > 0)
+                        {
+                            if (reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray)
+                                reader.Skip();
+                            if (!reader.Read()) throw new JsonException("Images 数组未闭合。");
+                            if (reader.TokenType == JsonTokenType.EndArray) depth--;
+                        }
+                    }
+                }
+                else
+                {
+                    reader.Skip();
+                }
             }
             else
             {
@@ -348,6 +497,32 @@ public sealed partial class KernelEventLog
             }
         }
         throw new JsonException("Message 对象未闭合。");
+    }
+
+    private static bool IsInternalUserNote(string content)
+    {
+        if (string.IsNullOrWhiteSpace(content)) return true;
+        if (content.StartsWith("【工作区】\n", StringComparison.Ordinal) ||
+            content.StartsWith("【工作区】\r\n", StringComparison.Ordinal) ||
+            content.StartsWith("【计划已更新】\n", StringComparison.Ordinal) ||
+            content.StartsWith("【计划已更新】\r\n", StringComparison.Ordinal) ||
+            content.StartsWith("【技能目录已更新】\n", StringComparison.Ordinal) ||
+            content.StartsWith("【技能目录已更新】\r\n", StringComparison.Ordinal) ||
+            content.StartsWith("【MCP 服务已更新】\n", StringComparison.Ordinal) ||
+            content.StartsWith("【MCP 服务已更新】\r\n", StringComparison.Ordinal) ||
+            content.StartsWith("【扩展提示已更新】\n", StringComparison.Ordinal) ||
+            content.StartsWith("【扩展提示已更新】\r\n", StringComparison.Ordinal) ||
+            content.StartsWith("【系统提示约束已更新】\n", StringComparison.Ordinal) ||
+            content.StartsWith("【系统提示约束已更新】\r\n", StringComparison.Ordinal) ||
+            content.StartsWith("[预算提示]", StringComparison.Ordinal) ||
+            content.StartsWith("[上下文摘要", StringComparison.Ordinal) ||
+            content.StartsWith("[压缩时保留的状态台账]", StringComparison.Ordinal) ||
+            content.StartsWith("[压缩时保留的计划快照]", StringComparison.Ordinal))
+        {
+            return true;
+        }
+        var trimmed = content.AsSpan().TrimStart();
+        return trimmed.StartsWith("<background_command_completed", StringComparison.Ordinal);
     }
     private void Persist(KernelEvent entry)
     {
