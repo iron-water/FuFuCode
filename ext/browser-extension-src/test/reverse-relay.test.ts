@@ -52,9 +52,15 @@ describe("reverse browser host selection", () => {
 describe("tab runtime resilience (omp-inspired)", () => {
   it("prefers awake non-restricted tabs across multiple windows over restricted or frozen tabs", () => {
     const restricted = { id: 1, url: "edge://newtab/", active: true, frozen: false, discarded: false };
+    const edgeAddons = { id: 4, url: "https://microsoftedge.microsoft.com/addons/detail/foo", active: true, frozen: false, discarded: false };
+    const edgeNtp = { id: 5, url: "https://ntp.msn.com/edge/ntp?locale=zh-CN", active: true, frozen: false, discarded: false };
     const frozenActive = { id: 2, url: "https://github.com/org/repo", active: true, frozen: true, discarded: false };
     const awakeActive = { id: 3, url: "https://www.zhihu.com/", active: true, frozen: false, discarded: false };
 
+    expect(isRestrictedTabUrl(edgeAddons.url)).toBe(true);
+    expect(isRestrictedTabUrl(edgeNtp.url)).toBe(true);
+    expect(pickPreferredActiveTab(edgeAddons, [edgeAddons, awakeActive], [edgeAddons, awakeActive], isRestrictedTabUrl)?.id).toBe(3);
+    expect(pickPreferredActiveTab(edgeNtp, [edgeNtp, awakeActive], [edgeNtp, awakeActive], isRestrictedTabUrl)?.id).toBe(3);
     expect(pickPreferredActiveTab(restricted, [restricted, frozenActive, awakeActive], [restricted, frozenActive, awakeActive], isRestrictedTabUrl)?.id).toBe(3);
     expect(pickPreferredActiveTab(restricted, [restricted, frozenActive], [restricted, frozenActive], isRestrictedTabUrl)?.id).toBe(2);
     expect(pickPreferredActiveTab(restricted, [restricted], [restricted], isRestrictedTabUrl)?.id).toBe(1);

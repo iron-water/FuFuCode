@@ -1,5 +1,5 @@
 const FUFUCODE_EXT_VERSION = "2.2.0";
-const FUFUCODE_EXT_BUILD = "445e90f16553a801";
+const FUFUCODE_EXT_BUILD = "9dfa3f2a8e520901";
 "use strict";
 (() => {
   // src/shared/constants.ts
@@ -345,7 +345,12 @@ const FUFUCODE_EXT_BUILD = "445e90f16553a801";
   function isTabFrozen(tab) {
     return !!(tab && tab.frozen === !0);
   }
-  var isRestrictedTabUrl = (url) => !url || /^(chrome|edge|about|chrome-extension):|^https:\/\/chrome(webstore\.google\.com|\.google\.com\/webstore)/i.test(url), ALWAYS_READONLY_ACTIONS = /* @__PURE__ */ new Set([
+  var isRestrictedTabUrl = (url) => !url || /^(chrome|edge|about|chrome-extension|extension|devtools|view-source|chrome-untrusted|edge-untrusted):|^https:\/\/(chromewebstore\.google\.com|chrome\.google\.com\/webstore|microsoftedge\.microsoft\.com\/addons|ntp\.msn\.(com|cn)\/)/i.test(url);
+  function isScriptRestrictionError(err) {
+    let msg = err instanceof Error ? err.message : String(err ?? "");
+    return /cannot be scripted|extensions gallery|Cannot access (?:a |contents of )|受保护|restricted/i.test(msg);
+  }
+  var ALWAYS_READONLY_ACTIONS = /* @__PURE__ */ new Set([
     "state",
     "snapshot",
     "aria_snapshot",
@@ -1278,13 +1283,13 @@ const FUFUCODE_EXT_BUILD = "445e90f16553a801";
       windowsVirtualKeyCode: def.windowsVirtualKeyCode,
       modifiers,
       ...text ? { text, unmodifiedText: text } : {}
-    }), await sendCdpCommand(tabId, "Input.dispatchKeyEvent", {
+    }, { focusEmulation: !0 }), await sendCdpCommand(tabId, "Input.dispatchKeyEvent", {
       type: "keyUp",
       key: def.key,
       code: def.code || void 0,
       windowsVirtualKeyCode: def.windowsVirtualKeyCode,
       modifiers
-    });
+    }, { focusEmulation: !0 });
   }
   function throwIfDialogOpen(tabId, action) {
     let dlg = getPendingDialog(tabId);
@@ -1608,21 +1613,23 @@ const FUFUCODE_EXT_BUILD = "445e90f16553a801";
     throwIfDialogOpen(tabId, act);
     let mods = modifierMask(args);
     if (act === "click" || act === "dblclick" || act === "rightclick" || act === "hover") {
+      tab.active || await acquireDebuggerHolder(tabId, "automation", { focusEmulation: !0 });
       let pt = await resolvePointerCoordinates(tabId, args);
-      if (await overlayCall(tabId, { t: "overlay:pointerMove", x: pt.x, y: pt.y, label: act }), await sendCdpCommand(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: pt.x, y: pt.y, modifiers: mods }), act === "hover") return { ok: !0, point: { x: pt.x, y: pt.y } };
+      if (await overlayCall(tabId, { t: "overlay:pointerMove", x: pt.x, y: pt.y, label: act }), await sendCdpCommand(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: pt.x, y: pt.y, modifiers: mods }, { focusEmulation: !0 }), act === "hover") return { ok: !0, point: { x: pt.x, y: pt.y } };
       let button = act === "rightclick" ? "right" : typeof args.button == "string" ? args.button : "left", clicks = act === "dblclick" ? 2 : typeof args.clickCount == "number" ? Math.max(1, Math.min(3, args.clickCount)) : 1;
       for (let c = 1; c <= clicks; c++)
-        await sendCdpCommand(tabId, "Input.dispatchMouseEvent", { type: "mousePressed", x: pt.x, y: pt.y, button, clickCount: c, modifiers: mods }), await sendCdpCommand(tabId, "Input.dispatchMouseEvent", { type: "mouseReleased", x: pt.x, y: pt.y, button, clickCount: c, modifiers: mods });
+        await sendCdpCommand(tabId, "Input.dispatchMouseEvent", { type: "mousePressed", x: pt.x, y: pt.y, button, clickCount: c, modifiers: mods }, { focusEmulation: !0 }), await sendCdpCommand(tabId, "Input.dispatchMouseEvent", { type: "mouseReleased", x: pt.x, y: pt.y, button, clickCount: c, modifiers: mods }, { focusEmulation: !0 });
       return await overlayCall(tabId, { t: "overlay:pointerClick", x: pt.x, y: pt.y, label: act }), { ok: !0, point: { x: pt.x, y: pt.y }, text: pt.text, ...getPendingDialog(tabId) ? { pendingDialog: getPendingDialog(tabId) } : {} };
     }
     if (act === "drag") {
+      tab.active || await acquireDebuggerHolder(tabId, "automation", { focusEmulation: !0 });
       let from = await resolvePointerCoordinates(tabId, args, "from"), to = await resolvePointerCoordinates(tabId, args, "to");
-      await overlayCall(tabId, { t: "overlay:pointerMove", x: from.x, y: from.y, label: "drag" }), await sendCdpCommand(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: from.x, y: from.y, modifiers: mods }), await sendCdpCommand(tabId, "Input.dispatchMouseEvent", { type: "mousePressed", x: from.x, y: from.y, button: "left", clickCount: 1, modifiers: mods });
+      await overlayCall(tabId, { t: "overlay:pointerMove", x: from.x, y: from.y, label: "drag" }), await sendCdpCommand(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: from.x, y: from.y, modifiers: mods }, { focusEmulation: !0 }), await sendCdpCommand(tabId, "Input.dispatchMouseEvent", { type: "mousePressed", x: from.x, y: from.y, button: "left", clickCount: 1, modifiers: mods }, { focusEmulation: !0 });
       for (let i = 1; i <= 6; i++) {
         let ix = from.x + (to.x - from.x) * i / 6, iy = from.y + (to.y - from.y) * i / 6;
-        await sendCdpCommand(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: ix, y: iy, button: "left", modifiers: mods });
+        await sendCdpCommand(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: ix, y: iy, button: "left", modifiers: mods }, { focusEmulation: !0 });
       }
-      return await sendCdpCommand(tabId, "Input.dispatchMouseEvent", { type: "mouseReleased", x: to.x, y: to.y, button: "left", clickCount: 1, modifiers: mods }), await overlayCall(tabId, { t: "overlay:pointerClick", x: to.x, y: to.y, label: "drag" }), { ok: !0, from: { x: from.x, y: from.y }, to: { x: to.x, y: to.y } };
+      return await sendCdpCommand(tabId, "Input.dispatchMouseEvent", { type: "mouseReleased", x: to.x, y: to.y, button: "left", clickCount: 1, modifiers: mods }, { focusEmulation: !0 }), await overlayCall(tabId, { t: "overlay:pointerClick", x: to.x, y: to.y, label: "drag" }), { ok: !0, from: { x: from.x, y: from.y }, to: { x: to.x, y: to.y } };
     }
     if (act === "scroll" || act === "wheel") {
       let dx = Number(args.deltaX ?? args.dx ?? args.x ?? 0), dy = Number(args.deltaY ?? args.dy ?? args.y ?? (args.direction === "up" ? -480 : 480));
@@ -1644,10 +1651,12 @@ const FUFUCODE_EXT_BUILD = "445e90f16553a801";
       return { ok: res2?.ok !== !1, ...res2 ?? {} };
     }
     if (act === "type" || act === "fill" || act === "input" || act === "clear") {
+      tab.active || await acquireDebuggerHolder(tabId, "automation", { focusEmulation: !0 });
       let shouldClear = act === "clear" || args.clear === !0 || act === "fill" && args.clear !== !1, text = act === "clear" ? "" : String(args.text ?? args.value ?? ""), target = await resolveTargetInDom(tabId, args, { focus: !0, selectAll: shouldClear, collapseEnd: !shouldClear });
-      return !target || typeof target.x != "number" || typeof target.y != "number" ? { ok: !1, error: "\u672A\u627E\u5230\u76EE\u6807\u8F93\u5165\u5143\u7D20\uFF0C\u8BF7\u5237\u65B0\u72B6\u6001\u3002" } : target.disabled || target.readOnly ? { ok: !1, error: "\u76EE\u6807\u8F93\u5165\u5143\u7D20\u5904\u4E8E disabled \u6216 readonly \u72B6\u6001\u3002" } : (await overlayCall(tabId, { t: "overlay:pointerMove", x: target.x, y: target.y, label: act }), shouldClear && (target.valueLength ?? 0) > 0 && await dispatchCdpKey(tabId, "Backspace"), text.length > 0 && await sendCdpCommand(tabId, "Input.insertText", { text }), args.submit === !0 && await dispatchCdpKey(tabId, "Enter"), { ok: !0, point: { x: target.x, y: target.y }, ...getPendingDialog(tabId) ? { pendingDialog: getPendingDialog(tabId) } : {} });
+      return !target || typeof target.x != "number" || typeof target.y != "number" ? { ok: !1, error: "\u672A\u627E\u5230\u76EE\u6807\u8F93\u5165\u5143\u7D20\uFF0C\u8BF7\u5237\u65B0\u72B6\u6001\u3002" } : target.disabled || target.readOnly ? { ok: !1, error: "\u76EE\u6807\u8F93\u5165\u5143\u7D20\u5904\u4E8E disabled \u6216 readonly \u72B6\u6001\u3002" } : (await overlayCall(tabId, { t: "overlay:pointerMove", x: target.x, y: target.y, label: act }), shouldClear && (target.valueLength ?? 0) > 0 && await dispatchCdpKey(tabId, "Backspace"), text.length > 0 && await sendCdpCommand(tabId, "Input.insertText", { text }, { focusEmulation: !0 }), args.submit === !0 && await dispatchCdpKey(tabId, "Enter"), { ok: !0, point: { x: target.x, y: target.y }, ...getPendingDialog(tabId) ? { pendingDialog: getPendingDialog(tabId) } : {} });
     }
     if (act === "key" || act === "press_key") {
+      tab.active || await acquireDebuggerHolder(tabId, "automation", { focusEmulation: !0 });
       let key = String(args.key ?? "Enter");
       return (args.selector !== void 0 || args.ref !== void 0) && !await resolveTargetInDom(tabId, args, { focus: !0 }) ? { ok: !1, error: "\u672A\u627E\u5230\u6309\u952E\u76EE\u6807\u5143\u7D20\u3002" } : (await dispatchCdpKey(tabId, key, mods), { ok: !0, key, ...getPendingDialog(tabId) ? { pendingDialog: getPendingDialog(tabId) } : {} });
     }
@@ -2148,8 +2157,32 @@ const FUFUCODE_EXT_BUILD = "445e90f16553a801";
       }
       try {
         if (act === "evaluate") return await reply(!0, { ok: !0, value: await evaluateInTabViaDebugger(tab.id, String(args.script || args.expression || ""), typeof args.sessionId == "string" ? args.sessionId : void 0) });
-        let res = await runCdpEnhancedAction(tab, action, args, sessionKey);
-        return await reply(res.ok !== !1, res, res.error);
+        try {
+          let res = await runCdpEnhancedAction(tab, action, args, sessionKey);
+          return await reply(res.ok !== !1, res, res.error);
+        } catch (actionErr) {
+          if ((act === "state" || act === "snapshot") && typeof args.tabId != "number" && isScriptRestrictionError(actionErr)) {
+            let alt = (await chrome.tabs.query({ windowType: "normal" }).catch(() => [])).find((t) => t.id && t.id !== tab.id && !isRestrictedTabUrl(t.url) && !t.discarded);
+            if (alt?.id)
+              try {
+                let altRes = await runCdpEnhancedAction(alt, action, args, sessionKey);
+                return await reply(altRes.ok !== !1, altRes, altRes.error);
+              } catch {
+              }
+            return await reply(!0, {
+              ok: !0,
+              state: {
+                restrictedActiveTab: !0,
+                tabId: tab.id,
+                url: tab.url || "",
+                title: tab.title || "",
+                message: "\u5F53\u524D\u6D3B\u52A8\u6807\u7B7E\u9875\u4E3A\u6D4F\u89C8\u5668\u53D7\u4FDD\u62A4\u9875\u9762\uFF08\u65E0\u6CD5\u6CE8\u5165\u811A\u672C\uFF09\uFF1B\u8BF7\u8C03\u7528 navigate \u6253\u5F00\u7F51\u9875\uFF0C\u6216\u6307\u5B9A\u4E0B\u65B9\u666E\u901A\u6807\u7B7E\u9875\u7684 tabId\u3002",
+                tabs: await listOpenTabs()
+              }
+            });
+          }
+          throw actionErr;
+        }
       } finally {
         readOnly || await clearWorkingTab(tab.id);
       }

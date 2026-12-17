@@ -7,7 +7,7 @@ import type { TabGroupColor } from "./tab-groups";
 import { NativeRelayClient } from "./native-relay";
 import { callHostHttp, discoverAllHosts, loadRemoteProfiles, pairHostWithCode, saveRemoteProfiles, toWebSocketUrl } from "./remote-relay";
 import { pickReverseHost, reverseHostKey } from "./reverse-host";
-import { isReadOnlyBrowserAction, pickPreferredActiveTab, resolveCommandTimeoutMs } from "./tab-runtime";
+import { isReadOnlyBrowserAction, isScriptRestrictionError, pickPreferredActiveTab, resolveCommandTimeoutMs } from "./tab-runtime";
 import {
   clearWorkingTab,
   ensureScriptInjected,
@@ -530,8 +530,34 @@ async function runReverseCommand(action: string, rawArgs: Record<string, unknown
     }
     try {
       if (act === "evaluate") return await reply(true, { ok: true, value: await evaluateInTabViaDebugger(tab.id, String(args.script || args.expression || ""), typeof args.sessionId === "string" ? args.sessionId : undefined) });
-      const res = await runCdpEnhancedAction(tab as chrome.tabs.Tab & { id: number }, action, args, sessionKey);
-      return await reply(res.ok !== false, res, res.error);
+      try {
+        const res = await runCdpEnhancedAction(tab as chrome.tabs.Tab & { id: number }, action, args, sessionKey);
+        return await reply(res.ok !== false, res, res.error);
+      } catch (actionErr) {
+        // 顶层兜底：即使浏览器引入新的内置不可注入 URL（如 Edge 新标签页/扩展商店），未显式指定 tabId 的 state 查询也自动切到下一个普通页或返回受限提示 + 全量 tabs。
+        if ((act === "state" || act === "snapshot") && typeof args.tabId !== "number" && isScriptRestrictionError(actionErr)) {
+          const allNormal = await chrome.tabs.query({ windowType: "normal" }).catch(() => [] as chrome.tabs.Tab[]);
+          const alt = allNormal.find((t) => t.id && t.id !== tab!.id && !isRestrictedTabUrl(t.url) && !t.discarded);
+          if (alt?.id) {
+            try {
+              const altRes = await runCdpEnhancedAction(alt as chrome.tabs.Tab & { id: number }, action, args, sessionKey);
+              return await reply(altRes.ok !== false, altRes, altRes.error);
+            } catch { /* fall through to restrictedActiveTab summary */ }
+          }
+          return await reply(true, {
+            ok: true,
+            state: {
+              restrictedActiveTab: true,
+              tabId: tab.id,
+              url: tab.url || "",
+              title: tab.title || "",
+              message: "当前活动标签页为浏览器受保护页面（无法注入脚本）；请调用 navigate 打开网页，或指定下方普通标签页的 tabId。",
+              tabs: await listOpenTabs()
+            }
+          });
+        }
+        throw actionErr;
+      }
     } finally {
       if (!readOnly) await clearWorkingTab(tab.id);
     }

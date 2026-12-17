@@ -21,7 +21,13 @@ export function isTabFrozen(tab: { frozen?: boolean } | null | undefined): boole
 }
 
 export const isRestrictedTabUrl = (url?: string) =>
-  !url || /^(chrome|edge|about|chrome-extension):|^https:\/\/chrome(webstore\.google\.com|\.google\.com\/webstore)/i.test(url);
+  !url ||
+  /^(chrome|edge|about|chrome-extension|extension|devtools|view-source|chrome-untrusted|edge-untrusted):|^https:\/\/(chromewebstore\.google\.com|chrome\.google\.com\/webstore|microsoftedge\.microsoft\.com\/addons|ntp\.msn\.(com|cn)\/)/i.test(url);
+
+export function isScriptRestrictionError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /cannot be scripted|extensions gallery|Cannot access (?:a |contents of )|受保护|restricted/i.test(msg);
+}
 
 const ALWAYS_READONLY_ACTIONS = new Set([
   "state",

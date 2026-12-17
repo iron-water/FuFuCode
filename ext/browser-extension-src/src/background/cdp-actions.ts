@@ -1,6 +1,7 @@
 import { redactText, redactUrl } from "../shared/redaction";
 import { captureVisibleTabPng, recordRunScreenshot } from "./capture";
 import {
+  acquireDebuggerHolder,
   clearTabConsoleEntries,
   clearTabNetworkEntries,
   detachDebuggerHolder,
@@ -89,14 +90,14 @@ async function dispatchCdpKey(tabId: number, rawKey: string, modifiers = 0) {
     windowsVirtualKeyCode: def.windowsVirtualKeyCode,
     modifiers,
     ...(text ? { text, unmodifiedText: text } : {})
-  });
+  }, { focusEmulation: true });
   await sendCdpCommand(tabId, "Input.dispatchKeyEvent", {
     type: "keyUp",
     key: def.key,
     code: def.code || undefined,
     windowsVirtualKeyCode: def.windowsVirtualKeyCode,
     modifiers
-  });
+  }, { focusEmulation: true });
 }
 
 function throwIfDialogOpen(tabId: number, action: string) {
@@ -572,33 +573,35 @@ export async function runCdpEnhancedAction(
   const mods = modifierMask(args);
 
   if (act === "click" || act === "dblclick" || act === "rightclick" || act === "hover") {
+    if (!tab.active) await acquireDebuggerHolder(tabId, "automation", { focusEmulation: true });
     const pt = await resolvePointerCoordinates(tabId, args);
     await overlayCall(tabId, { t: "overlay:pointerMove", x: pt.x, y: pt.y, label: act });
-    await sendCdpCommand(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: pt.x, y: pt.y, modifiers: mods });
+    await sendCdpCommand(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: pt.x, y: pt.y, modifiers: mods }, { focusEmulation: true });
     if (act === "hover") return { ok: true, point: { x: pt.x, y: pt.y } };
 
     const button = act === "rightclick" ? "right" : (typeof args.button === "string" ? args.button : "left");
     const clicks = act === "dblclick" ? 2 : (typeof args.clickCount === "number" ? Math.max(1, Math.min(3, args.clickCount)) : 1);
     for (let c = 1; c <= clicks; c++) {
-      await sendCdpCommand(tabId, "Input.dispatchMouseEvent", { type: "mousePressed", x: pt.x, y: pt.y, button, clickCount: c, modifiers: mods });
-      await sendCdpCommand(tabId, "Input.dispatchMouseEvent", { type: "mouseReleased", x: pt.x, y: pt.y, button, clickCount: c, modifiers: mods });
+      await sendCdpCommand(tabId, "Input.dispatchMouseEvent", { type: "mousePressed", x: pt.x, y: pt.y, button, clickCount: c, modifiers: mods }, { focusEmulation: true });
+      await sendCdpCommand(tabId, "Input.dispatchMouseEvent", { type: "mouseReleased", x: pt.x, y: pt.y, button, clickCount: c, modifiers: mods }, { focusEmulation: true });
     }
     await overlayCall(tabId, { t: "overlay:pointerClick", x: pt.x, y: pt.y, label: act });
     return { ok: true, point: { x: pt.x, y: pt.y }, text: pt.text, ...(getPendingDialog(tabId) ? { pendingDialog: getPendingDialog(tabId) } : {}) };
   }
 
   if (act === "drag") {
+    if (!tab.active) await acquireDebuggerHolder(tabId, "automation", { focusEmulation: true });
     const from = await resolvePointerCoordinates(tabId, args, "from");
     const to = await resolvePointerCoordinates(tabId, args, "to");
     await overlayCall(tabId, { t: "overlay:pointerMove", x: from.x, y: from.y, label: "drag" });
-    await sendCdpCommand(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: from.x, y: from.y, modifiers: mods });
-    await sendCdpCommand(tabId, "Input.dispatchMouseEvent", { type: "mousePressed", x: from.x, y: from.y, button: "left", clickCount: 1, modifiers: mods });
+    await sendCdpCommand(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: from.x, y: from.y, modifiers: mods }, { focusEmulation: true });
+    await sendCdpCommand(tabId, "Input.dispatchMouseEvent", { type: "mousePressed", x: from.x, y: from.y, button: "left", clickCount: 1, modifiers: mods }, { focusEmulation: true });
     for (let i = 1; i <= 6; i++) {
       const ix = from.x + ((to.x - from.x) * i) / 6;
       const iy = from.y + ((to.y - from.y) * i) / 6;
-      await sendCdpCommand(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: ix, y: iy, button: "left", modifiers: mods });
+      await sendCdpCommand(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: ix, y: iy, button: "left", modifiers: mods }, { focusEmulation: true });
     }
-    await sendCdpCommand(tabId, "Input.dispatchMouseEvent", { type: "mouseReleased", x: to.x, y: to.y, button: "left", clickCount: 1, modifiers: mods });
+    await sendCdpCommand(tabId, "Input.dispatchMouseEvent", { type: "mouseReleased", x: to.x, y: to.y, button: "left", clickCount: 1, modifiers: mods }, { focusEmulation: true });
     await overlayCall(tabId, { t: "overlay:pointerClick", x: to.x, y: to.y, label: "drag" });
     return { ok: true, from: { x: from.x, y: from.y }, to: { x: to.x, y: to.y } };
   }
@@ -625,6 +628,7 @@ export async function runCdpEnhancedAction(
   }
 
   if (act === "type" || act === "fill" || act === "input" || act === "clear") {
+    if (!tab.active) await acquireDebuggerHolder(tabId, "automation", { focusEmulation: true });
     const shouldClear = act === "clear" || args.clear === true || (act === "fill" && args.clear !== false);
     const text = act === "clear" ? "" : String(args.text ?? args.value ?? "");
     const target = await resolveTargetInDom(tabId, args, { focus: true, selectAll: shouldClear, collapseEnd: !shouldClear });
@@ -637,13 +641,14 @@ export async function runCdpEnhancedAction(
       await dispatchCdpKey(tabId, "Backspace");
     }
     if (text.length > 0) {
-      await sendCdpCommand(tabId, "Input.insertText", { text });
+      await sendCdpCommand(tabId, "Input.insertText", { text }, { focusEmulation: true });
     }
     if (args.submit === true) await dispatchCdpKey(tabId, "Enter");
     return { ok: true, point: { x: target.x, y: target.y }, ...(getPendingDialog(tabId) ? { pendingDialog: getPendingDialog(tabId) } : {}) };
   }
 
   if (act === "key" || act === "press_key") {
+    if (!tab.active) await acquireDebuggerHolder(tabId, "automation", { focusEmulation: true });
     const key = String(args.key ?? "Enter");
     if (args.selector !== undefined || args.ref !== undefined) {
       const target = await resolveTargetInDom(tabId, args, { focus: true });
