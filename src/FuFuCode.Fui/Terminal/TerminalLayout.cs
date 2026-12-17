@@ -310,7 +310,7 @@ internal sealed class TerminalLayout
         var total = UpdateTranscript(view.Lines, columns, view.ExpandTools, view.DetailedTools, view.ShowThinking, view.Busy, view.Approval,
             view.Project, cell, cardLayout, view.ResolveImage, view.ImageGeneration, view.ToolOverrides, markdownOptions, mathOptions);
 
-        var allowScrollChrome = !hasModal && view.Approval is null && bodyRows >= 6;
+        var allowScrollChrome = overlay is null && view.Approval is null && bodyRows >= 6;
         var selectionCoversTop = view.TranscriptSelection is { } selTop &&
             Math.Min(selTop.AnchorRow, selTop.HeadRow) <= headerRows;
         var selectionCoversBottom = view.TranscriptSelection is { } selBot &&
@@ -458,7 +458,7 @@ internal sealed class TerminalLayout
         var transcriptScrollbarTop = -1;
         var transcriptScrollbarBottom = -1;
         TranscriptScrollbarSnapshot? scrollbarSnapshot = null;
-        if (maxScroll > 0 && transcriptRows >= 3 && columns >= 24 && dialog is null)
+        if (maxScroll > 0 && transcriptRows >= 3 && columns >= 24)
         {
             transcriptScrollbarCol = columns - 1;
             transcriptScrollbarTop = transcriptTopRow;

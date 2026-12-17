@@ -672,6 +672,7 @@ internal sealed partial class TuiController
         if (TryHandleTabShortcutKey(key)) return;
         var previewScrolling = _composerMarkdownPreview && _picker is null && _completion is null &&
             !_sidePanelFocused && !_rightPanelFocused && (_lastFrame?.Mouse?.ComposerPreviewMaxScroll ?? 0) > 0;
+        var dialogEditingText = _dialog?.FocusedField?.Kind == FuiDialogControlKind.TextInput;
         if ((_approvals.Count != 0 || (_picker is null && _completion is null && !shift && !_sidePanelFocused && !previewScrolling)) &&
             key.Key is (ConsoleKey.PageUp or ConsoleKey.PageDown))
         {
@@ -685,7 +686,7 @@ internal sealed partial class TuiController
         }
         if (_approvals.Count == 0 && _picker is null && _completion is null && !_sidePanelFocused && !previewScrolling &&
             _scroll > 0 && key.Key == ConsoleKey.End &&
-            ((ctrl && !alt && !shift) || (!ctrl && !alt && !shift && _composer.Text.Length == 0)))
+            ((ctrl && !alt && !shift) || (!ctrl && !alt && !shift && !dialogEditingText && _composer.Text.Length == 0)))
         {
             JumpToLatest();
             return;
@@ -718,6 +719,24 @@ internal sealed partial class TuiController
         {
             CaptureKey(key);
             return;
+        }
+        if (_picker is null && _dialog is not null)
+        {
+            if (!ctrl && !alt && key.Key == ConsoleKey.Escape && _transcriptSelection is not null)
+            {
+                _transcriptSelection = null;
+                _selectingTranscript = false;
+                return;
+            }
+            if ((FuiKeyBindingCatalog.Matches(_settings, key, FuiKeyBindingCatalog.CopySelection) ||
+                 (ctrl && !alt && !shift && key.Key == ConsoleKey.C)) &&
+                _transcriptSelection is { } dlgSel && !TranscriptSelectionHelper.IsEmpty(dlgSel))
+            {
+                CopyTranscriptSelection(dlgSel);
+                _transcriptSelection = null;
+                _selectingTranscript = false;
+                return;
+            }
         }
         if (HandleDialogKey(key)) return;
         if (HandleInlineEditKey(key, viewportRows)) return;
@@ -1152,12 +1171,17 @@ internal sealed partial class TuiController
                 var paneStep = (_settings.WheelLines > 0
                     ? _settings.WheelLines
                     : Math.Max(2, TranscriptWheel.DefaultBaseLines())) * altMultiplier;
-                if (_approvals.Count == 0 && _dialog is { } wheelDialog)
+                if (_approvals.Count == 0 && _dialog is { } wheelDialog &&
+                    _lastFrame?.Mouse is { DialogTop: >= 0, DialogMaxScroll: > 0 } dm &&
+                    mouse.Row >= dm.DialogTop && mouse.Row <= dm.DialogBottom)
                 {
-                    var dir = mouse.Wheel == MouseWheel.Up ? -1 : 1;
-                    var maxDialogScroll = _lastFrame?.Mouse?.DialogMaxScroll ?? 0;
-                    wheelDialog.Scroll = Math.Clamp(wheelDialog.Scroll + dir * paneStep, 0, Math.Max(0, maxDialogScroll));
-                    return;
+                    var chatCol = mouse.Column - dm.ChatOffsetX;
+                    if (chatCol >= 0 && (dm.ChatWidth <= 0 || chatCol < dm.ChatWidth))
+                    {
+                        var dir = mouse.Wheel == MouseWheel.Up ? -1 : 1;
+                        wheelDialog.Scroll = Math.Clamp(wheelDialog.Scroll + dir * paneStep, 0, dm.DialogMaxScroll);
+                        return;
+                    }
                 }
                 if (_approvals.Count == 0 && _picker is not null)
                 {
@@ -1219,7 +1243,17 @@ internal sealed partial class TuiController
             }
             return;
         }
-        if (mouse.LeftClick) ResetWheelGestures();
+        if (mouse.LeftClick)
+        {
+            ResetWheelGestures();
+            _draggingDialogSlider = null;
+            _draggingDialogScrollbar = false;
+            _draggingPickerSlider = null;
+            _draggingPickerScrollbar = false;
+            _draggingTranscriptScrollbar = false;
+            _draggingComposerResize = false;
+            _draggingDivider = 0;
+        }
 
         // Handle active dragging: sliders, scrollbars, sidebar dividers, composer resize, and transcript selection.
         if (mouse.IsLeftDrag)
@@ -1792,16 +1826,16 @@ internal sealed partial class TuiController
                 HandleAltR();
                 return;
             case "commands":
-                if (_job is null) Commands();
+                if (_dialog is null && _job is null) Commands();
                 return;
             case "rename":
-                if (_job is null) HandleBareRename(fromMouse: true);
+                if (_dialog is null && _job is null) HandleBareRename(fromMouse: true);
                 return;
             case "host-elevation":
-                if (_job is null) OpenHostElevationDialog();
+                if (_dialog is null && _job is null) OpenHostElevationDialog();
                 return;
             case "resume" or "model" or "team":
-                if (_job is null && FuiCommands.Get(action) is { } cmd && CanRun(cmd)) Run(cmd, "");
+                if (_dialog is null && _job is null && FuiCommands.Get(action) is { } cmd && CanRun(cmd)) Run(cmd, "");
                 return;
         }
     }
@@ -1888,7 +1922,7 @@ internal sealed partial class TuiController
 
     private void ActivateWelcomeAction(string? action)
     {
-        if (_job is not null) return;
+        if (_dialog is not null || _job is not null) return;
         switch (action)
         {
             case "commands": Commands(); return;

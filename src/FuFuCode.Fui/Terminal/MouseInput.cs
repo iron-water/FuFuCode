@@ -408,19 +408,23 @@ internal static class MouseInput
                 return new(MouseHitKind.ApprovalReject);
         }
 
-        if (regions.DialogTop >= 0)
+        if (regions.DialogTop >= 0 && mouse.Row >= regions.DialogTop)
         {
-            if (regions.DialogScrollbarCol >= 0 && chatColumn == regions.DialogScrollbarCol &&
-                mouse.Row >= regions.DialogScrollbarTop && mouse.Row <= regions.DialogScrollbarBottom)
-                return new(MouseHitKind.DialogScrollbar, Index: mouse.Row);
-            if (regions.DialogHits is { Length: > 0 } dialogHits)
+            if (mouse.Row <= regions.DialogBottom)
             {
-                for (var i = 0; i < dialogHits.Length; i++)
+                if (regions.DialogScrollbarCol >= 0 && chatColumn == regions.DialogScrollbarCol &&
+                    mouse.Row >= regions.DialogScrollbarTop && mouse.Row <= regions.DialogScrollbarBottom)
+                    return new(MouseHitKind.DialogScrollbar, Index: mouse.Row);
+                if (regions.DialogHits is { Length: > 0 } dialogHits)
                 {
-                    var dh = dialogHits[i];
-                    if (mouse.Row == dh.Row && chatColumn >= dh.StartCol && chatColumn < dh.EndCol)
-                        return new(MouseHitKind.DialogControl, Index: i, Action: dh.Action);
+                    for (var i = 0; i < dialogHits.Length; i++)
+                    {
+                        var dh = dialogHits[i];
+                        if (mouse.Row == dh.Row && chatColumn >= dh.StartCol && chatColumn < dh.EndCol)
+                            return new(MouseHitKind.DialogControl, Index: i, Action: dh.Action);
+                    }
                 }
+                return MouseHit.None;
             }
             if (mouse.Row == regions.ComposerToolbarRow && regions.ComposerToolbarRow >= 0 &&
                 regions.ComposerToolbarZones is { Length: > 0 } dialogToolbarZones)
@@ -502,7 +506,7 @@ internal static class MouseInput
                     if (chatColumn >= zone.Start && chatColumn < zone.End)
                         return new(MouseHitKind.StatusAction, Action: zone.Action);
             }
-            if (regions.ComposerTop >= 0)
+            if (regions.ComposerTop >= 0 && regions.DialogTop < 0)
                 return new(MouseHitKind.ComposerResizeHandle, Index: mouse.Row);
         }
 

@@ -19,6 +19,7 @@ internal static class InteractiveAskAudioAndTitleTests
         await EveryTurnAutoTitleAndManualAiRenameAsync();
         await AskUserPrimitiveAndTuiWidgetEndToEndAsync();
         AskUserMouseDoubleClickTests();
+        AskUserHistoryScrollAndInspectionTests();
         AskUserToolCardProjection();
         MutedGrayContrastAndNoDoubleDimming();
         await HostElevationHeaderDialogAndRestartAsync();
@@ -521,6 +522,201 @@ internal static class InteractiveAskAudioAndTitleTests
             "double-click in select dialog confirms chosen option");
     }
 
+    private static void AskUserHistoryScrollAndInspectionTests()
+    {
+        var history = new List<TuiLine>
+        {
+            new("user", "第 1 轮历史提问：核对旧消息详情"),
+            new("tool", "", new ToolCallSnapshot("read_file", """{"path":"src/Demo.cs"}""", ToolCallStatus.Completed,
+                Output: string.Join("\n", Enumerable.Range(1, 14).Select(i => $"Tool line {i:D2}")))),
+            new("assistant", string.Join("\n", Enumerable.Range(1, 28).Select(i => $"第 1 轮回复第 {i:D2} 行 · history_token_{i:D2}"))),
+            new("user", "第 2 轮提问：发起问答前的上下文"),
+            new("assistant", string.Join("\n", Enumerable.Range(1, 16).Select(i => $"第 2 轮回复第 {i:D2} 行")))
+        };
+
+        // 1. Non-overflowing ask_user dialog (DialogMaxScroll == 0):
+        //    mouse wheel scrolls transcript above the dialog AND over the dialog, scrollbar/chrome appear,
+        //    and transcript above DialogTop supports scrollbar scrub, jump-latest, pinned prompt, and drag-select + Ctrl+C!
+        const string shortAskArgs = """
+            {
+              "title": "确认短问答",
+              "questions": [
+                {
+                  "id": "q1",
+                  "header": "选项",
+                  "question": "选哪个？",
+                  "options": [
+                    { "label": "Alpha", "description": "方案 A" },
+                    { "label": "Beta", "description": "方案 B" }
+                  ]
+                }
+              ]
+            }
+            """;
+        var sessionShort = new WaveDialogSession(history);
+        var uiShort = new TuiController(sessionShort, CancellationToken.None);
+        var layout = new TerminalLayout();
+        sessionShort.Emit(new TuiEvent.DialogRequest("req-hist-short", "ask_user", "确认短问答", PayloadJson: shortAskArgs));
+        uiShort.Update();
+        Require(uiShort.ActiveDialog is not null, "short ask_user opens dialog");
+
+        TerminalFrame PaintShort(int width = 100, int height = 34)
+        {
+            var f = layout.Arrange(uiShort.View(), width, height);
+            uiShort.UpdateLayoutMetrics(width, 0, 0, 0, 0, f);
+            return f;
+        }
+
+        var frameShort = PaintShort();
+        Require(frameShort.MaxScroll > 6, $"short ask_user keeps scrollable upper transcript (max={frameShort.MaxScroll})");
+        Require(frameShort.Mouse!.DialogTop > 2, $"dialog sits below transcript (dialogTop={frameShort.Mouse.DialogTop})");
+        Eq(0, frameShort.Mouse.DialogMaxScroll, "short ask_user fits without internal dialog scrollbar");
+        Require(frameShort.Mouse.TranscriptScrollbarCol >= 0,
+            "overflowing transcript shows right-edge scrollbar while ask_user is open");
+
+        // Scroll up while cursor is inside the transcript region above the dialog.
+        var wheelAboveUp = new MouseEvent(64, 12, Math.Max(1, frameShort.Mouse.TranscriptTopRow + 1), false, MouseWheel.Up, false, false, TimestampMs: 100);
+        uiShort.Mouse(wheelAboveUp, frameShort.ViewportRows, frameShort.MaxScroll, frameShort.PickerRows, MouseHit.None);
+        Require(uiShort.View().Scroll > 0, "wheel up over transcript above ask_user scrolls history");
+
+        // Scroll up even when cursor rests over the non-scrollable ask_user card.
+        var prevScroll = uiShort.View().Scroll;
+        var wheelOnShortDlgUp = new MouseEvent(64, 12, frameShort.Mouse.DialogTop + 2, false, MouseWheel.Up, false, false, TimestampMs: 400);
+        uiShort.Mouse(wheelOnShortDlgUp, frameShort.ViewportRows, frameShort.MaxScroll, frameShort.PickerRows, MouseHit.None);
+        Require(uiShort.View().Scroll > prevScroll, "wheel over non-scrollable ask_user falls through to transcript history");
+        Eq(0, uiShort.ActiveDialog!.Scroll, "non-scrollable dialog scroll stays 0");
+
+        // Scrolled-up frame exposes clickable PinnedPrompt, JumpLatest pill, and draggable TranscriptScrollbar.
+        var scrolledShort = PaintShort();
+        Require(scrolledShort.Mouse!.JumpLatestRow > 0, "scrolled ask_user view shows jump-latest bar");
+        Require(scrolledShort.Mouse.TranscriptScrollbarTop >= 0, "scrolled ask_user view keeps transcript scrollbar bounds");
+
+        var sbTopClick = new MouseEvent(0, scrolledShort.Mouse.ChatOffsetX + scrolledShort.Mouse.TranscriptScrollbarCol,
+            scrolledShort.Mouse.TranscriptScrollbarTop, false, MouseWheel.None, false, true);
+        var sbTopHit = MouseInput.HitTest(scrolledShort.Mouse, sbTopClick);
+        Eq(MouseHitKind.TranscriptScrollbar, sbTopHit.Kind, "clicking above-dialog scrollbar hits TranscriptScrollbar");
+        uiShort.Mouse(sbTopClick, scrolledShort.ViewportRows, scrolledShort.MaxScroll, scrolledShort.PickerRows, sbTopHit);
+        uiShort.Mouse(new MouseEvent(0, sbTopClick.Column, sbTopClick.Row, true, MouseWheel.None, false, false),
+            scrolledShort.ViewportRows, scrolledShort.MaxScroll, scrolledShort.PickerRows, MouseHit.None);
+        Eq(scrolledShort.MaxScroll, uiShort.View().Scroll, "clicking top of transcript scrollbar jumps to oldest history during ask_user");
+
+        // Clicking inside dialog still operates dialog controls, while clicking disabled composer below dialog is blocked.
+        var dlgFrame = PaintShort();
+        var radioHit = dlgFrame.Mouse!.DialogHits!.First(h => h.Kind == FuiDialogHitKind.RadioOption && h.SubIndex == 1);
+        var radioClick = new MouseEvent(0, dlgFrame.Mouse.ChatOffsetX + radioHit.StartCol + 1, radioHit.Row, false, MouseWheel.None, false, true);
+        Eq(MouseHitKind.DialogControl, MouseInput.HitTest(dlgFrame.Mouse, radioClick).Kind,
+            "clicking radio option inside dialog hits DialogControl");
+        if (dlgFrame.Mouse.ComposerTop > dlgFrame.Mouse.DialogBottom)
+        {
+            var blockedComposerClick = new MouseEvent(0, dlgFrame.Mouse.ChatOffsetX + 2, dlgFrame.Mouse.ComposerTop, false, MouseWheel.None, false, true);
+            Eq(MouseHitKind.None, MouseInput.HitTest(dlgFrame.Mouse, blockedComposerClick).Kind,
+                "composer under active ask_user dialog stays non-clickable");
+        }
+
+        // Tool card above active ask_user remains clickable to inspect output, and StatusRow does not expose composer resize handle.
+        var toolRow = dlgFrame.Mouse.ToolRows!.First(r => r >= dlgFrame.Mouse.TranscriptTopRow && r <= dlgFrame.Mouse.TranscriptBottomRow);
+        var toolClick = new MouseEvent(0, dlgFrame.Mouse.ChatOffsetX + 2, toolRow, false, MouseWheel.None, false, true);
+        var toolHit = MouseInput.HitTest(dlgFrame.Mouse, toolClick);
+        Eq(MouseHitKind.Tool, toolHit.Kind, "clicking tool card above ask_user hits Tool");
+        if (dlgFrame.Mouse.StatusRow >= 0 && dlgFrame.Mouse.StatusRow < dlgFrame.Mouse.DialogTop)
+        {
+            var statusCol = Enumerable.Range(0, dlgFrame.Mouse.ChatWidth - 1)
+                .Last(c => dlgFrame.Mouse.StatusZones?.All(z => c < z.Start || c >= z.End) != false);
+            var statusHit = MouseInput.HitTest(dlgFrame.Mouse, new MouseEvent(0, dlgFrame.Mouse.ChatOffsetX + statusCol,
+                dlgFrame.Mouse.StatusRow, false, MouseWheel.None, false, true));
+            Require(statusHit.Kind != MouseHitKind.ComposerResizeHandle,
+                "StatusRow empty rule above active dialog does not hit ComposerResizeHandle");
+        }
+
+        // Drag-select a transcript line above the dialog and copy with Ctrl+C without cancelling ask_user!
+        var selRow = Enumerable.Range(dlgFrame.Mouse.TranscriptTopRow,
+                dlgFrame.Mouse.TranscriptBottomRow - dlgFrame.Mouse.TranscriptTopRow + 1)
+            .First(r => dlgFrame.Rows[r].Text.Contains("第 1 轮回复第", StringComparison.Ordinal));
+        var dragDown = new MouseEvent(0, dlgFrame.Mouse.ChatOffsetX + 2, selRow, false, MouseWheel.None, false, true);
+        var dragHit = MouseInput.HitTest(dlgFrame.Mouse, dragDown);
+        Eq(MouseHitKind.ChatArea, dragHit.Kind, "dragging in transcript above ask_user hits ChatArea");
+        uiShort.Mouse(dragDown, dlgFrame.ViewportRows, dlgFrame.MaxScroll, dlgFrame.PickerRows, dragHit);
+        uiShort.Mouse(new MouseEvent(32, dlgFrame.Mouse.ChatOffsetX + 14, selRow, false, MouseWheel.None, true, false),
+            dlgFrame.ViewportRows, dlgFrame.MaxScroll, dlgFrame.PickerRows, MouseHit.None);
+        uiShort.Mouse(new MouseEvent(0, dlgFrame.Mouse.ChatOffsetX + 14, selRow, true, MouseWheel.None, false, false),
+            dlgFrame.ViewportRows, dlgFrame.MaxScroll, dlgFrame.PickerRows, MouseHit.None);
+        Require(uiShort.View().TranscriptSelection is not null, "transcript selection highlights above active ask_user");
+        uiShort.Key(new('\x03', ConsoleKey.C, false, false, true), dlgFrame.ViewportRows, dlgFrame.MaxScroll);
+        Require(uiShort.ActiveDialog is not null && sessionShort.LastDialogResponse is null,
+            "Ctrl+C with active transcript selection copies without cancelling ask_user");
+        Require(uiShort.View().TranscriptSelection is null, "Ctrl+C clears transcript selection after copy");
+
+        // Click JumpLatest pill -> returns to bottom (scroll == 0).
+        var pillCol = (dlgFrame.Mouse.JumpLatestStart + dlgFrame.Mouse.JumpLatestEnd) / 2;
+        var clickLatest = new MouseEvent(0, dlgFrame.Mouse.ChatOffsetX + pillCol, dlgFrame.Mouse.JumpLatestRow, false, MouseWheel.None, false, true);
+        var hitLatest = MouseInput.HitTest(dlgFrame.Mouse, clickLatest);
+        Eq(MouseHitKind.JumpLatest, hitLatest.Kind, "clicking jump-latest pill above ask_user hits JumpLatest");
+        uiShort.Mouse(clickLatest, dlgFrame.ViewportRows, dlgFrame.MaxScroll, dlgFrame.PickerRows, hitLatest);
+        Eq(0, uiShort.View().Scroll, "clicking jump-latest above ask_user returns transcript to bottom");
+
+        // End key in options focus returns to bottom; End key inside custom TextInput edits cursor instead of jumping!
+        uiShort.Key(new('\0', ConsoleKey.PageUp, false, false, false), dlgFrame.ViewportRows, dlgFrame.MaxScroll);
+        Require(uiShort.View().Scroll > 0, "PageUp scrolls transcript while ask_user is open");
+        uiShort.Key(new('\0', ConsoleKey.End, false, false, false), dlgFrame.ViewportRows, dlgFrame.MaxScroll);
+        Eq(0, uiShort.View().Scroll, "End while focused on radio option jumps back to latest");
+
+        // Switch focus to custom TextInput, scroll up again, move cursor to Home, then press End -> stays in TextInput!
+        uiShort.Key(new('\0', ConsoleKey.DownArrow, false, false, false), dlgFrame.ViewportRows, dlgFrame.MaxScroll); // 方案 B
+        uiShort.Key(new('\0', ConsoleKey.DownArrow, false, false, false), dlgFrame.ViewportRows, dlgFrame.MaxScroll); // custom radio
+        var customInput = uiShort.ActiveDialog!.Fields.First(f => f.Kind == FuiDialogControlKind.TextInput);
+        uiShort.Key(new('\t', ConsoleKey.Tab, false, false, false), dlgFrame.ViewportRows, dlgFrame.MaxScroll);
+        Require(uiShort.ActiveDialog.FocusedField == customInput, "Tab moves focus to custom TextInput");
+        uiShort.Key(new('a', ConsoleKey.A, false, false, false), dlgFrame.ViewportRows, dlgFrame.MaxScroll);
+        uiShort.Key(new('b', ConsoleKey.B, false, false, false), dlgFrame.ViewportRows, dlgFrame.MaxScroll);
+        uiShort.Key(new('\0', ConsoleKey.PageUp, false, false, false), dlgFrame.ViewportRows, dlgFrame.MaxScroll);
+        Require(uiShort.View().Scroll > 0, "PageUp scrolls transcript even while editing custom text in ask_user");
+        uiShort.Key(new('\0', ConsoleKey.Home, false, false, false), dlgFrame.ViewportRows, dlgFrame.MaxScroll);
+        uiShort.Key(new('\0', ConsoleKey.End, false, false, false), dlgFrame.ViewportRows, dlgFrame.MaxScroll);
+        Require(uiShort.View().Scroll > 0 && customInput.TextCursor == 2,
+            "End moves TextInput cursor to end without hijacking transcript scroll");
+
+        // 2. Overflowing/scrollable ask_user dialog (DialogMaxScroll > 0):
+        //    wheel inside DialogTop..DialogBottom scrolls dialog options, while wheel above DialogTop scrolls transcript!
+        var manyOptionsJson = string.Join(",\n", Enumerable.Range(1, 14).Select(i =>
+            $$$"""{ "label": "Option {{{i}}}", "description": "长选项说明第 {{{i}}} 项 · 撑满弹窗高度产生内部滚动条" }"""));
+        var longAskArgs = $$$"""
+            {
+              "title": "长列表问答",
+              "questions": [
+                {
+                  "id": "q_long",
+                  "header": "长列表",
+                  "question": "请滚动选择：",
+                  "options": [
+                    {{{manyOptionsJson}}}
+                  ]
+                }
+              ]
+            }
+            """;
+        var sessionLong = new WaveDialogSession(history);
+        var uiLong = new TuiController(sessionLong, CancellationToken.None);
+        sessionLong.Emit(new TuiEvent.DialogRequest("req-hist-long", "ask_user", "长列表问答", PayloadJson: longAskArgs));
+        uiLong.Update();
+        var longFrame = layout.Arrange(uiLong.View(), 100, 30);
+        uiLong.UpdateLayoutMetrics(100, 0, 0, 0, 0, longFrame);
+        Require(longFrame.Mouse!.DialogMaxScroll > 0,
+            $"overflowing ask_user reports DialogMaxScroll > 0 (got {longFrame.Mouse.DialogMaxScroll})");
+
+        // Wheel Down inside dialog bounds -> scrolls dialog downward, keeps transcript at 0.
+        var wheelInDlgDown = new MouseEvent(65, 12, longFrame.Mouse.DialogTop + 3, false, MouseWheel.Down, false, false, TimestampMs: 1000);
+        uiLong.Mouse(wheelInDlgDown, longFrame.ViewportRows, longFrame.MaxScroll, longFrame.PickerRows, MouseHit.None);
+        Require(uiLong.ActiveDialog!.Scroll > 0 && uiLong.View().Scroll == 0,
+            "wheel inside overflowing ask_user scrolls dialog content independently");
+
+        // Wheel Up strictly above DialogTop -> scrolls transcript history upward without moving dialog scroll!
+        var dlgScrollBefore = uiLong.ActiveDialog.Scroll;
+        var wheelAboveLongDlgUp = new MouseEvent(64, 12, Math.Max(1, longFrame.Mouse.TranscriptTopRow), false, MouseWheel.Up, false, false, TimestampMs: 1300);
+        uiLong.Mouse(wheelAboveLongDlgUp, longFrame.ViewportRows, longFrame.MaxScroll, longFrame.PickerRows, MouseHit.None);
+        Require(uiLong.View().Scroll > 0 && uiLong.ActiveDialog.Scroll == dlgScrollBefore,
+            "wheel above overflowing ask_user scrolls transcript history without shifting dialog scroll");
+    }
+
     private static void AskUserToolCardProjection()
     {
         var card = ToolCallProjection.Project(new ToolCallSnapshot(
@@ -774,13 +970,14 @@ internal static class InteractiveAskAudioAndTitleTests
             throw new InvalidOperationException($"{message}: expected <{expected}>, got <{actual}>");
     }
 
-    private sealed class WaveDialogSession : ITuiSession, IFuiDialogSession, IFuiSessionTitleSession, IFuiSessionSyncSession, IFuiWorkbenchSession, IFuiStatusProvider, IFuiHostControlSession, IFuiBusyPromptSession
+    private sealed class WaveDialogSession(IReadOnlyList<TuiLine>? initialHistory = null) : ITuiSession, IFuiDialogSession, IFuiSessionTitleSession, IFuiSessionSyncSession, IFuiWorkbenchSession, IFuiStatusProvider, IFuiHostControlSession, IFuiBusyPromptSession
     {
         private readonly Channel<TuiEvent> _events = Channel.CreateUnbounded<TuiEvent>();
+        private readonly IReadOnlyList<TuiLine> _history = initialHistory ?? [];
         public string Project => @"C:\Projects\FuFuCode";
         public string Id => "wave-ask-1";
         public string? Model => "test/model";
-        public IReadOnlyList<TuiLine> History => [];
+        public IReadOnlyList<TuiLine> History => _history;
         public ChannelReader<TuiEvent> Events => _events.Reader;
         public string? SessionTitle { get; private set; }
         public int GenerateCalls { get; private set; }
