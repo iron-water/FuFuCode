@@ -192,16 +192,46 @@ public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICap
                     await DeferredRefsFork.BeforeExecution(_workspaceRoot, cancellationToken).ConfigureAwait(false);
                 else if (call.Name is "read_file" or "list_dir" or "glob_files" or "grep_search")
                 {
-                    string? target = null;
-                    using var args = JsonDocument.Parse(call.ArgumentsJson);
-                    if (ToolJsonArgs.ReadOptionalString(args.RootElement, "path", "file_path")?.Trim() is { Length: > 0 } raw)
+                    var accessTargets = new List<string>();
+                    using (var args = JsonDocument.Parse(call.ArgumentsJson))
                     {
-                        target = call.Name == "read_file" &&
-                                 !File.Exists(Path.IsPathRooted(raw) ? raw : Path.Combine(_workspaceRoot, raw))
-                            ? SplitReadSelector(raw).Item1
-                            : raw;
+                        void AddTarget(string raw)
+                        {
+                            var normalized = call.Name == "read_file" &&
+                                             !File.Exists(Path.IsPathRooted(raw) ? raw : Path.Combine(_workspaceRoot, raw))
+                                ? SplitReadSelector(raw).Item1
+                                : raw;
+                            accessTargets.Add(normalized);
+                        }
+
+                        if (ToolJsonArgs.ReadOptionalString(args.RootElement, "path", "file_path")?.Trim() is { Length: > 0 } raw)
+                            AddTarget(raw);
+
+                        if (call.Name is "read_file" or "list_dir" && args.RootElement.ValueKind == JsonValueKind.Object)
+                        {
+                            foreach (var arrProp in (ReadOnlySpan<string>)["files", "paths"])
+                            {
+                                if (!args.RootElement.TryGetProperty(arrProp, out var arr) || arr.ValueKind != JsonValueKind.Array)
+                                    continue;
+                                foreach (var item in arr.EnumerateArray())
+                                {
+                                    if (item.ValueKind == JsonValueKind.String && item.GetString()?.Trim() is { Length: > 0 } s)
+                                        AddTarget(s);
+                                    else if (item.ValueKind == JsonValueKind.Object &&
+                                             ToolJsonArgs.ReadOptionalString(item, "path", "file_path")?.Trim() is { Length: > 0 } o)
+                                        AddTarget(o);
+                                }
+                            }
+                        }
                     }
-                    await DeferredRefsFork.BeforeAccess(_workspaceRoot, target, cancellationToken).ConfigureAwait(false);
+
+                    if (accessTargets.Count == 0)
+                        await DeferredRefsFork.BeforeAccess(_workspaceRoot, null, cancellationToken).ConfigureAwait(false);
+                    else
+                    {
+                        foreach (var accessTarget in accessTargets)
+                            await DeferredRefsFork.BeforeAccess(_workspaceRoot, accessTarget, cancellationToken).ConfigureAwait(false);
+                    }
                 }
             }
 #endif

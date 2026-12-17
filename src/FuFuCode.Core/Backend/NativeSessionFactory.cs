@@ -253,19 +253,23 @@ public static class NativeSessionFactory
                         Trust = TrustTier.External,
                         Source = ToolSource.Extension,
                         Origin = c.Descriptor.Origin ?? "extension",
+                        CustomClaim = null,
+                        CustomClaims = null,
                     }
                 });
             }
             yield return new(CapabilityDescriptor.External(SkillRegistry.Definition, ToolSource.Meta, "gateway:skill") with
             {
                 MaxResultChars = 48 * 1024,
-                IsReadOnlyCall = SkillRegistry.IsReadOnlyCall
+                IsReadOnlyCall = SkillRegistry.IsReadOnlyCall,
+                CustomClaim = SkillRegistry.BuildClaim,
             }, skills.DispatchAsync);
             yield return Materialized(new(CapabilityDescriptor.External(McpGatewayDispatcher.Definition, ToolSource.Meta, "gateway:mcp") with
             {
                 Pools = [new("mcp", 4)],
                 MaxResultChars = 48 * 1024,
-                IsReadOnlyCall = McpGatewayDispatcher.IsReadOnlyCall
+                IsReadOnlyCall = McpGatewayDispatcher.IsReadOnlyCall,
+                CustomClaim = McpGatewayDispatcher.BuildClaim,
             }, gateway.DispatchAsync));
         }
         IEnumerable<Capability> Routes()

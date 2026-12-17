@@ -106,7 +106,12 @@ public sealed partial class ProductionToolDispatcher
                 },
                 "required": ["questions"]
             }
-            """), ToolEffect.Session) { MaxResultChars = 16 * 1024, Suspendable = true },
+            """), ToolEffect.Session)
+        {
+            MaxResultChars = 16 * 1024,
+            Suspendable = true,
+            CustomClaim = static (_, _) => new("ui", ResourceAccess.Exclusive),
+        },
         static (d, c, t) => d.ExecuteAskUserAsync(c, t));
 
     private async Task<PureToolResult> ExecuteAskUserAsync(PureToolCall call, CancellationToken cancellationToken)

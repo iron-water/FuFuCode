@@ -28,7 +28,8 @@ public sealed class McpGatewayDispatcher(IPureToolDispatcher inner, McpManager m
             {
                 Pools = [new("mcp", 4)],
                 MaxResultChars = 48 * 1024,
-                IsReadOnlyCall = IsReadOnlyCall
+                IsReadOnlyCall = IsReadOnlyCall,
+                CustomClaim = BuildClaim,
             }
             : inner.DescribeTool(name);
 
@@ -60,6 +61,34 @@ public sealed class McpGatewayDispatcher(IPureToolDispatcher inner, McpManager m
             }
         }
         """);
+
+    /// <summary>
+    /// list_servers / list_tools / call 声明共享读锁（并发度由 <c>Pools = [new("mcp", 4)]</c> 限流，不阻断文件工具）；
+    /// 服务器增删改与重载独占 mcp 资源锁，避免配置变更期间并发调用读到半更新状态。
+    /// </summary>
+    public static ResourceClaim BuildClaim(PureToolCall call, string _)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(call.ArgumentsJson) ? "{}" : call.ArgumentsJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                return new("mcp", ResourceAccess.Exclusive);
+            if (!doc.RootElement.TryGetProperty("action", out var action) || action.ValueKind == JsonValueKind.Null)
+                return new("mcp", ResourceAccess.Read);
+            if (action.ValueKind != JsonValueKind.String)
+                return new("mcp", ResourceAccess.Exclusive);
+            var raw = action.GetString();
+            if (string.IsNullOrWhiteSpace(raw))
+                return new("mcp", ResourceAccess.Read);
+            return raw.Trim().ToLowerInvariant() is "list_servers" or "list_tools" or "call"
+                ? new("mcp", ResourceAccess.Read)
+                : new("mcp", ResourceAccess.Exclusive);
+        }
+        catch (JsonException)
+        {
+            return new("mcp", ResourceAccess.Exclusive);
+        }
+    }
 
     /// <summary>判断一次 <c>mcp</c> 调用是否严格只读（仅 <c>list_servers</c> 不会启动外部进程或改配置）。</summary>
     public static bool IsReadOnlyCall(PureToolCall call)

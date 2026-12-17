@@ -266,7 +266,10 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
         yield return new(CapabilityDescriptor.Meta(WorkspaceDefinition, ToolEffect.Write) with
         {
             MaxResultChars = 48 * 1024,
-            IsReadOnlyCall = IsReadOnlyWorkspaceCall
+            IsReadOnlyCall = IsReadOnlyWorkspaceCall,
+            CustomClaim = static (call, _) => IsReadOnlyWorkspaceCall(call)
+                ? new("workspace", ResourceAccess.Read)
+                : new("*", ResourceAccess.Barrier),
         },
             async (call, ct) =>
             {

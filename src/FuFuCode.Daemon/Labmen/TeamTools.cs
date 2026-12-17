@@ -66,7 +66,8 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
         {
             Suspendable = surface != Board,
             IsReadOnlyCall = IsReadOnly,
-            Resources = [new("labmen:" + sessionId, ResourceAccess.Exclusive)],
+            CustomClaim = (call, _) => new("labmen:" + sessionId,
+                IsReadOnly(call) ? ResourceAccess.Read : ResourceAccess.Exclusive),
         };
         return new(descriptor, async (call, token) =>
         {

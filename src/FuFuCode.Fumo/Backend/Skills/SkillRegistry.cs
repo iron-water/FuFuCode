@@ -82,6 +82,12 @@ public sealed class SkillRegistry : IPureToolDispatcher
         ReloadDiskLocked();
     }
 
+    /// <summary>只读查询（list/get/reload）允许并发；增删改独占 skill 资源锁，不阻断无关工具。</summary>
+    public static ResourceClaim BuildClaim(PureToolCall call, string _) =>
+        IsReadOnlyCall(call)
+            ? new("skill", ResourceAccess.Read)
+            : new("skill", ResourceAccess.Exclusive);
+
     /// <summary>判断一次 <c>skill</c> 工具调用是否严格只读（供 Plan 模式与检查点跳过使用）。</summary>
     public static bool IsReadOnlyCall(PureToolCall call)
     {

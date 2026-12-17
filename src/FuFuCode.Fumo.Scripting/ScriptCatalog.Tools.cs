@@ -34,11 +34,40 @@ public sealed partial class ScriptCatalog
         }
     }
 
+    /// <summary>list/scaffold 并发只读；mount/unmount 独占 script 目录锁；test/call 可能触碰工作区，保持双向屏障。</summary>
+    public static ResourceClaim BuildClaim(PureToolCall call, string _)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(call.ArgumentsJson) ? "{}" : call.ArgumentsJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                return new("*", ResourceAccess.Barrier);
+            if (!doc.RootElement.TryGetProperty("action", out var action) || action.ValueKind == JsonValueKind.Null)
+                return new("script", ResourceAccess.Read);
+            if (action.ValueKind != JsonValueKind.String)
+                return new("*", ResourceAccess.Barrier);
+            var raw = action.GetString();
+            if (string.IsNullOrWhiteSpace(raw))
+                return new("script", ResourceAccess.Read);
+            return raw.Trim().ToLowerInvariant() switch
+            {
+                "list" or "scaffold" => new("script", ResourceAccess.Read),
+                "mount" or "unmount" => new("script", ResourceAccess.Exclusive),
+                _ => new("*", ResourceAccess.Barrier),
+            };
+        }
+        catch (JsonException)
+        {
+            return new("*", ResourceAccess.Barrier);
+        }
+    }
+
     public Capability Tool() => new(
         CapabilityDescriptor.Meta(Definition, ToolEffect.Unknown) with
         {
             MaxResultChars = 48 * 1024,
-            IsReadOnlyCall = IsReadOnlyCall
+            IsReadOnlyCall = IsReadOnlyCall,
+            CustomClaim = BuildClaim,
         },
         async (call, ct) =>
         {

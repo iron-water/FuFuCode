@@ -10,6 +10,7 @@ public sealed class NativeAgentCallbacks
     public ModelStreamCallbacks Stream { get; init; } = ModelStreamCallbacks.None;
     public Action<PureAgentMessage>? OnMessageAppended { get; init; }
     public Action<PureToolCall>? OnToolStarting { get; init; }
+    public Action<PureToolCall, PureToolResult>? OnToolSettled { get; init; }
     public Action<PureToolCall, PureToolResult>? OnToolCompleted { get; init; }
 }
 

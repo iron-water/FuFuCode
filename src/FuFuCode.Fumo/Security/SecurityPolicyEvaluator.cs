@@ -141,7 +141,7 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
         if (descriptor.PathArgument is { } pathKey)
         {
             var operation = descriptor.ChangesWorkspace ? "write" : "read";
-            foreach (var path in ResolvePolicyPaths(args, pathKey, descriptor.LineSelector, checkFilesArray: descriptor.ChangesWorkspace))
+            foreach (var path in ResolvePolicyPaths(args, pathKey, descriptor.LineSelector, checkFilesArray: true))
             {
                 var action = FileAction(path, operation, s);
                 decisions.Add(action == SecurityAction.Deny
@@ -188,15 +188,27 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
         if (primary is not null)
             results.Add(StripLineSelectorIfNeeded(primary, lineSelector));
 
-        if (checkFilesArray && string.Equals(pathKey, "path", StringComparison.Ordinal) &&
-            args.TryGetProperty("files", out var filesElem) && filesElem.ValueKind == JsonValueKind.Array &&
-            filesElem.GetArrayLength() > 0)
+        if (checkFilesArray && string.Equals(pathKey, "path", StringComparison.Ordinal))
         {
-            foreach (var item in filesElem.EnumerateArray())
+            foreach (var arrayProp in (ReadOnlySpan<string>)["files", "paths"])
             {
-                if (item.ValueKind != JsonValueKind.Object) continue;
-                var itemPath = TryReadSinglePolicyPath(item, pathKey) ?? ".";
-                results.Add(StripLineSelectorIfNeeded(itemPath, lineSelector));
+                if (!args.TryGetProperty(arrayProp, out var filesElem) || filesElem.ValueKind != JsonValueKind.Array ||
+                    filesElem.GetArrayLength() == 0)
+                    continue;
+                foreach (var item in filesElem.EnumerateArray())
+                {
+                    if (item.ValueKind == JsonValueKind.String)
+                    {
+                        var text = item.GetString()?.Trim();
+                        if (!string.IsNullOrEmpty(text))
+                            results.Add(StripLineSelectorIfNeeded(text, lineSelector));
+                    }
+                    else if (item.ValueKind == JsonValueKind.Object)
+                    {
+                        var itemPath = TryReadSinglePolicyPath(item, pathKey) ?? ".";
+                        results.Add(StripLineSelectorIfNeeded(itemPath, lineSelector));
+                    }
+                }
             }
         }
 

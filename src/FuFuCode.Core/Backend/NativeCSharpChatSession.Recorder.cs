@@ -18,6 +18,7 @@ public sealed partial class NativeCSharpChatSession
     /// <summary>每个模型轮次独立建消息，工具调用通过轮次内索引关联，执行结果通过真实调用 ID 关联。</summary>
     private sealed class RoundRecorder(NativeCSharpChatSession session)
     {
+        private readonly Lock _gate = new();
         private string? _messageId;
         private readonly List<MessageBlock> _blocks = new();
         private int? _textIndex;
@@ -197,52 +198,100 @@ public sealed partial class NativeCSharpChatSession
 
         public void OnToolStarting(PureToolCall call)
         {
-            if (!_toolsById.TryGetValue(call.Id, out var tool)) return;
-            tool.Status = ToolCallStatus.Running;
-            tool.StartedTicks ??= Stopwatch.GetTimestamp();
-            session.Emit(new SessionEvent.ToolCallStatusChanged(
-                _messageId!, tool.ContentIndex, tool.Id, ToolCallStatus.Running, null));
+            SessionEvent? ev = null;
+            lock (_gate)
+            {
+                if (_messageId is null || !_toolsById.TryGetValue(call.Id, out var tool)) return;
+                tool.Status = ToolCallStatus.Running;
+                tool.StartedTicks = Stopwatch.GetTimestamp();
+                ev = new SessionEvent.ToolCallStatusChanged(
+                    _messageId, tool.ContentIndex, tool.Id, ToolCallStatus.Running, null);
+            }
+            if (ev is not null) session.Emit(ev);
+        }
+
+        public void OnToolSettled(PureToolCall call, PureToolResult result)
+        {
+            SessionEvent? ev = null;
+            lock (_gate)
+            {
+                if (_messageId is null || !_toolsById.TryGetValue(call.Id, out var tool)) return;
+                ApplyToolResultLocked(tool, result);
+                tool.Settled = true;
+                ev = new SessionEvent.ToolCallStatusChanged(
+                    _messageId, tool.ContentIndex, tool.Id, tool.Status, result.Content, tool.DurationMs);
+            }
+            if (ev is not null) session.Emit(ev);
         }
 
         public void OnToolCompleted(PureToolCall call, PureToolResult result)
         {
-            if (_toolsById.TryGetValue(call.Id, out var tool)) CompleteTool(tool, result);
+            CompleteTool(call.Id, result);
         }
 
         public void OnLegacyToolCompleted(PureToolResult result)
         {
-            if (_toolsById.TryGetValue(result.Id, out var tool)) CompleteTool(tool, result);
+            CompleteTool(result.Id, result);
         }
 
-        private void CompleteTool(ToolState tool, PureToolResult result)
+        private void CompleteTool(string callId, PureToolResult result)
         {
-            tool.Status = result.Cancelled
+            SessionEvent? statusEv = null;
+            List<SessionEvent>? closeEvents = null;
+            lock (_gate)
+            {
+                if (_messageId is null || !_toolsById.TryGetValue(callId, out var tool)) return;
+                var nextStatus = StatusFromResult(result);
+                if (!tool.Settled || tool.Status != nextStatus || !string.Equals(tool.Output, result.Content, StringComparison.Ordinal))
+                {
+                    ApplyToolResultLocked(tool, result);
+                    tool.Settled = true;
+                    statusEv = new SessionEvent.ToolCallStatusChanged(
+                        _messageId, tool.ContentIndex, tool.Id, tool.Status, result.Content, tool.DurationMs);
+                }
+                if (_toolsByIndex.Values.All(t => t.Status is ToolCallStatus.Completed or ToolCallStatus.Failed or ToolCallStatus.Cancelled))
+                    closeEvents = CollectCloseMessageEventsLocked();
+            }
+            if (statusEv is not null) session.Emit(statusEv);
+            if (closeEvents is not null)
+                foreach (var e in closeEvents) session.Emit(e);
+        }
+
+        private static ToolCallStatus StatusFromResult(PureToolResult result) =>
+            result.Cancelled
                 ? ToolCallStatus.Cancelled
                 : result.Success ? ToolCallStatus.Completed : ToolCallStatus.Failed;
+
+        private static void ApplyToolResultLocked(ToolState tool, PureToolResult result)
+        {
+            tool.Status = StatusFromResult(result);
             tool.Output = result.Content;
-            tool.DurationMs = tool.StartedTicks is { } started
+            tool.DurationMs ??= tool.StartedTicks is { } started
                 ? (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds
                 : null;
-            session.Emit(new SessionEvent.ToolCallStatusChanged(
-                _messageId!, tool.ContentIndex, tool.Id, tool.Status, result.Content, tool.DurationMs));
-            if (_toolsByIndex.Values.All(t => t.Status is ToolCallStatus.Completed or ToolCallStatus.Failed or ToolCallStatus.Cancelled))
-                CloseMessage();
         }
 
         public void Finish(SessionOutcome outcome)
         {
-            if (_messageId is null) return;
-            foreach (var tool in _toolsByIndex.Values.Concat(_serverSearches.Values))
+            List<SessionEvent>? events = null;
+            lock (_gate)
             {
-                if (tool.Status is not (ToolCallStatus.Pending or ToolCallStatus.Running)) continue;
-                tool.Status = outcome == SessionOutcome.Interrupted ? ToolCallStatus.Cancelled : ToolCallStatus.Failed;
-                tool.DurationMs = tool.StartedTicks is { } started
-                    ? (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds
-                    : null;
-                session.Emit(new SessionEvent.ToolCallStatusChanged(
-                    _messageId, tool.ContentIndex, tool.Id, tool.Status, null, tool.DurationMs));
+                if (_messageId is null) return;
+                events = [];
+                foreach (var tool in _toolsByIndex.Values.Concat(_serverSearches.Values))
+                {
+                    if (tool.Status is not (ToolCallStatus.Pending or ToolCallStatus.Running)) continue;
+                    tool.Status = outcome == SessionOutcome.Interrupted ? ToolCallStatus.Cancelled : ToolCallStatus.Failed;
+                    tool.DurationMs ??= tool.StartedTicks is { } started
+                        ? (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds
+                        : null;
+                    events.Add(new SessionEvent.ToolCallStatusChanged(
+                        _messageId, tool.ContentIndex, tool.Id, tool.Status, null, tool.DurationMs));
+                }
+                events.AddRange(CollectCloseMessageEventsLocked());
             }
-            CloseMessage();
+            if (events is not null)
+                foreach (var e in events) session.Emit(e);
         }
 
         private void EnsureMessage()
@@ -255,14 +304,23 @@ public sealed partial class NativeCSharpChatSession
 
         private void CloseMessage()
         {
-            if (_messageId is null) return;
+            List<SessionEvent>? events;
+            lock (_gate) events = CollectCloseMessageEventsLocked();
+            if (events is not null)
+                foreach (var e in events) session.Emit(e);
+        }
+
+        private List<SessionEvent> CollectCloseMessageEventsLocked()
+        {
+            var events = new List<SessionEvent>();
+            if (_messageId is null) return events;
             if (_textIndex is { } textIndex) _blocks[textIndex] = new TextBlock(_text.ToString());
             if (_thinkingIndex is { } thinkingIndex) _blocks[thinkingIndex] = new ThinkingBlock(_thinking.ToString());
             foreach (var tool in _toolsByIndex.Values) _blocks[tool.ContentIndex] = tool.Block;
             foreach (var search in _serverSearches.Values) _blocks[search.ContentIndex] = search.Block;
             for (var index = 0; index < _blocks.Count; index++)
-                session.Emit(new SessionEvent.BlockFinished(_messageId, index, _blocks[index]));
-            session.Emit(new SessionEvent.MessageFinished(_messageId,
+                events.Add(new SessionEvent.BlockFinished(_messageId, index, _blocks[index]));
+            events.Add(new SessionEvent.MessageFinished(_messageId,
                 new ChatMessage(_messageId, MessageRole.Assistant, session.CurrentModel, _blocks.ToArray(), _usage, true), _usage));
             _messageId = null;
             _usage = null;
@@ -275,6 +333,7 @@ public sealed partial class NativeCSharpChatSession
             _thinking.Clear();
             _thinkingIndex = null;
             _assistantAppended = false;
+            return events;
         }
 
         private sealed class ToolState(int contentIndex, string id, string name)
@@ -285,6 +344,7 @@ public sealed partial class NativeCSharpChatSession
             public string Name { get; set; } = name;
             public StringBuilder Arguments { get; } = new();
             public ToolCallStatus Status { get; set; } = ToolCallStatus.Pending;
+            public bool Settled { get; set; }
             public string? Output { get; set; }
             /// <summary>实际派发时刻（Stopwatch 时间戳）；尚未开始执行时为 null。</summary>
             public long? StartedTicks { get; set; }

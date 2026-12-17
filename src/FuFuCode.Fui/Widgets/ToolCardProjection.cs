@@ -363,13 +363,79 @@ internal static class ToolCallProjection
 
         switch (kind)
         {
+            case ToolCardKind.Read:
+            {
+                if (TryReadBatchPathItems(value, out var readItems, "files", "paths") && readItems.Count > 1)
+                {
+                    var parameters = new List<ToolCardText>();
+                    AddFact(parameters, "files", $"{readItems.Count} 个文件");
+                    AddBatchPathList(parameters, readItems);
+                    AddNumberFact(parameters, "offset", value, "offset");
+                    AddNumberFact(parameters, "limit", value, "limit");
+                    AddTextSection(sections, "参数", parameters);
+                }
+                else
+                {
+                    AddRawArguments(sections, args, value);
+                }
+                break;
+            }
+            case ToolCardKind.List:
+            {
+                if (TryReadBatchPathItems(value, out var listItems, "paths", "files") && listItems.Count > 1)
+                {
+                    var parameters = new List<ToolCardText>();
+                    AddFact(parameters, "paths", $"{listItems.Count} 个目录");
+                    AddBatchPathList(parameters, listItems);
+                    AddNumberFact(parameters, "offset", value, "offset");
+                    AddNumberFact(parameters, "limit", value, "limit");
+                    AddTextSection(sections, "参数", parameters);
+                }
+                else
+                {
+                    AddRawArguments(sections, args, value);
+                }
+                break;
+            }
             case ToolCardKind.Write:
             {
                 var parameters = new List<ToolCardText>();
+                if (TryReadWriteBatchFiles(value, out var writeFiles) && writeFiles.Count > 0)
+                {
+                    if (writeFiles.Count == 1)
+                    {
+                        AddFact(parameters, "path", writeFiles[0].Path);
+                        if (writeFiles[0].Content is { } singleContent)
+                            AddFact(parameters, "content", $"{LineCount(singleContent)} 行 / {singleContent.Length} 字符");
+                        if (writeFiles[0].Append)
+                            AddFact(parameters, "append", "true");
+                        AddTextSection(sections, "参数", parameters);
+                        if (writeFiles[0].Content is { Length: > 0 } singleWriteBody)
+                            sections.Add(Bound("写入内容", singleWriteBody, LanguageForPath(writeFiles[0].Path),
+                                maxLines: ArgumentLineLimit, maxChars: ArgumentCharLimit));
+                    }
+                    else
+                    {
+                        var totalLines = writeFiles.Sum(f => f.Content is { } c ? LineCount(c) : 0);
+                        AddFact(parameters, "files", $"{writeFiles.Count} 个文件（共 {totalLines} 行）");
+                        for (var i = 0; i < writeFiles.Count && i < 12; i++)
+                        {
+                            var f = writeFiles[i];
+                            var detail = f.Content is { } c ? $"{LineCount(c)} 行" : "空";
+                            if (f.Append) detail += " · 追加";
+                            parameters.Add(new($"- {SafeSingle(f.Path, "文件")} ({detail})", Ink.ToolPath));
+                        }
+                        if (writeFiles.Count > 12)
+                            parameters.Add(new($"… 其余 {writeFiles.Count - 12} 个文件", Ink.Quiet));
+                        AddTextSection(sections, "参数", parameters);
+                    }
+                    break;
+                }
                 AddFact(parameters, "path", StringArg(value, "path", "file_path", "file"));
                 var content = StringArg(value, "content", "text");
                 if (content is not null)
                     AddFact(parameters, "content", $"{LineCount(content)} 行 / {content.Length} 字符");
+                AddBoolFact(parameters, "append", value, "append");
                 AddBoolFact(parameters, "replace", value, "replace");
                 AddTextSection(sections, "参数", parameters);
                 if (!string.IsNullOrEmpty(content))
@@ -380,6 +446,25 @@ internal static class ToolCallProjection
             case ToolCardKind.Edit:
             {
                 var parameters = new List<ToolCardText>();
+                if (TryReadEditBatchFiles(value, out var editFiles) && editFiles.Count > 0)
+                {
+                    var totalOps = editFiles.Sum(f => f.EditCount);
+                    AddFact(parameters, "files", $"{editFiles.Count} 个文件（共 {totalOps} 处编辑）");
+                    for (var i = 0; i < editFiles.Count && i < 12; i++)
+                    {
+                        var f = editFiles[i];
+                        var suffix = f.EditCount > 1 ? $" ({f.EditCount} 处)" : "";
+                        parameters.Add(new($"- {SafeSingle(f.Path, "文件")}{suffix}", Ink.ToolPath));
+                    }
+                    if (editFiles.Count > 12)
+                        parameters.Add(new($"… 其余 {editFiles.Count - 12} 个文件", Ink.Quiet));
+                    AddTextSection(sections, "参数", parameters);
+                    var batchPreview = EditArgumentPreview(value);
+                    if (batchPreview.Length > 0)
+                        sections.Add(Bound("改动参数", batchPreview, "diff",
+                            maxLines: ArgumentLineLimit, maxChars: ArgumentCharLimit));
+                    break;
+                }
                 AddFact(parameters, "path", PathArg(value));
                 if (TryArrayLength(value, "edits", out var editCount))
                     AddFact(parameters, "edits", $"{editCount} 条");
@@ -522,18 +607,23 @@ internal static class ToolCallProjection
         root = TryObject(root, out var args) ? args : null;
         return kind switch
         {
-            ToolCardKind.Read or ToolCardKind.Write or ToolCardKind.Edit or ToolCardKind.List =>
-                root is { } r ? PathArg(r) : null,
+            ToolCardKind.Read => root is { } r
+                ? PathArg(r) ?? TryFormatBatchPathTarget(r, "个文件", "files", "paths")
+                : null,
+            ToolCardKind.Write or ToolCardKind.Edit => root is { } r
+                ? PathArg(r) ?? TryFormatBatchPathTarget(r, "个文件", "files")
+                : null,
+            ToolCardKind.List => root is { } r
+                ? PathArg(r) ?? TryFormatBatchPathTarget(r, "个目录", "paths", "files")
+                : null,
             ToolCardKind.Grep => root is { } r ? StringArg(r, "pattern", "query") : null,
-            ToolCardKind.Glob => root is { } r ? StringArg(r, "pattern", "glob") : null,
+            ToolCardKind.Glob => root is { } r ? ReadGlobTarget(r) : null,
             ToolCardKind.Command or ToolCardKind.BackgroundCommand => root is { } r
                 ? SummarizeCommandTarget(StringArg(r, "command", "cmd", "script"))
                 : null,
             ToolCardKind.Plan => plan.Active?.Title,
             ToolCardKind.AskUser => ReadAskUserTarget(root),
-            ToolCardKind.Team => root is { } r
-                ? FirstLine(StringArg(r, "action", "goal", "memberId", "teamId"))
-                : null,
+            ToolCardKind.Team => root is { } r ? ReadTeamTarget(r) : null,
             ToolCardKind.MemberReport => ReadMemberReportTarget(root, output),
             ToolCardKind.WebSearch => root is { } r
                 ? FirstLine(StringArg(r, "query", "q", "search_query"))
@@ -557,13 +647,46 @@ internal static class ToolCallProjection
         switch (kind)
         {
             case ToolCardKind.Read:
+                if (root is { } readRoot && TryReadBatchPathItems(readRoot, out var readBatch, "files", "paths") && readBatch.Count > 1)
+                    stats.Add($"{readBatch.Count} 文件");
                 if (output is not null) stats.Add($"内容 {LineCount(output)} 行");
                 break;
             case ToolCardKind.Write:
-                if (root is { } writeRoot && StringArg(writeRoot, "content", "text") is { } content)
-                    stats.Add($"内容 {LineCount(content)} 行");
+                if (root is { } writeRoot)
+                {
+                    if (TryReadWriteBatchFiles(writeRoot, out var writeFiles) && writeFiles.Count > 0)
+                    {
+                        var totalLines = writeFiles.Sum(f => f.Content is { } c ? LineCount(c) : 0);
+                        if (writeFiles.Count > 1)
+                        {
+                            stats.Add($"{writeFiles.Count} 文件");
+                            if (totalLines > 0) stats.Add($"内容 {totalLines} 行");
+                        }
+                        else if (writeFiles[0].Content is { } singleWriteContent)
+                        {
+                            stats.Add($"内容 {LineCount(singleWriteContent)} 行");
+                        }
+                    }
+                    else if (StringArg(writeRoot, "content", "text") is { } content)
+                    {
+                        stats.Add($"内容 {LineCount(content)} 行");
+                    }
+                }
                 break;
             case ToolCardKind.Edit:
+                if (root is { } editRoot)
+                {
+                    if (TryReadEditBatchFiles(editRoot, out var editFiles) && editFiles.Count > 1)
+                    {
+                        stats.Add($"{editFiles.Count} 文件");
+                        var totalOps = editFiles.Sum(f => f.EditCount);
+                        if (totalOps > editFiles.Count) stats.Add($"{totalOps} 处");
+                    }
+                    else if (TryArrayLength(editRoot, "edits", out var editCount) && editCount > 1)
+                    {
+                        stats.Add($"{editCount} 处");
+                    }
+                }
                 if (output is { } editOutput)
                 {
                     var (added, removed) = DiffStats(editOutput);
@@ -571,6 +694,8 @@ internal static class ToolCallProjection
                 }
                 break;
             case ToolCardKind.List:
+                if (root is { } listRoot && TryReadBatchPathItems(listRoot, out var listBatch, "paths", "files") && listBatch.Count > 1)
+                    stats.Add($"{listBatch.Count} 目录");
                 if (list.Known) stats.Add($"目录 {list.Directories} · 文件 {list.Files}");
                 if (list.Truncated) stats.Add("含截断标记");
                 break;
@@ -617,6 +742,12 @@ internal static class ToolCallProjection
                 if (!string.IsNullOrEmpty(output)) stats.Add($"{LineCount(output)} 行");
                 break;
             case ToolCardKind.Team:
+                if (root is { } teamRoot &&
+                    string.Equals(StringArg(teamRoot, "action"), "summon", StringComparison.OrdinalIgnoreCase) &&
+                    TryArrayLength(teamRoot, "tasks", out var taskCount) && taskCount > 1)
+                    stats.Add($"{taskCount} 成员");
+                if (output is not null) stats.Add($"输出 {LineCount(output)} 行");
+                break;
             case ToolCardKind.WebSearch:
             case ToolCardKind.Fetch:
             case ToolCardKind.Extension:
@@ -762,6 +893,36 @@ internal static class ToolCallProjection
     {
         var builder = new StringBuilder();
         if (root.ValueKind != JsonValueKind.Object) return "";
+        if (root.TryGetProperty("files", out var files) && files.ValueKind == JsonValueKind.Array)
+        {
+            var shown = 0;
+            foreach (var file in files.EnumerateArray())
+            {
+                if (shown >= 8 || file.ValueKind != JsonValueKind.Object) continue;
+                var fileLabel = ShortBatchItemName(PathArg(file) ?? "file");
+                if (file.TryGetProperty("edits", out var fileEdits) && fileEdits.ValueKind == JsonValueKind.Array)
+                {
+                    var editIndex = 0;
+                    foreach (var edit in fileEdits.EnumerateArray())
+                    {
+                        if (shown >= 8) break;
+                        AppendDiff(builder, $"{fileLabel} #{editIndex}",
+                            StringProperty(edit, "old_string") ?? StringProperty(edit, "old_text") ?? StringProperty(edit, "oldString"),
+                            StringProperty(edit, "new_string") ?? StringProperty(edit, "new_text") ?? StringProperty(edit, "newString"));
+                        editIndex++;
+                        shown++;
+                    }
+                }
+                else
+                {
+                    AppendDiff(builder, fileLabel,
+                        StringProperty(file, "old_string") ?? StringProperty(file, "old_text") ?? StringProperty(file, "oldString"),
+                        StringProperty(file, "new_string") ?? StringProperty(file, "new_text") ?? StringProperty(file, "newString"));
+                    shown++;
+                }
+            }
+            return builder.ToString().TrimEnd();
+        }
         if (root.TryGetProperty("edits", out var edits) && edits.ValueKind == JsonValueKind.Array)
         {
             var index = 0;
@@ -940,6 +1101,128 @@ internal static class ToolCallProjection
 
     private static string? PathArg(JsonElement? root) =>
         TryObject(root, out var value) ? StringArg(value, "path", "file_path", "filePath", "file", "filename") : null;
+
+    private readonly record struct BatchWriteItem(string Path, string? Content, bool Append);
+    private readonly record struct BatchEditItem(string Path, int EditCount);
+
+    private static bool TryReadBatchPathItems(JsonElement root, out List<string> paths, params string[] arrayNames)
+    {
+        paths = [];
+        if (root.ValueKind != JsonValueKind.Object) return false;
+        foreach (var arrayName in arrayNames)
+        {
+            if (!root.TryGetProperty(arrayName, out var arr) || arr.ValueKind != JsonValueKind.Array) continue;
+            var len = arr.GetArrayLength();
+            if (len == 0) continue;
+            foreach (var item in arr.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.String && item.GetString() is { Length: > 0 } str)
+                {
+                    var trimmed = str.Trim();
+                    if (trimmed.Length > 0) paths.Add(trimmed);
+                }
+                else if (item.ValueKind == JsonValueKind.Object && PathArg(item) is { Length: > 0 } objPath)
+                {
+                    paths.Add(objPath.Trim());
+                }
+            }
+            if (paths.Count > 0) return true;
+        }
+        return false;
+    }
+
+    private static bool TryReadWriteBatchFiles(JsonElement root, out List<BatchWriteItem> items)
+    {
+        items = [];
+        if (root.ValueKind != JsonValueKind.Object ||
+            !root.TryGetProperty("files", out var arr) || arr.ValueKind != JsonValueKind.Array ||
+            arr.GetArrayLength() == 0)
+            return false;
+        foreach (var item in arr.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object) continue;
+            var path = PathArg(item);
+            if (string.IsNullOrWhiteSpace(path)) continue;
+            var content = StringProperty(item, "content") ?? StringProperty(item, "text");
+            var append = item.TryGetProperty("append", out var appElem) && appElem.ValueKind == JsonValueKind.True;
+            items.Add(new(path.Trim(), content, append));
+        }
+        return items.Count > 0;
+    }
+
+    private static bool TryReadEditBatchFiles(JsonElement root, out List<BatchEditItem> items)
+    {
+        items = [];
+        if (root.ValueKind != JsonValueKind.Object ||
+            !root.TryGetProperty("files", out var arr) || arr.ValueKind != JsonValueKind.Array ||
+            arr.GetArrayLength() == 0)
+            return false;
+        foreach (var item in arr.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object) continue;
+            var path = PathArg(item);
+            if (string.IsNullOrWhiteSpace(path)) continue;
+            var count = TryArrayLength(item, "edits", out var editsLen) && editsLen > 0 ? editsLen : 1;
+            items.Add(new(path.Trim(), count));
+        }
+        return items.Count > 0;
+    }
+
+    private static string? TryFormatBatchPathTarget(JsonElement root, string unit, params string[] arrayNames)
+    {
+        if (!TryReadBatchPathItems(root, out var paths, arrayNames) || paths.Count == 0) return null;
+        if (paths.Count == 1) return paths[0];
+        var preview = paths.Take(2).Select(ShortBatchItemName).ToArray();
+        var suffix = paths.Count > 2 ? " 等" : "";
+        return $"{paths.Count} {unit} · {string.Join(", ", preview)}{suffix}";
+    }
+
+    private static string ShortBatchItemName(string rawPath)
+    {
+        var clean = TerminalText.SingleLine(rawPath).Trim().TrimEnd('/', '\\');
+        if (clean.Length == 0) return ".";
+        var sep = clean.LastIndexOfAny(['/', '\\']);
+        var leaf = sep >= 0 && sep + 1 < clean.Length ? clean[(sep + 1)..] : clean;
+        return leaf.Length == 0 ? clean : leaf;
+    }
+
+    private static void AddBatchPathList(List<ToolCardText> parameters, IReadOnlyList<string> paths)
+    {
+        for (var i = 0; i < paths.Count && i < 12; i++)
+            parameters.Add(new($"- {SafeSingle(paths[i], ".")}", Ink.ToolPath));
+        if (paths.Count > 12)
+            parameters.Add(new($"… 其余 {paths.Count - 12} 项", Ink.Quiet));
+    }
+
+    private static string? ReadGlobTarget(JsonElement root)
+    {
+        if (StringArg(root, "pattern", "glob") is { } single) return single;
+        if (root.TryGetProperty("pattern", out var pat) && pat.ValueKind == JsonValueKind.Array && pat.GetArrayLength() > 0)
+        {
+            var items = new List<string>();
+            foreach (var elem in pat.EnumerateArray())
+            {
+                if (elem.ValueKind == JsonValueKind.String && elem.GetString() is { Length: > 0 } s)
+                    items.Add(TerminalText.SingleLine(s).Trim());
+            }
+            if (items.Count == 1) return items[0];
+            if (items.Count > 1)
+            {
+                var suffix = items.Count > 2 ? " 等" : "";
+                return $"{items.Count} 个模式 · {string.Join(", ", items.Take(2))}{suffix}";
+            }
+        }
+        return null;
+    }
+
+    private static string? ReadTeamTarget(JsonElement root)
+    {
+        var action = FirstLine(StringArg(root, "action"));
+        if (string.Equals(action, "summon", StringComparison.OrdinalIgnoreCase) &&
+            TryArrayLength(root, "tasks", out var taskCount) && taskCount > 1)
+            return $"summon · {taskCount} 个成员";
+        return FirstLine(StringArg(root, "action", "goal", "memberId", "teamId"));
+    }
 
     private static string? FirstMeaningfulString(JsonElement root)
     {

@@ -539,12 +539,37 @@ public sealed partial class ProductionToolDispatcher
                 return new PureToolResult(call.Id, false, $"访问被拒绝：安全策略禁止写入 '{spec.RelPath}'。");
         }
 
-        var reports = new List<string>(specs.Count);
         var perFileDiffBudget = Math.Max(4 * 1024, MaxWriteDiffPreviewChars / Math.Max(1, specs.Count));
-        foreach (var spec in specs)
+        var reports = new string[specs.Count];
+        var allDistinctTargets = specs.Count > 1 &&
+            specs.Select(s => s.WriteTarget).Distinct(PathComparer).Count() == specs.Count;
+        if (allDistinctTargets)
         {
-            var singleReport = await ExecuteSingleWriteSpecAsync(spec, perFileDiffBudget, ct).ConfigureAwait(false);
-            reports.Add(singleReport);
+            using var gate = new SemaphoreSlim(Math.Min(specs.Count, BatchReadMaxConcurrency));
+            var tasks = new Task[specs.Count];
+            for (var i = 0; i < specs.Count; i++)
+            {
+                var idx = i;
+                var spec = specs[idx];
+                tasks[idx] = Task.Run(async () =>
+                {
+                    await gate.WaitAsync(ct).ConfigureAwait(false);
+                    try
+                    {
+                        reports[idx] = await ExecuteSingleWriteSpecAsync(spec, perFileDiffBudget, ct).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        gate.Release();
+                    }
+                }, ct);
+            }
+            await Task.WhenAll(tasks).ConfigureAwait(false);
+        }
+        else
+        {
+            for (var i = 0; i < specs.Count; i++)
+                reports[i] = await ExecuteSingleWriteSpecAsync(specs[i], perFileDiffBudget, ct).ConfigureAwait(false);
         }
 
         if (specs.Count == 1)

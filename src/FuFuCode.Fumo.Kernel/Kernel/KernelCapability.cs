@@ -71,7 +71,10 @@ public static class KernelCapability
             CapabilityDescriptor.Meta(Definition, ToolEffect.Session) with
             {
                 MaxResultChars = MaxResultChars,
-                IsReadOnlyCall = IsReadOnlyCall
+                IsReadOnlyCall = IsReadOnlyCall,
+                CustomClaim = static (call, _) => IsReadOnlyCall(call)
+                    ? new("session", ResourceAccess.Read)
+                    : new("session", ResourceAccess.Exclusive),
             },
             async (call, ct) =>
             {

@@ -466,6 +466,7 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
                 Parameters = Parameters,
                 StreamCallbacks = callbacks?.Stream,
                 OnToolStarting = callbacks?.OnToolStarting,
+                OnToolSettled = callbacks?.OnToolSettled,
                 OnToolCompleted = callbacks?.OnToolCompleted,
                 ToolDefinitions = request.ToolDefinitions,
                 ApprovalGate = ApprovalGate,

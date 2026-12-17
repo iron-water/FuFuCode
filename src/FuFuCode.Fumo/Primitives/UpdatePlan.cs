@@ -37,7 +37,11 @@ public sealed partial class ProductionToolDispatcher
                 },
                 "required": ["steps"]
             }
-            """), ToolEffect.Session) { MaxResultChars = 8 * 1024 },
+            """), ToolEffect.Session)
+        {
+            MaxResultChars = 8 * 1024,
+            CustomClaim = static (_, _) => new("plan", ResourceAccess.Exclusive),
+        },
         static (d, c, t) => Task.FromResult(d.ExecuteUpdatePlan(c)));
 
     private const int MaxPlanSteps = 200;

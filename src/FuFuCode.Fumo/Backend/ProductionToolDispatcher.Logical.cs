@@ -134,15 +134,33 @@ public sealed partial class ProductionToolDispatcher
     private PureToolResult? TryLogicalReadFile(LogicalWorkspace logical, PureToolCall call, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        using var doc = JsonDocument.Parse(call.ArgumentsJson);
-        var root = doc.RootElement;
-        if (root.ValueKind != JsonValueKind.Object)
-            return new PureToolResult(call.Id, false, "工具参数必须是 JSON 对象。");
-        if (!ToolJsonArgs.TryGetOptionalString(root, out var rawPath, out var pathErr, trim: true, "path", "file_path"))
-            return new PureToolResult(call.Id, false, pathErr!);
-        if (string.IsNullOrEmpty(rawPath))
-            return new PureToolResult(call.Id, false, "缺少必需参数 'path'。");
+        var specs = new List<ReadFileSpec>();
+        using (var doc = JsonDocument.Parse(call.ArgumentsJson))
+        {
+            if (TryParseReadFileSpecs(call.Id, doc.RootElement, specs) is { } parseErr)
+                return parseErr;
+        }
 
+        if (specs.Count == 1)
+            return TryLogicalReadSingle(logical, call, specs[0], FullReadCharLimit, ct);
+
+        var perItemLimit = BatchPerItemReadCharLimit(specs.Count);
+        var results = new PureToolResult[specs.Count];
+        for (var i = 0; i < specs.Count; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var single = TryLogicalReadSingle(logical, call, specs[i], perItemLimit, ct);
+            if (single is null) return null;
+            results[i] = single;
+        }
+        return FormatBatchReadResult(call.Id, specs, results);
+    }
+
+    private PureToolResult? TryLogicalReadSingle(
+        LogicalWorkspace logical, PureToolCall call, ReadFileSpec spec, int charLimit, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var rawPath = spec.RawPath;
         var (relPath, selector) = SplitReadSelector(rawPath);
         if (selector is not null &&
             ResolveReadablePath(rawPath, _workspaceRoot, out _) is { } literalTarget &&
@@ -154,32 +172,13 @@ public sealed partial class ProductionToolDispatcher
             selector = null;
         }
 
-        if (!ToolJsonArgs.TryGetOptionalString(root, "pages", out var pages, out var pagesErr))
-            return new PureToolResult(call.Id, false, pagesErr!);
         // pages 只对 PDF 有意义，且非 PDF 时物理实现会附一句提示：保持原样交给物理实现。
-        if (!string.IsNullOrWhiteSpace(pages)) return null;
+        if (!string.IsNullOrWhiteSpace(spec.Pages)) return null;
 
-        if (!ToolJsonArgs.TryGetOptionalInt(root, out var startLineRaw, out var startLineErr, "start_line"))
-            return new PureToolResult(call.Id, false, startLineErr!);
-        if (!ToolJsonArgs.TryGetOptionalInt(root, out var endLineRaw, out var endLineErr, "end_line"))
-            return new PureToolResult(call.Id, false, endLineErr!);
-        if (!ToolJsonArgs.TryGetOptionalInt(root, out var offsetRaw, out var offsetErr, "offset"))
-            return new PureToolResult(call.Id, false, offsetErr!);
-        if (!ToolJsonArgs.TryGetOptionalInt(root, out var limitRaw, out var limitErr, "limit"))
-            return new PureToolResult(call.Id, false, limitErr!);
-
-        if (startLineRaw is < 0) return new PureToolResult(call.Id, false, "参数 'start_line' 必须是大于 0 的整数。");
-        if (endLineRaw is < 0) return new PureToolResult(call.Id, false, "参数 'end_line' 必须是大于 0 的整数。");
-        if (offsetRaw is < 0) return new PureToolResult(call.Id, false, "参数 'offset' 必须是大于 0 的整数。");
-        if (limitRaw is < 0) return new PureToolResult(call.Id, false, "参数 'limit' 必须是大于 0 的整数。");
-
-        int? startLine = startLineRaw is > 0 ? startLineRaw : null;
-        int? endLine = endLineRaw is > 0 ? endLineRaw : null;
-        int? explicitOffset = offsetRaw is > 0 ? offsetRaw : null;
-        int? explicitLimit = limitRaw is > 0 ? limitRaw : null;
-
-        if (startLine.HasValue && endLine.HasValue && endLine.Value < startLine.Value)
-            return new PureToolResult(call.Id, false, $"end_line（{endLine.Value}）不能小于 start_line（{startLine.Value}）。");
+        int? startLine = spec.StartLine is > 0 ? spec.StartLine : null;
+        int? endLine = spec.EndLine is > 0 ? spec.EndLine : null;
+        int? explicitOffset = spec.Offset is > 0 ? spec.Offset : null;
+        int? explicitLimit = spec.Limit is > 0 ? spec.Limit : null;
 
         var hasLineParams = startLine.HasValue || endLine.HasValue || explicitOffset.HasValue || explicitLimit.HasValue;
         var hasExplicitWindow = startLine.HasValue || endLine.HasValue || explicitLimit.HasValue || explicitOffset is > 1;
@@ -248,17 +247,17 @@ public sealed partial class ProductionToolDispatcher
         }
 
         if (selector is not null)
-            return ExecuteLogicalReadSelection(call.Id, text, relPath, selector, encodingNote, ct);
+            return ExecuteLogicalReadSelection(call.Id, text, relPath, selector, encodingNote, charLimit, ct);
 
         if (!hasLineParams)
         {
-            if (bytes.Length <= FullReadCharLimit)
+            if (bytes.Length <= charLimit)
             {
                 return new PureToolResult(call.Id, true, text.Length == 0
                     ? "（文件为空）"
                     : AppendEncodingNote(text, encodingNote));
             }
-            return ReadWholeBoundedFromStreamAsync(call, target, OpenLogicalText(text), encodingNote, ct)
+            return ReadWholeBoundedFromStreamAsync(call, target, OpenLogicalText(text), encodingNote, charLimit, ct)
                 .GetAwaiter().GetResult();
         }
 
@@ -266,7 +265,7 @@ public sealed partial class ProductionToolDispatcher
         var limit = endLine.HasValue
             ? Math.Clamp(endLine.Value - offset + 1, 1, 5000)
             : Math.Clamp(explicitLimit ?? 2000, 1, 5000);
-        return ReadPagedFromReaderAsync(call, OpenLogicalText(text), offset, limit, encodingNote, ct)
+        return ReadPagedFromReaderAsync(call, OpenLogicalText(text), offset, limit, encodingNote, charLimit, ct)
             .GetAwaiter().GetResult();
     }
 
@@ -278,7 +277,7 @@ public sealed partial class ProductionToolDispatcher
     /// 与 <see cref="ExecuteReadSelectionAsync"/> 相同的选区扫描与输出，只是从已解码的逻辑文本读。
     /// </summary>
     private static PureToolResult ExecuteLogicalReadSelection(string callId, string text, string relPath,
-        string selector, string? encodingNote, CancellationToken ct)
+        string selector, string? encodingNote, int charLimit, CancellationToken ct)
     {
         if (!TryParseSelectionSpecs(selector, out var specs, out var maxTail, out var syntaxError))
             return new PureToolResult(callId, false, syntaxError);
@@ -289,7 +288,7 @@ public sealed partial class ProductionToolDispatcher
         var totalLines = 0;
         long totalChars = 0;
         var bufferedExactChars = 0;
-        const int maxBufferedExactChars = FullReadCharLimit * 4;
+        var maxBufferedExactChars = charLimit * 4;
 
         using (var reader = OpenLogicalText(text))
         {
@@ -353,7 +352,7 @@ public sealed partial class ProductionToolDispatcher
                     stopNote = $"[选区输出已达上限，读取至第 {lineNo - 1} 行。继续请读 {relPath}:{lineNo}-{end}]\n";
                     break;
                 }
-                if (sb.Length > 0 && sb.Length + row.Length + 8 > FullReadCharLimit)
+                if (sb.Length > 0 && sb.Length + row.Length + 8 > charLimit)
                 {
                     stopNote = $"[选区输出已达上限，读取至第 {lineNo - 1} 行。继续请读 {relPath}:{lineNo}-{end}]\n";
                     break;
@@ -372,54 +371,46 @@ public sealed partial class ProductionToolDispatcher
     private PureToolResult? TryLogicalListDir(LogicalWorkspace logical, PureToolCall call, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        var relPath = ".";
-        var offset = 0;
-        var limit = 500;
-        try
-        {
-            using var doc = JsonDocument.Parse(call.ArgumentsJson);
-            var root = doc.RootElement;
-            if (root.ValueKind != JsonValueKind.Object)
-                return new PureToolResult(call.Id, false, "工具参数必须是 JSON 对象。");
-            if (!ToolJsonArgs.TryGetOptionalString(root, out var parsedPath, out var pathErr, trim: true, "path", "file_path"))
-                return new PureToolResult(call.Id, false, pathErr!);
-            if (parsedPath is not null)
-                relPath = parsedPath;
+        var specs = new List<ListDirSpec>();
+        if (TryParseListDirSpecs(call.Id, call.ArgumentsJson, specs) is { } parseErr)
+            return parseErr;
 
-            if (!ToolJsonArgs.TryGetOptionalInt(root, out var offsetRaw, out var offErr, "offset"))
-                return new PureToolResult(call.Id, false, offErr!);
-            if (offsetRaw is < 0)
-                return new PureToolResult(call.Id, false, "参数 'offset' 必须是非负整数。");
-            offset = offsetRaw ?? 0;
+        if (specs.Count == 1)
+            return TryLogicalListSingle(logical, call.Id, specs[0], ct);
 
-            if (!ToolJsonArgs.TryGetOptionalInt(root, out var limitRaw, out var limErr, "limit", "max_results"))
-                return new PureToolResult(call.Id, false, limErr!);
-            if (limitRaw is < 0)
-                return new PureToolResult(call.Id, false, "参数 'limit' 必须是正整数。");
-            if (limitRaw is > 0)
-                limit = Math.Min(limitRaw.Value, 2000);
-        }
-        catch (JsonException ex)
+        var results = new PureToolResult[specs.Count];
+        for (var i = 0; i < specs.Count; i++)
         {
-            return new PureToolResult(call.Id, false, $"参数 JSON 无效：{ex.Message}");
+            ct.ThrowIfCancellationRequested();
+            var single = TryLogicalListSingle(logical, call.Id, specs[i], ct);
+            if (single is null) return null;
+            results[i] = single;
         }
+        return FormatBatchListDirResult(call.Id, specs, results);
+    }
+
+    private PureToolResult? TryLogicalListSingle(LogicalWorkspace logical, string callId, ListDirSpec spec, CancellationToken ct)
+    {
+        var relPath = spec.RelPath;
+        var offset = spec.Offset;
+        var limit = spec.Limit;
 
         var target = ResolveReadablePath(relPath, _workspaceRoot, out var error);
-        if (target is null) return new PureToolResult(call.Id, false, error);
+        if (target is null) return new PureToolResult(callId, false, error);
         if (!TryLogicalRelative(target, out var relative)) return null;
         if (!SecurityReadable(target))
-            return new PureToolResult(call.Id, false, $"访问被拒绝：安全策略禁止读取 '{relPath}'。");
+            return new PureToolResult(callId, false, $"访问被拒绝：安全策略禁止读取 '{relPath}'。");
         if (relative.Length != 0)
         {
             var entry = LogicalStat(logical, relative);
             if (entry is null)
             {
                 if (Directory.Exists(target)) return null;
-                return new PureToolResult(call.Id, false, $"目录不存在：'{relPath}'。");
+                return new PureToolResult(callId, false, $"目录不存在：'{relPath}'。");
             }
             // 文件与符号链接：符号链接交给物理实现判断（链接可能指向目录）。
             if (entry.Kind != EntryKind.Directory) return entry.Kind == EntryKind.File
-                ? new PureToolResult(call.Id, false, $"目录不存在：'{relPath}'（该路径是文件而非目录；查看文件内容请改用 read_file）。")
+                ? new PureToolResult(callId, false, $"目录不存在：'{relPath}'（该路径是文件而非目录；查看文件内容请改用 read_file）。")
                 : null;
         }
 
@@ -427,7 +418,7 @@ public sealed partial class ProductionToolDispatcher
         try { children = logical.ListDirectory(relative); }
         catch (DirectoryNotFoundException)
         {
-            return new PureToolResult(call.Id, false, $"目录不存在：'{relPath}'。");
+            return new PureToolResult(callId, false, $"目录不存在：'{relPath}'。");
         }
 
         var entries = children
@@ -450,7 +441,7 @@ public sealed partial class ProductionToolDispatcher
         }
         if (lines.Count == 0)
         {
-            return new PureToolResult(call.Id, true,
+            return new PureToolResult(callId, true,
                 skipped > 0 && offset > 0 ? $"（offset {offset} 超出目录条目总数 {skipped}）" : "（空目录）");
         }
         if (hasMore)
@@ -458,7 +449,7 @@ public sealed partial class ProductionToolDispatcher
             var nextOffset = offset + lines.Count;
             lines.Add($"[列表已截断，仅显示前 {lines.Count} 项{(offset > 0 ? $"（offset={offset}）" : "")}；继续翻页请传 offset: {nextOffset}]");
         }
-        return new PureToolResult(call.Id, true, string.Join("\n", lines));
+        return new PureToolResult(callId, true, string.Join("\n", lines));
     }
 
     // ---------------------------------------------------------------- logical search scope

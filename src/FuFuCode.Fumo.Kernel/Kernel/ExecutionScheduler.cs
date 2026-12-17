@@ -190,7 +190,11 @@ public sealed class KernelScheduler
                         (pending.Any(j => j < i && describe(calls[j]).ChangesWorkspace) || running.Keys.Any(j => j < i && describe(calls[j]).ChangesWorkspace))) continue;
                     pending.Remove(i);
                     if (rules.SkipWritesAfterFailure && failed && descriptor.ChangesWorkspace)
-                        results[i] = Error(calls[i], "之前的变更失败，依当前调度规则跳过。");
+                    {
+                        var skipped = Error(calls[i], "之前的变更失败，依当前调度规则跳过。");
+                        results[i] = skipped;
+                        options.OnToolSettled?.Invoke(calls[i], skipped);
+                    }
                     else running[i] = Launch(i, descriptor, rules);
                 }
                 if (running.Count == 0) continue;
@@ -198,8 +202,18 @@ public sealed class KernelScheduler
                 foreach (var (i, task) in running.Where(p => p.Value.IsCompleted).ToArray())
                 {
                     var (result, steered) = await task.ConfigureAwait(false); running.Remove(i); results[i] = result;
+                    options.OnToolSettled?.Invoke(calls[i], result);
                     if (!result.Success && describe(calls[i]).ChangesWorkspace) failed = true;
-                    if (steered) { foreach (var n in pending) results[n] = Error(calls[n], "deferred due to user steer"); pending.Clear(); }
+                    if (steered)
+                    {
+                        foreach (var n in pending)
+                        {
+                            var deferred = Error(calls[n], "deferred due to user steer");
+                            results[n] = deferred;
+                            options.OnToolSettled?.Invoke(calls[n], deferred);
+                        }
+                        pending.Clear();
+                    }
                 }
             }
         }

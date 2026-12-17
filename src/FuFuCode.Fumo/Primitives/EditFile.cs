@@ -345,8 +345,10 @@ public sealed partial class ProductionToolDispatcher
     {
         using var pathLease = await AcquirePathsAsync(requests.Select(r => r.Target), ct).ConfigureAwait(false);
 
-        // 先全量预检与读取，确保任一文件失败时不写任何文件。
+        // 先全量预检，再并发读取互不重复的目标文件，确保任一文件失败时不写任何文件。
         var buffers = new Dictionary<string, StagedEditableBuffer>(PathComparer);
+        var uniqueToLoad = new List<FileEditRequest>();
+        var seenTargets = new HashSet<string>(PathComparer);
         foreach (var req in requests)
         {
             if (CheckTargetWritableKind(req.WriteTarget, req.RelPath, "编辑") is { } kindErr)
@@ -358,11 +360,47 @@ public sealed partial class ProductionToolDispatcher
                  SecurityEvaluator?.FileAction(req.WriteTarget, "write") == Security.SecurityAction.Deny))
                 return new PureToolResult(callId, false, $"{req.Prefix}访问被拒绝：安全策略禁止编辑 '{req.RelPath}'。");
 
-            if (!buffers.ContainsKey(req.WriteTarget))
+            if (seenTargets.Add(req.WriteTarget))
+                uniqueToLoad.Add(req);
+        }
+
+        if (uniqueToLoad.Count <= 1)
+        {
+            foreach (var req in uniqueToLoad)
             {
                 var loaded = await LoadEditableFileAsync(callId, req.Target, req.WriteTarget, req.RelPath, ct).ConfigureAwait(false);
                 if (loaded.Error is { } loadErr) return loadErr;
                 buffers[req.WriteTarget] = new StagedEditableBuffer(req.RelPath, req.Target, req.WriteTarget, loaded.Content!, loaded.Encoding!);
+            }
+        }
+        else
+        {
+            var loadedResults = new (string? Content, Encoding? Encoding, PureToolResult? Error)[uniqueToLoad.Count];
+            using var loadGate = new SemaphoreSlim(Math.Min(uniqueToLoad.Count, BatchReadMaxConcurrency));
+            var loadTasks = new Task[uniqueToLoad.Count];
+            for (var i = 0; i < uniqueToLoad.Count; i++)
+            {
+                var idx = i;
+                var req = uniqueToLoad[idx];
+                loadTasks[idx] = Task.Run(async () =>
+                {
+                    await loadGate.WaitAsync(ct).ConfigureAwait(false);
+                    try
+                    {
+                        loadedResults[idx] = await LoadEditableFileAsync(callId, req.Target, req.WriteTarget, req.RelPath, ct).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        loadGate.Release();
+                    }
+                }, ct);
+            }
+            await Task.WhenAll(loadTasks).ConfigureAwait(false);
+            for (var i = 0; i < uniqueToLoad.Count; i++)
+            {
+                if (loadedResults[i].Error is { } loadErr) return loadErr;
+                var req = uniqueToLoad[i];
+                buffers[req.WriteTarget] = new StagedEditableBuffer(req.RelPath, req.Target, req.WriteTarget, loadedResults[i].Content!, loadedResults[i].Encoding!);
             }
         }
 
@@ -584,13 +622,49 @@ public sealed partial class ProductionToolDispatcher
         {
             if (commitSnapshot(encodingNotes) is { } failure) return failure;
         }
-        else foreach (var buf in buffers.Values)
+        else
         {
-            if (!buf.Dirty) continue;
-            var commit = await WriteTextAtomicWithTargetAsync(
-                buf.Target, buf.RawContent, buf.OriginalEncoding, existedHint: true, ct).ConfigureAwait(false);
-            if (commit.UpgradedToUtf8)
-                encodingNotes.Add($"{buf.RelPath}: 原 {DescribeEncodingName(buf.OriginalEncoding)} 无法无损容纳新增字符，已转为无 BOM UTF-8");
+            var dirtyBuffers = buffers.Values.Where(b => b.Dirty).ToArray();
+            if (dirtyBuffers.Length <= 1)
+            {
+                foreach (var buf in dirtyBuffers)
+                {
+                    var commit = await WriteTextAtomicWithTargetAsync(
+                        buf.Target, buf.RawContent, buf.OriginalEncoding, existedHint: true, ct).ConfigureAwait(false);
+                    if (commit.UpgradedToUtf8)
+                        encodingNotes.Add($"{buf.RelPath}: 原 {DescribeEncodingName(buf.OriginalEncoding)} 无法无损容纳新增字符，已转为无 BOM UTF-8");
+                }
+            }
+            else
+            {
+                var commits = new WriteCommitOutcome[dirtyBuffers.Length];
+                using var writeGate = new SemaphoreSlim(Math.Min(dirtyBuffers.Length, BatchReadMaxConcurrency));
+                var writeTasks = new Task[dirtyBuffers.Length];
+                for (var i = 0; i < dirtyBuffers.Length; i++)
+                {
+                    var idx = i;
+                    var buf = dirtyBuffers[idx];
+                    writeTasks[idx] = Task.Run(async () =>
+                    {
+                        await writeGate.WaitAsync(ct).ConfigureAwait(false);
+                        try
+                        {
+                            commits[idx] = await WriteTextAtomicWithTargetAsync(
+                                buf.Target, buf.RawContent, buf.OriginalEncoding, existedHint: true, ct).ConfigureAwait(false);
+                        }
+                        finally
+                        {
+                            writeGate.Release();
+                        }
+                    }, ct);
+                }
+                await Task.WhenAll(writeTasks).ConfigureAwait(false);
+                for (var i = 0; i < dirtyBuffers.Length; i++)
+                {
+                    if (commits[i].UpgradedToUtf8)
+                        encodingNotes.Add($"{dirtyBuffers[i].RelPath}: 原 {DescribeEncodingName(dirtyBuffers[i].OriginalEncoding)} 无法无损容纳新增字符，已转为无 BOM UTF-8");
+                }
+            }
         }
 
         if (requests.Count == 1)

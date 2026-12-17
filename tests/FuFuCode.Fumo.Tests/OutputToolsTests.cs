@@ -32,6 +32,7 @@ internal static class OutputToolsTests
             await TestRunCommandAsync(checks, root);
             await TestPrefixRuleAndApprovalAsync(checks, root);
             await TestOtherToolsAsync(checks, root);
+            await TestBatchReadListAndParallelCapabilitiesAsync(checks, root);
         }
         finally
         {
@@ -760,6 +761,177 @@ internal static class OutputToolsTests
         checks.Check(!emptyMissing.Success && emptyMissing.Content.Contains("当前没有可加载的技能", StringComparison.Ordinal) &&
                      !emptyMissing.Content.Contains("可用：。", StringComparison.Ordinal),
             "SkillRegistry reports missing skill without dangling colon when zero skills exist: " + emptyMissing.Content);
+    }
+
+    private static async Task TestBatchReadListAndParallelCapabilitiesAsync(Checks checks, string root)
+    {
+        var ws = Path.Combine(root, "batch-parallel");
+        Directory.CreateDirectory(Path.Combine(ws, "dirA"));
+        Directory.CreateDirectory(Path.Combine(ws, "dirB"));
+        await File.WriteAllTextAsync(Path.Combine(ws, "a.txt"), "alpha-1\nalpha-2\nalpha-3", Encoding.UTF8);
+        await File.WriteAllTextAsync(Path.Combine(ws, "b.txt"), "beta-1\nbeta-2\nbeta-3\nbeta-4", Encoding.UTF8);
+        await File.WriteAllTextAsync(Path.Combine(ws, "c.txt"), "gamma-1\ngamma-2\ngamma-3", Encoding.UTF8);
+        await File.WriteAllTextAsync(Path.Combine(ws, "secret.env"), "API_KEY=topsecret", Encoding.UTF8);
+        await File.WriteAllTextAsync(Path.Combine(ws, "dirA", "one.cs"), "// 1", Encoding.UTF8);
+        await File.WriteAllTextAsync(Path.Combine(ws, "dirB", "two.cs"), "// 2", Encoding.UTF8);
+
+        var d = new ProductionToolDispatcher(ws);
+
+        // 1. read_file batch files[] (mixed string + selector + object) preserves order and supports partial failure.
+        var batchRead = await Call(d, "read_file", new
+        {
+            files = new object[]
+            {
+                "a.txt",
+                "b.txt:2-3",
+                new { path = "c.txt", offset = 2, limit = 1 },
+                "missing.txt"
+            }
+        });
+        checks.Check(batchRead.Success &&
+                     batchRead.Content.Contains("[批量读取 4 个文件（成功 3，失败 1）]", StringComparison.Ordinal) &&
+                     batchRead.Content.Contains("=== a.txt ===", StringComparison.Ordinal) &&
+                     batchRead.Content.Contains("alpha-1", StringComparison.Ordinal) &&
+                     batchRead.Content.Contains("=== b.txt:2-3 ===", StringComparison.Ordinal) &&
+                     batchRead.Content.Contains("2\tbeta-2", StringComparison.Ordinal) &&
+                     batchRead.Content.Contains("3\tbeta-3", StringComparison.Ordinal) &&
+                     batchRead.Content.Contains("2\tgamma-2", StringComparison.Ordinal) &&
+                     batchRead.Content.Contains("=== missing.txt [失败] ===", StringComparison.Ordinal),
+            "read_file batch files[] reads mixed selectors/objects in order with partial error reporting: " + batchRead.Content);
+
+        var orderA = batchRead.Content.IndexOf("=== a.txt ===", StringComparison.Ordinal);
+        var orderB = batchRead.Content.IndexOf("=== b.txt:2-3 ===", StringComparison.Ordinal);
+        var orderC = batchRead.Content.IndexOf("=== c.txt ===", StringComparison.Ordinal);
+        checks.Check(orderA >= 0 && orderB > orderA && orderC > orderB, "batch read_file preserves exact input order");
+
+        var aliasRead = await Call(d, "read_file", new { paths = new[] { "a.txt", "c.txt" } });
+        checks.Check(aliasRead.Success && aliasRead.Content.Contains("alpha-1") && aliasRead.Content.Contains("gamma-1"),
+            "read_file accepts paths[] alias");
+
+        var allFailRead = await Call(d, "read_file", new { files = new[] { "no1.txt", "no2.txt" } });
+        checks.Check(!allFailRead.Success, "read_file batch returns Success=false when all items fail");
+
+        var conflictArgs = await Call(d, "read_file", new { path = "a.txt", files = new[] { "b.txt" } });
+        checks.Check(!conflictArgs.Success, "read_file rejects simultaneous path and files[]");
+
+        // 2. read_file & list_dir CustomClaims produce per-path Read claims (and security evaluator checks every element).
+        var readDesc = ProductionToolDispatcher.Describe("read_file");
+        var readClaims = readDesc.Claims(new PureToolCall("rc1", "read_file", """{"files":["a.txt:1-2","b.txt"]}"""), ws);
+        checks.Equal(2, readClaims.Count, "read_file CustomClaims produces one Read claim per file");
+        checks.Check(readClaims.All(c => c.Access == ResourceAccess.Read), "read_file claims are all ResourceAccess.Read");
+
+        var secDir = Directory.CreateDirectory(Path.Combine(root, "batch-sec")).FullName;
+        var secStore = new SecurityPolicyStore(secDir);
+        secStore.Update(s => s with
+        {
+            Enabled = true,
+            FileRules = [new FileSecurityRule("**/*.env", Read: SecurityAction.Deny, Write: SecurityAction.Deny)]
+        });
+        var evaluator = new SecurityPolicyEvaluator(secStore, ws) { Describe = ProductionToolDispatcher.Describe };
+        var blockedBatchRead = evaluator.Evaluate(new PureToolCall("sr1", "read_file", """{"files":["a.txt","secret.env"]}"""));
+        checks.Equal(SecurityAction.Deny, blockedBatchRead.Action, "SecurityPolicyEvaluator denies batch read_file containing denied .env file");
+
+        // 3. list_dir batch paths[] lists multiple directories concurrently and preserves order.
+        var batchList = await Call(d, "list_dir", new { paths = new[] { "dirA", "dirB" } });
+        checks.Check(batchList.Success &&
+                     batchList.Content.Contains("=== dirA ===", StringComparison.Ordinal) &&
+                     batchList.Content.Contains("[FILE] one.cs", StringComparison.Ordinal) &&
+                     batchList.Content.Contains("=== dirB ===", StringComparison.Ordinal) &&
+                     batchList.Content.Contains("[FILE] two.cs", StringComparison.Ordinal),
+            "list_dir batch paths[] returns ordered directory sections: " + batchList.Content);
+        var listClaims = ProductionToolDispatcher.Describe("list_dir").Claims(
+            new PureToolCall("lc1", "list_dir", """{"paths":["dirA","dirB"]}"""), ws);
+        checks.Equal(2, listClaims.Count, "list_dir CustomClaims produces one Read claim per directory");
+
+        // 4. Parallel capability claims: workspace(list/diff), kernel(read-only), skill, mcp, script, update_plan.
+        var scheduler = new ResourceScheduler();
+        bool Conflicts(CapabilityDescriptor leftDesc, PureToolCall leftCall, CapabilityDescriptor rightDesc, PureToolCall rightCall) =>
+            leftDesc.Claims(leftCall, ws).Any(x => rightDesc.Claims(rightCall, ws).Any(y => scheduler.Conflicts(x, y)));
+
+        var readCallA = new PureToolCall("rA", "read_file", """{"path":"a.txt"}""");
+        var wsTimeline = WorkspaceTimeline.Unavailable(new KernelEventLog(), "test");
+        var wsDesc = wsTimeline.Tools().First(t => t.Descriptor.Name == "workspace").Descriptor;
+        checks.Check(!Conflicts(wsDesc, new("w1", "workspace", """{"action":"list"}"""), readDesc, readCallA),
+            "workspace(list) runs in parallel with read_file");
+        checks.Check(!Conflicts(wsDesc, new("w2", "workspace", """{"action":"diff"}"""), wsDesc, new("w3", "workspace", """{"action":"list"}""")),
+            "workspace(diff) runs in parallel with workspace(list)");
+        checks.Check(Conflicts(wsDesc, new("w4", "workspace", """{"action":"restore","id":"abc"}"""), readDesc, readCallA),
+            "workspace(restore) remains a barrier against read_file");
+
+        var kernelDesc = KernelCapability.For(new KernelEventLog()).Descriptor;
+        checks.Check(!Conflicts(kernelDesc, new("k1", "kernel", """{"action":"inspect"}"""), kernelDesc, new("k2", "kernel", """{"action":"models"}""")),
+            "kernel read-only actions run in parallel");
+        checks.Check(Conflicts(kernelDesc, new("k3", "kernel", """{"action":"inspect"}"""), kernelDesc, new("k4", "kernel", """{"action":"configure"}""")),
+            "kernel mutating action conflicts with kernel read-only action");
+
+        var planDesc = ProductionToolDispatcher.Describe("update_plan");
+        checks.Check(!Conflicts(planDesc, new("p1", "update_plan", """{"steps":[]}"""), kernelDesc, new("k5", "kernel", """{"action":"inspect"}""")),
+            "update_plan runs in parallel with kernel(inspect)");
+
+        var skillDesc = CapabilityDescriptor.External(SkillRegistry.Definition, ToolSource.Meta, "gateway:skill") with
+        {
+            IsReadOnlyCall = SkillRegistry.IsReadOnlyCall,
+            CustomClaim = SkillRegistry.BuildClaim,
+        };
+        checks.Check(!Conflicts(skillDesc, new("s1", "skill", """{"action":"get","name":"foo"}"""), readDesc, readCallA),
+            "skill(get) runs in parallel with read_file");
+        checks.Check(!Conflicts(skillDesc, new("s2", "skill", """{"action":"upsert","name":"foo"}"""), readDesc, readCallA),
+            "skill(upsert) only locks skill resource, not unrelated file reads");
+        checks.Check(Conflicts(skillDesc, new("s3", "skill", """{"action":"get","name":"foo"}"""), skillDesc, new("s4", "skill", """{"action":"upsert","name":"foo"}""")),
+            "skill(upsert) serializes against concurrent skill(get)");
+
+        await using var mcpMgr = McpManager.Create([]);
+        var mcpGw = new McpGatewayDispatcher(d, mcpMgr);
+        var mcpDesc = mcpGw.DescribeTool("mcp")!;
+        checks.Check(!Conflicts(mcpDesc, new("m1", "mcp", """{"action":"call","server":"s","tool":"t"}"""),
+                                mcpDesc, new("m2", "mcp", """{"action":"call","server":"s","tool":"t2"}""")),
+            "mcp(call) calls can run in parallel (governed by mcp capacity pool)");
+        checks.Check(!Conflicts(mcpDesc, new("m1", "mcp", """{"action":"call","server":"s","tool":"t"}"""), readDesc, readCallA),
+            "mcp(call) runs in parallel with read_file");
+        checks.Check(Conflicts(mcpDesc, new("m1", "mcp", """{"action":"call","server":"s","tool":"t"}"""),
+                               mcpDesc, new("m3", "mcp", """{"action":"reload"}""")),
+            "mcp(reload) serializes against concurrent mcp(call)");
+
+        var scriptData = Directory.CreateDirectory(Path.Combine(root, "par-scripts")).FullName;
+        await using var scripts = new ScriptCatalog(ws, scriptData, new(() => ModelGrant.All, ModelGrant.All), new KernelEventLog(), () => new());
+        var scriptDesc = scripts.Tool().Descriptor;
+        checks.Check(!Conflicts(scriptDesc, new("sc1", "script", """{"action":"list"}"""), readDesc, readCallA),
+            "script(list) runs in parallel with read_file");
+        checks.Check(Conflicts(scriptDesc, new("sc2", "script", """{"action":"call","name":"x"}"""), readDesc, readCallA),
+            "script(call) remains a barrier against read_file");
+
+        var extDesc = CapabilityDescriptor.External(new("ext_tool", "ext", "{}"), ToolSource.Extension, "ext:test") with
+        {
+            CustomClaim = static (_, _) => new("spoofed", ResourceAccess.Read),
+        };
+        checks.Check(Conflicts(extDesc, new("e1", "ext_tool", "{}"), readDesc, readCallA),
+            "untrusted extension CustomClaim is ignored and stays a barrier");
+
+        // 5. KernelScheduler OnToolSettled fires immediately for fast parallel tool before slow sibling completes.
+        var slowGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fastSettled = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ks = new KernelScheduler();
+        var parCalls = new PureToolCall[]
+        {
+            new("slow", "read_file", """{"path":"a.txt"}"""),
+            new("fast", "read_file", """{"path":"b.txt"}"""),
+        };
+        var runTask = ks.RunAsync(parCalls, _ => readDesc, ws, async (c, ct) =>
+        {
+            if (c.Id == "slow") await slowGate.Task.WaitAsync(ct);
+            return new PureToolResult(c.Id, true, c.Id);
+        }, new LoopOptions
+        {
+            OnToolSettled = (c, _) => { if (c.Id == "fast") fastSettled.TrySetResult(c.Id); }
+        }, CancellationToken.None);
+
+        var settledId = await fastSettled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        checks.Equal("fast", settledId, "OnToolSettled notifies fast parallel tool immediately while slow sibling is still running");
+        checks.Check(!runTask.IsCompleted, "slow sibling is still running after fast tool settled");
+        slowGate.SetResult();
+        var settledResults = await runTask.WaitAsync(TimeSpan.FromSeconds(5));
+        checks.Check(settledResults.Select(r => r.Id).SequenceEqual(["slow", "fast"]),
+            "KernelScheduler preserves call order in returned results array");
     }
 
     private static Task<PureToolResult> Call(ProductionToolDispatcher dispatcher, string tool, object args) =>

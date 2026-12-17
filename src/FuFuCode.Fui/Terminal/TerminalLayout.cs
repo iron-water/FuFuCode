@@ -2660,6 +2660,7 @@ internal sealed class TerminalLayout
         var hotTailCount = Math.Max(1, HotBlockCountOverrideForTesting ?? AdaptiveResourceProfile.FuiHotMessageBlockCount());
         var coldCutoff = Math.Max(0, lines.Count - hotTailCount);
         var activeRunLastTool = -1;
+        var activeRunHasDuration = false;
         for (var i = 0; i < lines.Count; i++)
         {
             if (_blocks.Count == i) _blocks.Add(new());
@@ -2698,7 +2699,7 @@ internal sealed class TerminalLayout
                     block.ClearToolRunSummaryCache();
                     toolGroup = new(InRun: true, IsFirst: false, IsLast: i == activeRunLastTool,
                         RunCount: 0, RunSummary: null, RunHasError: false,
-                        RunHasRunning: false, ProjectPrefix: projectPrefix);
+                        RunHasRunning: false, ProjectPrefix: projectPrefix, RunHasDuration: activeRunHasDuration);
                 }
                 else
                 {
@@ -2713,15 +2714,25 @@ internal sealed class TerminalLayout
                     if (_toolRunScratch.Count > 1)
                     {
                         activeRunLastTool = _toolRunScratch[^1];
+                        activeRunHasDuration = false;
+                        for (var k = 0; k < _toolRunScratch.Count; k++)
+                        {
+                            if (lines[_toolRunScratch[k]].Tool?.DurationMs is not null)
+                            {
+                                activeRunHasDuration = true;
+                                break;
+                            }
+                        }
                         var runSummary = block.GetOrComputeToolRunSummary(lines, _toolRunScratch,
                             out var runHasError, out var runHasRunning);
                         toolGroup = new(InRun: true, IsFirst: true, IsLast: false,
                             RunCount: _toolRunScratch.Count, RunSummary: runSummary, RunHasError: runHasError,
-                            RunHasRunning: runHasRunning, ProjectPrefix: projectPrefix);
+                            RunHasRunning: runHasRunning, ProjectPrefix: projectPrefix, RunHasDuration: activeRunHasDuration);
                     }
                     else
                     {
                         block.ClearToolRunSummaryCache();
+                        activeRunHasDuration = false;
                         toolGroup = new(InRun: false, IsFirst: false, IsLast: false,
                             RunCount: 1, RunSummary: null, RunHasError: false,
                             RunHasRunning: false, ProjectPrefix: projectPrefix);
@@ -2803,7 +2814,8 @@ internal sealed class TerminalLayout
         string? RunSummary,
         bool RunHasError,
         bool RunHasRunning,
-        string? ProjectPrefix);
+        string? ProjectPrefix,
+        bool RunHasDuration = false);
 
     private static bool CompactKind(string kind) => kind is "thinking" or "tool";
 
@@ -4070,9 +4082,25 @@ internal sealed class TerminalLayout
                 Push(" " + tool.StatusLabel, tool.IsError ? Ink.ToolError
                     : tool.Status == ToolCallStatus.Cancelled ? Ink.ToolPath : Ink.ToolRunning);
 
-            var compactStats = FormatCompactToolStats(tool.Stats);
-            var statsWidth = compactStats.Length > 0 ? TerminalText.Width(compactStats) : 0;
-            var metaWidth = statsWidth > 0 ? statsWidth + 2 : 0;
+            // 将右侧元信息拆为“指标区 + 固定宽度右对齐耗时列”，使连续工具行的 `·` 分隔线和耗时右边界垂直成线。
+            const int fixedDurationColWidth = 6; // 容纳 999ms / 59.9s / 1m12s / 59m59s
+            const int sepWidth = 3;              // " · "
+            var (metricParts, durationText) = SplitCompactToolStats(tool.Stats);
+            var metricsJoined = metricParts.Count > 0 ? string.Join(" · ", metricParts) : "";
+            var metricsWidth = metricsJoined.Length > 0 ? TerminalText.Width(metricsJoined) : 0;
+            var durationWidth = durationText is { Length: > 0 } ? TerminalText.Width(durationText) : 0;
+            var reserveDurationCol = durationWidth > 0 || (group.InRun && group.RunHasDuration && metricsWidth > 0);
+            var durationSlotWidth = reserveDurationCol ? Math.Max(fixedDurationColWidth, durationWidth) : 0;
+            var rightBlockWidth = metricsWidth > 0 && reserveDurationCol
+                ? metricsWidth + sepWidth + durationSlotWidth
+                : metricsWidth > 0
+                    ? metricsWidth
+                    : durationSlotWidth;
+            var metaReserveWidth = rightBlockWidth > 0 ? rightBlockWidth + 2 : 0;
+            // 宽屏下统一预留右栏基准线，让相邻被截断的长命令（…）落在同一垂直列，不再参差不齐。
+            var uniformRailReserve = metaReserveWidth > 0 && budget >= 76
+                ? Math.Min(Math.Max(metaReserveWidth, 28), Math.Max(metaReserveWidth, budget * 2 / 5))
+                : metaReserveWidth;
 
             if (tool.Target is { Length: > 0 } rawTarget && remaining >= 4)
             {
@@ -4090,6 +4118,10 @@ internal sealed class TerminalLayout
                     Push(prompt, promptInk);
                 }
 
+                var effectiveReserve = uniformRailReserve > 0 && remaining > uniformRailReserve + 16
+                    ? uniformRailReserve
+                    : metaReserveWidth;
+
                 var sep = target.LastIndexOfAny(['/', '\\']);
                 if (sep > 0 && sep + 1 < target.Length && !target.Contains(' ') &&
                     tool.Kind is not (ToolCardKind.Command or ToolCardKind.BackgroundCommand or ToolCardKind.MemberReport))
@@ -4097,7 +4129,7 @@ internal sealed class TerminalLayout
                     var dir = target[..(sep + 1)];
                     var name = target[(sep + 1)..];
                     var nameW = TerminalText.Width(name);
-                    var targetBudget = metaWidth > 0 && remaining > metaWidth + 14 ? remaining - metaWidth : remaining;
+                    var targetBudget = effectiveReserve > 0 && remaining > effectiveReserve + 14 ? remaining - effectiveReserve : remaining;
                     if (inTree)
                     {
                         Push(name, Ink.ToolTarget, clip: true);
@@ -4124,28 +4156,51 @@ internal sealed class TerminalLayout
                 }
                 else
                 {
-                    var targetBudget = metaWidth > 0 && remaining > metaWidth + 12
-                        ? remaining - metaWidth
+                    var targetBudget = effectiveReserve > 0 && remaining > effectiveReserve + 12
+                        ? remaining - effectiveReserve
                         : remaining;
                     Push(TerminalText.Clip(target, Math.Max(8, targetBudget)), Ink.ToolTarget, clip: true);
                 }
             }
 
-            if (compactStats.Length > 0 && remaining >= statsWidth + 2)
+            if (rightBlockWidth > 0 && remaining >= rightBlockWidth + 2)
             {
-                var gap = Math.Max(2, remaining - statsWidth);
+                var gap = Math.Max(2, remaining - rightBlockWidth);
                 Push(new string(' ', gap), Ink.Plain);
-                var statParts = compactStats.Split(" · ");
-                for (var i = 0; i < statParts.Length && remaining > 0; i++)
+                if (metricsWidth > 0)
                 {
-                    if (i > 0) Push(" · ", Ink.ToolBorder);
-                    var part = statParts[i];
-                    Push(part, StatPartInk(part), clip: true);
+                    for (var i = 0; i < metricParts.Count && remaining > 0; i++)
+                    {
+                        if (i > 0) Push(" · ", Ink.ToolBorder);
+                        var part = metricParts[i];
+                        Push(part, StatPartInk(part), clip: true);
+                    }
+                    if (durationText is { Length: > 0 })
+                    {
+                        Push(" · ", Ink.ToolBorder);
+                        var pad = Math.Max(0, durationSlotWidth - durationWidth);
+                        if (pad > 0) Push(new string(' ', pad), Ink.Plain);
+                        Push(durationText, StatPartInk(durationText), clip: true);
+                    }
+                    else if (reserveDurationCol)
+                    {
+                        Push(new string(' ', sepWidth + durationSlotWidth), Ink.Plain);
+                    }
+                }
+                else if (durationText is { Length: > 0 })
+                {
+                    var pad = Math.Max(0, durationSlotWidth - durationWidth);
+                    if (pad > 0) Push(new string(' ', pad), Ink.Plain);
+                    Push(durationText, StatPartInk(durationText), clip: true);
                 }
             }
-            else if (compactStats.Length > 0 && remaining >= 4)
+            else if (rightBlockWidth > 0 && remaining >= 4)
             {
-                Push("  " + compactStats, Ink.ToolPath, clip: true);
+                var fallback = metricsWidth > 0 && durationText is { Length: > 0 }
+                    ? $"{metricsJoined} · {durationText}"
+                    : metricsWidth > 0 ? metricsJoined : durationText ?? "";
+                if (fallback.Length > 0)
+                    Push("  " + fallback, Ink.ToolPath, clip: true);
             }
 
             return spans;
@@ -4161,29 +4216,60 @@ internal sealed class TerminalLayout
                 return Ink.ToolError;
             if (part.StartsWith("stderr ", StringComparison.Ordinal))
                 return Ink.ToolWarn;
-            if (part.EndsWith('s') && !part.EndsWith("ms", StringComparison.Ordinal) &&
-                double.TryParse(part[..^1], System.Globalization.NumberStyles.Float,
-                    System.Globalization.CultureInfo.InvariantCulture, out var secs) && secs >= 3.0)
+            if (IsSlowCompactDuration(part))
                 return Ink.ToolWarn;
             return Ink.ToolPath;
         }
 
-        private static string FormatCompactToolStats(IReadOnlyList<string> stats)
+        private static bool IsSlowCompactDuration(string part)
         {
-            if (stats.Count == 0) return "";
-            var parts = new List<string>(stats.Count);
+            if (part.Length < 2 || part[^1] != 's' || part.EndsWith("ms", StringComparison.Ordinal))
+                return false;
+            var mIdx = part.IndexOf('m');
+            if (mIdx > 0 && int.TryParse(part[..mIdx], System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out var mins) && mins >= 1)
+                return true;
+            return double.TryParse(part[..^1], System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var secs) && secs >= 3.0;
+        }
+
+        private static (List<string> Metrics, string? Duration) SplitCompactToolStats(IReadOnlyList<string> stats)
+        {
+            var metrics = new List<string>(stats.Count);
+            string? duration = null;
             foreach (var raw in stats)
             {
                 var item = raw.Trim();
                 if (item.Length == 0) continue;
+                if (item.StartsWith("耗时 ", StringComparison.Ordinal))
+                {
+                    duration = FormatCompactDuration(item[3..].Trim());
+                    continue;
+                }
                 if (item.StartsWith("内容 ", StringComparison.Ordinal)) item = item[3..];
-                else if (item.StartsWith("耗时 ", StringComparison.Ordinal))
-                    item = item[3..].Replace(" ms", "ms", StringComparison.Ordinal).Replace(" s", "s", StringComparison.Ordinal);
                 item = item.Replace(" · 文件 0", "", StringComparison.Ordinal)
                     .Replace("目录 0 · ", "", StringComparison.Ordinal);
-                if (item.Length > 0) parts.Add(item);
+                if (item.Length > 0)
+                {
+                    foreach (var sub in item.Split(" · ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                        metrics.Add(sub);
+                }
             }
-            return string.Join(" · ", parts);
+            return (metrics, duration);
+        }
+
+        private static string FormatCompactDuration(string raw)
+        {
+            var minIdx = raw.IndexOf(" min ", StringComparison.Ordinal);
+            if (minIdx > 0)
+            {
+                var minPart = raw[..minIdx].Trim();
+                var secPart = raw[(minIdx + 5)..].Replace(" s", "", StringComparison.Ordinal).Replace("s", "", StringComparison.Ordinal).Trim();
+                if (int.TryParse(minPart, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var mins) &&
+                    int.TryParse(secPart, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var secs))
+                    return $"{mins.ToString(System.Globalization.CultureInfo.InvariantCulture)}m{secs:D2}s";
+            }
+            return raw.Replace(" ms", "ms", StringComparison.Ordinal).Replace(" s", "s", StringComparison.Ordinal);
         }
 
         private int AddCompactToolPreview(ToolCardView tool, int columns, Ink tone)

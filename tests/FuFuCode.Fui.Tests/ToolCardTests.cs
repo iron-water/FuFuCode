@@ -28,6 +28,7 @@ internal static class ToolCardTests
         BackgroundCommandCards();
         InboundMemberReportCards();
         ToolRunSummaryCachingAndColdBlockTrimming();
+        BatchToolHintsAndRightSideAlignment();
     }
 
     private static void Registry()
@@ -856,6 +857,155 @@ internal static class ToolCardTests
         var catalog = FuiTranscriptWorkbench.Build(projected.Lines, projected.Sources);
         Check(catalog.Entries.Count == 1 && catalog.Entries[0].Text.Contains("TAIL_MARKER", StringComparison.Ordinal),
             "FuiTranscriptWorkbench indexes complete tool output");
+    }
+
+    private static void BatchToolHintsAndRightSideAlignment()
+    {
+        // 1. Batch write_file (files[]) shows file count, preview names, total lines, and structured参数 list.
+        var batchWriteArgs = JsonSerializer.Serialize(new
+        {
+            files = new object[]
+            {
+                new { path = "src/Alpha.cs", content = "a1\na2\na3" },
+                new { path = "src/Beta.cs", content = "b1\nb2" },
+                new { path = "docs/Gamma.md", content = "g1", append = true }
+            }
+        });
+        var batchWrite = Project("write_file", batchWriteArgs, ToolCallStatus.Completed,
+            "已成功写入 3 个文件：", false, 208);
+        Eq("3 个文件 · Alpha.cs, Beta.cs 等", batchWrite.Target, "batch write target");
+        Check(batchWrite.Stats.Contains("3 文件") && batchWrite.Stats.Contains("内容 6 行"),
+            "batch write stats show file count and total lines: " + string.Join(", ", batchWrite.Stats));
+        Check(batchWrite.Sections.Any(s => s.Title == "参数" &&
+            s.Lines.Any(l => l.Text.Contains("src/Alpha.cs", StringComparison.Ordinal)) &&
+            s.Lines.Any(l => l.Text.Contains("追加", StringComparison.Ordinal))),
+            "batch write arguments section lists files and append marker");
+
+        // 2. Batch edit_file (files[]) and single-file multi-edit (edits[]) show clear hints.
+        var batchEditArgs = JsonSerializer.Serialize(new
+        {
+            files = new object[]
+            {
+                new { path = "src/One.cs", old_string = "old1", new_string = "new1\nnew1b" },
+                new
+                {
+                    path = "src/Two.cs",
+                    edits = new object[]
+                    {
+                        new { old_string = "a", new_string = "b" },
+                        new { old_string = "c", new_string = "d" }
+                    }
+                }
+            }
+        });
+        var batchEdit = Project("edit_file", batchEditArgs, ToolCallStatus.Completed,
+            "已成功编辑 2 项请求：\n- old1\n+ new1\n+ new1b\n- a\n+ b", false, 245);
+        Eq("2 个文件 · One.cs, Two.cs", batchEdit.Target, "batch edit target");
+        Check(batchEdit.Stats.Contains("2 文件") && batchEdit.Stats.Contains("3 处") && batchEdit.Stats.Contains("+3 / -2"),
+            "batch edit stats show file count, op count, and diff stats: " + string.Join(", ", batchEdit.Stats));
+        Check(batchEdit.Sections.Any(s => s.Title == "改动参数" &&
+            s.Lines.Any(l => l.Text.Contains("One.cs", StringComparison.Ordinal)) &&
+            s.Lines.Any(l => l.Text.Contains("Two.cs #0", StringComparison.Ordinal))),
+            "batch edit argument preview includes per-file diffs");
+
+        var multiEditSingle = Project("edit_file", JsonSerializer.Serialize(new
+        {
+            path = "src/Program.cs",
+            edits = new object[]
+            {
+                new { old_string = "a", new_string = "b" },
+                new { old_string = "c", new_string = "d" },
+                new { old_string = "e", new_string = "f" }
+            }
+        }), ToolCallStatus.Completed, "- a\n+ b\n- c\n+ d", false, 150);
+        Eq("src/Program.cs", multiEditSingle.Target, "single-file multi-edit keeps path target");
+        Check(multiEditSingle.Stats.Contains("3 处") && multiEditSingle.Stats.Contains("+2 / -2"),
+            "single-file multi-edit shows edit count and diff stats");
+
+        // 3. Batch read_file (files[] / paths[]), list_dir (paths[]), multi-pattern glob_files, and batch team summon.
+        var batchRead = Project("read_file", """{"files":["src/A.cs:1-20","src/B.cs","src/C.cs"]}""",
+            ToolCallStatus.Completed, "=== src/A.cs ===\n1\ta\n=== src/B.cs ===\nb", false, 64);
+        Eq("3 个文件 · A.cs:1-20, B.cs 等", batchRead.Target, "batch read target");
+        Check(batchRead.Stats.Contains("3 文件"), "batch read stats show file count");
+
+        var batchList = Project("list_dir", """{"paths":["src","tests"]}""",
+            ToolCallStatus.Completed, "=== src ===\n[DIR]  Core\n[FILE] App.cs\n\n=== tests ===\n[FILE] Test.cs", false, 42);
+        Eq("2 个目录 · src, tests", batchList.Target, "batch list target");
+        Check(batchList.Stats.Contains("2 目录") && batchList.Stats.Contains("目录 1 · 文件 2"),
+            "batch list stats show dir count and aggregated entries");
+
+        var multiGlob = Project("glob_files", """{"pattern":["**/*.cs","**/*.md","**/*.json"]}""",
+            ToolCallStatus.Completed, "a.cs\nb.md", false, 31);
+        Eq("3 个模式 · **/*.cs, **/*.md 等", multiGlob.Target, "multi-pattern glob target");
+
+        var multiTeam = Project("team", """{"action":"summon","tasks":[{"goal":"g1"},{"goal":"g2"},{"goal":"g3"}]}""",
+            ToolCallStatus.Completed, "ok", false, 120);
+        Eq("summon · 3 个成员", multiTeam.Target, "batch summon team target");
+        Check(multiTeam.Stats.Contains("3 成员"), "batch summon team stats show member count");
+
+        // 4. Right-side alignment: every ` · ` before duration and every duration right edge aligns vertically.
+        var alignedLines = new TuiLine[]
+        {
+            new("tool", "edit_file", new ToolCallSnapshot("edit_file", """{"path":"src/A.cs","old_string":"a","new_string":"b"}""",
+                ToolCallStatus.Completed, null, "- a\n+ b\n+ c", false, 209)),
+            new("tool", "run_command", new ToolCallSnapshot("run_command", """{"command":"dotnet test --filter Fast"}""",
+                ToolCallStatus.Completed, null, "ExitCode: 0\nSTDOUT:\n" + string.Join('\n', Enumerable.Repeat("ok", 63)) + "\nSTDERR:", false, 1100)),
+            new("tool", "run_command", new ToolCallSnapshot("run_command", """{"command":"dotnet build --very-long-argument-to-force-truncation-in-aligned-column-one"}""",
+                ToolCallStatus.Completed, null, "ExitCode: 0\nSTDOUT:\n" + string.Join('\n', Enumerable.Repeat("ok", 6)) + "\nSTDERR:", false, 8800)),
+            new("tool", "run_command", new ToolCallSnapshot("run_command", """{"command":"dotnet build --very-long-argument-to-force-truncation-in-aligned-column-two"}""",
+                ToolCallStatus.Completed, null, "ExitCode: 0\nSTDOUT:\n" + string.Join('\n', Enumerable.Repeat("ok", 12)) + "\nSTDERR:", false, 7400)),
+            new("tool", "run_command", new ToolCallSnapshot("run_command", """{"command":"dotnet test --filter Broken"}""",
+                ToolCallStatus.Completed, null, "ExitCode: 1\nSTDOUT:\n" + string.Join('\n', Enumerable.Repeat("err", 17)) + "\nSTDERR:", false, 6900)),
+            new("tool", "write_file", new ToolCallSnapshot("write_file", batchWriteArgs,
+                ToolCallStatus.Completed, null, "已成功写入 3 个文件：", false, 208)),
+            new("tool", "run_command", new ToolCallSnapshot("run_command", """{"command":"pwsh long-bench.ps1"}""",
+                ToolCallStatus.Completed, null, "ExitCode: 0\nSTDOUT:\n" + string.Join('\n', Enumerable.Repeat("bench", 14)) + "\nSTDERR:", false, 72_000)),
+            new("tool", "read_file", new ToolCallSnapshot("read_file", """{"path":"src/Empty.cs"}""",
+                ToolCallStatus.Completed, null, null, false, 170)),
+            new("tool", "run_command", new ToolCallSnapshot("run_command", """{"command":"pwsh live.ps1"}""",
+                ToolCallStatus.Running, null, "ExitCode: 0\nSTDOUT:\nline1\nline2\nSTDERR:", false, null)),
+        };
+
+        var layout = new TerminalLayout();
+        const int cols = 110;
+        var frame = layout.Arrange(new TuiView(@"C:\Projects\FuFuCode", "S", "M", "就绪", alignedLines, "", 0, 0, null), cols, 30);
+        var toolRows = frame.Rows.Where(r => r.Text.StartsWith("├ ", StringComparison.Ordinal) || r.Text.StartsWith("╰ ", StringComparison.Ordinal)).ToArray();
+        Eq(alignedLines.Length, toolRows.Length, "all 9 aligned tool rows rendered");
+
+        // Every row with a duration ends at exact right edge (cols - 2: scrollbar + safeCols margin) and puts ` · ` before duration at the exact same column.
+        var expectedRight = cols - 2;
+        var expectedSepCol = expectedRight - 6 - 3; // fixed 6-cell duration slot + 3-cell " · "
+        foreach (var rowIdx in new[] { 0, 1, 2, 3, 4, 5, 6 })
+        {
+            var row = toolRows[rowIdx];
+            Eq(expectedRight, TerminalText.Width(row.Text), $"row {rowIdx} ends flush at right edge: [{row.Text}]");
+            var lastSep = row.Text.LastIndexOf(" · ", StringComparison.Ordinal);
+            Check(lastSep > 0, $"row {rowIdx} contains duration separator: [{row.Text}]");
+            Eq(expectedSepCol, TerminalText.Width(row.Text.AsSpan(0, lastSep)),
+                $"row {rowIdx} duration separator aligns vertically: [{row.Text}]");
+        }
+
+        // Duration-only row (row 7: "170ms") also ends flush at right edge.
+        Eq(expectedRight, TerminalText.Width(toolRows[7].Text), $"duration-only row ends flush: [{toolRows[7].Text}]");
+        Check(toolRows[7].Text.EndsWith("170ms", StringComparison.Ordinal), "duration-only row shows compact duration");
+
+        // Running sibling without duration reserves the trailing duration column so its metric aligns with siblings.
+        var runningRow = toolRows[8];
+        var stdoutPos = runningRow.Text.IndexOf("stdout 2 行", StringComparison.Ordinal);
+        Check(stdoutPos > 0, $"running sibling shows metric: [{runningRow.Text}]");
+        Eq(expectedSepCol, TerminalText.Width(runningRow.Text.AsSpan(0, stdoutPos + "stdout 2 行".Length)),
+            $"running sibling metric aligns flush to the separator spine: [{runningRow.Text}]");
+
+        // Adjacent long clipped commands (rows 2 & 3) clip at the exact same column on wide terminals.
+        var clip2 = toolRows[2].Text.IndexOf('…');
+        var clip3 = toolRows[3].Text.IndexOf('…');
+        Check(clip2 > 0 && clip3 > 0, "long commands were clipped with ellipsis");
+        Eq(TerminalText.Width(toolRows[2].Text.AsSpan(0, clip2)), TerminalText.Width(toolRows[3].Text.AsSpan(0, clip3)),
+            "adjacent clipped long commands align on a uniform right rail");
+
+        // Minute-scale duration renders compact "1m12s" with ToolWarn ink.
+        Check(toolRows[6].Spans is { } spans6 && spans6.Any(s => s.Ink == Ink.ToolWarn && s.Text == "1m12s"),
+            $"minute duration renders compact 1m12s with ToolWarn: [{toolRows[6].Text}]");
     }
 
     private static ToolCardView Project(string name, string arguments, ToolCallStatus? status,

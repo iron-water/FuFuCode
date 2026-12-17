@@ -72,10 +72,13 @@ public sealed record CapabilityDescriptor(PureToolDefinition Definition, ToolEff
     public bool TracksOwnCheckpoints { get; init; }
     /// <summary>按单次调用参数解析调度器默认超时（在容量池、检查点锁与启动流程之前即武装；null 表示不设默认超时）。</summary>
     public Func<PureToolCall, TimeSpan?>? DefaultTimeout { get; init; }
+    private bool AllowsCustomClaims => Source != ToolSource.Extension;
     public IReadOnlyList<ResourceClaim> Claims(PureToolCall call, string root) =>
-        CustomClaims is { } customClaims && !Effects.HasFlag(ToolEffect.Unknown)
+        CustomClaims is { } customClaims && AllowsCustomClaims
             ? customClaims(call, root)
-            : Effects.HasFlag(ToolEffect.Unknown) || Resources.Count == 0 ? [Claim(call, root)] : Resources;
+            : CustomClaim is { } custom && AllowsCustomClaims
+                ? [custom(call, root)]
+                : Effects.HasFlag(ToolEffect.Unknown) || Resources.Count == 0 ? [Claim(call, root)] : Resources;
     public static CapabilityDescriptor External(PureToolDefinition definition, ToolSource source = ToolSource.Extension, string? origin = null) =>
         new(definition, ToolEffect.Unknown, TrustTier.External) { Source = source, Origin = origin };
     public static CapabilityDescriptor Meta(PureToolDefinition definition, ToolEffect effects, TrustTier trust = TrustTier.Kernel, string origin = "kernel") =>
@@ -83,7 +86,9 @@ public sealed record CapabilityDescriptor(PureToolDefinition Definition, ToolEff
 
     public ResourceClaim Claim(PureToolCall call, string root)
     {
-        if (CustomClaim is { } custom && !Effects.HasFlag(ToolEffect.Unknown)) return custom(call, root);
+        if (CustomClaim is { } custom && AllowsCustomClaims) return custom(call, root);
+        if (AllowsCustomClaims && IsReadOnlyCall?.Invoke(call) == true && PathArgument is null)
+            return new(Name, ResourceAccess.Read);
         if (Effects == ToolEffect.Session) return new("session", ResourceAccess.Exclusive);
         if (ExternalEffects || (ChangesWorkspace && PathArgument is null)) return new("*", ResourceAccess.Barrier);
         if (PathArgument is null) return new(Name, ResourceAccess.Read);

@@ -465,6 +465,7 @@ public sealed partial class NativeCSharpChatSession
                         recorder.OnMessageAppended(message);
                     },
                     OnToolStarting = recorder.OnToolStarting,
+                    OnToolSettled = recorder.OnToolSettled,
                     OnToolCompleted = recorder.OnToolCompleted,
                 }, cts.Token).ConfigureAwait(false);
             }
