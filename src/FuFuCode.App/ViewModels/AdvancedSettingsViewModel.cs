@@ -31,6 +31,7 @@ public sealed partial class AdvancedSettingsViewModel : ObservableObject
 
     private AppSettingsStore? _store;
     private SecurityCenterViewModel? _security;
+    private PermissionLockStore? _locks;
 
     [ObservableProperty] private bool _isAvailable;
     [ObservableProperty] private string? _status;
@@ -65,6 +66,7 @@ public sealed partial class AdvancedSettingsViewModel : ObservableObject
         if (_security is not null) _security.PropertyChanged -= OnSecurityChanged;
         _store = store;
         _security = security;
+        _locks = new PermissionLockStore(store.DataRoot);
         if (_security is not null) _security.PropertyChanged += OnSecurityChanged;
         IsAvailable = true;
         Refresh();
@@ -168,20 +170,36 @@ public sealed partial class AdvancedSettingsViewModel : ObservableObject
         SaveTeamReports(current => current with { IdleRootSend = normalized });
     }
 
-    public bool ToggleFumoLock(string key)
+    public bool IsLocked(string key) => _locks?.IsLocked(key) == true;
+
+    public bool ToggleLock(string key) => SetLocked(key, !IsLocked(key));
+
+    public bool SetLocked(string key, bool locked)
     {
-        Save(current => current.WithLocked(key, !current.IsLocked(key)));
-        return !HasError;
+        if (_locks is null) { SetError("权限锁存储不可用"); return false; }
+        try
+        {
+            var result = _locks.SetHumanLocked(key, locked);
+            if (!result.Success) { SetError(result.Message); return false; }
+            HasError = false;
+            Status = null;
+            OnPropertyChanged(nameof(Current));
+            OnPropertyChanged(nameof(TeamReports));
+            OnPropertyChanged(nameof(Policy));
+            return true;
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            SetError("更新锁失败：" + error.GetBaseException().Message);
+            return false;
+        }
     }
 
-    public bool ToggleTeamReportLock(string key)
-    {
-        SaveTeamReports(current => current.WithLocked(key, !current.IsLocked(key)));
-        return !HasError;
-    }
+    public bool ToggleFumoLock(string key) => ToggleLock(key);
 
-    public bool TogglePolicyLock(string key) =>
-        SavePolicy(s => SecurityPolicyKeys.WithLocked(s, key, !SecurityPolicyKeys.IsLocked(s, key)));
+    public bool ToggleTeamReportLock(string key) => ToggleLock(key);
+
+    public bool TogglePolicyLock(string key) => ToggleLock(key);
 
     private void SaveTeamReports(Func<TeamReportSettings, TeamReportSettings> change)
     {
@@ -278,7 +296,6 @@ public sealed partial class AdvancedSettingsViewModel : ObservableObject
         DisableIsolationInFullMode = false,
         WritableRoots = [],
         ModelGrants = ModelGrant.All,
-        LockedKeys = [],
         ProjectModelGrants = new Dictionary<string, ModelGrant>(),
     });
 

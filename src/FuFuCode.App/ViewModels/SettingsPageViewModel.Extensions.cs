@@ -10,6 +10,7 @@ using CommunityToolkit.Mvvm.Input;
 using FuFuCode.App.Features.Plugins;
 using FuFuCode.App.Integration;
 using FuFuCode.Core;
+using FuFuCode.Core.Backend;
 using FuFuCode.Core.Extensions;
 using CoreExtensionCatalog = FuFuCode.Core.Extensions.ExtensionCatalog;
 
@@ -603,14 +604,15 @@ public sealed partial class SettingsPageViewModel
             {
                 await runtime.SetLockedAsync(item.Id, next);
             }
+            else if (_context?.DataRoot is { Length: > 0 } root)
+            {
+                new PermissionLockStore(new AppDataLayout(root).Root).SetHumanLocked("ext." + item.Id, next);
+            }
             else if (_extensionState is not null)
             {
-                _extensionState.SetLocked(item.Id, next);
-            }
-            else if (_context?.DataRoot is { } root && Directory.Exists(root))
-            {
-                using var state = new ExtensionStateStore(new AppDataLayout(root).Root, watch: false);
-                state.SetLocked(item.Id, next);
+                var stateDir = Path.GetDirectoryName(_extensionState.FilePath);
+                if (!string.IsNullOrEmpty(stateDir))
+                    new PermissionLockStore(stateDir).SetHumanLocked("ext." + item.Id, next);
             }
             item.IsLocked = next;
             item.StatusMessage = next ? "已锁定" : "已解锁";

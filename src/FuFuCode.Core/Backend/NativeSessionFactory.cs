@@ -106,6 +106,8 @@ public static class NativeSessionFactory
             projectTrusted: projectTrusted) { AgentGrantsProvider = CurrentGrants, TeamIdProvider = SharedScriptTeam };
         PureCSharpAgentEngine? activeEngine = null;
         NativeCSharpChatSession? activeChat = null;
+        var lockStore = new PermissionLockStore(settings.DataRoot, projectRoot);
+        var sessionLocks = new SessionLockTracker(log);
         var governance = new PermissionCatalogService(
             settings,
             evaluator.Store,
@@ -117,7 +119,10 @@ public static class NativeSessionFactory
             {
                 activeChat?.SyncApprovalFromGovernance(level);
                 return null;
-            });
+            },
+            locks: lockStore,
+            sessionLocks: sessionLocks,
+            isPlanMode: () => activeEngine?.Mode == PermissionMode.Plan);
         var kernelTool = KernelCapability.For(
             log,
             permissions: host.Permissions,

@@ -82,6 +82,8 @@ using System.Runtime.CompilerServices;
 [assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Backend.OpenAiCompatibleModelClient))]
 [assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Backend.OpenAiResponsesModelClient))]
 [assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Backend.PermissionMode))]
+[assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Backend.PermissionLockState))]
+[assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Backend.PermissionLockRecord))]
 [assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Backend.PolicyAdvisory))]
 [assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Backend.PolicyEntry))]
 [assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Backend.PolicyMutationResult))]

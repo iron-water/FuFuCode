@@ -1,4 +1,6 @@
 using System.Text.Json;
+using FuFuCode.Cli;
+using FuFuCode.Core;
 using FuFuCode.Core.Backend;
 using FuFuCode.Core.Hosting;
 using FuFuCode.Core.Security;
@@ -409,5 +411,164 @@ internal static class TeamPolicyTests
             unlockPolicy);
         checks.Check(singleLockPatched.Identity!.Permissions is { Approval: ApprovalLevel.Full, Dispatch.MaxDepth: 3 },
             "single-lock authority allows unlocked Approval and MaxDepth updates even when legacy override flags are false");
+
+        CheckChildSubsetParentMatrix(checks, data);
+        CheckCliUnifiedLocksAsync(checks, data).GetAwaiter().GetResult();
+    }
+
+    private static void CheckChildSubsetParentMatrix(Checks checks, string data)
+    {
+        var rng = new Random(20261218);
+        ApprovalLevel[] approvals = [ApprovalLevel.Full, ApprovalLevel.Automatic, ApprovalLevel.Rules, ApprovalLevel.Human];
+        string[] workspaces = ["shared_rw", "shared_ro", "worktree", "none"];
+        string[][] toolPools = [["read_file"], ["read_file", "write_file"], ["read_file", "write_file", "run_command"]];
+        string[][] modelPools = [[], ["fast-*"], ["fast-a", "fast-b"]];
+
+        for (var i = 0; i < 48; i++)
+        {
+            var parentApproval = approvals[rng.Next(approvals.Length)];
+            var parentGrants = (AgentGrants)rng.Next(0, (int)AgentGrants.All + 1);
+            var parentTransferable = (AgentGrants)rng.Next(0, (int)AgentGrants.All + 1);
+            var parentEdges = (AgentEdges)rng.Next(0, (int)AgentEdges.All + 1);
+            var parentModels = (ModelGrant)rng.Next(0, (int)ModelGrant.All + 1);
+            var parentEffects = (ToolEffect)rng.Next(1, (int)ToolEffect.All + 1);
+            var parentWorkspaces = (MemberWorkspaceFlags)rng.Next(1, (int)MemberWorkspaceFlags.All + 1);
+            var parentMaxDepth = rng.Next(1, 5);
+            var parentMaxConc = rng.Next(1, 6);
+            var parentAllowedModels = modelPools[rng.Next(modelPools.Length)];
+            var parentTools = toolPools[rng.Next(toolPools.Length)];
+
+            var parentPerms = new AgentPermissions
+            {
+                Approval = parentApproval,
+                Grants = parentGrants,
+                Transferable = parentTransferable,
+                Edges = parentEdges,
+                ModelGrants = parentModels,
+                RequirePublishCheck = rng.Next(2) == 0,
+                Dispatch = new()
+                {
+                    Enabled = true,
+                    AllowAttach = rng.Next(2) == 0,
+                    AllowFork = rng.Next(2) == 0,
+                    AllowSkills = rng.Next(2) == 0,
+                    AllowMcp = rng.Next(2) == 0,
+                    AllowScripts = rng.Next(2) == 0,
+                    AllowExtensions = rng.Next(2) == 0,
+                    MaxDepth = parentMaxDepth,
+                    MaxConcurrency = parentMaxConc,
+                    AllowedEffects = parentEffects,
+                    AllowedWorkspaces = parentWorkspaces,
+                    AllowedModels = parentAllowedModels,
+                }
+            };
+            var template = new AgentPermissions
+            {
+                Approval = approvals[rng.Next(approvals.Length)],
+                Grants = (AgentGrants)rng.Next(0, (int)AgentGrants.All + 1),
+                Edges = (AgentEdges)rng.Next(0, (int)AgentEdges.All + 1),
+                ModelGrants = (ModelGrant)rng.Next(0, (int)ModelGrant.All + 1),
+                RequirePublishCheck = rng.Next(2) == 0,
+                Dispatch = new()
+                {
+                    Enabled = rng.Next(2) == 0,
+                    AllowAttach = rng.Next(2) == 0,
+                    AllowFork = rng.Next(2) == 0,
+                    MaxDepth = rng.Next(0, 6),
+                    MaxConcurrency = rng.Next(1, 8),
+                    AllowedEffects = (ToolEffect)rng.Next(0, (int)ToolEffect.All + 1),
+                    AllowedWorkspaces = (MemberWorkspaceFlags)rng.Next(0, (int)MemberWorkspaceFlags.All + 1),
+                    AllowedModels = modelPools[rng.Next(modelPools.Length)],
+                }
+            };
+            var settings = new SecuritySettings
+            {
+                ModelGrants = (ModelGrant)rng.Next(0, (int)ModelGrant.All + 1),
+                Dispatch = new()
+                {
+                    Enabled = true,
+                    MaxDepth = rng.Next(1, 6),
+                    MaxConcurrency = rng.Next(1, 8),
+                    AllowedEffects = (ToolEffect)rng.Next(1, (int)ToolEffect.All + 1),
+                    AllowedWorkspaces = (MemberWorkspaceFlags)rng.Next(1, (int)MemberWorkspaceFlags.All + 1),
+                }
+            };
+            var ws = workspaces[rng.Next(workspaces.Length)];
+            var rootId = new AgentIdentity($"m-root-{i}", "team") { Permissions = parentPerms };
+            var parent = new TeamMember(rootId.MemberId, "operator", "goal", "idle", null, "shared_rw",
+                Identity: rootId, Tools: parentTools, Project: data);
+            var childId = rootId.Delegate($"m-child-{i}", "team", "role", template);
+            var rawChild = new TeamMember(childId.MemberId, "member", "goal", "idle", rootId.MemberId, ws,
+                Identity: childId, Tools: parentTools, Project: data);
+            var issued = TeamRuntime.InitializeMember(rawChild, parent, parentPerms.Delegate(template), settings);
+            var cp = issued.Identity!.Permissions;
+
+            checks.Check(cp.Approval >= parentPerms.Approval, $"matrix[{i}] child Approval >= parent Approval");
+            checks.Check((cp.Grants & ~parentPerms.Grants) == AgentGrants.None, $"matrix[{i}] child Grants subset parent");
+            checks.Check((cp.Edges & ~parentPerms.Edges) == AgentEdges.None, $"matrix[{i}] child Edges subset parent");
+            checks.Check((cp.Transferable & ~parentPerms.Transferable) == AgentGrants.None, $"matrix[{i}] child Transferable subset parent");
+            checks.Check((cp.ModelGrants & ~parentPerms.ModelGrants) == ModelGrant.None, $"matrix[{i}] child ModelGrants subset parent");
+            checks.Check(!parentPerms.RequirePublishCheck || cp.RequirePublishCheck, $"matrix[{i}] child RequirePublishCheck monotonic");
+            checks.Check(cp.Dispatch.MaxDepth < parentPerms.Dispatch.MaxDepth || parentPerms.Dispatch.MaxDepth == 0,
+                $"matrix[{i}] child MaxDepth strictly less than positive parent MaxDepth");
+            checks.Check((cp.Dispatch.AllowedEffects & ~parentPerms.Dispatch.AllowedEffects) == ToolEffect.None,
+                $"matrix[{i}] child AllowedEffects subset parent");
+            checks.Check((cp.Dispatch.AllowedWorkspaces & ~parentPerms.Dispatch.AllowedWorkspaces) == MemberWorkspaceFlags.Empty,
+                $"matrix[{i}] child AllowedWorkspaces subset parent");
+            checks.Check(issued.Tools!.All(t => parentTools.Contains(t, StringComparer.OrdinalIgnoreCase)),
+                $"matrix[{i}] child Tools subset parent");
+
+            // Attempt superset elevation via ApplyPolicy (human: false and human: true)
+            if (parentPerms.Approval > ApprovalLevel.Full)
+            {
+                var weaker = (ApprovalLevel)((int)parentPerms.Approval - 1);
+                checks.Throws<UnauthorizedAccessException>(() =>
+                    TeamRuntime.ApplyPolicy(issued, new(Approval: weaker), human: false, parent, settings),
+                    $"matrix[{i}] AI cannot elevate approval past parent ceiling");
+                checks.Throws<UnauthorizedAccessException>(() =>
+                    TeamRuntime.ApplyPolicy(issued, new(Approval: weaker), human: true, parent, settings),
+                    $"matrix[{i}] human patch cannot violate hard parent approval ceiling");
+            }
+            checks.Throws<UnauthorizedAccessException>(() =>
+                TeamRuntime.ApplyPolicy(issued, new(MaxDepth: parentPerms.Dispatch.MaxDepth + 1), human: true, parent, settings),
+                $"matrix[{i}] cannot exceed hard delegated MaxDepth ceiling");
+        }
+    }
+
+    private static async Task CheckCliUnifiedLocksAsync(Checks checks, string root)
+    {
+        var dataDir = Directory.CreateDirectory(Path.Combine(root, "cli-locks-data")).FullName;
+        var projectDir = Directory.CreateDirectory(Path.Combine(root, "cli-locks-proj")).FullName;
+        var store = new AppSettingsStore(new AppDataLayout(dataDir));
+        var creds = new EnvironmentCredentialResolver();
+
+        var out1 = new StringWriter();
+        await CliSettingsCommands.RunAsync(["set", "session.approval.locked", "true"], store, creds, json: false, out1);
+        await CliSettingsCommands.RunAsync(["set", "browser.enabled.locked", "true"], store, creds, json: false, out1);
+        await CliSettingsCommands.RunAsync(["set", "fumo.shell.locked", "true", "--project", projectDir], store, creds, json: false, out1);
+
+        var globalLocks = new PermissionLockStore(dataDir);
+        var mergedLocks = new PermissionLockStore(dataDir, projectDir);
+        checks.Check(globalLocks.IsLocked("session.approval") && globalLocks.IsLocked("browser.enabled"),
+            "CLI settings set locks session.approval and browser.enabled in global locks.json");
+        checks.Check(!globalLocks.IsLocked("fumo.shell") && mergedLocks.IsLocked("fumo.shell") &&
+                     File.Exists(Path.Combine(projectDir, ".fumo", "locks.json")),
+            "CLI settings set --project writes lock into project .fumo/locks.json");
+
+        var getOut = new StringWriter();
+        await CliSettingsCommands.RunAsync(["get", "approval.level.locked"], store, creds, json: false, getOut);
+        checks.Check(getOut.ToString().Trim() == "session.approval.locked=true",
+            "CLI settings get normalizes alias approval.level.locked -> session.approval.locked");
+
+        await CliSettingsCommands.RunAsync(["set", "fumo.model-grant.parameters", "false"], store, creds, json: false, new StringWriter());
+        checks.Check(globalLocks.IsLocked("fumo.model-grant.parameters"),
+            "CLI revoking fumo.model-grant.parameters automatically locks it in locks.json (D3)");
+
+        await checks.ThrowsAsync<ArgumentException>(() =>
+            CliSettingsCommands.RunAsync(["set", "unknown.bogus.locked", "true"], store, creds, json: false, new StringWriter()),
+            "CLI rejects unknown lock key explicitly (D8)");
+        await checks.ThrowsAsync<ArgumentException>(() =>
+            CliSettingsCommands.RunAsync(["set", "project.trusted.locked", "true"], store, creds, json: false, new StringWriter()),
+            "CLI rejects read-only lock key explicitly (D8)");
     }
 }

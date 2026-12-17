@@ -28,34 +28,37 @@ public static class CliSettingsCommands
         "team.completion-delivery, team.busy-operator-send, team.idle-root-send, " +
         "fumo.write-isolation, fumo.disable-isolation-in-full, fumo.writable-roots, fumo.model-grants, fumo.model-grant.<flag>, " +
         "security.enabled, security.high-risk-command, security.injection-protection, " +
-        "security.sensitive-data, security.audit, security.remote-http, security.local-http, <policyKey>.locked; " +
+        "security.sensitive-data, security.audit, security.remote-http, security.local-http, " +
+        "<lockableKey>.locked (session.approval, security.*, fumo.*, team.*, browser.*, ext.<id>); " +
         "endpointCredentialConfigured is read-only";
 
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
-    /// <param name="arguments">Command arguments after settings: get [key] or set key value.</param>
+    /// <param name="arguments">Command arguments after settings: get [key] [--project [dir]] or set key value [--project [dir]].</param>
     public static async Task RunAsync(IReadOnlyList<string> arguments, AppSettingsStore settings,
-        ICredentialResolver credentials, bool json, TextWriter output, CancellationToken cancellationToken = default)
+        ICredentialResolver credentials, bool json, TextWriter output, CancellationToken cancellationToken = default,
+        string? projectRoot = null)
     {
         ArgumentNullException.ThrowIfNull(arguments);
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(credentials);
         ArgumentNullException.ThrowIfNull(output);
         cancellationToken.ThrowIfCancellationRequested();
-        var verb = arguments.Count > 0 ? arguments[0].ToLowerInvariant() : "";
-        if (arguments.Count is 1 or 2 && verb == "get")
+        var (positional, effectiveProjectRoot) = ExtractOptions(arguments, projectRoot);
+        var verb = positional.Count > 0 ? positional[0].ToLowerInvariant() : "";
+        if (positional.Count is 1 or 2 && verb == "get")
         {
-            var requestedKey = arguments.Count == 2 ? CanonicalKey(arguments[1]) : null;
-            var values = await ReadAsync(settings, requestedKey, credentials, cancellationToken);
+            var requestedKey = positional.Count == 2 ? CanonicalKey(positional[1]) : null;
+            var values = await ReadAsync(settings, requestedKey, credentials, cancellationToken, effectiveProjectRoot);
             if (json) await output.WriteLineAsync(JsonSerializer.Serialize(values, JsonOptions));
             else foreach (var pair in values)
                 await output.WriteLineAsync($"{pair.Key}={Format(pair.Value)}");
             return;
         }
-        if (arguments.Count == 3 && verb == "set")
+        if (positional.Count == 3 && verb == "set")
         {
-            var key = CanonicalKey(arguments[1]);
-            var value = arguments[2];
+            var key = CanonicalKey(positional[1]);
+            var value = positional[2];
             if (key == CredentialKey)
             {
                 if (settings.Current.Endpoint is not { } endpoint)
@@ -88,36 +91,45 @@ public static class CliSettingsCommands
             if (TryParseLockKey(key, out var lockBaseKey))
             {
                 var locked = SecurityPolicyKeys.ParseBool(value, key);
-                if (SecurityPolicyKeys.IsKnown(lockBaseKey))
+                var locks = new PermissionLockStore(settings.DataRoot, effectiveProjectRoot);
+                var result = effectiveProjectRoot is not null
+                    ? locks.SetProjectLocked(lockBaseKey, locked)
+                    : locks.SetHumanLocked(lockBaseKey, locked);
+                if (!result.Success)
+                    throw new ArgumentException(result.Message);
+                var resolution = result.Resolution ?? locks.Resolve(lockBaseKey);
+                var layer = effectiveProjectRoot is not null ? "project" : "global";
+                if (json)
                 {
-                    var policyStore = new SecurityPolicyStore(settings.DataRoot);
-                    var updatedPolicy = policyStore.Update(current => SecurityPolicyKeys.WithLocked(current, lockBaseKey, locked));
-                    var nowLocked = SecurityPolicyKeys.IsLocked(updatedPolicy, lockBaseKey);
-                    if (json) await output.WriteLineAsync(JsonSerializer.Serialize(new { key, updated = true, locked = nowLocked }));
-                    else await output.WriteLineAsync($"{key}={Format(nowLocked)}");
-                    return;
+                    await output.WriteLineAsync(JsonSerializer.Serialize(new
+                    {
+                        key = lockBaseKey + ".locked",
+                        updated = true,
+                        locked = resolution.IsLocked,
+                        layer = resolution.Layer ?? layer,
+                        setBy = resolution.SetBy,
+                    }));
                 }
-                if (IsLockableFumoKey(lockBaseKey))
+                else
                 {
-                    var updatedFumo = settings.Update(current => UpdateFumo(current, f => f.WithLocked(lockBaseKey, locked)));
-                    var nowLocked = (updatedFumo.Fumo ?? new FumoSettings()).IsLocked(lockBaseKey);
-                    if (json) await output.WriteLineAsync(JsonSerializer.Serialize(new { key, updated = true, locked = nowLocked }));
-                    else await output.WriteLineAsync($"{key}={Format(nowLocked)}");
-                    return;
+                    await output.WriteLineAsync($"{lockBaseKey}.locked={Format(resolution.IsLocked)}");
                 }
-                if (IsLockableTeamKey(lockBaseKey))
-                {
-                    var updatedTeam = settings.Update(current => UpdateTeamReports(current, r => r.WithLocked(lockBaseKey, locked)));
-                    var nowLocked = updatedTeam.EffectiveTeamReports.IsLocked(lockBaseKey);
-                    if (json) await output.WriteLineAsync(JsonSerializer.Serialize(new { key, updated = true, locked = nowLocked }));
-                    else await output.WriteLineAsync($"{key}={Format(nowLocked)}");
-                    return;
-                }
+                return;
             }
             if (SecurityPolicyKeys.IsKnown(key))
             {
                 var policyStore = new SecurityPolicyStore(settings.DataRoot);
-                var updatedPolicy = policyStore.Update(current => SecurityPolicyKeys.Apply(current, key, value));
+                var beforeGrants = ModelGrant.None;
+                var afterGrants = ModelGrant.None;
+                var updatedPolicy = policyStore.Update(current =>
+                {
+                    beforeGrants = current.ModelGrants;
+                    var next = SecurityPolicyKeys.Apply(current, key, value);
+                    afterGrants = next.ModelGrants;
+                    return next;
+                });
+                if ((beforeGrants & ~afterGrants) != ModelGrant.None)
+                    PermissionLockStore.LockRevokedModelGrants(new PermissionLockStore(settings.DataRoot), beforeGrants, afterGrants);
                 if (json) await output.WriteLineAsync(JsonSerializer.Serialize(new { key, updated = true }));
                 else await output.WriteLineAsync($"{key}={Format(SecurityPolicyKeys.Read(updatedPolicy, key))}");
                 return;
@@ -129,7 +141,38 @@ public static class CliSettingsCommands
             else await output.WriteLineAsync($"{key}={Format(Value(updated, key))}");
             return;
         }
-        throw new ArgumentException("Usage: settings get [key] | settings set <key> <value>.");
+        throw new ArgumentException("Usage: settings get [key] [--project [dir]] | settings set <key> <value> [--project [dir]].");
+    }
+
+    private static (List<string> Positional, string? ProjectRoot) ExtractOptions(IReadOnlyList<string> arguments, string? defaultProjectRoot)
+    {
+        var positional = new List<string>(arguments.Count);
+        var projectRoot = string.IsNullOrWhiteSpace(defaultProjectRoot) ? null : defaultProjectRoot;
+        for (var i = 0; i < arguments.Count; i++)
+        {
+            var arg = arguments[i];
+            if (string.Equals(arg, "--project", StringComparison.OrdinalIgnoreCase))
+            {
+                if (i + 1 < arguments.Count && !arguments[i + 1].StartsWith("--", StringComparison.Ordinal))
+                {
+                    projectRoot = arguments[++i];
+                }
+                else
+                {
+                    projectRoot ??= Directory.GetCurrentDirectory();
+                }
+            }
+            else if (arg.StartsWith("--project=", StringComparison.OrdinalIgnoreCase))
+            {
+                var raw = arg["--project=".Length..].Trim();
+                projectRoot = raw.Length > 0 ? raw : Directory.GetCurrentDirectory();
+            }
+            else
+            {
+                positional.Add(arg);
+            }
+        }
+        return (positional, projectRoot);
     }
 
     public static async Task SetModelAsync(RemoteAppSession session, AppSettingsStore settings, string providerModel,
@@ -181,28 +224,13 @@ public static class CliSettingsCommands
     }
 
     private static async Task<Dictionary<string, object?>> ReadAsync(AppSettingsStore store, string? key,
-        ICredentialResolver credentials, CancellationToken cancellationToken)
+        ICredentialResolver credentials, CancellationToken cancellationToken, string? projectRoot = null)
     {
         var settings = store.Current;
         if (key is not null && TryParseLockKey(key, out var lockBaseKey))
         {
-            var lockValues = new Dictionary<string, object?>();
-            if (SecurityPolicyKeys.IsKnown(lockBaseKey))
-            {
-                var policy = new SecurityPolicyStore(store.DataRoot).Current;
-                lockValues.Add(key, SecurityPolicyKeys.IsLocked(policy, lockBaseKey));
-                return lockValues;
-            }
-            if (IsLockableFumoKey(lockBaseKey))
-            {
-                lockValues.Add(key, (settings.Fumo ?? new FumoSettings()).IsLocked(lockBaseKey));
-                return lockValues;
-            }
-            if (IsLockableTeamKey(lockBaseKey))
-            {
-                lockValues.Add(key, settings.EffectiveTeamReports.IsLocked(lockBaseKey));
-                return lockValues;
-            }
+            var locks = new PermissionLockStore(store.DataRoot, projectRoot);
+            return new Dictionary<string, object?> { [lockBaseKey + ".locked"] = locks.IsLocked(lockBaseKey) };
         }
         if (key is not null && key is not (CredentialStatusKey or CredentialKey) && !SecurityPolicyKeys.IsKnown(key))
             ValidateWritableKey(key);
@@ -302,20 +330,14 @@ public static class CliSettingsCommands
     {
         if (key.EndsWith(".locked", StringComparison.OrdinalIgnoreCase) && key.Length > ".locked".Length)
         {
-            baseKey = key[..^".locked".Length];
-            return IsLockableFumoKey(baseKey) || IsLockableTeamKey(baseKey) || SecurityPolicyKeys.IsKnown(baseKey);
+            var rawBase = key[..^".locked".Length];
+            var def = PermissionKeyRegistry.RequireLockable(rawBase);
+            baseKey = def.Key;
+            return true;
         }
         baseKey = "";
         return false;
     }
-
-    private static bool IsLockableFumoKey(string key) => key is
-        SettingKeys.FumoCheckpoints or FumoShellKey or FumoShellProfileKey or FumoCommandTimeoutKey
-        or FumoAllowCommandTimeoutOverrideKey or FumoNativeWebSearchKey
-        or FumoProjectDocMaxCharsKey or FumoRulesMaxCharsKey;
-
-    private static bool IsLockableTeamKey(string key) => key is
-        SettingKeys.TeamCompletionDelivery or SettingKeys.TeamBusyOperatorSend or SettingKeys.TeamIdleRootSend;
 
     private static AppSettings UpdateTeamReports(AppSettings current, Func<TeamReportSettings, TeamReportSettings> change)
     {
@@ -375,6 +397,7 @@ public static class CliSettingsCommands
     private static string CanonicalBaseKey(string trimmed)
     {
         if (CanonicalKeys.TryGetValue(trimmed, out var canonical)) return canonical;
+        if (PermissionKeyRegistry.TryCanonicalize(trimmed) is { } permKey) return permKey;
         if (SecurityPolicyKeys.IsKnown(trimmed)) return SecurityPolicyKeys.CanonicalKey(trimmed);
         return trimmed;
     }

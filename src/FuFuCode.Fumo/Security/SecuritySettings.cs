@@ -36,8 +36,6 @@ public sealed record SecuritySettings
     public Backend.AgentPermissions MemberDefaults { get; init; } = Backend.AgentPermissions.UnrestrictedTemplate;
     /// <summary>未指定继承上游，空列表不分配工具。锁由 MemberDefaults.Locks 中的 Tools 控制。</summary>
     public IReadOnlyList<string>? MemberTools { get; init; }
-    /// <summary>三闸门全局/策略锁表（支持标准策略键与 fumo.model-grant.*）；锁住仅人类可解锁。</summary>
-    public IReadOnlyList<string> LockedKeys { get; init; } = [];
     public bool Enabled { get; init; }
     public bool WriteIsolation { get; init; }
     public bool DisableIsolationInFullMode { get; init; }
@@ -94,45 +92,17 @@ public sealed record SecuritySettings
         }
         if (Dispatch is null) throw new ArgumentException("团队成员策略不能为 null。");
         var validatedDispatch = Dispatch.Validate();
-        var locked = (LockedKeys ?? [])
-            .Where(static k => !string.IsNullOrWhiteSpace(k))
-            .Select(static k => k.Trim())
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .Order(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
         return this with
         {
             Dispatch = validatedDispatch,
             ProjectModelGrants = projects.AsReadOnly(),
             MemberDefaults = MemberDefaults.Validate(),
             MemberTools = MemberTools is null ? null : Array.AsReadOnly(MemberTools.Distinct(StringComparer.Ordinal).ToArray()),
-            LockedKeys = Array.AsReadOnly(locked),
             FileRules = Array.AsReadOnly(FileRules.ToArray()), CommandRules = Array.AsReadOnly(CommandRules.ToArray()),
             NetworkRules = Array.AsReadOnly(NetworkRules.ToArray()), BlockedPrograms = Array.AsReadOnly(BlockedPrograms.ToArray()),
             ReviewInstructions = Array.AsReadOnly(ReviewInstructions.ToArray()), SecretRules = Array.AsReadOnly(SecretRules.ToArray())
         };
     }
 
-    public bool IsLocked(string key)
-    {
-        if (string.IsNullOrWhiteSpace(key) || LockedKeys is not { Count: > 0 }) return false;
-        var trimmed = key.Trim();
-        if (LockedKeys.Any(k => string.Equals(k, trimmed, StringComparison.OrdinalIgnoreCase)))
-            return true;
-        if (trimmed.StartsWith("fumo.model-grant.", StringComparison.OrdinalIgnoreCase) &&
-            LockedKeys.Any(k => string.Equals(k, "fumo.model-grants", StringComparison.OrdinalIgnoreCase)))
-            return true;
-        return false;
-    }
-
-    public SecuritySettings WithLocked(string key, bool locked)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(key);
-        var trimmed = key.Trim();
-        var set = new HashSet<string>(LockedKeys ?? [], StringComparer.OrdinalIgnoreCase);
-        if (locked) set.Add(trimmed);
-        else set.Remove(trimmed);
-        return this with { LockedKeys = Array.AsReadOnly(set.Order(StringComparer.OrdinalIgnoreCase).ToArray()) };
-    }
     private static bool ValidPattern(string? value) => !string.IsNullOrWhiteSpace(value) && value.Length <= 4096;
 }

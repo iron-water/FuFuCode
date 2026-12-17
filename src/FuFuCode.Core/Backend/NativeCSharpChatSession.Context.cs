@@ -66,15 +66,20 @@ public sealed partial class NativeCSharpChatSession
     {
         // 前缀在本代只生成一次；可变信息以差量写入用户消息尾部，不回写过去。
         var systemContent = _stablePrompt ??= BuildGenerationPrompt();
-        void Observe(string name, string? value, string verb = "已更新")
+        void Observe(string name, string? value, string verb = "已更新", string? suffix = null)
         {
             if (_contextSections.GetValueOrDefault(name) == value) return;
             _contextSections[name] = value;
             // 恢复会话的首轮只静默记账：内容已在历史里，再注入一遍纯属浪费。
-            if (_contextNotesArmed) _pendingContextNotes.Add($"【{name}{verb}】\n{value ?? "（已移除）"}");
+            if (_contextNotesArmed)
+            {
+                var body = value ?? "（已移除）";
+                _pendingContextNotes.Add($"【{name}{verb}】\n{body}{suffix}");
+            }
         }
         lock (_gate)
         {
+            Observe("权限与模式", CurrentPermissionSummary(), suffix: "\n（以上覆盖系统提示中同名项）");
             foreach (var (name, value) in PromptSections()) Observe(name, value);
             Observe("计划", GetCurrentPlanSnippet());
             // 工作区路径是进程级易变项，不属于稳定前缀：留在 system 里会让同项目多 worktree
@@ -97,7 +102,13 @@ public sealed partial class NativeCSharpChatSession
 
         List<PureAgentMessage> result = [];
         if (!string.IsNullOrWhiteSpace(systemContent)) result.Add(new(PureAgentRole.System, systemContent));
-        if (contextNotes is { Length: > 0 }) result.Add(new(PureAgentRole.User, string.Join("\n\n", contextNotes)));
+        if (contextNotes is { Length: > 0 })
+        {
+            result.Add(new(PureAgentRole.User, string.Join("\n\n", contextNotes))
+            {
+                Origin = PureAgentMessage.OriginKernelNote
+            });
+        }
         if (effectiveText is not null) result.Add(new(PureAgentRole.User, effectiveText, Images: images));
         return result;
     }
@@ -115,10 +126,12 @@ public sealed partial class NativeCSharpChatSession
 
     private string BuildGenerationPrompt()
     {
+        var permissionSummary = CurrentPermissionSummary();
+        _contextSections["权限与模式"] = permissionSummary;
         var availableTools = BuildToolNames().ToHashSet(StringComparer.Ordinal);
         List<string?> parts =
         [
-            BuildBaseSystemPrompt(availableTools),
+            BuildBaseSystemPrompt(availableTools, permissionSummary),
             LoadInstructionFile("APPEND_SYSTEM.md")?.TrimEnd(),
             BuildProjectInstructionsSection(),
             BuildRulesSection(),
@@ -161,7 +174,7 @@ public sealed partial class NativeCSharpChatSession
     /// 基础规范。权限/模式段与工具相关段落都随当前能力动态生成：
     /// Plan 模式不提供写入与执行工具，此时再教 shell 语法等于讲一个不存在的工具。
     /// </summary>
-    private string BuildBaseSystemPrompt(IReadOnlySet<string>? availableTools = null)
+    private string BuildBaseSystemPrompt(IReadOnlySet<string>? availableTools = null, string? permissionSummary = null)
     {
         if (!string.IsNullOrWhiteSpace(BaseSystemPromptOverride))
             return BaseSystemPromptOverride.TrimEnd();
@@ -174,38 +187,18 @@ public sealed partial class NativeCSharpChatSession
         var planMode = IsPlanMode();
         // 工具不在就不讲：Plan 模式收窄工具集后，shell 指南与写入说明必须跟着消失。
         var hasShell = availableTools is null || availableTools.Contains("run_command");
-        var evaluator = ((_engine as PureCSharpAgentEngine)?.Primitives as ProductionToolDispatcher)?.SecurityEvaluator;
-        var policy = evaluator?.Store.Current;
-        var isolationOn = policy is { WriteIsolation: true } &&
-                          !(policy.DisableIsolationInFullMode && Permissions.Level == ApprovalLevel.Full);
-        var approvalLocked = Governance?.FindEntry("session.approval")?.Locked
-                             ?? Permissions.Locked || IsAgentApprovalLocked();
-        var isolationLocked = Governance?.FindEntry(Security.SecurityPolicyKeys.WriteIsolation)?.Locked
-                              ?? policy?.IsLocked(Security.SecurityPolicyKeys.WriteIsolation)
-                              ?? false;
-        var securityEnabled = policy?.Enabled == true;
-        var securityLocked = Governance?.FindEntry(Security.SecurityPolicyKeys.SecurityEnabled)?.Locked
-                             ?? policy?.IsLocked(Security.SecurityPolicyKeys.SecurityEnabled)
-                             ?? false;
 
         var sb = new StringBuilder();
         sb.AppendLine("你是运行在 FuFuCode 原生内核（FUMO）中的自主编码 Agent。");
         sb.AppendLine($"当前运行环境：{osName}，命令行解释器为 {shellName}。");
 
-        // 权限与模式是硬约束：模型必须知道此刻能做什么，而不是从工具集变少去猜。
-        sb.AppendLine();
-        sb.AppendLine("## 权限与模式");
-        sb.AppendLine(planMode
-            ? "- 模式：Plan（只读探索。只提供读取与分析工具，没有写入、编辑或命令执行工具）"
-            : "- 模式：常规（可读写与执行）");
-        sb.AppendLine($"- 审批：{DescribeApprovalLevel(Permissions.Level)}（{(approvalLocked ? "已锁定，仅人类可解锁" : "未锁定")}）");
-        sb.AppendLine(isolationOn
-            ? $"- 写入隔离：开启（{(isolationLocked ? "已锁定" : "未锁定")}）。写入落在影子副本，需显式部署才落到工作区"
-            : $"- 写入隔离：关闭（{(isolationLocked ? "已锁定" : "未锁定")}）");
-        sb.AppendLine($"- 安全策略：{(securityEnabled ? "开启" : "关闭")}（{(securityLocked ? "已锁定" : "未锁定")}）");
-        if (Hosting.HostElevation.IsCurrentProcessElevated())
-            sb.AppendLine("- 宿主机进程权限：管理员/root（命令行调用将继承系统高权限）");
-        sb.AppendLine("- 权限规则（三闸门）：开放权限可通过 `kernel(action=\"permissions\")` 查看当前值、默认值、锁状态（locked）与风险建议等级；未锁项可按建议通过 `kernel(action=\"set_permission\")`（本会话/全局）或 `team(action=\"policy\")`（空闲下属）调整；已锁项仅人类可解锁。");
+        // 权限与模式是硬约束：由 IPermissionGovernance.BuildPromptSummary() 统一生成（D10）。
+        var summary = permissionSummary ?? CurrentPermissionSummary();
+        if (!string.IsNullOrWhiteSpace(summary))
+        {
+            sb.AppendLine();
+            sb.AppendLine(summary.TrimEnd());
+        }
 
         sb.AppendLine();
         sb.AppendLine("## 工具使用与工程原则");
@@ -221,6 +214,41 @@ public sealed partial class NativeCSharpChatSession
         sb.AppendLine($"{index++}. 修改共享模块后，必须重跑覆盖它的既有测试；不要只验证新增路径，旧行为退化要自己发现。");
 
         return sb.ToString().TrimEnd();
+    }
+
+    private string CurrentPermissionSummary()
+    {
+        var summary = Governance?.BuildPromptSummary();
+        if (!string.IsNullOrWhiteSpace(summary))
+            return summary.TrimEnd();
+        return BuildFallbackPermissionSummary(IsPlanMode());
+    }
+
+    private string BuildFallbackPermissionSummary(bool planMode)
+    {
+        var evaluator = ((_engine as PureCSharpAgentEngine)?.Primitives as ProductionToolDispatcher)?.SecurityEvaluator;
+        var policy = evaluator?.Store.Current;
+        var isolationOn = policy is { WriteIsolation: true } &&
+                          !(policy.DisableIsolationInFullMode && Permissions.Level == ApprovalLevel.Full);
+        var approvalLocked = Permissions.Locked || IsAgentApprovalLocked();
+        var minLevel = (Permissions as KernelPermissions)?.Minimum ?? ApprovalLevel.Full;
+        var securityEnabled = policy?.Enabled == true;
+        var isolationLocked = !Security.SecurityPolicyKeys.IsWriteIsolationSupported;
+
+        var sb = new StringBuilder();
+        sb.AppendLine("## 权限与模式");
+        sb.AppendLine(planMode
+            ? "- 模式：Plan（只读探索。只提供读取与分析工具，没有写入、编辑或命令执行工具）"
+            : "- 模式：常规（可读写与执行）");
+        sb.AppendLine($"- 审批：{DescribeApprovalLevel(Permissions.Level)}（{(approvalLocked ? "已锁定，仅人类可解锁" : "未锁定")}；会话审批档位，可调范围：{minLevel}…{ApprovalLevel.Human}）");
+        sb.AppendLine(isolationOn
+            ? $"- 写入隔离：开启（{(isolationLocked ? "已锁定" : "未锁定")}；Windows 写入隔离）。写入落在影子副本，需显式部署才落到工作区"
+            : $"- 写入隔离：关闭（{(isolationLocked ? "已锁定" : "未锁定")}；Windows 写入隔离）");
+        sb.AppendLine($"- 安全策略：{(securityEnabled ? "开启" : "关闭")}（未锁定；启用安全策略）");
+        if (Hosting.HostElevation.IsCurrentProcessElevated())
+            sb.AppendLine("- 宿主机进程权限：管理员/root（命令行调用将继承系统高权限）");
+        sb.Append("- 权限规则（三闸门）：开放权限可通过 `kernel(action=\"permissions\")` 查看当前值、默认值、locked、可调范围（bound）与风险建议；未锁项可在边界内通过 `kernel(action=\"set_permission\")`（本会话/全局）或 `team(action=\"policy\")`（空闲下属）调整，也可通过 `kernel(action=\"lock\")` 在本会话收紧自锁；已锁项仅人类可解锁。本段为换代快照，实时锁态以 `kernel(action=\"permissions\")` 为准。");
+        return sb.ToString();
     }
 
     private bool IsAgentApprovalLocked()

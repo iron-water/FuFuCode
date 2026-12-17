@@ -1,5 +1,6 @@
 using System.Text.Json;
 using FuFuCode.Core;
+using FuFuCode.Core.Backend;
 using FuFuCode.Core.Extensions;
 using FuFuCode.Core.Hosting;
 
@@ -88,7 +89,7 @@ internal static class CliExtensionCommands
             if (!hostUpdated)
             {
                 if (verb == "reset") state.Reset(package.Id);
-                else if (verb is "lock" or "unlock") state.SetLocked(package.Id, verb == "lock");
+                else if (verb is "lock" or "unlock") new PermissionLockStore(layout.Root).SetHumanLocked("ext." + package.Id, verb == "lock");
                 else state.SetEnabled(package.Id, verb == "enable");
                 enabledNow = state.IsEnabled(package.Manifest);
                 lockedNow = state.IsLocked(package.Id);

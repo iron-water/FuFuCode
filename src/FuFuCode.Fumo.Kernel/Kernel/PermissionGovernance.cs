@@ -1,6 +1,24 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace FuFuCode.Core.Backend;
+
+/// <summary>统一权限两锁模型状态：未锁（Free）、权限冻结锁（Locked）、范围约束锁（Bounded）。</summary>
+[JsonConverter(typeof(JsonStringEnumConverter<PermissionLockState>))]
+public enum PermissionLockState
+{
+    Free = 0,
+    Locked = 1,
+    Bounded = 2,
+}
+
+/// <summary>单条权限锁记录（<c>locks.json</c>、项目层 <c>.fumo/locks.json</c> 与会话事件共用）。</summary>
+public sealed record PermissionLockRecord(
+    PermissionLockState State,
+    JsonElement? Bound,
+    string Layer,
+    string SetBy,
+    DateTimeOffset? At = null);
 
 /// <summary>后哨行为建议等级：当权限通过三道闸门且允许模型改值时，提示模型应当何时及如何修改。</summary>
 public enum PolicyAdvisory
@@ -17,8 +35,8 @@ public enum PolicyAdvisory
 }
 
 /// <summary>
-/// 单个权限或功能开关的标准化投影（对齐「前哨 + 三闸门 + 后哨」机制）：
-/// 闸门 1（<see cref="ModelExposed"/>）、闸门 2（<see cref="PromptVisible"/>）、闸门 3（<see cref="Locked"/>）。
+/// 单个权限或功能开关的标准化投影（对齐「前哨 + 三闸门 + 后哨」与两锁模型）：
+/// 闸门 1（<see cref="ModelExposed"/>）、闸门 2（<see cref="PromptVisible"/>）、闸门 3（<see cref="Locked"/> / <see cref="Bound"/>）。
 /// </summary>
 public sealed record PolicyEntry(
     string Key,
@@ -31,7 +49,10 @@ public sealed record PolicyEntry(
     bool Locked,
     PolicyAdvisory Advisory,
     string? Description = null,
-    string? Allowed = null);
+    string? Allowed = null,
+    JsonElement? Bound = null,
+    string? LockLayer = null,
+    string? LockSetBy = null);
 
 /// <summary>模型或宿主经统一权限治理口修改某项权限后的结果回执。</summary>
 public sealed record PolicyMutationResult(
@@ -45,14 +66,18 @@ public sealed record PolicyMutationResult(
 /// </summary>
 public interface IPermissionGovernance
 {
-    /// <summary>列出全部模型可见权限的当前值、预填默认值、锁状态（locked）与风险建议等级。</summary>
+    /// <summary>列出全部模型可见权限的当前值、预填默认值、锁状态（locked）、范围锁（bound）与风险建议等级。</summary>
     IReadOnlyList<PolicyEntry> ListEntries();
 
     /// <summary>按标准键或别名查找单个开放权限项；未开放给模型时返回 null。</summary>
     PolicyEntry? FindEntry(string key);
 
-    /// <summary>尝试修改权限值。模型侧调用（human=false）在已锁或未开放时拒绝；锁位自身只能由人类修改。</summary>
+    /// <summary>尝试修改权限值。模型侧调用（human=false）在已锁、越界或未开放时拒绝；锁位解锁只能由人类修改。</summary>
     PolicyMutationResult SetValue(string key, JsonElement value, bool human = false);
+
+    /// <summary>模型在 session 层收紧锁（仅允许加锁或收窄 bound，不允许解锁或放宽）。</summary>
+    PolicyMutationResult LockByModel(string key, JsonElement? bound = null) =>
+        new(false, "当前会话未启用模型自锁通道。");
 
     /// <summary>供预设系统提示词（闸门 2）生成紧凑的一手权限与自省引导摘要。</summary>
     string? BuildPromptSummary() => null;

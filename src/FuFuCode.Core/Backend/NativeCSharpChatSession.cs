@@ -506,18 +506,50 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
     }
 
     /// <summary>
-    /// 识别由 <see cref="BuildTurnMessages"/> 注入的内核尾部差量注记（工作区路径、动态目录/计划更新）。
-    /// 它们在发给模型的原始历史中以 User 角色保持前缀缓存稳定，但不是人类输入的消息。
+    /// 识别由 <see cref="BuildTurnMessages"/> 注入的内核尾部差量注记。
+    /// 优先按结构化字段 <see cref="PureAgentMessage.Origin"/> 判定；旧日志缺失该字段时回落到文本前缀兼容。
+    /// </summary>
+    public static bool IsContextDeltaNote(PureAgentMessage? message)
+    {
+        if (message is null) return false;
+        if (string.Equals(message.Origin, PureAgentMessage.OriginKernelNote, StringComparison.Ordinal))
+            return true;
+        return message.Origin is null && IsContextDeltaNote(message.Content);
+    }
+
+    /// <summary>
+    /// 旧日志与纯文本消费方的兼容入口；新消息一律优先走 <see cref="IsContextDeltaNote(PureAgentMessage?)"/>。
     /// </summary>
     public static bool IsContextDeltaNote(string? content)
     {
         if (string.IsNullOrEmpty(content)) return false;
         return content.StartsWith("【工作区】\n", StringComparison.Ordinal) ||
+               content.StartsWith("【工作区】\r\n", StringComparison.Ordinal) ||
                content.StartsWith("【计划已更新】\n", StringComparison.Ordinal) ||
+               content.StartsWith("【计划已更新】\r\n", StringComparison.Ordinal) ||
                content.StartsWith("【技能目录已更新】\n", StringComparison.Ordinal) ||
+               content.StartsWith("【技能目录已更新】\r\n", StringComparison.Ordinal) ||
                content.StartsWith("【MCP 服务已更新】\n", StringComparison.Ordinal) ||
+               content.StartsWith("【MCP 服务已更新】\r\n", StringComparison.Ordinal) ||
                content.StartsWith("【扩展提示已更新】\n", StringComparison.Ordinal) ||
-               content.StartsWith("【系统提示约束已更新】\n", StringComparison.Ordinal);
+               content.StartsWith("【扩展提示已更新】\r\n", StringComparison.Ordinal) ||
+               content.StartsWith("【系统提示约束已更新】\n", StringComparison.Ordinal) ||
+               content.StartsWith("【系统提示约束已更新】\r\n", StringComparison.Ordinal) ||
+               content.StartsWith("【团队角色模板已更新】\n", StringComparison.Ordinal) ||
+               content.StartsWith("【团队角色模板已更新】\r\n", StringComparison.Ordinal) ||
+               content.StartsWith("【权限与模式已更新】\n", StringComparison.Ordinal) ||
+               content.StartsWith("【权限与模式已更新】\r\n", StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// 识别内核自动注入的后台命令完成通知（优先看 <see cref="PureAgentMessage.Origin"/>，旧日志回落文本前缀）。
+    /// </summary>
+    public static bool IsBackgroundNotificationNote(PureAgentMessage? message)
+    {
+        if (message is null) return false;
+        if (string.Equals(message.Origin, PureAgentMessage.OriginBackgroundNotification, StringComparison.Ordinal))
+            return true;
+        return message.Origin is null && IsBackgroundNotificationNote(message.Content);
     }
 
     /// <summary>
@@ -533,7 +565,7 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
     /// <summary>
     /// restart 入口用：最后一条真实用户消息。
     /// 从引擎历史倒着找，所以应用重启、回合被中断后依然可重发；
-    /// 内核自己注入的预算提示与差量注记也是 User 角色，必须按前缀排除，否则 restart 会重发提示词。
+    /// 内核自己注入的预算提示与差量注记也是 User 角色，必须排除，否则 restart 会重发提示词。
     /// </summary>
     public string? LastUserPrompt
     {
@@ -548,8 +580,8 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
                 if (string.IsNullOrWhiteSpace(message.Content)) continue;
                 if (_engine is PureCSharpAgentEngine pure && pure.Events.IsNonHumanInbound(message.EntryId)) continue;
                 if (message.Content.StartsWith("[预算提示]", StringComparison.Ordinal)) continue;
-                if (IsBackgroundNotificationNote(message.Content)) continue;
-                if (IsContextDeltaNote(message.Content)) continue;
+                if (IsBackgroundNotificationNote(message)) continue;
+                if (IsContextDeltaNote(message)) continue;
                 return message.Content;
             }
             return null;

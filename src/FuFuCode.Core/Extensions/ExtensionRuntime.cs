@@ -61,6 +61,7 @@ public sealed class ExtensionRuntime : IAsyncDisposable
     }
 
     private readonly ExtensionRuntimeOptions _options;
+    private readonly PermissionLockStore _locks;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly Dictionary<string, Active> _active = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _errors = new(StringComparer.OrdinalIgnoreCase);
@@ -72,6 +73,7 @@ public sealed class ExtensionRuntime : IAsyncDisposable
     public ExtensionRuntime(ExtensionRuntimeOptions options)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
+        _locks = new PermissionLockStore(options.DataRoot);
         State = new ExtensionStateStore(options.DataRoot, options.WatchState);
         _catalog = ExtensionCatalog.Scan(options.Roots ?? ExtensionCatalog.DefaultRoots(AppContext.BaseDirectory));
         Register(Tools);
@@ -155,11 +157,11 @@ public sealed class ExtensionRuntime : IAsyncDisposable
         await ConvergeAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>锁定或解锁单个扩展的启停开关（锁定时禁止模型通过工具修改）。</summary>
+    /// <summary>锁定或解锁单个扩展的启停开关（锁定时禁止模型通过工具修改；写入统一 locks.json）。</summary>
     public async Task SetLockedAsync(string id, bool locked, CancellationToken cancellationToken = default)
     {
         if (_catalog.Find(id) is null) throw new ArgumentException($"没有找到扩展 '{id}'。", nameof(id));
-        State.SetLocked(id, locked);
+        _locks.SetHumanLocked("ext." + id.Trim(), locked, extId => _catalog.Find(extId) is not null);
         await ConvergeAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -205,7 +207,7 @@ public sealed class ExtensionRuntime : IAsyncDisposable
                 : status.TryGetValue(ModuleId(package.Id), out var node) && node.State == ModuleState.Active ? ExtensionPhase.Active
                 : ExtensionPhase.Waiting;
             return new ExtensionStatus(package, enabled, State.Explicit(package.Id) is not null, offered, phase, error,
-                State.IsLocked(package.Id));
+                _locks.IsLocked("ext." + package.Id));
         }).ToArray();
     }
 

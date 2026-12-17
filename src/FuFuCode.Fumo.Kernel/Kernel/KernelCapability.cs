@@ -34,8 +34,8 @@ public static class KernelCapability
 
     public static PureToolDefinition Definition { get; } = new(
         ToolName,
-        "查询或调整会话内核与权限（默认 inspect）：inspect 查状态；models 查模型/档位；context 查上下文预算；permissions 查全量开放权限（含默认值/locked/风险建议）；set_permission 按三闸门规则改未锁权限；configure 按授权改参；tighten_approval 单向收紧审批。",
-        """{"type":"object","properties":{"action":{"type":"string","enum":["inspect","models","context","permissions","set_permission","configure","tighten_approval"],"description":"操作（默认 inspect）：inspect | models | context | permissions | set_permission | configure | tighten_approval"},"key":{"type":"string","description":"[permissions] 可选键或关键字过滤；[set_permission] 目标权限键"},"category":{"type":"string","description":"[permissions] 按分类过滤（session/fumo/security/team/ext/agent）"},"setting":{"type":"string","enum":["timeout","skip_writes_after_failure","compaction_threshold","renderer"],"description":"[configure] 目标项"},"id":{"type":"string","description":"[configure:timeout] 在途工具调用 ID"},"value":{"description":"[configure / set_permission] 目标新值（布尔、整数、小数、字符串或数组）"},"level":{"type":"string","enum":["Automatic","Rules","Human"],"description":"[tighten_approval] 更严格的审批档位"}}}""");
+        "查询或调整会话内核与权限（默认 inspect）：inspect 查状态；models 查模型/档位；context 查上下文预算；permissions 查全量开放权限（含默认值/locked/bound/layer/setBy/风险建议）；set_permission 按三闸门与范围锁规则改未锁权限；lock 在当前会话自锁或收窄范围锁（只紧不可解）；configure 按授权改参；tighten_approval 单向收紧审批。",
+        """{"type":"object","properties":{"action":{"type":"string","enum":["inspect","models","context","permissions","set_permission","lock","configure","tighten_approval"],"description":"操作（默认 inspect）：inspect | models | context | permissions | set_permission | lock | configure | tighten_approval"},"key":{"type":"string","description":"[permissions] 可选键或关键字过滤；[set_permission / lock] 目标权限键"},"category":{"type":"string","description":"[permissions] 按分类过滤（session/fumo/security/team/ext/agent）"},"setting":{"type":"string","enum":["timeout","skip_writes_after_failure","compaction_threshold","renderer"],"description":"[configure] 目标项"},"id":{"type":"string","description":"[configure:timeout] 在途工具调用 ID"},"value":{"description":"[configure / set_permission] 目标新值（布尔、整数、小数、字符串或数组）"},"bound":{"type":"object","description":"[lock] 可选范围锁边界（仅支持 minimum / maximum / enum）；省略表示硬锁"},"level":{"type":"string","enum":["Automatic","Rules","Human"],"description":"[tighten_approval] 更严格的审批档位"}}}""");
 
     public static bool IsReadOnlyCall(PureToolCall call)
     {
@@ -88,7 +88,7 @@ public static class KernelCapability
                 if (args.TryGetProperty("action", out var actionElem) && actionElem.ValueKind != JsonValueKind.Null)
                 {
                     if (actionElem.ValueKind != JsonValueKind.String)
-                        return new PureToolResult(call.Id, false, "参数 'action' 必须是字符串（inspect / models / context / configure / tighten_approval）。");
+                        return new PureToolResult(call.Id, false, "参数 'action' 必须是字符串（inspect / models / context / permissions / set_permission / lock / configure / tighten_approval）。");
                     var raw = actionElem.GetString();
                     action = string.IsNullOrWhiteSpace(raw) ? "inspect" : raw.Trim().ToLowerInvariant();
                 }
@@ -102,7 +102,9 @@ public static class KernelCapability
                     case "inspect":
                     {
                         var modelSnapshot = models?.Invoke();
-                        var approvalLocked = permissions?.Locked == true || ApprovalRestriction(TryHost(engine)) is not null;
+                        var approvalLocked = permissions?.Locked == true
+                            || governance?.FindEntry("session.approval")?.Locked == true
+                            || ApprovalRestriction(TryHost(engine)) is not null;
                         if (scripts is not null)
                         {
                             var rawScriptsJson = await scripts.InspectJsonAsync(ct).ConfigureAwait(false);
@@ -229,6 +231,9 @@ public static class KernelCapability
                                 value = e.Value,
                                 prefill = e.Prefill,
                                 locked = e.Locked,
+                                bound = e.Bound,
+                                layer = e.LockLayer,
+                                setBy = e.LockSetBy,
                                 promptVisible = e.PromptVisible,
                                 advisory = e.Advisory.ToString(),
                                 allowed = e.Allowed,
@@ -245,7 +250,8 @@ public static class KernelCapability
                         if (!args.TryGetProperty("value", out var valElem))
                             return new PureToolResult(call.Id, false, "set_permission 需要参数 'value'。");
                         var targetKey = keyElem.GetString()!.Trim();
-                        if (string.Equals(targetKey, "session.approval", StringComparison.OrdinalIgnoreCase) &&
+                        if ((string.Equals(targetKey, "session.approval", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(targetKey, "approval.level", StringComparison.OrdinalIgnoreCase)) &&
                             ApprovalRestriction(TryHost(engine)) is { } lockReason)
                             return new PureToolResult(call.Id, false, lockReason);
                         var result = governance is not null
@@ -261,6 +267,43 @@ public static class KernelCapability
                                 value = result.Entry.Value,
                                 prefill = result.Entry.Prefill,
                                 locked = result.Entry.Locked,
+                                bound = result.Entry.Bound,
+                                layer = result.Entry.LockLayer,
+                                setBy = result.Entry.LockSetBy,
+                                advisory = result.Entry.Advisory.ToString(),
+                            }
+                        });
+                        return new PureToolResult(call.Id, result.Success, responseJson);
+                    }
+                    case "lock":
+                    {
+                        if (!args.TryGetProperty("key", out var keyElem) || keyElem.ValueKind != JsonValueKind.String ||
+                            string.IsNullOrWhiteSpace(keyElem.GetString()))
+                            return new PureToolResult(call.Id, false, "lock 需要非空字符串参数 'key'。");
+                        JsonElement? boundElem = null;
+                        if (args.TryGetProperty("bound", out var rawBound) && rawBound.ValueKind != JsonValueKind.Null)
+                        {
+                            if (rawBound.ValueKind != JsonValueKind.Object)
+                                return new PureToolResult(call.Id, false, "参数 'bound' 必须是 JSON 对象（支持 minimum / maximum / enum）。");
+                            boundElem = rawBound.Clone();
+                        }
+                        var targetKey = keyElem.GetString()!.Trim();
+                        var result = governance is not null
+                            ? governance.LockByModel(targetKey, boundElem)
+                            : LockFallbackPermission(targetKey, boundElem, permissions);
+                        var responseJson = JsonSerializer.Serialize(new
+                        {
+                            ok = result.Success,
+                            message = result.Message,
+                            entry = result.Entry is null ? null : new
+                            {
+                                key = result.Entry.Key,
+                                value = result.Entry.Value,
+                                prefill = result.Entry.Prefill,
+                                locked = result.Entry.Locked,
+                                bound = result.Entry.Bound,
+                                layer = result.Entry.LockLayer,
+                                setBy = result.Entry.LockSetBy,
                                 advisory = result.Entry.Advisory.ToString(),
                             }
                         });
@@ -283,12 +326,19 @@ public static class KernelCapability
                             return new PureToolResult(call.Id, false, "审批档位已锁定，仅人类可解锁。");
                         if (ApprovalRestriction(TryHost(engine)) is { } reason)
                             return new PureToolResult(call.Id, false, reason);
+                        if (level < permissions.Level)
+                            return new PureToolResult(call.Id, false, "模型不能放宽审批。");
+                        if (governance is not null)
+                        {
+                            var res = governance.SetValue("session.approval", JsonSerializer.SerializeToElement(level.ToString()), human: false);
+                            return new PureToolResult(call.Id, res.Success, res.Success ? $"当前审批强度：{permissions.Level}" : res.Message);
+                        }
                         var ok = permissions.Tighten(level);
                         return new PureToolResult(call.Id, ok, ok ? $"当前审批强度：{permissions.Level}" : "模型不能放宽审批。");
                     }
                     default:
                         return new PureToolResult(call.Id, false,
-                            $"未知 action '{action}'；支持 inspect / models / context / permissions / set_permission / configure / tighten_approval。");
+                            $"未知 action '{action}'；支持 inspect / models / context / permissions / set_permission / lock / configure / tighten_approval。");
                 }
             });
     }
@@ -307,9 +357,15 @@ public static class KernelCapability
         if (permissions is not null)
         {
             var locked = permissions.Locked || ApprovalRestriction(host) is not null;
+            var min = (permissions as KernelPermissions)?.Minimum ?? ApprovalLevel.Full;
+            var allowedLevels = Enum.GetValues<ApprovalLevel>().Where(lv => lv >= min).Select(lv => lv.ToString()).ToArray();
+            JsonElement? bound = locked ? null : JsonSerializer.SerializeToElement(new Dictionary<string, object?> { ["enum"] = allowedLevels });
+            var layer = permissions.Locked ? "session" : ApprovalRestriction(host) is not null ? "agent" : min > ApprovalLevel.Full ? "host" : null;
+            var setBy = locked ? "human" : min > ApprovalLevel.Full ? "host" : null;
             list.Add(new("session.approval", "session", "会话审批档位", permissions.Level.ToString(),
                 ApprovalLevel.Full.ToString(), true, true, locked, PolicyAdvisory.AskHuman,
-                "控制工具执行前的人工确认强度（Full / Automatic / Rules / Human）", "Full, Automatic, Rules, Human"));
+                "控制工具执行前的人工确认强度（Full / Automatic / Rules / Human）", string.Join(", ", allowedLevels),
+                bound, layer, setBy));
         }
         if (authority is not null)
         {
@@ -328,7 +384,8 @@ public static class KernelCapability
 
     private static PolicyMutationResult SetFallbackPermission(string key, JsonElement value, IKernelPermissions? permissions)
     {
-        if (!string.Equals(key, "session.approval", StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(key, "session.approval", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(key, "approval.level", StringComparison.OrdinalIgnoreCase))
             return new(false, $"当前精简 SDK 会话未挂载权限 '{key}' 的修改器。");
         if (permissions is null)
             return new(false, "当前会话未配置审批控制器。");
@@ -342,6 +399,25 @@ public static class KernelCapability
             ApprovalLevel.Full.ToString(), true, true, permissions.Locked, PolicyAdvisory.AskHuman,
             "控制工具执行前的人工确认强度（Full / Automatic / Rules / Human）", "Full, Automatic, Rules, Human");
         return new(true, $"当前审批档位已更新为 {permissions.Level}。", entry);
+    }
+
+    private static PolicyMutationResult LockFallbackPermission(string key, JsonElement? bound, IKernelPermissions? permissions)
+    {
+        if (!string.Equals(key, "session.approval", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(key, "approval.level", StringComparison.OrdinalIgnoreCase))
+            return new(false, $"当前精简 SDK 会话未挂载权限 '{key}' 的自锁控制器。");
+        if (permissions is not KernelPermissions kp)
+            return new(false, "当前会话未配置可自锁的审批控制器。");
+        if (bound is not null)
+            return new(false, "当前精简 SDK 会话不支持对 session.approval 设置范围锁。");
+        if (kp.Locked)
+            return new(false, "审批档位已锁定。");
+        kp.SetLocked(true);
+        var entry = new PolicyEntry("session.approval", "session", "会话审批档位", kp.Level.ToString(),
+            ApprovalLevel.Full.ToString(), true, true, true, PolicyAdvisory.AskHuman,
+            "控制工具执行前的人工确认强度（Full / Automatic / Rules / Human）", "Full, Automatic, Rules, Human",
+            null, "session", "model");
+        return new(true, "已在当前会话锁定 session.approval。", entry);
     }
 
     private static string? ApprovalRestriction(KernelHost? host)

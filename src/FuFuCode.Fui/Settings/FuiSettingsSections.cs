@@ -15,6 +15,8 @@ internal enum FuiSectionItemKind
     Team,
     /// <summary>security.json（安全中心、写入隔离、模型授权、团队派发边界）。</summary>
     Security,
+    /// <summary>统一锁存储 locks.json 中的独立权限锁（例如 session.approval）。</summary>
+    Lock,
     /// <summary>需要专门渲染的动作块（渲染预设、图表扩展、安全动作、配置管理、跳转扩展管理）。</summary>
     Block,
 }
@@ -69,6 +71,8 @@ internal static class FuiSettingsSections
                     .Append(G(FuiTeamSettingsCatalog.SectionTitle))
                     .Concat(FuiTeamSettingsCatalog.Definitions.Select(d => new FuiSectionItem(FuiSectionItemKind.Team, d.Key)))
                     .Concat(Securities(FuiSecuritySettingsCatalog.DispatchDefinitions))
+                    .Append(G("会话权限锁"))
+                    .Append(new FuiSectionItem(FuiSectionItemKind.Lock, FuFuCode.Core.Backend.PermissionKeyRegistry.SessionApproval))
                     .ToArray()),
             Section(SettingsSections.Extensions,
                 G("扩展"), B(BlockExtensionsLink)),

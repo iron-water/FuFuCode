@@ -88,15 +88,6 @@ public static class SecurityPolicyKeys
             ?? trimmed.ToLowerInvariant();
     }
 
-    public static bool IsLocked(SecuritySettings s, string key) => s.IsLocked(CanonicalKey(key));
-
-    public static SecuritySettings WithLocked(SecuritySettings s, string key, bool locked)
-    {
-        var canonical = CanonicalKey(key);
-        if (!IsKnown(canonical)) throw new ArgumentException($"未知策略键：{key}");
-        return s.WithLocked(canonical, locked);
-    }
-
     public static object? Read(SecuritySettings s, string key)
     {
         if (TryParseModelGrantKey(key, out var grantFlag))

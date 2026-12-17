@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using CommunityToolkit.Mvvm.ComponentModel;
 using FuFuCode.App.Integration;
+using FuFuCode.Core.Backend;
 using FuFuCode.Core.Security;
 
 namespace FuFuCode.App.ViewModels;
@@ -13,6 +14,7 @@ public sealed class SecurityCenterViewModel : ObservableObject
 {
     private SecurityPolicyStore? _store;
     private SecurityAuditStore? _audit;
+    private PermissionLockStore? _locks;
     private string? _dataRoot;
     private SecuritySettings _settings = new();
     private string _status = "";
@@ -34,6 +36,7 @@ public sealed class SecurityCenterViewModel : ObservableObject
         {
             _store = null;
             _audit = null;
+            _locks = null;
             HasError = true;
             Status = "安全策略存储不可用";
         }
@@ -43,6 +46,7 @@ public sealed class SecurityCenterViewModel : ObservableObject
             {
                 _store = new SecurityPolicyStore(dataRoot);
                 _audit = new SecurityAuditStore(dataRoot);
+                _locks = new PermissionLockStore(dataRoot);
                 Settings = _store.Current;
                 HasError = false;
                 Status = "";
@@ -51,6 +55,7 @@ public sealed class SecurityCenterViewModel : ObservableObject
             {
                 _store = null;
                 _audit = null;
+                _locks = null;
                 HasError = true;
                 Status = "无法读取安全策略：" + error.Message;
             }
@@ -58,17 +63,50 @@ public sealed class SecurityCenterViewModel : ObservableObject
         OnPropertyChanged(nameof(IsAvailable));
     }
 
+    public bool IsLocked(string key) => _locks?.IsLocked(key) == true;
+
+    public bool ToggleLock(string key) => SetLocked(key, !IsLocked(key));
+
+    public bool SetLocked(string key, bool locked)
+    {
+        if (_locks is null) { Fail("权限锁存储不可用"); return false; }
+        try
+        {
+            var result = _locks.SetHumanLocked(key, locked);
+            if (!result.Success) { Fail(result.Message); return false; }
+            HasError = false;
+            Status = "";
+            OnPropertyChanged(nameof(Settings));
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or InvalidDataException)
+        {
+            Fail("更新锁失败：" + error.Message);
+            return false;
+        }
+    }
+
     public bool Save(Func<SecuritySettings, SecuritySettings> change)
     {
         if (_store is null) { Fail("安全策略存储不可用"); return false; }
         try
         {
-            Settings = _store.Update(change);
+            var beforeGrants = ModelGrant.None;
+            var afterGrants = ModelGrant.None;
+            Settings = _store.Update(current =>
+            {
+                beforeGrants = current.ModelGrants;
+                var next = change(current);
+                afterGrants = next.ModelGrants;
+                return next;
+            });
+            if (_locks is not null && (beforeGrants & ~afterGrants) != ModelGrant.None)
+                PermissionLockStore.LockRevokedModelGrants(_locks, beforeGrants, afterGrants);
             HasError = false;
             Status = "";
             return true;
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or System.Text.Json.JsonException or SecurityPolicyException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or InvalidDataException or System.Text.Json.JsonException or SecurityPolicyException)
         {
             Fail("保存失败：" + error.Message);
             return false;

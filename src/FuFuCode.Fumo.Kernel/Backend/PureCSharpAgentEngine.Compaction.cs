@@ -615,13 +615,15 @@ public sealed partial class PureCSharpAgentEngine
         {
             var message = history[i];
             if (message.Role != PureAgentRole.User) continue;
+            if (message.Origin is PureAgentMessage.OriginKernelNote or PureAgentMessage.OriginBackgroundNotification)
+                continue;
             if (string.IsNullOrWhiteSpace(message.Content)) continue;
             var content = message.Content;
             // 入站消息即使渲染为 User，也只有非外部的人类/操作者指令可以占用钉选预算。
             // 来源来自日志的接收与消费关联，不受正文、渲染风格或重载影响。
             var instruction = Events.InboundInstruction(message.EntryId);
             if (instruction == false) continue;
-            if (instruction is null && (content.StartsWith("【", StringComparison.Ordinal) ||
+            if (message.Origin is null && instruction is null && (content.StartsWith("【", StringComparison.Ordinal) ||
                 content.StartsWith("[上下文摘要", StringComparison.Ordinal) ||
                 content.StartsWith("[压缩时保留的状态台账]", StringComparison.Ordinal) ||
                 content.StartsWith("[预算提示]", StringComparison.Ordinal) ||

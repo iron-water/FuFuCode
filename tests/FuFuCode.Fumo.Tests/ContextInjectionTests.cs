@@ -44,12 +44,14 @@ internal static class ContextInjectionTests
         try
         {
             var system = await SendAsync(root, "perm-1");
-            // 模型必须知道自己此刻的模式与审批档位，而不是从工具集变少去猜。
+            // 模型必须知道自己此刻的模式、审批档位、可调范围与核心权限锁态。
             checks.Check(system.Contains("## 权限与模式", StringComparison.Ordinal) &&
                          system.Contains("模式：常规", StringComparison.Ordinal) &&
                          system.Contains("审批：", StringComparison.Ordinal) &&
-                         system.Contains("写入隔离：", StringComparison.Ordinal),
-                "系统提示包含权限与模式段");
+                         system.Contains("可调范围：Full…Human", StringComparison.Ordinal) &&
+                         system.Contains("写入隔离：", StringComparison.Ordinal) &&
+                         system.Contains("安全策略：", StringComparison.Ordinal),
+                "系统提示包含权限与模式段及可调范围");
 
             // Plan 模式：工具集收窄后不再讲 shell，且模式写明只读。
             var planSystem = await SendAsync(root, "perm-2", mode: "plan");

@@ -32,36 +32,35 @@ internal static class PermissionGovernanceTests
             var layout = new AppDataLayout(data);
             var settingsStore = new AppSettingsStore(layout);
             var securityStore = new SecurityPolicyStore(data);
+            var lockStore = new PermissionLockStore(data, project);
 
-            // 1. Open defaults + lock round-trips across SecuritySettings, FumoSettings, TeamReportSettings, ExtensionStateStore
+            // 1. Open defaults + unified locks.json round-trips across security, fumo, team, extensions
             checks.Equal(ModelGrant.All, securityStore.Current.ModelGrants,
                 "SecuritySettings defaults all 9 ModelGrant bits open");
 
-            securityStore.Update(s => SecurityPolicyKeys.WithLocked(s, SecurityPolicyKeys.SecurityAudit, true));
-            checks.Check(new SecurityPolicyStore(data).Current.IsLocked(SecurityPolicyKeys.SecurityAudit),
-                "SecuritySettings LockedKeys persists through SecurityPolicyStore");
-            securityStore.Update(s => SecurityPolicyKeys.WithLocked(s, SecurityPolicyKeys.SecurityAudit, false));
+            lockStore.SetHumanLocked(SecurityPolicyKeys.SecurityAudit, true);
+            checks.Check(new PermissionLockStore(data, project).IsLocked(SecurityPolicyKeys.SecurityAudit),
+                "Unified locks.json persists security key lock");
+            lockStore.SetHumanLocked(SecurityPolicyKeys.SecurityAudit, false);
 
-            settingsStore.Update(s => s with
-            {
-                Fumo = (s.Fumo ?? new FumoSettings()).WithLocked("fumo.native-web-search", true),
-                TeamReports = s.EffectiveTeamReports.WithLocked(SettingKeys.TeamCompletionDelivery, true),
-            });
-            var reloadedApp = new AppSettingsStore(layout).Current;
-            checks.Check((reloadedApp.Fumo ?? new FumoSettings()).IsLocked("fumo.native-web-search") &&
-                         reloadedApp.EffectiveTeamReports.IsLocked(SettingKeys.TeamCompletionDelivery),
-                "FumoSettings and TeamReportSettings LockedKeys persist cleanly");
-            settingsStore.Update(_ => new AppSettings());
+            lockStore.SetHumanLocked("fumo.native-web-search", true);
+            lockStore.SetHumanLocked(SettingKeys.TeamCompletionDelivery, true);
+            var reloadedLocks = new PermissionLockStore(data, project);
+            checks.Check(reloadedLocks.IsLocked("fumo.native-web-search") &&
+                         reloadedLocks.IsLocked(SettingKeys.TeamCompletionDelivery),
+                "Unified locks.json persists fumo and team locks cleanly");
+            lockStore.SetHumanLocked("fumo.native-web-search", false);
+            lockStore.SetHumanLocked(SettingKeys.TeamCompletionDelivery, false);
 
             using var extStore = new ExtensionStateStore(data, watch: false);
-            extStore.SetLocked("fixture.sample", true);
+            lockStore.SetHumanLocked("ext.fixture.sample", true);
             checks.Throws<UnauthorizedAccessException>(() => extStore.SetEnabled("fixture.sample", true, byModel: true),
                 "locked extension blocks model enable");
             extStore.SetEnabled("fixture.sample", true, byModel: false);
             checks.Check(extStore.Explicit("fixture.sample") == true,
                 "human can still toggle locked extension state");
             extStore.Reset("fixture.sample", byModel: false);
-            extStore.SetLocked("fixture.sample", false);
+            lockStore.SetHumanLocked("ext.fixture.sample", false);
 
             await using var extRuntime = new ExtensionRuntime(new()
             {
@@ -129,27 +128,33 @@ internal static class PermissionGovernanceTests
             }
             host.Permissions.SetLocked(false);
 
-            // 4. Individual & aggregate ModelGrant locks + Fumo/Team/Extension Three-Gate mutations
+            // 4. Per-key ModelGrant locks (D7: no parent-lock inheritance) + Fumo/Team/Extension Three-Gate mutations
             var offGrant = await Kernel(new { action = "set_permission", key = "fumo.model-grant.parameters", value = false });
             checks.Check(offGrant.Success && !securityStore.Current.ModelGrants.HasFlag(ModelGrant.Parameters),
-                "unlocked fumo.model-grant.parameters can be toggled by model");
-            securityStore.Update(s => SecurityPolicyKeys.WithLocked(s, SecurityPolicyKeys.ModelGrants, true));
-            var blockedByGroupLock = await Kernel(new { action = "set_permission", key = "fumo.model-grant.parameters", value = true });
-            checks.Check(!blockedByGroupLock.Success && !securityStore.Current.ModelGrants.HasFlag(ModelGrant.Parameters),
-                "locking fumo.model-grants blocks child fumo.model-grant.* mutations");
-            securityStore.Update(s => SecurityPolicyKeys.WithLocked(s, SecurityPolicyKeys.ModelGrants, false) with { ModelGrants = ModelGrant.All });
+                "unlocked fumo.model-grant.parameters can be toggled by model without auto-locking");
+            lockStore.SetHumanLocked(SecurityPolicyKeys.ModelGrants, true);
+            var notBlockedByParentLock = await Kernel(new { action = "set_permission", key = "fumo.model-grant.parameters", value = true });
+            checks.Check(notBlockedByParentLock.Success && securityStore.Current.ModelGrants.HasFlag(ModelGrant.Parameters),
+                "D7: locking fumo.model-grants does NOT implicitly lock child fumo.model-grant.* keys");
+            lockStore.SetHumanLocked(SecurityPolicyKeys.ModelGrants, false);
+
+            lockStore.SetHumanLocked("fumo.model-grant.parameters", true);
+            var blockedByExactKeyLock = await Kernel(new { action = "set_permission", key = "fumo.model-grant.parameters", value = false });
+            checks.Check(!blockedByExactKeyLock.Success && securityStore.Current.ModelGrants.HasFlag(ModelGrant.Parameters),
+                "locking fumo.model-grant.parameters directly blocks model mutation");
+            lockStore.SetHumanLocked("fumo.model-grant.parameters", false);
 
             var fumoToggle = await Kernel(new { action = "set_permission", key = "fumo.native-web-search", value = false });
             checks.Check(fumoToggle.Success && !(settingsStore.Current.Fumo ?? new FumoSettings()).NativeWebSearch,
                 "unlocked fumo.native-web-search toggles via set_permission");
-            settingsStore.Update(s => s with { Fumo = (s.Fumo ?? new FumoSettings()).WithLocked("fumo.native-web-search", true) });
+            lockStore.SetHumanLocked("fumo.native-web-search", true);
             checks.Check(!(await Kernel(new { action = "set_permission", key = "fumo.native-web-search", value = true })).Success,
                 "locked fumo.native-web-search refuses model mutation");
 
             var extToggle = await Kernel(new { action = "set_permission", key = "ext.fixture.sample", value = true });
             checks.Check(extToggle.Success && extRuntime.State.Explicit("fixture.sample") == true,
                 "unlocked extension toggles via set_permission");
-            extRuntime.State.SetLocked("fixture.sample", true);
+            await extRuntime.SetLockedAsync("fixture.sample", true);
             checks.Check(!(await Kernel(new { action = "set_permission", key = "ext.fixture.sample", value = false })).Success,
                 "locked extension refuses model toggle");
 

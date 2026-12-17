@@ -963,19 +963,31 @@ internal static class SettingsTests
             Eq(null, new FuFuCode.Core.AppSettingsStore(new FuFuCode.Core.AppDataLayout(root.FullName)).Current.TeamReports,
                 "resetting team report settings to defaults clears TeamReports block");
 
-            // Three-gate lock controls via /settings set <key>.locked & Ctrl+L inside picker
+            // Unified locks.json controls via /settings set <key>.locked & Ctrl+L inside picker
             Type(ui, "/settings set fumo.native-web-search.locked true");
             Key(ui, ConsoleKey.Enter, ctrl: true);
             Type(ui, "/settings set team.completion-delivery.locked true");
             Key(ui, ConsoleKey.Enter, ctrl: true);
             Type(ui, "/settings set security.enabled.locked true");
             Key(ui, ConsoleKey.Enter, ctrl: true);
-            var lockedApp = new FuFuCode.Core.AppSettingsStore(new FuFuCode.Core.AppDataLayout(root.FullName)).Current;
-            var lockedSec = new FuFuCode.Core.Security.SecurityPolicyStore(root.FullName).Current;
-            Require((lockedApp.Fumo ?? new FuFuCode.Core.FumoSettings()).IsLocked("fumo.native-web-search") &&
-                    lockedApp.EffectiveTeamReports.IsLocked(FuFuCode.Core.SettingKeys.TeamCompletionDelivery) &&
-                    lockedSec.IsLocked(FuFuCode.Core.Security.SecurityPolicyKeys.SecurityEnabled),
-                "FUI /settings set *.locked persists locks across Fumo, TeamReports and SecuritySettings");
+            Type(ui, "/settings set session.approval.locked true");
+            Key(ui, ConsoleKey.Enter, ctrl: true);
+            Type(ui, "/settings set browser.enabled.locked true");
+            Key(ui, ConsoleKey.Enter, ctrl: true);
+            var unifiedLocks = new FuFuCode.Core.Backend.PermissionLockStore(root.FullName);
+            Require(unifiedLocks.IsLocked("fumo.native-web-search") &&
+                    unifiedLocks.IsLocked(FuFuCode.Core.SettingKeys.TeamCompletionDelivery) &&
+                    unifiedLocks.IsLocked(FuFuCode.Core.Security.SecurityPolicyKeys.SecurityEnabled) &&
+                    unifiedLocks.IsLocked(FuFuCode.Core.Backend.PermissionKeyRegistry.SessionApproval) &&
+                    unifiedLocks.IsLocked("browser.enabled"),
+                "FUI /settings set *.locked persists locks across Fumo, TeamReports, Security, SessionApproval and Browser into locks.json");
+
+            // Unknown lock key must fail explicitly (D8)
+            var beforeErrors = ui.View().Lines.Count(l => l.Kind == "error");
+            Type(ui, "/settings set nonexistent.key.locked true");
+            Key(ui, ConsoleKey.Enter, ctrl: true);
+            Require(ui.View().Lines.Count(l => l.Kind == "error") > beforeErrors,
+                "FUI /settings set rejects unknown lock key explicitly");
 
             Type(ui, "/settings fumo");
             Key(ui, ConsoleKey.Enter, ctrl: true);
@@ -991,8 +1003,8 @@ internal static class SettingsTests
             while (ui.View().Overlay!.Items[ui.View().Overlay!.Selected].Value != "fumo.native-web-search")
                 Key(ui, ConsoleKey.DownArrow);
             Key(ui, ConsoleKey.L, ctrl: true);
-            Require(!(new FuFuCode.Core.AppSettingsStore(new FuFuCode.Core.AppDataLayout(root.FullName)).Current.Fumo?.IsLocked("fumo.native-web-search") ?? false),
-                "Ctrl+L inside FUI /settings toggles lock state cleanly");
+            Require(!new FuFuCode.Core.Backend.PermissionLockStore(root.FullName).IsLocked("fumo.native-web-search"),
+                "Ctrl+L inside FUI /settings toggles lock state cleanly in locks.json");
             Key(ui, ConsoleKey.Escape);
             Key(ui, ConsoleKey.Escape);
 

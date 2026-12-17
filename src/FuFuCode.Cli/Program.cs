@@ -225,7 +225,8 @@ public static class Program
             case "sessions" when args.Count >= 1 && sub == "import-claude":
                 return await ImportClaudeAsync(layout, options, args);
             case "settings":
-                await CliSettingsCommands.RunAsync(args, new AppSettingsStore(layout), Credentials(layout), options.Json, Console.Out, cancellationToken);
+                await CliSettingsCommands.RunAsync(args, new AppSettingsStore(layout), Credentials(layout), options.Json, Console.Out, cancellationToken,
+                    projectRoot: options.ProjectSpecified ? options.ProjectPath : null);
                 return 0;
             case "models" when (args.Count == 1 && sub is "list" or "thinking") ||
                 (args.Count == 2 && sub is "set" or "thinking") ||

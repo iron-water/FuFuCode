@@ -90,8 +90,7 @@ public sealed record BoardScribeSettings(int Threshold, string Model);
 public sealed record TeamReportSettings(
     string CompletionDelivery = TeamReportSettings.DeliveryPull,
     string BusyOperatorSend = TeamReportSettings.SendInTurn,
-    string IdleRootSend = TeamReportSettings.IdleRootPassive,
-    IReadOnlyList<string>? LockedKeys = null)
+    string IdleRootSend = TeamReportSettings.IdleRootPassive)
 {
     public const string DeliveryPull = "pull";
     public const string DeliveryPassive = "passive";
@@ -102,20 +101,6 @@ public sealed record TeamReportSettings(
 
     public const string IdleRootPassive = "passive";
     public const string IdleRootWake = "wake";
-
-    public bool IsLocked(string key) =>
-        !string.IsNullOrWhiteSpace(key) && LockedKeys is { Count: > 0 } &&
-        LockedKeys.Any(k => string.Equals(k, key.Trim(), StringComparison.OrdinalIgnoreCase));
-
-    public TeamReportSettings WithLocked(string key, bool locked)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(key);
-        var trimmed = key.Trim();
-        var set = new HashSet<string>(LockedKeys ?? [], StringComparer.OrdinalIgnoreCase);
-        if (locked) set.Add(trimmed);
-        else set.Remove(trimmed);
-        return this with { LockedKeys = set.Count == 0 ? null : set.Order(StringComparer.OrdinalIgnoreCase).ToArray() };
-    }
 
     public static IReadOnlyList<string> CompletionDeliveryModes { get; } =
         [DeliveryPull, DeliveryPassive, DeliveryFollowup];
@@ -504,12 +489,6 @@ public sealed class AppSettingsStore
                 throw new ArgumentException("Invalid team busy operator send mode.");
             if (reports.IdleRootSend is not null && !TeamReportSettings.IsValidIdleRootSend(reports.IdleRootSend))
                 throw new ArgumentException("Invalid team idle root send mode.");
-            if (reports.LockedKeys is { Count: > 0 } reportLocks)
-            {
-                var normalized = reportLocks.Where(k => !string.IsNullOrWhiteSpace(k))
-                    .Select(k => k.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToArray();
-                settings = settings with { TeamReports = reports with { LockedKeys = normalized.Length == 0 ? null : normalized } };
-            }
         }
         if (settings.Fumo is { } fumo)
         {
@@ -521,12 +500,6 @@ public sealed class AppSettingsStore
                 throw new ArgumentException("Invalid FUMO command timeout.");
             if (fumo.Checkpoints is not null && !FumoSettings.IsValidCheckpointsMode(fumo.Checkpoints))
                 throw new ArgumentException("Invalid FUMO checkpoints mode.");
-            if (fumo.LockedKeys is { Count: > 0 } fumoLocks)
-            {
-                var normalized = fumoLocks.Where(k => !string.IsNullOrWhiteSpace(k))
-                    .Select(k => k.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToArray();
-                settings = settings with { Fumo = fumo with { LockedKeys = normalized.Length == 0 ? null : normalized } };
-            }
         }
         if (settings.UpdateFeedUrl is { Length: > 0 } feed &&
             (!Uri.TryCreate(feed, UriKind.Absolute, out var feedUri) ||

@@ -432,13 +432,16 @@ public sealed class RemoteChatSession : IChatSession, IQueuedChatSession, IChatA
 
     private void RaiseEvent(SessionEvent e) => Event?.Invoke(this, e);
 
-    private static string? ExtractLastUserPrompt(HostHistory history)
+    internal static string? ExtractLastUserPrompt(HostHistory history)
     {
         for (var i = history.Native.Count - 1; i >= 0; i--)
         {
             var m = history.Native[i];
-            if (m.Role == PureAgentRole.User && !string.IsNullOrWhiteSpace(m.Content))
-                return m.Content;
+            if (m.Role != PureAgentRole.User || string.IsNullOrWhiteSpace(m.Content)) continue;
+            if (m.Content.StartsWith("[预算提示]", StringComparison.Ordinal)) continue;
+            if (NativeCSharpChatSession.IsBackgroundNotificationNote(m)) continue;
+            if (NativeCSharpChatSession.IsContextDeltaNote(m)) continue;
+            return m.Content;
         }
         var tree = HostHistoryHelper.ToSessionHistory(history);
         var branch = tree.CurrentBranchMessages;
@@ -446,7 +449,11 @@ public sealed class RemoteChatSession : IChatSession, IQueuedChatSession, IChatA
         {
             if (branch[i].Role != "user") continue;
             var text = string.Concat(branch[i].Content.OfType<PiTextBlock>().Select(b => b.Text)).Trim();
-            if (text.Length > 0) return text;
+            if (text.Length == 0) continue;
+            if (text.StartsWith("[预算提示]", StringComparison.Ordinal)) continue;
+            if (NativeCSharpChatSession.IsBackgroundNotificationNote(text)) continue;
+            if (NativeCSharpChatSession.IsContextDeltaNote(text)) continue;
+            return text;
         }
         return null;
     }

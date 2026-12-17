@@ -126,6 +126,8 @@ public sealed class AdvancedSettingsView : UserControl
             WithFumoLock(SettingsLayout.Row("影子 Git 检查点", null, _checkpoints, "Folder"), "fumo.checkpoints"),
             WithFumoLock(SettingsLayout.Row("项目约定字符预算", null, _projectDocMax, "Document"), "fumo.project-doc-max-chars"),
             WithFumoLock(SettingsLayout.Row("RULES.md 字符预算", null, _rulesMax, "Document"), "fumo.rules-max-chars"),
+            SettingsLayout.Row("会话审批档位锁（session.approval）", null,
+                StaticLockButton(PermissionKeyRegistry.SessionApproval, "advanced-lock-session.approval"), "ShieldCheckmark"),
             SettingsLayout.Row("恢复 FUMO 默认设置", null, reset, "ArrowUndo")));
         body.Children.Add(SettingsLayout.GroupHeader("团队协作回报"));
         body.Children.Add(SettingsLayout.Group(
@@ -281,10 +283,18 @@ public sealed class AdvancedSettingsView : UserControl
     }
 
     private Border WithFumoLock(Border row, string key) =>
-        AttachStaticLock(row, key, "advanced-lock-" + key, () => _model?.Current.IsLocked(key) == true, () => _model?.ToggleFumoLock(key));
+        AttachStaticLock(row, key, "advanced-lock-" + key, () => _model?.IsLocked(key) == true, () => _model?.ToggleFumoLock(key));
 
     private Border WithTeamLock(Border row, string key) =>
-        AttachStaticLock(row, key, "advanced-lock-" + key, () => _model?.TeamReports.IsLocked(key) == true, () => _model?.ToggleTeamReportLock(key));
+        AttachStaticLock(row, key, "advanced-lock-" + key, () => _model?.IsLocked(key) == true, () => _model?.ToggleTeamReportLock(key));
+
+    private Button StaticLockButton(string key, string automationId)
+    {
+        var btn = CreateLockButton(key, automationId, () => _model?.IsLocked(key) == true, () => _model?.ToggleLock(key));
+        _lockSyncs.Add(() => UpdateLockButton(btn, key, _model?.IsLocked(key) == true));
+        UpdateLockButton(btn, key, _model?.IsLocked(key) == true);
+        return btn;
+    }
 
     private Border AttachStaticLock(Border row, string key, string automationId, Func<bool> readLocked, Action toggleLock)
     {
@@ -298,9 +308,9 @@ public sealed class AdvancedSettingsView : UserControl
     private Button PolicyLockButton(string lockKey, string automationId)
     {
         var btn = CreateLockButton(lockKey, automationId,
-            () => _model is not null && SecurityPolicyKeys.IsLocked(_model.Policy, lockKey),
+            () => _model?.IsLocked(lockKey) == true,
             () => _model?.TogglePolicyLock(lockKey));
-        UpdateLockButton(btn, lockKey, _model is not null && SecurityPolicyKeys.IsLocked(_model.Policy, lockKey));
+        UpdateLockButton(btn, lockKey, _model?.IsLocked(lockKey) == true);
         return btn;
     }
 

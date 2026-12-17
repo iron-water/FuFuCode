@@ -116,8 +116,21 @@ public sealed record PureAgentMessage(
     IReadOnlyList<PureImageAttachment>? Images = null,
     PureUsage? Usage = null)
 {
+    /// <summary>内核尾部差量注记的 <see cref="Origin"/> 标识。</summary>
+    public const string OriginKernelNote = "kernel-note";
+
+    /// <summary>内核自动注入后台命令完成通知的 <see cref="Origin"/> 标识。</summary>
+    public const string OriginBackgroundNotification = "background-notification";
+
     /// <summary>持久消息身份；压缩或重排不把旧分叉点重新绑定到别的消息。</summary>
     public string EntryId { get; init; } = Guid.NewGuid().ToString("N");
+
+    /// <summary>
+    /// 可选消息来源标记（普通用户/模型消息为 null，JSON 缺省以兼容历史日志）。
+    /// 取值：<see cref="OriginKernelNote"/> 或 <see cref="OriginBackgroundNotification"/>。
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Origin { get; init; }
 
     /// <summary>供应商返回的独立推理内容；工具续轮与历史恢复须原样保留。</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]

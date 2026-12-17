@@ -7,6 +7,7 @@ using CommunityToolkit.Mvvm.Input;
 using FuFuCode.App.Features.ExternalBrowser;
 using FuFuCode.App.Infrastructure;
 using FuFuCode.App.Infrastructure.Browser;
+using FuFuCode.Core.Backend;
 
 namespace FuFuCode.App.ViewModels;
 
@@ -18,6 +19,7 @@ namespace FuFuCode.App.ViewModels;
 public sealed partial class BrowserSettingsViewModel : ViewModelBase
 {
     private BrowserSettingsStore? _store;
+    private PermissionLockStore? _locks;
     private string? _dataRoot;
     private bool _suppressPersist;
 
@@ -242,12 +244,30 @@ public sealed partial class BrowserSettingsViewModel : ViewModelBase
         set => Set(value, _ => { }, v => Persist(s => s with { DefaultDownloadPermission = Pick(BrowserSettings.PermissionModes, v, "allow") }));
     }
 
-    public bool IsLocked(string key) => Current.IsLocked(key);
+    public bool IsLocked(string key) => _locks?.IsLocked(key) == true;
 
     public bool ToggleLock(string key)
     {
-        Persist(s => s.WithLocked(key, !s.IsLocked(key)));
-        return IsLocked(key);
+        if (_locks is null)
+        {
+            Status = "未连接数据根：锁状态未写入 locks.json。";
+            NotifyAll();
+            return false;
+        }
+        try
+        {
+            var next = !IsLocked(key);
+            var result = _locks.SetHumanLocked(key, next);
+            Status = result.Success ? result.Message : "更新锁失败：" + result.Message;
+            NotifyAll();
+            return IsLocked(key);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or InvalidDataException)
+        {
+            Status = "更新锁失败：" + error.GetBaseException().Message;
+            NotifyAll();
+            return IsLocked(key);
+        }
     }
 
     /// <summary>网站白名单/权限例外的可编辑文本：每行 "主机名=权限"，写入前逐行解析并过滤非法项。</summary>
@@ -277,6 +297,7 @@ public sealed partial class BrowserSettingsViewModel : ViewModelBase
     public void Attach(string? dataRoot)
     {
         _dataRoot = dataRoot;
+        _locks = dataRoot is { Length: > 0 } lockRoot ? new PermissionLockStore(lockRoot) : null;
         try
         {
             _store = dataRoot is { Length: > 0 } root ? new BrowserSettingsStore(root) : null;

@@ -258,6 +258,7 @@ public sealed partial class KernelEventLog
         var userRole = false;
         var hasImages = false;
         string? candidateContent = null;
+        string? candidateOrigin = null;
         string? consumedInboundId = null;
         var hasInbound = false;
         string? inboundId = null;
@@ -324,7 +325,7 @@ public sealed partial class KernelEventLog
             {
                 if (!reader.Read()) throw new JsonException("Message 值不完整。");
                 if (reader.TokenType == JsonTokenType.StartObject)
-                    ReadUserPreviewFields(ref reader, out userRole, out candidateContent, out hasImages);
+                    ReadUserPreviewFields(ref reader, out userRole, out candidateContent, out candidateOrigin, out hasImages);
                 else
                     reader.Skip();
             }
@@ -378,9 +379,11 @@ public sealed partial class KernelEventLog
                 }
                 else
                 {
-                    if (hasImages)
+                    var isInternalOrigin = candidateOrigin is PureAgentMessage.OriginKernelNote or PureAgentMessage.OriginBackgroundNotification;
+                    if (hasImages && !isInternalOrigin)
                         hasHumanMessage = true;
-                    if (candidateContent is not null && !IsInternalUserNote(candidateContent) &&
+                    if (!isInternalOrigin && candidateContent is not null &&
+                        (candidateOrigin is not null || !IsInternalUserNote(candidateContent)) &&
                         (isPreviewCandidate is null || isPreviewCandidate(candidateContent)))
                     {
                         hasHumanMessage = true;
@@ -437,10 +440,11 @@ public sealed partial class KernelEventLog
     }
 
     private static void ReadUserPreviewFields(ref Utf8JsonReader reader, out bool userRole, out string? content,
-        out bool hasImages)
+        out string? origin, out bool hasImages)
     {
         userRole = false;
         content = null;
+        origin = null;
         hasImages = false;
         var seenRole = false;
         while (reader.Read())
@@ -463,6 +467,14 @@ public sealed partial class KernelEventLog
                 if (!reader.Read()) throw new JsonException("Content 值不完整。");
                 if (reader.TokenType == JsonTokenType.String)
                     content = reader.GetString();
+                else
+                    reader.Skip();
+            }
+            else if ((!seenRole || userRole) && reader.ValueTextEquals("Origin"u8))
+            {
+                if (!reader.Read()) throw new JsonException("Origin 值不完整。");
+                if (reader.TokenType == JsonTokenType.String)
+                    origin = reader.GetString();
                 else
                     reader.Skip();
             }
@@ -514,6 +526,10 @@ public sealed partial class KernelEventLog
             content.StartsWith("【扩展提示已更新】\r\n", StringComparison.Ordinal) ||
             content.StartsWith("【系统提示约束已更新】\n", StringComparison.Ordinal) ||
             content.StartsWith("【系统提示约束已更新】\r\n", StringComparison.Ordinal) ||
+            content.StartsWith("【团队角色模板已更新】\n", StringComparison.Ordinal) ||
+            content.StartsWith("【团队角色模板已更新】\r\n", StringComparison.Ordinal) ||
+            content.StartsWith("【权限与模式已更新】\n", StringComparison.Ordinal) ||
+            content.StartsWith("【权限与模式已更新】\r\n", StringComparison.Ordinal) ||
             content.StartsWith("[预算提示]", StringComparison.Ordinal) ||
             content.StartsWith("[上下文摘要", StringComparison.Ordinal) ||
             content.StartsWith("[压缩时保留的状态台账]", StringComparison.Ordinal) ||

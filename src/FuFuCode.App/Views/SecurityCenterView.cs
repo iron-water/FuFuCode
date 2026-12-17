@@ -181,15 +181,14 @@ public sealed class SecurityCenterView : UserControl
         AutomationProperties.SetAutomationId(button, id);
         void Sync()
         {
-            var locked = _model is not null && SecurityPolicyKeys.IsLocked(_model.Settings, lockKey);
+            var locked = _model?.IsLocked(lockKey) == true;
             button.Content = locked ? "已锁" : "未锁";
             AutomationProperties.SetName(button, locked ? $"解锁 {lockKey}" : $"锁定 {lockKey}");
         }
         button.Click += (_, _) =>
         {
             if (_model is null) return;
-            var nextLocked = !SecurityPolicyKeys.IsLocked(_model.Settings, lockKey);
-            if (_model.Save(s => SecurityPolicyKeys.WithLocked(s, lockKey, nextLocked))) Sync();
+            if (_model.ToggleLock(lockKey)) Sync();
         };
         Sync();
         return button;

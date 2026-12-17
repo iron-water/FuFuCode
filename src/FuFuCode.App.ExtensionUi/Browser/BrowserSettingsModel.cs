@@ -66,24 +66,6 @@ public sealed record BrowserSettings
     public bool EnableSiteTools { get; init; } = true;
     public bool EnableFullCdpAccess { get; init; } = true;
     public IReadOnlyList<BrowserSitePermission> AllowedSites { get; init; } = Array.Empty<BrowserSitePermission>();
-    public IReadOnlyList<string> LockedKeys { get; init; } = Array.Empty<string>();
-
-    public bool IsLocked(string key) =>
-        !string.IsNullOrWhiteSpace(key) &&
-        LockedKeys.Contains(key.Trim(), StringComparer.OrdinalIgnoreCase);
-
-    public BrowserSettings WithLocked(string key, bool locked)
-    {
-        if (string.IsNullOrWhiteSpace(key)) return this;
-        var canonical = key.Trim().ToLowerInvariant();
-        var next = LockedKeys
-            .Where(k => !string.IsNullOrWhiteSpace(k))
-            .Select(k => k.Trim().ToLowerInvariant())
-            .Where(k => !string.Equals(k, canonical, StringComparison.OrdinalIgnoreCase))
-            .ToList();
-        if (locked) next.Add(canonical);
-        return this with { LockedKeys = next };
-    }
 
     public static readonly string[] WebUrlTargets = { "builtin", "system" };
     public static readonly string[] ScreenshotModes = { "always", "ask", "never" };
@@ -110,11 +92,6 @@ public sealed record BrowserSettings
         ExternalBrowserPin = NormalizePin(ExternalBrowserPin),
         ExternalBrowserToken = (ExternalBrowserToken ?? string.Empty).Trim(),
         AllowedSites = NormalizeSites(AllowedSites),
-        LockedKeys = (LockedKeys ?? Array.Empty<string>())
-            .Where(k => !string.IsNullOrWhiteSpace(k))
-            .Select(k => k.Trim().ToLowerInvariant())
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray(),
     };
 
     private static string NormalizePin(string? pin)
