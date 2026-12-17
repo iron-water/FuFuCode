@@ -19,6 +19,7 @@ internal static class ImageRenderTests
         TestMarkdownImageParsingAndStreaming();
         await TestProjectTranscodingAndLayoutAsync();
         await TestClipboardPasteAndControllerAsync();
+        await TestDraftImagePreviewRemovedAfterSendAsync();
         await TestCopyQClipboardAndFileProtocolsAsync();
         TestLegacyNonBracketedPasteTerminal();
     }
@@ -578,6 +579,119 @@ internal static class ImageRenderTests
         finally { root.Delete(true); }
     }
 
+    private static async Task TestDraftImagePreviewRemovedAfterSendAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("fui-preview-cleanup-");
+        try
+        {
+            var project = Directory.CreateDirectory(Path.Combine(root.FullName, "proj")).FullName;
+            var data = Directory.CreateDirectory(Path.Combine(root.FullName, "data")).FullName;
+            var pngBytes = MakeSkiaBytes(SKEncodedImageFormat.Png, 12, 8, alpha: false);
+            var fakeSession = new FakeMediaSession(project) { EmitMessagesOnSend = true };
+            var controller = new TuiController(fakeSession, default, data);
+            ClipboardImage.OverrideForTests = () => ClipboardImage.TryBuildFromPng(pngBytes);
+            try
+            {
+                // 1. Attach via Alt+V (info preview #1) and click attachment card header preview:0 (info preview #2).
+                controller.Key(new('v', ConsoleKey.V, false, true, false), 24, 100);
+                await UntilAsync(controller, v =>
+                    v.Attachments is { Count: 1 } &&
+                    v.Lines.Count(l => l.Kind == "info" && l.Images is { Count: 1 }) == 1);
+
+                controller.Mouse(new(0, 0, 0, false, MouseWheel.None, false, true),
+                    24, 100, 5, new(MouseHitKind.AttachmentHeader, 0, Action: "preview:0"));
+                controller.Update();
+                Check(controller.View().Lines.Count(l => l.Kind == "info" && l.Images is { Count: 1 }) == 2,
+                    "both Alt+V and card-click draft image previews appear before send");
+
+                // 2. Open /context and select the attachment entry (info preview #3).
+                foreach (var ch in "/context") controller.Key(new(ch, 0, false, false, false), 24, 100);
+                controller.Key(new('\r', ConsoleKey.Enter, false, false, true), 24, 100);
+                await UntilAsync(controller, v => v.Overlay is not null);
+                var picker = controller.View().Overlay!;
+                Check(picker.Items.Any(item => item.Value.StartsWith(FuiContextWorkbench.AttachmentPrefix, StringComparison.Ordinal)),
+                    "/context exposes draft attachment choice");
+                var guard = picker.Items.Count + 2;
+                while (controller.View().Overlay is { } ov &&
+                       !ov.Items[ov.Selected].Value.StartsWith(FuiContextWorkbench.AttachmentPrefix, StringComparison.Ordinal) &&
+                       guard-- > 0)
+                {
+                    controller.Key(new('\0', ConsoleKey.DownArrow, false, false, false), 24, 100);
+                }
+                Check(controller.View().Overlay is { } selectedOv &&
+                      selectedOv.Items[selectedOv.Selected].Value.StartsWith(FuiContextWorkbench.AttachmentPrefix, StringComparison.Ordinal),
+                    "/context selects draft attachment choice");
+                controller.Key(new('\r', ConsoleKey.Enter, false, false, false), 24, 100);
+                await UntilAsync(controller, v =>
+                    v.Overlay is null &&
+                    v.Lines.Count(l => l.Kind == "info" && l.Images is { Count: 1 }) == 3);
+
+                // 3. Failed send keeps draft image previews intact alongside error notice.
+                fakeSession.ThrowOnSend = true;
+                foreach (var ch in "first") controller.Key(new(ch, 0, false, false, false), 24, 100);
+                controller.Key(new('\r', ConsoleKey.Enter, false, false, true), 24, 100);
+                await UntilAsync(controller, v => v.Lines.Any(l => l.Kind == "error"));
+                var afterFail = controller.View();
+                Check(afterFail.Attachments is { Count: 1 }, "failed send retains draft attachment");
+                Check(afterFail.Lines.Count(l => l.Kind == "info" && l.Images is { Count: 1 }) == 3,
+                    "failed send preserves draft image previews");
+
+                // 4. Successful idle send removes temporary draft image previews while preserving sent turn & error history.
+                fakeSession.ThrowOnSend = false;
+                controller.Key(new('\r', ConsoleKey.Enter, false, false, true), 24, 100);
+                await UntilAsync(controller, v =>
+                    fakeSession.SentImages.Count == 1 &&
+                    v.Attachments is not { Count: > 0 } &&
+                    v.Lines.Any(l => l.Kind == "user" && l.Images is { Count: 1 }));
+                var afterIdleSend = controller.View();
+                Check(afterIdleSend.Lines.Count(l => l.Kind == "info" && l.Images is { Count: > 0 }) == 0,
+                    "successful idle send removes all draft image previews from transcript");
+                Check(afterIdleSend.Lines.Any(l => l.Kind == "error"),
+                    "successful send preserves non-preview transcript lines");
+                Check(afterIdleSend.Lines.Count(l => l.Kind == "user" && l.Images is { Count: 1 }) == 1,
+                    "sent user message image preview remains intact");
+
+                // 5. Busy prompt submission removes draft image previews & remaps live streaming indices/deltas cleanly.
+                controller.Key(new('v', ConsoleKey.V, false, true, false), 24, 100);
+                await UntilAsync(controller, v =>
+                    v.Attachments is { Count: 1 } &&
+                    v.Lines.Count(l => l.Kind == "info" && l.Images is { Count: 1 }) == 1);
+                controller.Mouse(new(0, 0, 0, false, MouseWheel.None, false, true),
+                    24, 100, 5, new(MouseHitKind.AttachmentHeader, 0, Action: "preview:0"));
+                controller.Update();
+                Check(controller.View().Lines.Count(l => l.Kind == "info" && l.Images is { Count: 1 }) == 2,
+                    "busy-turn draft previews appear before submission");
+
+                fakeSession.EventWriter.TryWrite(new TuiEvent.Status("工作中", true));
+                fakeSession.EventWriter.TryWrite(new TuiEvent.Message("m-live", "assistant", "part1 "));
+                await UntilAsync(controller, v => v.Busy && v.Lines.Any(l => l.Kind == "assistant" && l.Text == "part1 "));
+
+                foreach (var ch in "steer") controller.Key(new(ch, 0, false, false, false), 24, 100);
+                controller.Key(new('\r', ConsoleKey.Enter, false, false, true), 24, 100);
+                await UntilAsync(controller, v =>
+                    fakeSession.BusySubmissions.Count == 1 &&
+                    v.Attachments is not { Count: > 0 } &&
+                    v.Lines.Count(l => l.Kind == "info" && l.Images is { Count: > 0 }) == 0);
+
+                fakeSession.EventWriter.TryWrite(new TuiEvent.Message("m-live", "assistant", "part2", Append: true));
+                fakeSession.EventWriter.TryWrite(new TuiEvent.TurnFinished(FuiTurnOutcome.Completed, null));
+                fakeSession.EventWriter.TryWrite(new TuiEvent.Status("就绪", false));
+                await UntilAsync(controller, v => !v.Busy && v.Lines.Any(l => l.Kind == "assistant" && l.Text == "part1 part2"));
+
+                var afterBusy = controller.View();
+                Check(afterBusy.Lines.Count(l => l.Kind == "info" && l.Images is { Count: > 0 }) == 0,
+                    "busy submission keeps draft image previews removed");
+                Check(afterBusy.Lines.Any(l => l.Kind == "assistant" && l.Text == "part1 part2"),
+                    "live streaming message delta remaps accurately after draft preview removal");
+            }
+            finally
+            {
+                ClipboardImage.OverrideForTests = null;
+            }
+        }
+        finally { root.Delete(true); }
+    }
+
     private static void TestLegacyNonBracketedPasteTerminal()
     {
         // Simulate an older terminal that ignores CSI ?2004h and sends raw keystrokes without 200~/201~.
@@ -616,25 +730,63 @@ internal static class ImageRenderTests
         throw new TimeoutException("condition not met");
     }
 
-    private sealed class FakeMediaSession(string project) : ITuiSession, IChatAttachments
+    private sealed class FakeMediaSession(string project)
+        : ITuiSession, IChatAttachments, IFuiBusyPromptSession, IFuiBusyAttachmentSession
     {
         private readonly Channel<TuiEvent> _events = Channel.CreateUnbounded<TuiEvent>();
+        private int _msgSeq;
+        public bool ThrowOnSend { get; set; }
+        public bool EmitMessagesOnSend { get; set; }
+        public ChannelWriter<TuiEvent> EventWriter => _events.Writer;
         public List<ChatImage> SentImages { get; } = [];
+        public List<(string Text, IReadOnlyList<ChatImage> Images)> BusySubmissions { get; } = [];
         public string Project => project;
         public string Id => "clip-test";
         public string? Model => "vision";
         public IReadOnlyList<TuiLine> History => [];
         public ChannelReader<TuiEvent> Events => _events.Reader;
         public bool CanSendImages => true;
-        public Task SendAsync(string text, CancellationToken ct) => Task.CompletedTask;
+        public Task SendAsync(string text, CancellationToken ct) =>
+            ThrowOnSend ? Task.FromException(new InvalidOperationException("simulated send failure")) : Task.CompletedTask;
         public Task SendWithImagesAsync(string text, IReadOnlyList<ChatImage> images, CancellationToken cancellationToken = default)
         {
+            if (ThrowOnSend) return Task.FromException(new InvalidOperationException("simulated image send failure"));
             SentImages.AddRange(images);
+            if (EmitMessagesOnSend)
+                EmitUserTurn(text, images);
             return Task.CompletedTask;
         }
+        public Task SteerAsync(string text, CancellationToken ct)
+        {
+            BusySubmissions.Add((text, []));
+            return Task.CompletedTask;
+        }
+        public Task QueueAsync(string text, CancellationToken ct)
+        {
+            BusySubmissions.Add((text, []));
+            return Task.CompletedTask;
+        }
+        public Task SteerWithImagesAsync(string text, IReadOnlyList<ChatImage> images, CancellationToken ct)
+        {
+            SentImages.AddRange(images);
+            BusySubmissions.Add((text, images));
+            if (EmitMessagesOnSend)
+                EmitUserTurn(text, images);
+            return Task.CompletedTask;
+        }
+        public Task QueueWithImagesAsync(string text, IReadOnlyList<ChatImage> images, CancellationToken ct) =>
+            SteerWithImagesAsync(text, images, ct);
         public Task StopAsync(CancellationToken ct) => Task.CompletedTask;
         public Task RespondAsync(string id, bool allow, CancellationToken ct) => Task.CompletedTask;
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+        private void EmitUserTurn(string text, IReadOnlyList<ChatImage> images)
+        {
+            var uiImages = images.Select((img, idx) =>
+                new TuiImage($"图片 {idx + 1}", img.MimeType, Convert.FromBase64String(img.Data))).ToArray();
+            _events.Writer.TryWrite(new TuiEvent.Message($"u-{++_msgSeq}", "user",
+                $"{text}\n[图片 × {images.Count}]", Images: uiImages));
+        }
     }
 
     private static byte[] MakeSkiaBytes(SKEncodedImageFormat format, int w, int h, bool alpha)

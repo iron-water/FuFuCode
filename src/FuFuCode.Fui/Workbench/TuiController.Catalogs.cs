@@ -248,7 +248,8 @@ internal sealed partial class TuiController
             IReadOnlyList<TuiImage>? images = file.MimeType is { } mime && file.EncodedBytes is { } bytes
                 ? [new TuiImage(file.Path, mime, bytes, MaxRows: 8)]
                 : null;
-            Info(choice.Detail ?? choice.Label, images);
+            var source = images is not null ? DraftImagePreviewSourcePrefix + file.Path : null;
+            Info(choice.Detail ?? choice.Label, images, source);
             return;
         }
         if (FuiContextWorkbench.TryLineIndex(choice, out var index))

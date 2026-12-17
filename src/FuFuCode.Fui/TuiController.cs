@@ -2155,6 +2155,7 @@ internal sealed partial class TuiController
                 RecordInputHistory(historyText ?? taken, historyDraft);
             }
             foreach (var file in files) _attachments.Remove(file);
+            RemoveSentDraftImagePreviews(files);
             _status = _busyPromptAction == FuiEnterAction.Steer ? "插话已提交" : "已排队";
         }
         catch (OperationCanceledException) when (canceledByHost)
@@ -2345,6 +2346,7 @@ internal sealed partial class TuiController
                 RecordInputHistory(sent.HistoryText ?? taken, draftSnapshot);
             }
             foreach (var file in sent.Files) _attachments.Remove(file);
+            RemoveSentDraftImagePreviews(sent.Files);
         }
         catch (Exception error)
         {
@@ -2364,9 +2366,9 @@ internal sealed partial class TuiController
         _stop = Invoke(() => _active.StopAsync(token));
     }
 
-    private void Info(string text, IReadOnlyList<TuiImage>? images = null)
+    private void Info(string text, IReadOnlyList<TuiImage>? images = null, string? source = null)
     {
-        AppendLine("info", text, images: images);
+        AppendLine("info", text, source: source, images: images);
         _scroll = 0;
         MarkUserScrollChanged();
     }

@@ -298,7 +298,9 @@ internal sealed partial class TuiController
                     if (file.MimeType is not null && file.ImageBytes is not null)
                     {
                         var desc = file.ImageWidth > 0 ? $" ({file.ImageWidth}×{file.ImageHeight} · {file.FormatLabel ?? file.MimeType})" : "";
-                        Info($"已附加 {file.Path}{desc}", [new TuiImage(file.Path, file.MimeType, file.ImageBytes, MaxRows: 8)]);
+                        Info($"已附加 {file.Path}{desc}",
+                            [new TuiImage(file.Path, file.MimeType, file.ImageBytes, MaxRows: 8)],
+                            DraftImagePreviewSourcePrefix + file.Path);
                     }
                     else Info($"已附加 {file.Path}");
                 }
@@ -408,8 +410,12 @@ internal sealed partial class TuiController
                 }
                 if (done.Id == "compact")
                     MarkSidebarContextDirty();
-                if (done.PreemptedByApproval) AppendLine("info", notice, images: result.Images);
-                else Info(notice, result.Images);
+                var infoSource = done.Id == "attach" && result.Images is [{ } previewImg, ..] &&
+                    _attachments.Any(a => SamePath(a.Path, previewImg.Label))
+                    ? DraftImagePreviewSourcePrefix + previewImg.Label
+                    : null;
+                if (done.PreemptedByApproval) AppendLine("info", notice, source: infoSource, images: result.Images);
+                else Info(notice, result.Images, infoSource);
             }
             else if (result.Action?.Replacement is not null) Info(done.Id switch { "fork" => "已打开分叉会话。", "new" => "已新建会话。", _ => "已恢复会话。" });
             if (result.Error is { Length: > 0 } errorNotice)
@@ -939,7 +945,9 @@ internal sealed partial class TuiController
                 if (file.MimeType is not null && file.ImageBytes is not null)
                 {
                     var desc = file.ImageWidth > 0 ? $" · {file.ImageWidth}×{file.ImageHeight} · {file.FormatLabel ?? file.MimeType}" : "";
-                    Info($"{file.Path}{desc}", [new TuiImage(file.Path, file.MimeType, file.ImageBytes, MaxRows: 14)]);
+                    Info($"{file.Path}{desc}",
+                        [new TuiImage(file.Path, file.MimeType, file.ImageBytes, MaxRows: 14)],
+                        DraftImagePreviewSourcePrefix + file.Path);
                 }
                 else
                 {

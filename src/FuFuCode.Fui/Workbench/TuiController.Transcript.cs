@@ -12,6 +12,8 @@ internal sealed partial class TuiController
     private long _outlineGeneration = -1;
     private long _outlineRefreshedAt;
 
+    private const string DraftImagePreviewSourcePrefix = "draft-image-preview:";
+
     private void AppendLine(string kind, string text, string? source = null, ToolCallSnapshot? tool = null,
         IReadOnlyList<TuiImage>? images = null)
     {
@@ -19,6 +21,112 @@ internal sealed partial class TuiController
         _lineSources.Add(source);
         NoteTranscriptAppended(kind);
         _transcriptGeneration++;
+        Dirty = true;
+    }
+
+    private void RemoveSentDraftImagePreviews(IReadOnlyCollection<FileAttachment> sentFiles)
+    {
+        var count = Math.Min(_lines.Count, _lineSources.Count);
+        if (count == 0) return;
+
+        bool ShouldRemovePreviewAt(int index)
+        {
+            var source = _lineSources[index];
+            if (source is null || !source.StartsWith(DraftImagePreviewSourcePrefix, StringComparison.Ordinal))
+                return false;
+
+            var previewPath = source[DraftImagePreviewSourcePrefix.Length..];
+            foreach (var file in sentFiles)
+            {
+                if (SamePath(file.Path, previewPath))
+                    return true;
+            }
+            for (var i = 0; i < _attachments.Count; i++)
+            {
+                if (SamePath(_attachments[i].Path, previewPath))
+                    return false;
+            }
+            return true;
+        }
+
+        var hasRemoval = false;
+        for (var i = 0; i < count; i++)
+        {
+            if (ShouldRemovePreviewAt(i))
+            {
+                hasRemoval = true;
+                break;
+            }
+        }
+        if (!hasRemoval) return;
+
+        var oldCount = _lines.Count;
+        var newIndexForOld = new int[oldCount];
+        var write = 0;
+        for (var read = 0; read < oldCount; read++)
+        {
+            if (read < count && ShouldRemovePreviewAt(read))
+            {
+                newIndexForOld[read] = -1;
+                continue;
+            }
+            newIndexForOld[read] = write;
+            if (write != read)
+            {
+                _lines[write] = _lines[read];
+                if (read < _lineSources.Count) _lineSources[write] = _lineSources[read];
+            }
+            write++;
+        }
+        _lines.RemoveRange(write, oldCount - write);
+        if (_lineSources.Count > write)
+            _lineSources.RemoveRange(write, _lineSources.Count - write);
+
+        if (_indices.Count > 0)
+        {
+            var staleIds = new List<string>();
+            var remappedIds = new List<(string Id, int Index)>();
+            foreach (var (id, oldIdx) in _indices)
+            {
+                var mapped = (uint)oldIdx < (uint)oldCount ? newIndexForOld[oldIdx] : -1;
+                if (mapped < 0) staleIds.Add(id);
+                else if (mapped != oldIdx) remappedIds.Add((id, mapped));
+            }
+            foreach (var id in staleIds) _indices.Remove(id);
+            foreach (var (id, mapped) in remappedIds) _indices[id] = mapped;
+        }
+
+        if (_deltas.Count > 0)
+        {
+            var remappedDeltas = new Dictionary<int, System.Text.StringBuilder>(_deltas.Count);
+            foreach (var (oldIdx, sb) in _deltas)
+            {
+                var mapped = (uint)oldIdx < (uint)oldCount ? newIndexForOld[oldIdx] : -1;
+                if (mapped >= 0) remappedDeltas[mapped] = sb;
+            }
+            _deltas = remappedDeltas;
+        }
+
+        if (_toolOverrides.Count > 0)
+        {
+            var remappedOverrides = new Dictionary<int, string>(_toolOverrides.Count);
+            foreach (var (oldIdx, state) in _toolOverrides)
+            {
+                var mapped = (uint)oldIdx < (uint)oldCount ? newIndexForOld[oldIdx] : -1;
+                if (mapped >= 0) remappedOverrides[mapped] = state;
+            }
+            _toolOverrides = remappedOverrides;
+        }
+
+        if (_scrollTarget is { } st)
+        {
+            _scrollTarget = (uint)st < (uint)oldCount && newIndexForOld[st] >= 0
+                ? newIndexForOld[st]
+                : null;
+        }
+
+        _transcriptGeneration++;
+        if (!_drainingBackgroundTab) MarkSidebarContextDirty();
         Dirty = true;
     }
 
