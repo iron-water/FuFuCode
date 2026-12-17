@@ -108,6 +108,7 @@ internal sealed partial class HubSession : IAsyncDisposable
         if (chat is IExecutionModeSession modes) modes.ExecutionModeChanged += OnModeChanged;
         if (chat is NativeCSharpChatSession observed) observed.BackgroundCommandsChanged += OnBackgroundCommandsChanged;
         AttachInteraction();
+        if (_services.Teams?.ReconcileOrphanSuspensions(this) == true) RefreshState();
         _services.Bridges.Attach(Info.Id, this);
     }
 
@@ -337,7 +338,7 @@ internal sealed partial class HubSession : IAsyncDisposable
     private sealed record Props(string? Model, bool CanSend, string? ThinkingLevel, string? ExecutionMode, string? Title,
         IReadOnlyList<string> Recoverable, string? Plan, IReadOnlyList<HostBackgroundCommand> Background,
         UsageTotals? Usage,
-        long? ContextTokens, double? CompactionThreshold);
+        long? ContextTokens, double? CompactionThreshold, string? BlockedWaitingFor);
 
     // 用量按整段历史计算；只在消息落定与回合结束时重算，流式与其他边界沿用上次结果。
     private volatile UsageTotals? _usage;
@@ -363,7 +364,8 @@ internal sealed partial class HubSession : IAsyncDisposable
             native?.BackgroundCommands.Select(c => new HostBackgroundCommand(c.Id, c.Command, c.StartedAt)).ToArray() ?? [],
             _usage,
             contextTokens,
-            native?.CompactionThreshold);
+            native?.CompactionThreshold,
+            native?.BlockedWaitingFor);
     }
 
     private long? LatestHistoryPromptTokens()
@@ -393,11 +395,12 @@ internal sealed partial class HubSession : IAsyncDisposable
     private HostSessionState Compose(Props props)
     {
         var busy = _workerPending || _activity != SessionActivity.Idle || _queue.Count > 0 || _maintenance > 0;
-        return new(_connection, _activity, _lastOutcome, busy, props.CanSend && !busy,
-            _activity != SessionActivity.Idle || _queue.Count > 0 || _workerPending, props.Model, props.ThinkingLevel,
+        var blocked = !string.IsNullOrWhiteSpace(props.BlockedWaitingFor);
+        return new(_connection, _activity, _lastOutcome, busy, props.CanSend && !busy && !blocked,
+            _activity != SessionActivity.Idle || _queue.Count > 0 || _workerPending || blocked, props.Model, props.ThinkingLevel,
             props.ExecutionMode, props.Title, _queue, props.Recoverable, props.Plan, props.Background,
             _previousRunInterrupted, ImagesAllowed(props.Model), ContextWindowFor(props.Model, startProbe: !_closed), props.Usage,
-            props.ContextTokens, props.CompactionThreshold);
+            props.ContextTokens, props.CompactionThreshold, props.BlockedWaitingFor);
     }
 
     /// <summary>持锁调用：按序列化结果判断是否变化（记录里的列表按引用比较，不可靠）。</summary>

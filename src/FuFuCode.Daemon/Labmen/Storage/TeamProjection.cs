@@ -153,14 +153,17 @@ internal sealed class TeamProjection
                 if (n.Delivery == "ask") questions++;
             }
         }
-        // A canceled or failed receiver (or an explicitly stopped root) no longer has a deliverable intent.
+        // A canceled or failed receiver (or an explicitly stopped root / canceled wait) no longer has a deliverable intent.
         // Derive this from the same transition on replay, without inventing a successful receipt or incrementing Messages.
-        if ((e.Members != null || e.Kind == "root-stopped") && _pending.Count > 0)
+        if ((e.Members != null || e.Kind is "root-stopped" or "wait-canceled") && _pending.Count > 0)
         {
             var terminal = members.Where(m => m.State is "ended" or "canceled" or "failed" ||
                 e.Kind == "root-stopped" && m.OperatorId == null).Select(m => m.Id).ToHashSet();
+            var waitCanceledMember = e.Kind == "wait-canceled" ? e.Notice?.To : null;
             foreach (var item in _pending.Values.Where(n => terminal.Contains(n.To) ||
-                         n.Delivery == "ask" && terminal.Contains(n.From)).ToArray()) _pending.Remove(item.DeliveryId);
+                         n.Delivery == "ask" && terminal.Contains(n.From) ||
+                         waitCanceledMember != null && (n.Delivery == "reply" && n.To == waitCanceledMember ||
+                             n.Delivery == "ask" && n.From == waitCanceledMember)).ToArray()) _pending.Remove(item.DeliveryId);
         }
         var bill = new TeamBill(wall, active, wall == 0 ? 0 : active / wall, members.Sum(m => m.Tokens),
             messages, questions, b.Failures + Entered("failed"), b.Cancellations + Entered("canceled"), waiting);

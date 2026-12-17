@@ -67,6 +67,7 @@ internal sealed partial class TeamRuntime
                     await TryReconcileSettlementAsync(teamId, candidate, session, log).ConfigureAwait(false)) continue;
                 TeamNotice? wake = null;
                 var wakeups = new List<TeamNotice>();
+                string? unownedNotice = null;
                 lock (_gate)
                 {
                     var current = Get(teamId);
@@ -110,13 +111,25 @@ internal sealed partial class TeamRuntime
                         member.WaitingFor == null && !session.State.Busy &&
                         (!log.IsBlocked || marker != null || pending?.Delivery == "reply") && unowned)
                     {
+                        const string unownedMessage = "存在结果未知的外部命令，未自动恢复；请检查后手动处理。";
                         if (marker?.Call is { } blockedWait)
                             log.Append(new("resumed", Call: blockedWait, Detail: teamId, Result: new(blockedWait.Id, false, "unknown_terminal_facts")));
+                        if (pending?.Delivery == "reply" && pending.InReplyTo is { Length: > 0 } replyCallId)
+                        {
+                            foreach (var replyWait in log.PendingSuspensions)
+                            {
+                                if (replyWait.Call?.Id != replyCallId || replyWait.Call.Name == LifetimeWait) continue;
+                                log.Append(new("resumed", Call: replyWait.Call, Detail: teamId,
+                                    Result: new(replyCallId, false, unownedMessage))
+                                { BatchId = replyWait.BatchId });
+                            }
+                        }
                         var nextRevision = member.OperatorId != null && !member.IsScribe
                             ? member.ResultRevision + 1 : member.ResultRevision;
                         var failed = Save(Replace(current, member with { State = "failed",
-                            Result = "存在结果未知的外部命令，未自动恢复；请检查后手动处理。", ResultRevision = nextRevision }), "failed");
+                            Result = unownedMessage, ResultRevision = nextRevision }), "failed", pending);
                         WakeWaitersLocked(failed, wakeups, member.Id);
+                        unownedNotice = unownedMessage;
                     }
                     else
                     {
@@ -142,6 +155,11 @@ internal sealed partial class TeamRuntime
                             Save(current, "intent", wake);
                         }
                     }
+                }
+                if (unownedNotice != null)
+                {
+                    session.EmitNotice("error", unownedNotice);
+                    session.RefreshState();
                 }
                 foreach (var w in wakeups) Dispatch(teamId, w);
                 if (wake != null)

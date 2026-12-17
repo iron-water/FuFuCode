@@ -108,4 +108,196 @@ internal static class LabmenRecoveryTests
             check.Check(events.Any(e => e is { Kind: "resumed", Call.Name: "run_command", Result.Success: true }), "background result survives idle eviction");
         }
     }
+
+    public static async Task WaitAfterTimedOutCommandAndStopAsync()
+    {
+        var check = new Checks();
+        await using var fixture = await Fixture.CreateAsync();
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+        var token = limit.Token;
+        Task<TeamResult> Run(TeamCommand command) => fixture.Runtime.Hub.Teams.ExecuteAsync(command, null, token);
+        TeamMember Current(string id) => fixture.Runtime.Hub.Teams.Binding(id)!;
+
+        string root, child, teamId;
+        await using (var setup = await fixture.ConnectAsync("setup-wait-recovery"))
+        {
+            root = (await setup.RequestAsync<HostSessionInfo>(HostProtocol.Ops.Create,
+                new HostCreateArgs(fixture.ProjectDirectory, Trust: true, ExecutionMode: "full"))).Id;
+            var team = (await Run(new("summon", MemberId: root, Goal: "wait recovery",
+                Tasks: [new("initial", "worker", "shared_ro")]))).Teams.Single();
+            teamId = team.Id;
+            child = team.Members.Single(m => m.OperatorId == root).Id;
+            await Run(new("wait", teamId));
+        }
+        await fixture.RestartAsync(); // Root is now bound with full team capabilities.
+
+        async Task<HubSession> WaitRootSuspendedAsync()
+        {
+            while (true)
+            {
+                if (Current(root) is { State: "suspended", WaitCall: not null } &&
+                    fixture.Runtime.Hub.FindLive(root) is { State.Busy: false } live)
+                    return live;
+                await Task.Delay(20, token);
+            }
+        }
+
+        // 1. Same-turn timed-out run_command (process exited cleanly) followed by team wait must NOT falsely fail wake-up.
+        var hold1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Model.ResetFirstChunk();
+        fixture.Model.Hold = hold1.Task;
+        try
+        {
+            await Run(new("send", teamId, child, Body: "slow worker 1"));
+            await fixture.Model.FirstChunkSent.Task.WaitAsync(token);
+            var slowCmd = OperatingSystem.IsWindows()
+                ? new { command = "Start-Sleep -Seconds 15", shell = "pwsh", timeout_seconds = 1 }
+                : new { command = "sleep 15", shell = "sh", timeout_seconds = 1 };
+            fixture.Model.ToolCalls.Enqueue(("run_command", JsonSerializer.Serialize(slowCmd)));
+            fixture.Model.ToolCalls.Enqueue(("team", """{"action":"wait","timeoutSeconds":60}"""));
+            await using var client = await fixture.ConnectAsync("timeout-then-wait");
+            await client.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(root, "run slow command then wait for worker"));
+            var rootLive = await WaitRootSuspendedAsync();
+            var rootNative = (NativeCSharpChatSession)rootLive.Session.Chat;
+            check.Equal("team", rootLive.State.BlockedWaitingFor, "suspended team wait exposes BlockedWaitingFor=team");
+            check.Check(rootLive.State.CanStop && !rootLive.State.CanSend, "suspended team wait allows stop and blocks normal send");
+            check.Check(rootNative.TerminalFacts.UnownedUnknown.Count == 0 && rootNative.TerminalFacts.ProcessesWithoutObservedExit.Count == 0,
+                "timed-out command whose process exited has no unowned unknown effects");
+
+            hold1.TrySetResult();
+            await Run(new("wait", teamId, root));
+            check.Check(Current(root) is { State: "idle", WaitCall: null } && !((KernelEventLog)rootNative.KernelEvents).IsBlocked,
+                "team wait reply after an earlier timed-out command wakes root cleanly");
+        }
+        finally
+        {
+            fixture.Model.Hold = null;
+            hold1.TrySetResult();
+        }
+
+        // 2. Genuine unowned effects-unknown during team wait still blocks auto-wake, AND unblocks kernel suspension so session isn't bricked.
+        var hold2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Model.ResetFirstChunk();
+        fixture.Model.Hold = hold2.Task;
+        try
+        {
+            await Run(new("send", teamId, child, Body: "slow worker 2"));
+            await fixture.Model.FirstChunkSent.Task.WaitAsync(token);
+            fixture.Model.ToolCalls.Enqueue(("team", """{"action":"wait","timeoutSeconds":60}"""));
+            await using var client = await fixture.ConnectAsync("effects-unknown-unblock");
+            await client.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(root, "wait before uncertain effect"));
+            var rootLive = await WaitRootSuspendedAsync();
+            var log = (KernelEventLog)((NativeCSharpChatSession)rootLive.Session.Chat).KernelEvents;
+            log.Append(new("effects-unknown", Call: new("uncertain-call", "run_command", "{}"), ExternalEffects: true));
+            hold2.TrySetResult();
+            while (Current(root).State != "failed")
+                await Task.Delay(20, token);
+            while (log.IsBlocked)
+                await Task.Delay(20, token);
+            check.Check(!log.IsBlocked && rootLive.State.BlockedWaitingFor == null,
+                "failed reply delivery clears kernel PendingSuspensions instead of bricking the session");
+            await client.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(root, "continue after manual check"));
+            while (rootLive.State.Busy || Current(root).State != "idle")
+                await Task.Delay(20, token);
+            check.Check(Current(root).State == "idle", "user can immediately send again after failed reply delivery");
+        }
+        finally
+        {
+            fixture.Model.Hold = null;
+            hold2.TrySetResult();
+        }
+
+        // 3. Legacy orphan brain-split (kernel still blocked on team wait while team.jsonl already failed with no WaitCall) self-heals on load.
+        var hold3 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Model.ResetFirstChunk();
+        fixture.Model.Hold = hold3.Task;
+        try
+        {
+            await Run(new("send", teamId, child, Body: "slow worker 3"));
+            await fixture.Model.FirstChunkSent.Task.WaitAsync(token);
+            fixture.Model.ToolCalls.Enqueue(("team", """{"action":"wait","timeoutSeconds":60}"""));
+            await using var client = await fixture.ConnectAsync("seed-orphan");
+            await client.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(root, "wait then simulate legacy orphan"));
+            await WaitRootSuspendedAsync();
+            var waitCallId = Current(root).WaitCall!;
+            hold3.TrySetResult();
+            await Run(new("wait", teamId, child));
+            var failedSnapshot = fixture.Runtime.Hub.Teams.List().Single();
+            // Simulate legacy brain-split on disk: kernel keeps suspended call_wait without resumed, while team.jsonl has root failed with no WaitCall.
+            await fixture.RestartAsync(() =>
+            {
+                var sessionFile = Directory.GetFiles(Path.Combine(fixture.Layout.Root, "sessions"), $"{root}.jsonl", SearchOption.AllDirectories).Single();
+                var kLines = File.ReadAllLines(sessionFile).Where(l => !l.Contains("\"Kind\":\"resumed\"", StringComparison.Ordinal) || !l.Contains(waitCallId, StringComparison.Ordinal)).ToArray();
+                // Truncate kernel log right after the suspended team wait settled.
+                var cut = Array.FindIndex(kLines, l => l.Contains(waitCallId, StringComparison.Ordinal) && l.Contains("\"Kind\":\"suspended\"", StringComparison.Ordinal));
+                check.Check(cut > 0, "found suspended team wait in kernel log");
+                var endCut = cut + 1;
+                while (endCut < kLines.Length && !kLines[endCut].Contains("\"Kind\":\"settled\"", StringComparison.Ordinal)) endCut++;
+                File.WriteAllLines(sessionFile, kLines.Take(endCut + 1));
+
+                var teamFile = Directory.GetFiles(Path.Combine(fixture.Layout.Root, "teams"), "team.jsonl", SearchOption.AllDirectories).Single();
+                var tLines = File.ReadAllLines(teamFile);
+                var waitIdx = Array.FindLastIndex(tLines, l => l.Contains(waitCallId, StringComparison.Ordinal) && l.Contains("\"Kind\":\"wait\"", StringComparison.Ordinal));
+                check.Check(waitIdx > 0, "found wait event in team.jsonl");
+                var failedRoot = failedSnapshot.Members.Single(m => m.Id == root) with
+                {
+                    State = "failed",
+                    Result = "存在未知外部效应，停止自动唤醒。",
+                    WaitCall = null,
+                    WaitingFor = null,
+                    WaitDeadline = null
+                };
+                var lastSeq = JsonSerializer.Deserialize<TeamEvent>(tLines[^1])!.Seq;
+                var failedEvent = new TeamEvent(1, lastSeq + 1, teamId, "failed", DateTimeOffset.UtcNow, null, null, false,
+                    new TeamChanges<TeamMember>(failedSnapshot.Members.Length, new Dictionary<int, TeamMember> { [0] = failedRoot }),
+                    null, null, null, null, false, null, null, null);
+                File.AppendAllText(teamFile, JsonSerializer.Serialize(failedEvent) + "\n");
+            });
+            await using var reopened = await fixture.ConnectAsync("reopen-orphan");
+            await reopened.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(root, "hello after orphan self-heal"));
+            var healed = fixture.Runtime.Hub.FindLive(root)!;
+            while (healed.State.Busy || Current(root).State != "idle") await Task.Delay(20, token);
+            check.Check(!((KernelEventLog)((NativeCSharpChatSession)healed.Session.Chat).KernelEvents).IsBlocked &&
+                Current(root).State == "idle",
+                "legacy orphaned team wait self-heals on load and accepts new user messages");
+        }
+        finally
+        {
+            fixture.Model.Hold = null;
+            hold3.TrySetResult();
+        }
+
+        // 4. User session.stop cancels root's active team wait without killing the running child.
+        var hold4 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Model.ResetFirstChunk();
+        fixture.Model.Hold = hold4.Task;
+        try
+        {
+            await Run(new("send", teamId, child, Body: "slow worker 4"));
+            await fixture.Model.FirstChunkSent.Task.WaitAsync(token);
+            fixture.Model.ToolCalls.Enqueue(("team", """{"action":"wait","timeoutSeconds":60}"""));
+            await using var client = await fixture.ConnectAsync("stop-active-wait");
+            await client.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(root, "wait then user stops wait"));
+            var rootLive = await WaitRootSuspendedAsync();
+            check.Equal("team", rootLive.State.BlockedWaitingFor, "active wait reports BlockedWaitingFor=team");
+            check.Check(rootLive.State.CanStop, "active wait reports CanStop=true");
+
+            await client.RequestAsync(HostProtocol.Ops.Stop, new HostSessionArgs(root));
+            check.Check(rootLive.State.BlockedWaitingFor == null && !rootLive.State.CanStop && rootLive.State.CanSend,
+                "session.stop clears BlockedWaitingFor and restores CanSend");
+            check.Check(Current(root) is { State: "idle", WaitCall: null } && Current(child).State == "running",
+                "session.stop cancels root's team wait without killing running child");
+            await client.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(root, "new prompt while child still works"));
+            fixture.Model.Hold = null;
+            hold4.TrySetResult();
+            while (rootLive.State.Busy) await Task.Delay(20, token);
+            await Run(new("wait", teamId, child));
+            check.Equal("idle", Current(child).State, "child finished cleanly after root canceled wait");
+        }
+        finally
+        {
+            fixture.Model.Hold = null;
+            hold4.TrySetResult();
+        }
+    }
 }

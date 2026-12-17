@@ -68,7 +68,7 @@ internal abstract record TuiEvent
 {
     public sealed record Message(string Id, string Kind, string Text, bool Append = false,
         ToolCallSnapshot? Tool = null, IReadOnlyList<TuiImage>? Images = null) : TuiEvent;
-    public sealed record Status(string Text, bool Busy) : TuiEvent;
+    public sealed record Status(string Text, bool Busy, bool CanStop = false) : TuiEvent;
     // AllowSession: an outside command start directory that may be granted for the rest of the session.
     public sealed record Approval(string Id, string Text, bool AllowSession = false) : TuiEvent;
     public sealed record ApprovalClosed(string Id) : TuiEvent;

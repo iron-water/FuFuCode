@@ -27,6 +27,7 @@ internal sealed partial class TuiController
         public bool Stopping { get; set; }
         public string Status { get; set; } = "就绪";
         public bool Busy { get; set; }
+        public bool CanStop { get; set; }
         public long? BusySince { get; set; }
         public TimeSpan? LastTurnDuration { get; set; }
         public FuiTokenSpeedTracker TokenSpeed { get; set; } = new();
@@ -153,6 +154,7 @@ internal sealed partial class TuiController
         tab.Stopping = _stopping;
         tab.Status = _status;
         tab.Busy = _busy;
+        tab.CanStop = _canStop;
         tab.BusySince = _busySince;
         tab.LastTurnDuration = _lastTurnDuration;
         tab.TokenSpeed = _tokenSpeed;
@@ -202,6 +204,7 @@ internal sealed partial class TuiController
         _stopping = tab.Stopping;
         _status = tab.Status;
         _busy = tab.Busy;
+        _canStop = tab.CanStop;
         _busySince = tab.BusySince;
         _lastTurnDuration = tab.LastTurnDuration;
         _tokenSpeed = tab.TokenSpeed;
@@ -277,7 +280,7 @@ internal sealed partial class TuiController
                 DrainActiveSessionEvents();
                 ObserveSend();
                 ObserveBusyPrompt();
-                Observe(ref _stop, () => { _stopping = false; _status = "停止失败"; });
+                ObserveStop();
                 Observe(ref _reply, () => _answeredApproval = null);
                 SaveActiveTab(saveDraft: false);
             }

@@ -34,7 +34,8 @@ public sealed record HostSessionState(
     long? ContextWindow,
     UsageTotals? Usage,
     long? ContextTokens = null,
-    double? CompactionThreshold = null)
+    double? CompactionThreshold = null,
+    string? BlockedWaitingFor = null)
 {
     public int QueuedCount => Queue.Count;
 }

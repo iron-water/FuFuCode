@@ -76,6 +76,10 @@ internal static class ControllerTests
         Key(ConsoleKey.W, true); Expect(ui.View().Draft == "undo ", "Ctrl+W is routed as a word kill");
         Key(ConsoleKey.Y, true); Expect(ui.View().Draft == "undo draft", "Ctrl+Y is routed to the composer");
         Key(ConsoleKey.C, true); Expect(!ui.Exiting && ui.View().Draft == "", "Ctrl+C clears idle draft");
+        Emit(new TuiEvent.Status("等待协作回复（team）· Esc 停止等待", false, CanStop: true)); ui.Update();
+        Key(ConsoleKey.Escape);
+        Expect(s.Stops == 2 && !ui.Exiting, "Esc stops an idle session that is blocked waiting on team");
+        Emit(new TuiEvent.Status("已停止等待", false, CanStop: false)); ui.Update();
         Key(ConsoleKey.C, true); Expect(ui.Exiting, "Ctrl+C exits after the draft is empty");
     }
 

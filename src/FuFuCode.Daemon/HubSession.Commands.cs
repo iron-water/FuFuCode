@@ -166,7 +166,10 @@ internal sealed partial class HubSession
                 }
 
                 if (effectiveDelivery == HostDelivery.Immediate)
+                {
+                    if (_services.Teams?.ReconcileOrphanSuspensions(this) == true) RefreshState();
                     _services.Teams?.PrepareTurn(this);
+                }
 
                 var retry = false;
                 lock (_gate)
@@ -365,6 +368,8 @@ internal sealed partial class HubSession
         }
         await settling.ConfigureAwait(false);
         await CancelSuspendedInteractionsAsync().ConfigureAwait(false);
+        if (_services.Teams is { } teams)
+            await teams.CancelMemberWaitAsync(this).ConfigureAwait(false);
         RefreshState();
     }
 

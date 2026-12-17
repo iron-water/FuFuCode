@@ -579,12 +579,24 @@ public sealed partial class NativeCSharpChatSession
     private bool IsKernelBlocked() =>
         _engine is PureCSharpAgentEngine { Events.IsBlocked: true };
 
+    /// <summary>当前阻塞挂起等待的目标（如 team / human）；未阻塞或仅有窗口暂停标记时为 null。</summary>
+    public string? BlockedWaitingFor
+    {
+        get
+        {
+            if (_engine is not PureCSharpAgentEngine { Events: { IsBlocked: true, PendingSuspensions: { Count: > 0 } pending } })
+                return null;
+            var targets = string.Join("、", pending
+                .Where(e => e.Result?.Suspension?.Blocking == true && e.Call?.Name != "host.window")
+                .Select(e => e.Result?.Suspension?.WaitingFor ?? e.Call?.Name ?? "wait")
+                .Distinct(StringComparer.Ordinal));
+            return string.IsNullOrEmpty(targets) ? null : targets;
+        }
+    }
+
     private string DescribeBlockedWait()
     {
-        if (_engine is not PureCSharpAgentEngine { Events.PendingSuspensions: { Count: > 0 } pending })
-            return "会话当前已挂起等待协作回复，请先答复或停止等待，再发送新消息。";
-        var targets = string.Join("、", pending.Where(e => e.Result?.Suspension?.Blocking == true)
-            .Select(e => e.Result?.Suspension?.WaitingFor ?? e.Call?.Name ?? "wait").Distinct());
+        var targets = BlockedWaitingFor;
         return string.IsNullOrEmpty(targets)
             ? "会话当前已挂起等待协作回复，请先答复或停止等待，再发送新消息。"
             : $"会话正在等待协作回复（{targets}），暂不接受新消息；请先在 Labmen/收件箱答复或停止等待。";

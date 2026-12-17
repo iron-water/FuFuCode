@@ -403,7 +403,7 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
                         SessionOutcome.Interrupted => "已中断",
                         SessionOutcome.Truncated => settled.Summary ?? "结果不完整",
                         _ => settled.Summary ?? "结果未知"
-                    }, queued > 0));
+                    }, queued > 0, CanStop: queued > 0 || settled.Outcome == SessionOutcome.Suspended));
                     if (queued == 0)
                     {
                         writer.TryWrite(new TuiEvent.QueueUpdated([]));

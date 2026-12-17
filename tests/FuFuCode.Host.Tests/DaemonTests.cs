@@ -91,6 +91,7 @@ internal static class DaemonTests
         await Case("labmen: scheduling script", TeamRoutingTests.SchedulingAsync);
         await Case("labmen: recovery at the durable settlement boundary", LabmenRecoveryTests.ReconcileAsync);
         await Case("labmen: recovery excludes live background commands", LabmenRecoveryTests.ReplyDuringCommandAsync);
+        await Case("labmen: wait after timed-out command, orphan self-heal and stop wait", LabmenRecoveryTests.WaitAfterTimedOutCommandAndStopAsync);
         await Case("labmen: CLI and MCP", LabmenCliTests.RunAsync);
         await Case("labmen: workspace", LabmenWorkspaceTests.RunAsync);
         await Case("labmen: workspace foreground batch", LabmenWorkspaceBatchTests.RunAsync);

@@ -20,6 +20,7 @@ internal static class KernelEventLifecycleTests
             await BeforeDispatch(checks, dir);
             await InboundProjection(checks, dir);
             await BackgroundResult(checks, dir);
+            ObservedFailureVsUnownedUnknown(checks);
         }
         finally { TestTemp.Delete(dir); }
     }
@@ -382,6 +383,42 @@ internal static class KernelEventLifecycleTests
         checks.Check(log.Read().Single(e => e.ConsumedInboundId == reply.Inbound!.Id).Message!.Content.Contains("delayed-output") &&
             NativeHistoryGroups.Enumerate(engine.GetState().History!).All(g => g.Complete),
             "延迟答复按入站 ID 只消费一次，原始工具组仍然完整");
+    }
+
+    private static void ObservedFailureVsUnownedUnknown(Checks checks)
+    {
+        var timedOut = new PureToolCall("cmd-timeout", "run_command", "{}");
+        var inFlight = new PureToolCall("cmd-inflight", "run_command", "{}");
+        var explicitUnknown = new PureToolCall("cmd-uncertain", "run_command", "{}");
+        KernelEvent[] afterTimeout =
+        [
+            new("turn-started"),
+            new("dispatched", Call: timedOut, ExternalEffects: true),
+            new("process-started", Call: timedOut, ProcessId: 4242, ExternalEffects: true),
+            new("process-exited", Call: timedOut, ProcessId: 4242, ExternalEffects: true),
+            new("executed", Call: timedOut, Result: new(timedOut.Id, false, "timeout"), ExternalEffects: true),
+        ];
+        var beforeModel = TerminalFacts.From(afterTimeout);
+        checks.Check(beforeModel.Unknown.Contains(timedOut.Id) && beforeModel.UnownedUnknown.Count == 0 &&
+            beforeModel.ProcessesWithoutObservedExit.Count == 0,
+            "进程已退出且写入失败回执的超时命令不属于未决外部效应");
+
+        var afterNextModel = TerminalFacts.From([.. afterTimeout, new("model-request")]);
+        checks.Check(afterNextModel.Unknown.Count == 0 && afterNextModel.UnownedUnknown.Count == 0,
+            "模型读取失败结果并发起下一次请求后，旧超时命令不再留在 Unknown");
+
+        var genuineUnknown = TerminalFacts.From(
+        [
+            new("turn-started"),
+            new("dispatched", Call: inFlight, ExternalEffects: true),
+            new("effects-unknown", Call: explicitUnknown, ExternalEffects: true),
+            new("process-started", Call: inFlight, ProcessId: 5151, ExternalEffects: true),
+            new("model-request"),
+        ]);
+        checks.Check(genuineUnknown.Unknown.Contains(inFlight.Id) && genuineUnknown.Unknown.Contains(explicitUnknown.Id) &&
+            genuineUnknown.UnownedUnknown.Contains(inFlight.Id) && genuineUnknown.UnownedUnknown.Contains(explicitUnknown.Id) &&
+            genuineUnknown.ProcessesWithoutObservedExit.Contains(5151),
+            "在途派发、显式 effects-unknown 与未退出进程跨 model-request 仍保持未决保护");
     }
 
     private sealed class Model(bool issueCall = false, bool fail = false) : IPureModelClient

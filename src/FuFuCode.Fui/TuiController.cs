@@ -50,6 +50,7 @@ internal sealed partial class TuiController
     private bool _canApprove, _approvalFocusChanged, _stopping;
     private string _status = "就绪";
     private bool _busy;
+    private bool _canStop;
     private long? _busySince;
     private TimeSpan? _lastTurnDuration;
     private FuiTokenSpeedTracker _tokenSpeed = new();
@@ -404,7 +405,7 @@ internal sealed partial class TuiController
         DrainActiveSessionEvents();
         ObserveSend();
         ObserveBusyPrompt();
-        Observe(ref _stop, () => { _stopping = false; _status = "停止失败"; });
+        ObserveStop();
         Observe(ref _reply, () => _answeredApproval = null);
         DrainBackgroundTabs();
         DrainExtensionUiEvents();
@@ -449,7 +450,7 @@ internal sealed partial class TuiController
                         }
                         _busySince = null;
                     }
-                    (_status, _busy) = (s.Text, s.Busy);
+                    (_status, _busy, _canStop) = (s.Text, s.Busy, s.Busy || s.CanStop);
                     if (!s.Busy)
                     {
                         _stopping = false;
@@ -865,7 +866,7 @@ internal sealed partial class TuiController
         }
         if (ctrl && key.Key == ConsoleKey.C)
         {
-            if (_busy) Stop();
+            if (_busy || _canStop) Stop();
             else if (_composer.Text.Length != 0)
             {
                 _pendingPastes.Clear();
@@ -1761,7 +1762,7 @@ internal sealed partial class TuiController
         }
         if (action == "status-pill")
         {
-            if (_busy) Stop();
+            if (_busy || _canStop) Stop();
             else TriggerUiAction("stats");
             return;
         }
@@ -2394,10 +2395,28 @@ internal sealed partial class TuiController
 
     private void Stop()
     {
-        if ((!_busy && _approvals.Count == 0) || _stopping || _stop is not null) return;
+        if ((!_busy && !_canStop && _approvals.Count == 0) || _stopping || _stop is not null) return;
         _stopping = true;
         _status = "正在停止";
         _stop = Invoke(() => _active.StopAsync(token));
+    }
+
+    private void ObserveStop()
+    {
+        if (_stop is not { IsCompleted: true } finished) return;
+        _stop = null;
+        try
+        {
+            finished.GetAwaiter().GetResult();
+            if (!_busy && !_canStop) _stopping = false;
+        }
+        catch (Exception e)
+        {
+            AppendLine("error", e.GetBaseException().Message);
+            Dirty = true;
+            _stopping = false;
+            _status = "停止失败";
+        }
     }
 
     private void Info(string text, IReadOnlyList<TuiImage>? images = null, string? source = null)

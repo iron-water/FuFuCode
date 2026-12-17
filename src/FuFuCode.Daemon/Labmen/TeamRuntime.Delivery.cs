@@ -101,9 +101,13 @@ internal sealed partial class TeamRuntime
         var state = session.State; // HubSession.Busy also includes our own pin.
         if (state.Activity != FuFuCode.App.Abstractions.SessionActivity.Idle) return false;
         var facts = native.TerminalFacts;
-        return facts.Unknown.Any(id => !state.BackgroundCommands.Any(command => command.Id == id)) ||
+        return facts.UnownedUnknown.Any(id => !state.BackgroundCommands.Any(command => command.Id == id)) ||
             facts.ProcessesWithoutObservedExit.Count != 0 && state.BackgroundCommands.Count == 0;
     }
+
+    private static bool IsBlockingLabmenSuspension(KernelEvent entry) =>
+        entry.Call is { Id.Length: > 0, Name: CapabilityNames.Team or CapabilityNames.Msg } &&
+        entry.Result?.Suspension is { Blocking: true, BeforeApproval: false };
 
     private async Task DeliverAsync(string teamId, TeamNotice notice, CancellationToken token)
     {
@@ -185,6 +189,7 @@ internal sealed partial class TeamRuntime
         {
             _services.Log.Write($"Labmen delivery {notice.Id}: {ex.Message}");
             var wakeups = new List<TeamNotice>();
+            var recordedFailure = false;
             lock (_gate)
             {
                 if (_store.Get(teamId) is not { } team) return;
@@ -196,6 +201,14 @@ internal sealed partial class TeamRuntime
                     ResultRevision = nextRevision, WaitingFor = null, WaitCall = null, WaitDeadline = null }), "failed", notice);
                 DisarmWaitLocked(member.Id);
                 WakeWaitersLocked(team, wakeups, member.Id);
+                recordedFailure = true;
+            }
+            if (recordedFailure)
+            {
+                if (notice.Delivery == "reply" && notice.InReplyTo is { Length: > 0 } replyCallId)
+                    await ClearFailedReplySuspensionAsync(teamId, notice.To, replyCallId, ex.Message).ConfigureAwait(false);
+                else if (_hub.FindLive(notice.To) is { } live)
+                    live.EmitNotice("error", $"团队协作投递失败：{ex.Message}");
             }
             foreach (var wake in wakeups) Dispatch(teamId, wake);
         }
@@ -286,5 +299,168 @@ internal sealed partial class TeamRuntime
                     { BatchId = pending.BatchId });
             }
         }
+    }
+
+    private async Task ClearFailedReplySuspensionAsync(string teamId, string memberId, string callId, string reason)
+    {
+        if (_shutdown.IsCancellationRequested) return;
+        try
+        {
+            var live = _hub.FindLive(memberId);
+            IDisposable? pin = null;
+            if (live is null)
+                (live, pin) = await _hub.AcquireAsync(memberId, _shutdown.Token).ConfigureAwait(false);
+            using (pin)
+            {
+                var cleared = false;
+                if (live.Session.Chat is NativeCSharpChatSession { KernelEvents: KernelEventLog log })
+                {
+                    lock (_gate)
+                    {
+                        foreach (var pending in log.PendingSuspensions)
+                        {
+                            if (pending.Call is not { Id: var pendingId } || pendingId != callId ||
+                                pending.Call.Name == LifetimeWait) continue;
+                            log.Append(new("resumed", Call: pending.Call, Detail: teamId,
+                                Result: new(callId, false, $"协作唤醒失败：{reason}"))
+                            { BatchId = pending.BatchId });
+                            cleared = true;
+                        }
+                    }
+                }
+                live.EmitNotice("error", $"团队协作唤醒失败：{reason}");
+                if (cleared) live.RefreshState();
+            }
+        }
+        catch (OperationCanceledException) when (_shutdown.IsCancellationRequested) { }
+        catch (Exception ex) { _services.Log.Write($"Clear failed reply {memberId}/{callId}: {ex.Message}"); }
+    }
+
+    /// <summary>
+    /// 解除已与 Labmen 脱节的历史悬空 team/msg 阻塞挂起（如旧版本投递失败仅标 failed 未清内核 PendingSuspensions）。
+    /// 仅在会话空闲且既无 WaitCall、无未答 ask、无待投 reply 意图时生效，绝不打断有效等待。
+    /// </summary>
+    internal bool ReconcileOrphanSuspensions(HubSession session)
+    {
+        if (_shutdown.IsCancellationRequested) return false;
+        if (session.Session.Chat is not NativeCSharpChatSession { KernelEvents: KernelEventLog log } || !log.IsBlocked)
+            return false;
+        if (session.Session.Chat.Activity != FuFuCode.App.Abstractions.SessionActivity.Idle || session.State?.Busy == true)
+            return false;
+        var memberId = session.Info.Id;
+        var reconciled = false;
+        string? notice = null;
+        lock (_gate)
+        {
+            if (_shutdown.IsCancellationRequested ||
+                session.Session.Chat.Activity != FuFuCode.App.Abstractions.SessionActivity.Idle ||
+                session.State?.Busy == true)
+                return false;
+            var blocking = log.PendingSuspensions.Where(IsBlockingLabmenSuspension).ToArray();
+            if (blocking.Length == 0) return false;
+            var team = _store.ForMember(memberId);
+            var member = team?.Members.FirstOrDefault(m => m.Id == memberId);
+            var pending = team == null ? [] : _store.Pending(team.Id);
+            foreach (var entry in blocking)
+            {
+                var callId = entry.Call!.Id;
+                var stillOwned = member?.WaitCall == callId ||
+                    team?.Inbox.Any(n => n.Delivery == "ask" && n.From == memberId && n.Id == callId) == true ||
+                    pending.Any(n => n.To == memberId && n.Delivery == "reply" && n.InReplyTo == callId);
+                if (stillOwned) continue;
+                var reason = member is { State: "failed", Result.Length: > 0 }
+                    ? $"协作等待已结束（先前投递失败：{member.Result}）。请使用 team status / read_result 查看成员最新结果。"
+                    : "协作等待已失效（无对应待答复记录），已自动解除阻塞。";
+                log.Append(new("resumed", Call: entry.Call, Detail: team?.Id ?? "orphan-reconcile",
+                    Result: new(callId, false, reason))
+                { BatchId = entry.BatchId });
+                reconciled = true;
+                notice ??= reason;
+            }
+            if (reconciled && team != null && member != null && IsRoot(member) &&
+                member.State is "failed" or "suspended" && member.WaitCall == null && !log.IsBlocked)
+            {
+                Save(Replace(team, member with { State = "idle", WaitingFor = null, WaitCall = null, WaitDeadline = null }),
+                    "root-restored");
+            }
+        }
+        if (reconciled)
+        {
+            _services.Log.Write($"Labmen orphan wait reconciled for {memberId}: {notice}");
+            session.EmitNotice("info", notice!);
+        }
+        return reconciled;
+    }
+
+    /// <summary>用户主动对当前会话执行停止时，同步解除该会话自身的阻塞 team/msg 等待，不强杀子成员。</summary>
+    internal async Task CancelMemberWaitAsync(HubSession session)
+    {
+        if (_shutdown.IsCancellationRequested) return;
+        if (session.Session.Chat is not NativeCSharpChatSession { KernelEvents: KernelEventLog log }) return;
+        var memberId = session.Info.Id;
+        var hasWork = log.PendingSuspensions.Any(IsBlockingLabmenSuspension);
+        if (!hasWork)
+        {
+            var probe = _store.ForMember(memberId);
+            if (probe == null) return;
+            var probed = probe.Members.FirstOrDefault(m => m.Id == memberId);
+            if (probed == null || probed.WaitCall == null &&
+                !probe.Inbox.Any(n => n.Delivery == "ask" && n.From == memberId) &&
+                !_store.Pending(probe.Id).Any(n => n.To == memberId && n.Delivery == "reply"))
+                return;
+        }
+        var wakeups = new List<TeamNotice>();
+        string? wakeupTeamId = null;
+        await _handoff.WaitAsync(_shutdown.Token).ConfigureAwait(false);
+        try
+        {
+            lock (_gate)
+            {
+                var team = _store.ForMember(memberId);
+                if (team != null && team.Members.FirstOrDefault(m => m.Id == memberId) is { } member)
+                {
+                    wakeupTeamId = team.Id;
+                    var hasTeamWait = member.WaitCall != null ||
+                        team.Inbox.Any(n => n.Delivery == "ask" && n.From == memberId) ||
+                        _store.Pending(team.Id).Any(n => n.To == memberId && n.Delivery == "reply") ||
+                        log.PendingSuspensions.Any(IsBlockingLabmenSuspension);
+                    if (hasTeamWait)
+                    {
+                        DisarmWaitLocked(memberId);
+                        var nextState = member.State switch
+                        {
+                            "suspended" => IsRoot(member) ? "idle" : "canceled",
+                            "failed" when IsRoot(member) => "idle",
+                            _ => member.State
+                        };
+                        var updatedMember = member with
+                        {
+                            State = nextState,
+                            WaitingFor = null,
+                            WaitCall = null,
+                            WaitDeadline = null
+                        };
+                        var updatedTeam = Replace(team with
+                        {
+                            Inbox = team.Inbox.Where(n => !(n.Delivery == "ask" && n.From == memberId)).ToArray()
+                        }, updatedMember);
+                        var cancelNotice = new TeamNotice(Key(), "host", memberId, "用户已停止等待。", "wait-canceled", DateTimeOffset.UtcNow);
+                        updatedTeam = Save(updatedTeam, "wait-canceled", cancelNotice);
+                        if (!IsRoot(updatedMember) && updatedMember.State == "canceled")
+                            WakeWaitersLocked(updatedTeam, wakeups, memberId);
+                    }
+                }
+                foreach (var pending in log.PendingSuspensions)
+                {
+                    if (!IsBlockingLabmenSuspension(pending)) continue;
+                    log.Append(new("resumed", Call: pending.Call, Detail: wakeupTeamId ?? "stop",
+                        Result: new(pending.Call!.Id, false, "等待已停止。"))
+                    { BatchId = pending.BatchId });
+                }
+            }
+        }
+        finally { _handoff.Release(); }
+        if (wakeupTeamId != null)
+            foreach (var wake in wakeups) Dispatch(wakeupTeamId, wake);
     }
 }
