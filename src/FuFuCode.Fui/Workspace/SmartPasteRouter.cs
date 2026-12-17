@@ -67,10 +67,10 @@ internal static partial class SmartPasteRouter
     [GeneratedRegex(@"!\[([^\]]*)\]\(([^)\r\n]+)\)")]
     private static partial Regex MarkdownImageRegex();
 
-    [GeneratedRegex(@"data:image/(png|jpeg|jpg|webp|gif|bmp|svg\+xml);base64,([A-Za-z0-9+/=\r\n]+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"data:image/(png|jpeg|jpg|webp|gif|bmp|tiff|avif|heic|heif|x-icon|svg\+xml);base64,([A-Za-z0-9+/=\r\n]+)", RegexOptions.IgnoreCase)]
     private static partial Regex DataImageUriRegex();
 
-    [GeneratedRegex(@"file:///[A-Za-z]:/[^\s""'<>（）【】《》」]+|file://[^\s""'<>（）【】《》」]+", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"file:///[A-Za-z]:[/\\][^\s""'<>（）【】《》」]+|file://[^\s""'<>（）【】《》」]+", RegexOptions.IgnoreCase)]
     private static partial Regex FileUriRegex();
 
     // Matches Windows drive paths (C:\... or C:/...) or UNC paths (\\server\share\...).
@@ -241,8 +241,8 @@ internal static partial class SmartPasteRouter
             return ImageFormats.MimeForPath(pathPart) is not null;
         }
         if (trimmed.StartsWith("file://", StringComparison.OrdinalIgnoreCase) &&
-            Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) && uri.IsFile)
-            return ImageFormats.MimeForPath(uri.LocalPath) is not null;
+            TryParseFileUri(trimmed, out var uriLocalPath))
+            return ImageFormats.MimeForPath(uriLocalPath) is not null;
         var unquoted = trimmed.Trim('"', '\'', '<', '>');
         return ImageFormats.MimeForPath(unquoted) is not null && !File.Exists(unquoted);
     }
@@ -290,8 +290,12 @@ internal static partial class SmartPasteRouter
             }
             if (src.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
             {
-                hasRichMarkup = true;
-                return $"\n{src}\n";
+                if (TryParseFileUri(src, out var localImg) && File.Exists(localImg))
+                {
+                    hasRichMarkup = true;
+                    return $"\n{src}\n";
+                }
+                return "";
             }
             return "";
         });
@@ -529,8 +533,8 @@ internal static partial class SmartPasteRouter
         // Ignore slash/bang commands unless it's a valid drive/WSL/MSYS path or exists as directory/file.
         if (val.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
         {
-            if (!Uri.TryCreate(val, UriKind.Absolute, out var uri) || !uri.IsFile) return false;
-            val = uri.LocalPath;
+            if (!TryParseFileUri(val, out var parsedUriPath)) return false;
+            val = parsedUriPath;
         }
         else if (val == "~" || val.StartsWith("~/", StringComparison.Ordinal) || val.StartsWith("~\\", StringComparison.Ordinal))
         {
@@ -604,6 +608,109 @@ internal static partial class SmartPasteRouter
 
     internal static string ConvertWindowsForeignPath(string value) =>
         FuFuCode.Core.Backend.KernelPathResolver.ConvertWindowsForeignPath(value);
+
+    /// <summary>
+    /// Parses RFC 8089 and real-world <c>file://</c> URIs from CopyQ, Qt, browsers, PixPin, and Explorer:
+    /// <c>file:///C:/path/a.png</c>, <c>file:///C:\path\a.png</c>, <c>file://localhost/C:/a.png</c>,
+    /// malformed 2-slash <c>file://C:/a.png</c>, UNC <c>file://server/share/a.png</c>, percent-encoded UTF-8,
+    /// and trailing <c>?query</c>/<c>#fragment</c>.
+    /// </summary>
+    internal static bool TryParseFileUri(string raw, out string localPath)
+    {
+        localPath = "";
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        var s = raw.Trim().Trim('"', '\'', '<', '>');
+        if (!s.StartsWith("file://", StringComparison.OrdinalIgnoreCase)) return false;
+
+        // Strip trailing query/fragment unless a literal file with that name exists.
+        var qIdx = s.IndexOfAny(['?', '#']);
+        if (qIdx >= 0) s = s[..qIdx];
+
+        // Normalize Windows drive paths encoded with backslashes or only two slashes:
+        // "file://C:/foo" or "file:///C:\foo" -> "file:///C:/foo".
+        var afterScheme = s[7..];
+        if (afterScheme.StartsWith("localhost/", StringComparison.OrdinalIgnoreCase))
+            afterScheme = afterScheme[9..]; // keep leading '/'
+        if (OperatingSystem.IsWindows())
+        {
+            if (afterScheme.Length >= 2 && char.IsAsciiLetter(afterScheme[0]) && afterScheme[1] == ':')
+                s = "file:///" + afterScheme.Replace('\\', '/');
+            else if (afterScheme.Length >= 3 && afterScheme[0] == '/' && char.IsAsciiLetter(afterScheme[1]) && afterScheme[2] == ':')
+                s = "file://" + afterScheme.Replace('\\', '/');
+        }
+
+        if (Uri.TryCreate(s, UriKind.Absolute, out var uri) && uri.IsFile)
+        {
+            var path = uri.LocalPath;
+            if (!string.IsNullOrWhiteSpace(path))
+            {
+                localPath = path;
+                return true;
+            }
+        }
+
+        // Fallback for unescaped characters (e.g. unencoded brackets/spaces/CJK in Qt/CopyQ URIs).
+        try
+        {
+            var decoded = Uri.UnescapeDataString(afterScheme);
+            if (OperatingSystem.IsWindows())
+            {
+                if (decoded.Length >= 3 && decoded[0] == '/' && char.IsAsciiLetter(decoded[1]) && decoded[2] == ':')
+                    decoded = decoded[1..];
+                else if (!decoded.StartsWith("//", StringComparison.Ordinal) &&
+                         decoded.Length >= 2 && !(char.IsAsciiLetter(decoded[0]) && decoded[1] == ':') &&
+                         !decoded.StartsWith('/'))
+                    decoded = @"\\" + decoded;
+                decoded = decoded.Replace('/', '\\');
+            }
+            if (!string.IsNullOrWhiteSpace(decoded))
+            {
+                localPath = decoded;
+                return true;
+            }
+        }
+        catch (Exception ex) when (ex is ArgumentException or UriFormatException) { }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Parses clipboard <c>text/uri-list</c>, <c>x-special/gnome-copied-files</c>, or <c>UniformResourceLocator</c>
+    /// payloads into local file/directory paths. Skips comments (<c>#</c>), GNOME <c>copy</c>/<c>cut</c> headers,
+    /// and non-file URLs (<c>http://</c>/<c>https://</c>).
+    /// </summary>
+    internal static List<string> ParseFileUriList(string text, int maxEntries)
+    {
+        var result = new List<string>();
+        if (string.IsNullOrWhiteSpace(text) || maxEntries <= 0) return result;
+        var seen = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        var firstLine = true;
+        foreach (var rawLine in text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            var line = rawLine.Trim().TrimEnd('\0');
+            if (line.Length == 0 || line.StartsWith('#')) continue;
+            if (firstLine && (line.Equals("copy", StringComparison.OrdinalIgnoreCase) ||
+                              line.Equals("cut", StringComparison.OrdinalIgnoreCase)))
+            {
+                firstLine = false;
+                continue;
+            }
+            firstLine = false;
+
+            string? path = null;
+            if (TryParseFileUri(line, out var uriPath))
+                path = uriPath;
+            else if (Path.IsPathFullyQualified(line))
+                path = line;
+
+            if (!string.IsNullOrWhiteSpace(path) && seen.Add(path))
+            {
+                result.Add(path);
+                if (result.Count >= maxEntries) break;
+            }
+        }
+        return result;
+    }
 
     private static bool TryProbeFs(string path, string projectRoot, bool allowRelative,
         out string fullPath, out bool isDirectory)

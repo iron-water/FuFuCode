@@ -1032,10 +1032,20 @@ internal sealed partial class TuiController
             foreach (var full in paths)
             {
                 ct.ThrowIfCancellationRequested();
-                FileAttachment item = files.TryGetProjectRelativePath(full, out var relPath)
-                    ? await files.ReadAttachmentAsync(relPath, ct)
-                    : await files.ReadExternalAttachmentAsync(full, ct);
-                loaded.Add(item);
+                try
+                {
+                    FileAttachment item = files.TryGetProjectRelativePath(full, out var relPath)
+                        ? await files.ReadAttachmentAsync(relPath, ct)
+                        : await files.ReadExternalAttachmentAsync(full, ct);
+                    loaded.Add(item);
+                }
+                catch (Exception ex) when (paths.Count == 1 && (ex is FileNotFoundException or IOException or InvalidDataException) &&
+                                           _clipboard.HasImage())
+                {
+                    // If a screenshot/clipboard manager's temp file vanished or failed to decode while
+                    // an in-memory clipboard image is present (PixPin / CopyQ), fall back seamlessly to it.
+                    loaded.Add(await files.ReadClipboardImageAsync(ct));
+                }
             }
             return new Result(Files: loaded);
         }, cancellable: true);

@@ -191,6 +191,66 @@ internal static class ImageAttachmentTests
         Check(prompt.Images.SequenceEqual([Png]), "clipboard image did not enter the model image request");
         CheckThrows<IOException>(() => files.PrepareAsync("", [clipboard with { Digest = SHA256.HashData([0]) }], ct)
             .GetAwaiter().GetResult());
+
+        // CopyQ / Qt multi-format clipboard images (JPEG, Qt MIME wrapper, BMP, SVG, mislabelled format)
+        var jpegBytes = Convert.FromBase64String(Jpeg.Data);
+        var fromQtJpeg = ProjectImage.DecodeClipboardImageEntries(
+            [("application/x-qt-windows-mime;value=\"image/jpeg\"", jpegBytes)], null, null, ProjectFiles.MaxAttachmentBytes);
+        Check(fromQtJpeg is { MimeType: "image/jpeg" } && fromQtJpeg.Bytes.SequenceEqual(jpegBytes),
+            "CopyQ/Qt wrapped image/jpeg clipboard format decodes natively");
+
+        var mislabelled = ProjectImage.DecodeClipboardImageEntries(
+            [("image/png", jpegBytes)], null, null, ProjectFiles.MaxAttachmentBytes);
+        Check(mislabelled is { MimeType: "image/jpeg" },
+            "mislabelled clipboard image format falls back to magic-byte sniffing");
+
+        var bmpBytes = new byte[14 + dib.Length];
+        bmpBytes[0] = (byte)'B'; bmpBytes[1] = (byte)'M';
+        BinaryPrimitives.WriteInt32LittleEndian(bmpBytes.AsSpan(2), bmpBytes.Length);
+        BinaryPrimitives.WriteInt32LittleEndian(bmpBytes.AsSpan(10), 14 + 40);
+        dib.CopyTo(bmpBytes.AsSpan(14));
+        var fromBmp = ProjectImage.DecodeClipboardImageEntries(
+            [("image/bmp", bmpBytes)], null, null, ProjectFiles.MaxAttachmentBytes);
+        Check(fromBmp is { MimeType: "image/png" } && ModelImage.Matches(fromBmp.Bytes, "image/png"),
+            "CopyQ image/bmp clipboard format converts to valid PNG");
+
+        var svgBytes = System.Text.Encoding.UTF8.GetBytes("""<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="#00f"/></svg>""");
+        var fromSvg = ProjectImage.DecodeClipboardImageEntries(
+            [("image/svg+xml", svgBytes)], null, null, ProjectFiles.MaxAttachmentBytes);
+        Check(fromSvg is { MimeType: "image/png" } && ModelImage.Matches(fromSvg.Bytes, "image/png"),
+            "CopyQ image/svg+xml clipboard format rasterizes cleanly to PNG");
+
+        var clipJpeg = files.ClipboardAttachment(jpegBytes, "image/jpeg");
+        Check(clipJpeg is { Source: FileAttachmentSource.Clipboard, MimeType: "image/jpeg", Preview: not null } &&
+              clipJpeg.Path.EndsWith(".jpg", StringComparison.Ordinal),
+            "non-PNG clipboard attachment keeps native JPEG MIME and .jpg filename");
+        var clipJpegPrompt = files.PrepareAsync("jpeg图", [clipJpeg], ct).GetAwaiter().GetResult();
+        Check(clipJpegPrompt.Images.SequenceEqual([Jpeg]),
+            "PrepareAsync preserves non-PNG clipboard JPEG image end-to-end");
+
+        // File protocol parsing: CopyQ text/uri-list, GNOME copied-files, PixPin UniformResourceLocatorW, 2-slash & backslash file://
+        Check(SmartPasteRouter.TryParseFileUri("file:///C:/Users/mio/my%20pic.png?v=1#top", out var uri1) &&
+              uri1.EndsWith("my pic.png", StringComparison.OrdinalIgnoreCase),
+            "standard percent-encoded file:/// URI parses cleanly");
+        if (OperatingSystem.IsWindows())
+        {
+            Check(SmartPasteRouter.TryParseFileUri("file://C:/Temp/shot.png", out var uri2) &&
+                  string.Equals(uri2, @"C:\Temp\shot.png", StringComparison.OrdinalIgnoreCase),
+                "malformed 2-slash Windows file:// URI parses cleanly");
+            Check(SmartPasteRouter.TryParseFileUri(@"file:///C:\Temp\shot.png", out var uri3) &&
+                  string.Equals(uri3, @"C:\Temp\shot.png", StringComparison.OrdinalIgnoreCase),
+                "backslash Windows file:/// URI parses cleanly");
+            Check(SmartPasteRouter.TryParseFileUri("file://localhost/C:/Temp/shot.png", out var uri4) &&
+                  string.Equals(uri4, @"C:\Temp\shot.png", StringComparison.OrdinalIgnoreCase),
+                "file://localhost/ Windows URI parses cleanly");
+        }
+        var uriList = SmartPasteRouter.ParseFileUriList(
+            "copy\r\n# comment\r\nhttps://example.com/skip.png\r\nfile:///C:/Temp/a%201.png\r\nfile:///C:/Temp/b.txt\r\n",
+            maxEntries: 4);
+        Check(uriList.Count == 2 &&
+              uriList[0].EndsWith("a 1.png", StringComparison.OrdinalIgnoreCase) &&
+              uriList[1].EndsWith("b.txt", StringComparison.OrdinalIgnoreCase),
+            "ParseFileUriList handles GNOME copy header, comments, skips https URLs, and extracts local file URIs");
     }
 
     private static byte[] ClipboardDib(int width = 2, int height = 2)
@@ -368,6 +428,13 @@ internal static class ImageAttachmentTests
         var trailingPng = await files.ReadExternalAttachmentAsync(trailingPngPath, ct);
         Check(trailingPng is { MimeType: "image/png", ImageWidth: 1, ImageHeight: 1 } && trailingPng.Preview is not null,
             "PNG with trailing metadata after IEND attaches and decodes preview");
+
+        // Renamed external image (e.g. PNG saved with .jpg extension by CopyQ/chat/browser) attaches with real detected MIME.
+        var renamedExternalPath = Path.Combine(dir, "renamed_png_as_jpg.jpg");
+        await File.WriteAllBytesAsync(renamedExternalPath, png, ct);
+        var renamedExternal = await files.ReadExternalAttachmentAsync(renamedExternalPath, ct);
+        Check(renamedExternal is { MimeType: "image/png", ImageWidth: 1, ImageHeight: 1 } && renamedExternal.Preview is not null,
+            "external PNG file saved with .jpg extension attaches via sniffed MIME");
         var trailingPngPrompt = await files.PrepareAsync("", [trailingPng], ct);
         Check(trailingPngPrompt.Images.Count == 1 &&
               Convert.FromBase64String(trailingPngPrompt.Images[0].Data).SequenceEqual(png),

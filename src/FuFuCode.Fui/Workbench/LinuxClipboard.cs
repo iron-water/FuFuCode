@@ -129,7 +129,7 @@ internal sealed class LinuxTextClipboard(Action<string>? osc52Copy) : IFuiClipbo
     public bool HasImage()
     {
         var targets = ReadTargets();
-        return targets.Any(t => t.Equals("image/png", StringComparison.OrdinalIgnoreCase));
+        return targets.Any(t => ProjectImage.NormalizeClipboardImageMime(t) is not null);
     }
 
     public string[]? ReadDropEntries(int maxEntries = ProjectFiles.MaxAttachments)
@@ -137,33 +137,58 @@ internal sealed class LinuxTextClipboard(Action<string>? osc52Copy) : IFuiClipbo
         if (maxEntries <= 0) return null;
         var (kind, _, pasteTool) = DetectBackend();
         if (pasteTool is null || kind == BackendKind.Xsel) return null;
-        string[] args = kind == BackendKind.Wayland
-            ? ["--type", "text/uri-list"]
-            : ["-selection", "clipboard", "-o", "-t", "text/uri-list"];
-        if (!TryReadBytes(pasteTool, args, 1024 * 1024, out var bytes) || bytes.Length == 0)
-            return null;
-        var list = new List<string>();
-        foreach (var rawLine in Encoding.UTF8.GetString(bytes).Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+        foreach (var mime in (ReadOnlySpan<string>)["text/uri-list", "x-special/gnome-copied-files"])
         {
-            var line = rawLine.Trim();
-            if (line.Length == 0 || line.StartsWith('#')) continue;
-            if (Uri.TryCreate(line, UriKind.Absolute, out var uri) && uri.IsFile)
-            {
-                list.Add(uri.LocalPath);
-                if (list.Count >= maxEntries) break;
-            }
+            string[] args = kind == BackendKind.Wayland
+                ? ["--type", mime]
+                : ["-selection", "clipboard", "-o", "-t", mime];
+            if (!TryReadBytes(pasteTool, args, 1024 * 1024, out var bytes) || bytes.Length == 0)
+                continue;
+            var parsed = SmartPasteRouter.ParseFileUriList(Encoding.UTF8.GetString(bytes), maxEntries);
+            var existing = parsed.Where(p => File.Exists(p) || Directory.Exists(p)).ToArray();
+            if (existing.Length > 0) return existing;
         }
-        return list.Count > 0 ? list.ToArray() : null;
+        return null;
     }
 
-    internal static byte[]? TryReadPngBytes(int maxBytes)
+    internal static byte[]? TryReadPngBytes(int maxBytes) =>
+        TryReadImage(maxBytes) is { } img
+            ? (img.MimeType == "image/png"
+                ? img.Bytes
+                : (ImageDecoder.TryDecode(img.Bytes, img.MimeType) is { } dec ? ImageDecoder.EncodePng(dec) : null))
+            : null;
+
+    internal static ClipboardImagePayload? TryReadImage(int maxBytes)
     {
         var (kind, _, pasteTool) = DetectBackend();
         if (pasteTool is null || kind == BackendKind.Xsel) return null;
-        string[] args = kind == BackendKind.Wayland
-            ? ["--type", "image/png"]
-            : ["-selection", "clipboard", "-o", "-t", "image/png"];
-        return TryReadBytes(pasteTool, args, maxBytes, out var bytes) && bytes.Length > 0 ? bytes : null;
+        var available = ReadTargets();
+        var rawLimit = Math.Max(maxBytes, ProjectImage.MaxClipboardRawBytes);
+        string[] preferred =
+        [
+            "image/png", "image/webp", "image/jpeg", "image/gif",
+            "image/bmp", "image/tiff", "image/svg+xml", "image/avif", "image/heic", "image/heif"
+        ];
+        var ordered = new List<string>();
+        foreach (var p in preferred)
+            if (available.Any(t => t.Equals(p, StringComparison.OrdinalIgnoreCase)))
+                ordered.Add(p);
+        foreach (var t in available)
+            if (ProjectImage.NormalizeClipboardImageMime(t) is not null &&
+                !ordered.Any(o => o.Equals(t, StringComparison.OrdinalIgnoreCase)))
+                ordered.Add(t);
+        if (ordered.Count == 0) ordered.Add("image/png");
+
+        var entries = new List<(string FormatName, byte[] Bytes)>();
+        foreach (var target in ordered)
+        {
+            string[] args = kind == BackendKind.Wayland
+                ? ["--type", target]
+                : ["-selection", "clipboard", "-o", "-t", target];
+            if (TryReadBytes(pasteTool, args, rawLimit, out var bytes) && bytes.Length > 0)
+                entries.Add((target, bytes));
+        }
+        return entries.Count == 0 ? null : ProjectImage.DecodeClipboardImageEntries(entries, null, null, maxBytes);
     }
 
     private static string[] ReadTargets()

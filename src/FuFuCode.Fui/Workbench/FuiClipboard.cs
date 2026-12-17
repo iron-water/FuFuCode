@@ -41,11 +41,24 @@ internal interface IFuiClipboard
 internal sealed class WindowsTextClipboard : IFuiClipboard
 {
     internal static WindowsTextClipboard Instance { get; } = new();
+    private const uint CfText = 1;
     private const uint CfUnicodeText = 13;
     private const uint GMemMoveable = 0x0002;
     private const int MaxHtmlClipboardBytes = 8 * 1024 * 1024;
     private static readonly uint CfHtmlFormat = OperatingSystem.IsWindows()
         ? RegisterClipboardFormatW("HTML Format")
+        : 0;
+    private static readonly uint CfTextHtml = OperatingSystem.IsWindows()
+        ? RegisterClipboardFormatW("text/html")
+        : 0;
+    private static readonly uint CfQtTextHtml = OperatingSystem.IsWindows()
+        ? RegisterClipboardFormatW("application/x-qt-windows-mime;value=\"text/html\"")
+        : 0;
+    private static readonly uint CfTextPlainUtf8 = OperatingSystem.IsWindows()
+        ? RegisterClipboardFormatW("text/plain;charset=utf-8")
+        : 0;
+    private static readonly uint CfTextPlain = OperatingSystem.IsWindows()
+        ? RegisterClipboardFormatW("text/plain")
         : 0;
 
     public FuiClipboardResult CopyText(string text)
@@ -117,27 +130,54 @@ internal sealed class WindowsTextClipboard : IFuiClipboard
                 if (!opened) Thread.Sleep(15);
             }
             if (!opened) throw new Win32Exception(Marshal.GetLastWin32Error(), "系统剪贴板正被其他程序占用");
-            if (!IsClipboardFormatAvailable(CfUnicodeText))
+            if (IsClipboardFormatAvailable(CfUnicodeText))
             {
-                error = "剪贴板没有 Unicode 文本。";
-                return false;
+                memory = GetClipboardData(CfUnicodeText);
+                if (memory == 0) throw new Win32Exception(Marshal.GetLastWin32Error(), "无法读取系统剪贴板");
+                var size = GlobalSize(memory);
+                if (size >= sizeof(char))
+                {
+                    var target = GlobalLock(memory);
+                    if (target == 0) throw new Win32Exception(Marshal.GetLastWin32Error(), "无法锁定剪贴板内存");
+                    locked = true;
+                    if (size / sizeof(char) > (nuint)int.MaxValue) throw new OverflowException("剪贴板文本过大。");
+                    var characters = (int)(size / sizeof(char));
+                    var buffer = new char[characters];
+                    Marshal.Copy(target, buffer, 0, characters);
+                    var length = Array.IndexOf(buffer, '\0');
+                    if (length < 0) length = buffer.Length;
+                    text = new string(buffer, 0, length);
+                    if (text.Length != 0) return true;
+                }
             }
-            memory = GetClipboardData(CfUnicodeText);
-            if (memory == 0) throw new Win32Exception(Marshal.GetLastWin32Error(), "无法读取系统剪贴板");
-            var size = GlobalSize(memory);
-            if (size < sizeof(char)) return false;
-            var target = GlobalLock(memory);
-            if (target == 0) throw new Win32Exception(Marshal.GetLastWin32Error(), "无法锁定剪贴板内存");
-            locked = true;
-            if (size / sizeof(char) > (nuint)int.MaxValue) throw new OverflowException("剪贴板文本过大。");
-            var characters = (int)(size / sizeof(char));
-            var buffer = new char[characters];
-            Marshal.Copy(target, buffer, 0, characters);
-            var length = Array.IndexOf(buffer, '\0');
-            if (length < 0) length = buffer.Length;
-            text = new string(buffer, 0, length);
-            if (text.Length != 0) return true;
-            error = "剪贴板文本为空。";
+            // Fallback for CopyQ / Qt UTF-8 plain text formats or ANSI CF_TEXT.
+            foreach (var fallbackFmt in (ReadOnlySpan<uint>)[CfTextPlainUtf8, CfTextPlain, CfText])
+            {
+                if (fallbackFmt == 0 || !IsClipboardFormatAvailable(fallbackFmt)) continue;
+                var h = GetClipboardData(fallbackFmt);
+                if (h == 0) continue;
+                var sz = GlobalSize(h);
+                if (sz == 0 || sz > (nuint)MaxHtmlClipboardBytes) continue;
+                var ptr = GlobalLock(h);
+                if (ptr == 0) continue;
+                try
+                {
+                    var raw = new byte[(int)sz];
+                    Marshal.Copy(ptr, raw, 0, raw.Length);
+                    var nul = Array.IndexOf(raw, (byte)0);
+                    var len = nul >= 0 ? nul : raw.Length;
+                    var decoded = fallbackFmt == CfText
+                        ? Encoding.Default.GetString(raw, 0, len)
+                        : Encoding.UTF8.GetString(raw, 0, len);
+                    if (decoded.Length != 0)
+                    {
+                        text = decoded;
+                        return true;
+                    }
+                }
+                finally { GlobalUnlock(h); }
+            }
+            error = "剪贴板文本为空或没有可读文本。";
             return false;
         }
         catch (Exception exception) when (exception is Win32Exception or OverflowException or OutOfMemoryException)
@@ -155,8 +195,11 @@ internal sealed class WindowsTextClipboard : IFuiClipboard
     public bool TryReadHtml(out FuiClipboardHtml html)
     {
         html = new("");
-        if (!OperatingSystem.IsWindows() || CfHtmlFormat == 0) return false;
-        if (!IsClipboardFormatAvailable(CfHtmlFormat)) return false;
+        if (!OperatingSystem.IsWindows()) return false;
+        var hasCfHtml = CfHtmlFormat != 0 && IsClipboardFormatAvailable(CfHtmlFormat);
+        var hasTextHtml = CfTextHtml != 0 && IsClipboardFormatAvailable(CfTextHtml);
+        var hasQtHtml = CfQtTextHtml != 0 && IsClipboardFormatAvailable(CfQtTextHtml);
+        if (!hasCfHtml && !hasTextHtml && !hasQtHtml) return false;
 
         nint memory = 0;
         var opened = false;
@@ -169,21 +212,56 @@ internal sealed class WindowsTextClipboard : IFuiClipboard
                 if (!opened) Thread.Sleep(10);
             }
             if (!opened) return false;
-            memory = GetClipboardData(CfHtmlFormat);
-            if (memory == 0) return false;
-            var size = GlobalSize(memory);
-            if (size == 0 || size > (nuint)MaxHtmlClipboardBytes) return false;
-            var target = GlobalLock(memory);
-            if (target == 0) return false;
-            locked = true;
-            var raw = new byte[(int)size];
-            Marshal.Copy(target, raw, 0, raw.Length);
-            var nul = Array.IndexOf(raw, (byte)0);
-            if (nul >= 0) raw = raw[..nul];
-            if (SmartPasteRouter.ParseCfHtmlBytes(raw) is { Html.Length: > 0 } parsed)
+            if (hasCfHtml)
             {
-                html = parsed;
-                return true;
+                memory = GetClipboardData(CfHtmlFormat);
+                if (memory != 0)
+                {
+                    var size = GlobalSize(memory);
+                    if (size > 0 && size <= (nuint)MaxHtmlClipboardBytes)
+                    {
+                        var target = GlobalLock(memory);
+                        if (target != 0)
+                        {
+                            locked = true;
+                            var raw = new byte[(int)size];
+                            Marshal.Copy(target, raw, 0, raw.Length);
+                            var nul = Array.IndexOf(raw, (byte)0);
+                            if (nul >= 0) raw = raw[..nul];
+                            if (SmartPasteRouter.ParseCfHtmlBytes(raw) is { Html.Length: > 0 } parsed)
+                            {
+                                html = parsed;
+                                return true;
+                            }
+                            GlobalUnlock(memory);
+                            locked = false;
+                        }
+                    }
+                }
+            }
+            foreach (var rawHtmlFmt in (ReadOnlySpan<uint>)[CfTextHtml, CfQtTextHtml])
+            {
+                if (rawHtmlFmt == 0 || !IsClipboardFormatAvailable(rawHtmlFmt)) continue;
+                var h = GetClipboardData(rawHtmlFmt);
+                if (h == 0) continue;
+                var sz = GlobalSize(h);
+                if (sz == 0 || sz > (nuint)MaxHtmlClipboardBytes) continue;
+                var ptr = GlobalLock(h);
+                if (ptr == 0) continue;
+                try
+                {
+                    var raw = new byte[(int)sz];
+                    Marshal.Copy(ptr, raw, 0, raw.Length);
+                    var decoded = raw.Length >= 2 && raw[0] == 0xFF && raw[1] == 0xFE
+                        ? Encoding.Unicode.GetString(raw, 2, raw.Length - 2).TrimEnd('\0')
+                        : Encoding.UTF8.GetString(raw).TrimEnd('\0');
+                    if (!string.IsNullOrWhiteSpace(decoded))
+                    {
+                        html = new(decoded);
+                        return true;
+                    }
+                }
+                finally { GlobalUnlock(h); }
             }
             return false;
         }

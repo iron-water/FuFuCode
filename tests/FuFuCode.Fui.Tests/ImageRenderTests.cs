@@ -19,6 +19,7 @@ internal static class ImageRenderTests
         TestMarkdownImageParsingAndStreaming();
         await TestProjectTranscodingAndLayoutAsync();
         await TestClipboardPasteAndControllerAsync();
+        await TestCopyQClipboardAndFileProtocolsAsync();
         TestLegacyNonBracketedPasteTerminal();
     }
 
@@ -475,6 +476,108 @@ internal static class ImageRenderTests
         finally { root.Delete(true); }
     }
 
+    private static async Task TestCopyQClipboardAndFileProtocolsAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("fui-copyq-");
+        try
+        {
+            var project = Directory.CreateDirectory(Path.Combine(root.FullName, "proj")).FullName;
+            var data = Directory.CreateDirectory(Path.Combine(root.FullName, "data")).FullName;
+            var files = new ProjectFiles(project, data);
+
+            var pngBytes = MakeSkiaBytes(SKEncodedImageFormat.Png, 12, 8, alpha: true);
+            var jpegBytes = MakeSkiaBytes(SKEncodedImageFormat.Jpeg, 14, 10, alpha: false);
+            var webpBytes = MakeSkiaBytes(SKEncodedImageFormat.Webp, 16, 12, alpha: true);
+            var dibBytes = MakeRawDib32(8, 6);
+            var bmpBytes = new byte[14 + dibBytes.Length];
+            bmpBytes[0] = (byte)'B'; bmpBytes[1] = (byte)'M';
+            BinaryPrimitives.WriteInt32LittleEndian(bmpBytes.AsSpan(2), bmpBytes.Length);
+            BinaryPrimitives.WriteInt32LittleEndian(bmpBytes.AsSpan(10), 14 + 40);
+            dibBytes.CopyTo(bmpBytes.AsSpan(14));
+            var svgBytes = Encoding.UTF8.GetBytes("""<svg xmlns="http://www.w3.org/2000/svg" width="12" height="10"><rect width="12" height="10" fill="#09f"/></svg>""");
+
+            // 1. CopyQ / Qt MIME wrapper formats (JPEG, WebP, BMP, SVG, and mislabelled format sniffing)
+            var fromQtJpeg = ProjectImage.DecodeClipboardImageEntries(
+                [("application/x-qt-windows-mime;value=\"image/jpeg\"", jpegBytes)], null, null, ProjectFiles.MaxAttachmentBytes);
+            Check(fromQtJpeg is { MimeType: "image/jpeg" } && fromQtJpeg.Bytes.SequenceEqual(jpegBytes),
+                "CopyQ/Qt wrapped image/jpeg decodes natively");
+
+            var fromWebp = ProjectImage.DecodeClipboardImageEntries(
+                [("image/webp", webpBytes)], null, null, ProjectFiles.MaxAttachmentBytes);
+            Check(fromWebp is { MimeType: "image/webp" } && fromWebp.Bytes.SequenceEqual(webpBytes),
+                "CopyQ image/webp decodes natively");
+
+            var mislabelled = ProjectImage.DecodeClipboardImageEntries(
+                [("image/png", jpegBytes)], null, null, ProjectFiles.MaxAttachmentBytes);
+            Check(mislabelled is { MimeType: "image/jpeg" },
+                "mislabelled clipboard image falls back to magic-byte sniffing");
+
+            var fromBmp = ProjectImage.DecodeClipboardImageEntries(
+                [("image/bmp", bmpBytes)], null, null, ProjectFiles.MaxAttachmentBytes);
+            Check(fromBmp is { MimeType: "image/png" } && ModelImage.Matches(fromBmp.Bytes, "image/png"),
+                "CopyQ image/bmp converts cleanly to PNG");
+
+            var fromSvg = ProjectImage.DecodeClipboardImageEntries(
+                [("image/svg+xml", svgBytes)], null, null, ProjectFiles.MaxAttachmentBytes);
+            Check(fromSvg is { MimeType: "image/png" } && ModelImage.Matches(fromSvg.Bytes, "image/png"),
+                "CopyQ image/svg+xml rasterizes cleanly to PNG");
+
+            // 2. Non-PNG clipboard attachment end-to-end (ClipboardImage + ProjectFiles.PrepareAsync)
+            var clipJpeg = ClipboardImage.TryBuildFromBytes(jpegBytes, "image/jpeg");
+            Check(clipJpeg is { IsClipboard: true, MimeType: "image/jpeg", ImageWidth: 14, ImageHeight: 10, Preview: not null } &&
+                  clipJpeg.Path.EndsWith(".jpg", StringComparison.Ordinal),
+                "ClipboardImage.TryBuildFromBytes preserves native JPEG MIME and .jpg name");
+            var clipWebp = files.ClipboardAttachment(webpBytes, "image/webp");
+            Check(clipWebp is { Source: FileAttachmentSource.Clipboard, MimeType: "image/webp", Preview: not null } &&
+                  clipWebp.Path.EndsWith(".webp", StringComparison.Ordinal),
+                "ProjectFiles.ClipboardAttachment preserves native WebP MIME and .webp name");
+            var prepared = await files.PrepareAsync("检查多格式剪贴板图片", [clipJpeg!, clipWebp], CancellationToken.None);
+            Check(prepared.Images.Count == 2 &&
+                  prepared.Images[0].MimeType == "image/jpeg" &&
+                  prepared.Images[1].MimeType == "image/webp",
+                "PrepareAsync sends multi-format clipboard images without forcing PNG-only rejection");
+
+            // 3. File URI & CopyQ text/uri-list & GNOME x-special/gnome-copied-files protocols
+            Check(SmartPasteRouter.TryParseFileUri("file:///C:/Users/mio/my%20pic.png?v=1#top", out var uri1) &&
+                  uri1.EndsWith("my pic.png", StringComparison.OrdinalIgnoreCase),
+                "percent-encoded file:/// URI parses cleanly");
+            if (OperatingSystem.IsWindows())
+            {
+                Check(SmartPasteRouter.TryParseFileUri("file://C:/Temp/shot.png", out var uri2) &&
+                      string.Equals(uri2, @"C:\Temp\shot.png", StringComparison.OrdinalIgnoreCase),
+                    "2-slash Windows file:// URI parses cleanly");
+                Check(SmartPasteRouter.TryParseFileUri(@"file:///C:\Temp\shot.png", out var uri3) &&
+                      string.Equals(uri3, @"C:\Temp\shot.png", StringComparison.OrdinalIgnoreCase),
+                    "backslash Windows file:/// URI parses cleanly");
+                Check(SmartPasteRouter.TryParseFileUri("file://localhost/C:/Temp/shot.png", out var uri4) &&
+                      string.Equals(uri4, @"C:\Temp\shot.png", StringComparison.OrdinalIgnoreCase),
+                    "file://localhost/ Windows URI parses cleanly");
+            }
+            var uriList = SmartPasteRouter.ParseFileUriList(
+                "copy\r\n# comment\r\nhttps://example.com/skip.png\r\nfile:///C:/Temp/a%201.png\r\nfile:///C:/Temp/b.txt\r\n",
+                maxEntries: 4);
+            Check(uriList.Count == 2 &&
+                  uriList[0].EndsWith("a 1.png", StringComparison.OrdinalIgnoreCase) &&
+                  uriList[1].EndsWith("b.txt", StringComparison.OrdinalIgnoreCase),
+                "ParseFileUriList parses GNOME copy header, comments, skips https, and extracts file URIs");
+
+            // 4. Renamed external image (e.g. PNG saved with .jpg extension) attaches with sniffed MIME; garbage .jpg still fails.
+            var renamedPath = Path.Combine(root.FullName, "copyq_renamed.jpg");
+            await File.WriteAllBytesAsync(renamedPath, pngBytes);
+            var renamed = await files.ReadExternalAttachmentAsync(renamedPath, CancellationToken.None);
+            Check(renamed is { MimeType: "image/png", ImageWidth: 12, ImageHeight: 8, Preview: not null },
+                "external PNG saved with .jpg extension attaches cleanly via sniffed MIME");
+
+            var fakePath = Path.Combine(root.FullName, "fake_text.jpg");
+            await File.WriteAllTextAsync(fakePath, "plain text not an image");
+            var fakeRejected = false;
+            try { await files.ReadExternalAttachmentAsync(fakePath, CancellationToken.None); }
+            catch (InvalidDataException) { fakeRejected = true; }
+            Check(fakeRejected, "corrupt non-image .jpg still fails with InvalidDataException");
+        }
+        finally { root.Delete(true); }
+    }
+
     private static void TestLegacyNonBracketedPasteTerminal()
     {
         // Simulate an older terminal that ignores CSI ?2004h and sends raw keystrokes without 200~/201~.
@@ -584,6 +687,25 @@ internal static class ImageRenderTests
         0x2c, 0, 0, 0, 0, 2, 0, 2, 0, 0,
         2, 3, 0x44, 0x02, 0x05, 0, 0x3b
     ];
+
+    private static byte[] MakeRawDib32(int w, int h)
+    {
+        var stride = w * 4;
+        var dib = new byte[40 + stride * h];
+        BinaryPrimitives.WriteUInt32LittleEndian(dib.AsSpan(0), 40);
+        BinaryPrimitives.WriteInt32LittleEndian(dib.AsSpan(4), w);
+        BinaryPrimitives.WriteInt32LittleEndian(dib.AsSpan(8), h);
+        BinaryPrimitives.WriteUInt16LittleEndian(dib.AsSpan(12), 1);
+        BinaryPrimitives.WriteUInt16LittleEndian(dib.AsSpan(14), 32);
+        BinaryPrimitives.WriteUInt32LittleEndian(dib.AsSpan(20), (uint)(stride * h));
+        for (var y = 0; y < h; y++)
+            for (var x = 0; x < w; x++)
+            {
+                var p = 40 + y * stride + x * 4;
+                dib[p] = 200; dib[p + 1] = 100; dib[p + 2] = 50; dib[p + 3] = 255;
+            }
+        return dib;
+    }
 
     private static byte[] MakeBmp24(int w, int h)
     {

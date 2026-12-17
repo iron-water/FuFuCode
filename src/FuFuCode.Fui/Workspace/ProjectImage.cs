@@ -7,11 +7,14 @@ using FuFuCode.Core.Reading;
 
 namespace FuFuCode.Fui;
 
+internal sealed record ClipboardImagePayload(byte[] Bytes, string MimeType);
+
 // Identify and validate image containers safely before decoding untrusted pixel dimensions.
 internal static class ProjectImage
 {
     internal const int PreviewWidth = 96, PreviewHeight = 64;
     internal const int MaxRawDibBytes = 128 * 1024 * 1024;
+    internal const int MaxClipboardRawBytes = 20 * 1024 * 1024;
     private const int MaxSourceDimension = 32768;
     private const long MaxSourcePixels = 64_000_000;
 
@@ -85,17 +88,72 @@ internal static class ProjectImage
     internal static bool HasWindowsClipboardImage() =>
         OperatingSystem.IsWindows() && WindowsClipboard.HasImageFormat();
 
-    // Clipboard images are converted to the same PNG path used by project attachments. Only PNG,
-    // CF_DIBV5 and CF_DIB are accepted; the system clipboard is opened read-only and never cleared.
-    internal static byte[]? ReadWindowsClipboardPng(int maxBytes)
+    // Reads any supported Windows/CopyQ/Qt image clipboard format (PNG, JPEG, WebP, GIF, BMP, TIFF, SVG,
+    // AVIF, HEIC, JXL, ICO, CF_DIBV5, CF_DIB, dynamic image/*) and normalizes to a bounded model-ready image.
+    internal static ClipboardImagePayload? ReadWindowsClipboardImage(int maxBytes)
     {
         if (!OperatingSystem.IsWindows())
             throw new PlatformNotSupportedException("剪贴板图片当前只支持 Windows。");
-        return WindowsClipboard.ReadPng(maxBytes);
+        return WindowsClipboard.ReadImage(maxBytes);
+    }
+
+    internal static byte[]? ReadWindowsClipboardPng(int maxBytes)
+    {
+        var payload = ReadWindowsClipboardImage(maxBytes);
+        if (payload is null) return null;
+        if (payload.MimeType == "image/png") return payload.Bytes;
+        var decoded = ImageDecoder.TryDecode(payload.Bytes, payload.MimeType)
+            ?? throw new InvalidDataException("剪贴板图片无法转换为 PNG。");
+        return ImageDecoder.EncodePng(decoded)
+            ?? throw new InvalidDataException("剪贴板图片无法编码为 PNG。");
     }
 
     internal static byte[]? DecodeClipboardFormats(byte[]? png, byte[]? dibV5, byte[]? dib, int maxBytes) =>
         WindowsClipboard.DecodeClipboardFormats(png, dibV5, dib, maxBytes);
+
+    internal static ClipboardImagePayload? DecodeClipboardImageEntries(
+        IReadOnlyList<(string FormatName, byte[] Bytes)> entries, byte[]? dibV5, byte[]? dib, int maxBytes) =>
+        WindowsClipboard.DecodeClipboardImageEntries(entries, dibV5, dib, maxBytes);
+
+    internal static string? NormalizeClipboardImageMime(string? formatName)
+    {
+        if (string.IsNullOrWhiteSpace(formatName)) return null;
+        var name = formatName.Trim();
+        // CopyQ / Qt on Windows wraps custom MIME types in: application/x-qt-windows-mime;value="image/webp"
+        const string qtPrefix = "application/x-qt-windows-mime;value=\"";
+        if (name.StartsWith(qtPrefix, StringComparison.OrdinalIgnoreCase) && name.EndsWith('"'))
+            name = name[qtPrefix.Length..^1].Trim();
+        var semi = name.IndexOf(';');
+        if (semi > 0) name = name[..semi].Trim();
+        var lower = name.ToLowerInvariant();
+        if (lower.StartsWith("image/", StringComparison.Ordinal))
+        {
+            return lower switch
+            {
+                "image/jpg" => "image/jpeg",
+                "image/x-bmp" or "image/x-ms-bmp" => "image/bmp",
+                "image/svg" => "image/svg+xml",
+                "image/vnd.microsoft.icon" => "image/x-icon",
+                _ => lower
+            };
+        }
+        return lower switch
+        {
+            "png" => "image/png",
+            "jpeg" or "jpg" or "jfif" => "image/jpeg",
+            "webp" => "image/webp",
+            "gif" => "image/gif",
+            "bmp" or "dib" => "image/bmp",
+            "tiff" or "tif" => "image/tiff",
+            "svg" => "image/svg+xml",
+            "avif" => "image/avif",
+            "heic" => "image/heic",
+            "heif" => "image/heif",
+            "jxl" => "image/jxl",
+            "ico" => "image/x-icon",
+            _ => null
+        };
+    }
 
     internal static byte[] DibToPng(ReadOnlySpan<byte> dib, int maxBytes)
     {
@@ -113,8 +171,27 @@ internal static class ProjectImage
         var bits = BinaryPrimitives.ReadUInt16LittleEndian(dib[14..]);
         var compression = BinaryPrimitives.ReadUInt32LittleEndian(dib[16..]);
         if (width <= 0 || height is 0 or > MaxSourceDimension || width > MaxSourceDimension ||
-            planes != 1 || bits is not (24 or 32) || compression is not (0 or 3) ||
-            (long)width * height > MaxSourcePixels)
+            planes != 1 || (long)width * height > MaxSourcePixels)
+            throw new InvalidDataException("剪贴板 DIB 的尺寸、位深或压缩格式不受支持。");
+
+        // CF_DIBV5 BI_JPEG (4) / BI_PNG (5) embeds compressed image bytes directly after the header.
+        if (compression is 4 or 5)
+        {
+            var embeddedOffset = checked((int)header);
+            if (embeddedOffset >= dib.Length)
+                throw new InvalidDataException("剪贴板 DIB 压缩数据不完整。");
+            var embedded = dib[embeddedOffset..].ToArray();
+            var embeddedMime = compression == 5 ? "image/png" : "image/jpeg";
+            var decodedEmbedded = ImageDecoder.TryDecode(embedded, embeddedMime)
+                ?? throw new InvalidDataException("剪贴板内嵌压缩位图无法解码。");
+            var embeddedPng = ImageDecoder.EncodePng(decodedEmbedded)
+                ?? throw new InvalidDataException("剪贴板内嵌压缩位图无法编码为 PNG。");
+            if (embeddedPng.Length > maxBytes)
+                throw new IOException($"剪贴板图片超过 {maxBytes / 1024 / 1024} MiB。");
+            return embeddedPng;
+        }
+
+        if (bits is not (1 or 4 or 8 or 16 or 24 or 32) || compression is not (0 or 3))
             throw new InvalidDataException("剪贴板 DIB 的尺寸、位深或压缩格式不受支持。");
 
         var stride = checked(((width * bits + 31) / 32) * 4);
@@ -124,7 +201,11 @@ internal static class ProjectImage
             dib.Length >= checked(40L + 16L + pixels) &&
             BinaryPrimitives.ReadUInt32LittleEndian(dib[(40 + 12)..]) != 0)
             maskBytes = 16;
-        var dibPixelOffset = checked((int)header + maskBytes);
+        var colorsUsed = BinaryPrimitives.ReadUInt32LittleEndian(dib[32..]);
+        long paletteEntries = bits <= 8 ? (colorsUsed > 0 ? Math.Min(colorsUsed, 1u << bits) : (1u << bits)) : colorsUsed;
+        if (paletteEntries > 256) paletteEntries = 0;
+        var paletteBytes = checked((int)(paletteEntries * 4));
+        var dibPixelOffset = checked((int)header + maskBytes + paletteBytes);
         var pixelOffset = checked(14 + dibPixelOffset);
         if (dibPixelOffset > dib.Length || pixels > dib.Length - dibPixelOffset)
             throw new InvalidDataException("剪贴板 DIB 像素数据不完整。");
@@ -148,26 +229,109 @@ internal static class ProjectImage
         using var encoded = image.Encode(SKEncodedImageFormat.Png, 100) ??
             throw new InvalidDataException("剪贴板 DIB 无法编码为 PNG。");
         var png = encoded.ToArray();
-        if (png.Length > maxBytes) throw new IOException($"剪贴板图片超过 {maxBytes / 1024 / 1024} MiB。");
+        if (png.Length > maxBytes)
+        {
+            if (maxBytes >= 64 * 1024 && ImageDecoder.TryDecode(png, "image/png") is { } dec)
+            {
+                var shrunk = ImageDecoder.EncodePng(dec, maxEdge: ModelImage.MaxModelImageDimension);
+                if (shrunk is { Length: > 0 } && shrunk.Length <= maxBytes) return shrunk;
+            }
+            throw new IOException($"剪贴板图片超过 {maxBytes / 1024 / 1024} MiB。");
+        }
         return png;
     }
 
 
     private static class WindowsClipboard
     {
-        private const uint CfDib = 8, CfDibV5 = 17, CfHDrop = 15;
-        private static readonly uint CfPng = OperatingSystem.IsWindows() ? RegisterClipboardFormatW("PNG") : 0;
-        private static readonly uint CfImagePng = OperatingSystem.IsWindows() ? RegisterClipboardFormatW("image/png") : 0;
+        private const uint CfBitmap = 2, CfTiff = 6, CfDib = 8, CfDibV5 = 17, CfHDrop = 15;
+        private static readonly (string Name, uint Id)[] NamedImageFormats = InitNamedFormats([
+            "PNG",
+            "image/png",
+            "application/x-qt-windows-mime;value=\"image/png\"",
+            "image/webp",
+            "WEBP",
+            "application/x-qt-windows-mime;value=\"image/webp\"",
+            "image/jpeg",
+            "image/jpg",
+            "JFIF",
+            "JPEG",
+            "JPG",
+            "application/x-qt-windows-mime;value=\"image/jpeg\"",
+            "image/gif",
+            "GIF",
+            "application/x-qt-windows-mime;value=\"image/gif\"",
+            "image/bmp",
+            "image/x-bmp",
+            "image/x-ms-bmp",
+            "application/x-qt-windows-mime;value=\"image/bmp\"",
+            "image/tiff",
+            "TIFF",
+            "application/x-qt-windows-mime;value=\"image/tiff\"",
+            "image/svg+xml",
+            "image/svg",
+            "application/x-qt-windows-mime;value=\"image/svg+xml\"",
+            "image/avif",
+            "image/heic",
+            "image/heif",
+            "image/jxl",
+            "image/x-icon",
+            "image/vnd.microsoft.icon",
+            "image/qoi",
+        ]);
+
+        private static readonly uint CfUriList = Reg("text/uri-list");
+        private static readonly uint CfQtUriList = Reg("application/x-qt-windows-mime;value=\"text/uri-list\"");
+        private static readonly uint CfGnomeCopiedFiles = Reg("x-special/gnome-copied-files");
+        private static readonly uint CfQtGnomeCopiedFiles = Reg("application/x-qt-windows-mime;value=\"x-special/gnome-copied-files\"");
+        private static readonly uint CfFileNameW = Reg("FileNameW");
+        private static readonly uint CfFileNameA = Reg("FileName");
+        private static readonly uint CfUniformResourceLocatorW = Reg("UniformResourceLocatorW");
+        private static readonly uint CfUniformResourceLocatorA = Reg("UniformResourceLocator");
+
+        private static uint Reg(string name) => OperatingSystem.IsWindows() ? RegisterClipboardFormatW(name) : 0;
+
+        private static (string Name, uint Id)[] InitNamedFormats(string[] names)
+        {
+            if (!OperatingSystem.IsWindows()) return [];
+            var list = new List<(string, uint)>(names.Length);
+            foreach (var name in names)
+            {
+                var id = RegisterClipboardFormatW(name);
+                if (id != 0) list.Add((name, id));
+            }
+            return [.. list];
+        }
 
         internal static bool HasImageFormat()
         {
             if (!OperatingSystem.IsWindows()) return false;
             try
             {
-                return (CfPng != 0 && IsClipboardFormatAvailable(CfPng))
-                    || (CfImagePng != 0 && IsClipboardFormatAvailable(CfImagePng))
-                    || IsClipboardFormatAvailable(CfDibV5)
-                    || IsClipboardFormatAvailable(CfDib);
+                if (IsClipboardFormatAvailable(CfDibV5) ||
+                    IsClipboardFormatAvailable(CfDib) ||
+                    IsClipboardFormatAvailable(CfBitmap) ||
+                    IsClipboardFormatAvailable(CfTiff))
+                    return true;
+                foreach (var (_, id) in NamedImageFormats)
+                    if (IsClipboardFormatAvailable(id)) return true;
+
+                // Dynamic fallback for any custom CopyQ / Qt "image/*" clipboard format.
+                if (OpenClipboard(0))
+                {
+                    try
+                    {
+                        uint fmt = 0;
+                        while ((fmt = EnumClipboardFormats(fmt)) != 0)
+                        {
+                            var name = GetFormatName(fmt);
+                            if (NormalizeClipboardImageMime(name) is not null)
+                                return true;
+                        }
+                    }
+                    finally { CloseClipboard(); }
+                }
+                return false;
             }
             catch { return false; }
         }
@@ -175,7 +339,17 @@ internal static class ProjectImage
         internal static string[]? ReadDropFiles(bool includeDirectories = false, int maxEntries = ProjectFiles.MaxAttachments)
         {
             if (!OperatingSystem.IsWindows() || maxEntries <= 0) return null;
-            if (!IsClipboardFormatAvailable(CfHDrop)) return null;
+            var anyAvailable = IsClipboardFormatAvailable(CfHDrop) ||
+                               (CfUriList != 0 && IsClipboardFormatAvailable(CfUriList)) ||
+                               (CfQtUriList != 0 && IsClipboardFormatAvailable(CfQtUriList)) ||
+                               (CfGnomeCopiedFiles != 0 && IsClipboardFormatAvailable(CfGnomeCopiedFiles)) ||
+                               (CfQtGnomeCopiedFiles != 0 && IsClipboardFormatAvailable(CfQtGnomeCopiedFiles)) ||
+                               (CfFileNameW != 0 && IsClipboardFormatAvailable(CfFileNameW)) ||
+                               (CfFileNameA != 0 && IsClipboardFormatAvailable(CfFileNameA)) ||
+                               (CfUniformResourceLocatorW != 0 && IsClipboardFormatAvailable(CfUniformResourceLocatorW)) ||
+                               (CfUniformResourceLocatorA != 0 && IsClipboardFormatAvailable(CfUniformResourceLocatorA));
+            if (!anyAvailable) return null;
+
             for (var attempt = 0; attempt < 4; attempt++)
             {
                 if (!OpenClipboard(0))
@@ -185,38 +359,102 @@ internal static class ProjectImage
                 }
                 try
                 {
-                    if (!TryRead(CfHDrop, 512 * 1024, out var raw) || raw.Length < 24) return null;
-                    var offset = BitConverter.ToInt32(raw, 0);
-                    var wide = BitConverter.ToInt32(raw, 16) != 0;
-                    if (offset < 20 || offset >= raw.Length) return null;
                     var paths = new List<string>(Math.Min(maxEntries, 16));
-                    var pos = offset;
-                    if (wide)
+                    var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                    void TryAddPath(string? candidate)
                     {
-                        while (pos + 2 <= raw.Length && paths.Count < maxEntries)
+                        if (paths.Count >= maxEntries || string.IsNullOrWhiteSpace(candidate)) return;
+                        var trimmed = candidate.Trim().TrimEnd('\0');
+                        if (trimmed.Length == 0) return;
+                        if (trimmed.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
                         {
-                            var end = pos;
-                            while (end + 2 <= raw.Length && (raw[end] != 0 || raw[end + 1] != 0)) end += 2;
-                            if (end == pos) break;
-                            var p = System.Text.Encoding.Unicode.GetString(raw, pos, end - pos);
-                            if (p.Length > 0 && (File.Exists(p) || (includeDirectories && Directory.Exists(p))))
-                                paths.Add(p);
-                            pos = end + 2;
+                            if (!SmartPasteRouter.TryParseFileUri(trimmed, out var uriLocal)) return;
+                            trimmed = uriLocal;
+                        }
+                        try
+                        {
+                            if ((File.Exists(trimmed) || (includeDirectories && Directory.Exists(trimmed))) && seen.Add(trimmed))
+                                paths.Add(trimmed);
+                        }
+                        catch { }
+                    }
+
+                    // 1. CF_HDROP (Explorer, PixPin, Snipaste, CopyQ native drops)
+                    if (IsClipboardFormatAvailable(CfHDrop) && TryRead(CfHDrop, 512 * 1024, out var raw) && raw.Length >= 24)
+                    {
+                        var offset = BitConverter.ToInt32(raw, 0);
+                        var wide = BitConverter.ToInt32(raw, 16) != 0;
+                        if (offset >= 20 && offset < raw.Length)
+                        {
+                            var pos = offset;
+                            if (wide)
+                            {
+                                while (pos + 2 <= raw.Length && paths.Count < maxEntries)
+                                {
+                                    var end = pos;
+                                    while (end + 2 <= raw.Length && (raw[end] != 0 || raw[end + 1] != 0)) end += 2;
+                                    if (end == pos) break;
+                                    TryAddPath(Encoding.Unicode.GetString(raw, pos, end - pos));
+                                    pos = end + 2;
+                                }
+                            }
+                            else
+                            {
+                                while (pos < raw.Length && paths.Count < maxEntries)
+                                {
+                                    var end = pos;
+                                    while (end < raw.Length && raw[end] != 0) end++;
+                                    if (end == pos) break;
+                                    TryAddPath(Encoding.Default.GetString(raw, pos, end - pos));
+                                    pos = end + 1;
+                                }
+                            }
                         }
                     }
-                    else
+
+                    // 2. CopyQ / Qt / GTK / Electron URI lists: text/uri-list & x-special/gnome-copied-files
+                    if (paths.Count == 0)
                     {
-                        while (pos < raw.Length && paths.Count < maxEntries)
+                        foreach (var uriFmt in (ReadOnlySpan<uint>)[CfUriList, CfQtUriList, CfGnomeCopiedFiles, CfQtGnomeCopiedFiles])
                         {
-                            var end = pos;
-                            while (end < raw.Length && raw[end] != 0) end++;
-                            if (end == pos) break;
-                            var p = System.Text.Encoding.Default.GetString(raw, pos, end - pos);
-                            if (p.Length > 0 && (File.Exists(p) || (includeDirectories && Directory.Exists(p))))
-                                paths.Add(p);
-                            pos = end + 1;
+                            if (uriFmt == 0 || !IsClipboardFormatAvailable(uriFmt)) continue;
+                            if (!TryRead(uriFmt, 512 * 1024, out var uriBytes) || uriBytes.Length == 0) continue;
+                            var decoded = DecodeClipboardStringBytes(uriBytes, preferUnicode: false);
+                            foreach (var entry in SmartPasteRouter.ParseFileUriList(decoded, maxEntries))
+                                TryAddPath(entry);
+                            if (paths.Count > 0) break;
                         }
                     }
+
+                    // 3. FileNameW / FileName (legacy single-file drops)
+                    if (paths.Count == 0 && CfFileNameW != 0 && IsClipboardFormatAvailable(CfFileNameW) &&
+                        TryRead(CfFileNameW, 64 * 1024, out var fnW) && fnW.Length >= 2)
+                    {
+                        TryAddPath(DecodeClipboardStringBytes(fnW, preferUnicode: true));
+                    }
+                    if (paths.Count == 0 && CfFileNameA != 0 && IsClipboardFormatAvailable(CfFileNameA) &&
+                        TryRead(CfFileNameA, 64 * 1024, out var fnA) && fnA.Length > 0)
+                    {
+                        TryAddPath(DecodeClipboardStringBytes(fnA, preferUnicode: false));
+                    }
+
+                    // 4. UniformResourceLocatorW / UniformResourceLocator (PixPin, CopyQ, browsers — file:// ONLY)
+                    if (paths.Count == 0 && CfUniformResourceLocatorW != 0 && IsClipboardFormatAvailable(CfUniformResourceLocatorW) &&
+                        TryRead(CfUniformResourceLocatorW, 64 * 1024, out var urlW) && urlW.Length >= 2)
+                    {
+                        var text = DecodeClipboardStringBytes(urlW, preferUnicode: true);
+                        foreach (var entry in SmartPasteRouter.ParseFileUriList(text, maxEntries))
+                            TryAddPath(entry);
+                    }
+                    if (paths.Count == 0 && CfUniformResourceLocatorA != 0 && IsClipboardFormatAvailable(CfUniformResourceLocatorA) &&
+                        TryRead(CfUniformResourceLocatorA, 64 * 1024, out var urlA) && urlA.Length > 0)
+                    {
+                        var text = DecodeClipboardStringBytes(urlA, preferUnicode: false);
+                        foreach (var entry in SmartPasteRouter.ParseFileUriList(text, maxEntries))
+                            TryAddPath(entry);
+                    }
+
                     return paths.Count == 0 ? null : [.. paths];
                 }
                 catch { return null; }
@@ -225,8 +463,28 @@ internal static class ProjectImage
             return null;
         }
 
-        internal static byte[]? ReadPng(int maxBytes)
+        private static string DecodeClipboardStringBytes(byte[] bytes, bool preferUnicode)
         {
+            if (bytes.Length == 0) return "";
+            if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE)
+                return Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2).TrimEnd('\0');
+            if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
+                return Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3).TrimEnd('\0');
+            if (preferUnicode)
+            {
+                var len = bytes.Length - (bytes.Length % 2);
+                var str = Encoding.Unicode.GetString(bytes, 0, len);
+                var nul = str.IndexOf('\0');
+                return nul >= 0 ? str[..nul] : str;
+            }
+            var nulIdx = Array.IndexOf(bytes, (byte)0);
+            var spanLen = nulIdx >= 0 ? nulIdx : bytes.Length;
+            return Encoding.UTF8.GetString(bytes, 0, spanLen);
+        }
+
+        internal static ClipboardImagePayload? ReadImage(int maxBytes)
+        {
+            var rawLimit = Math.Max(maxBytes, MaxClipboardRawBytes);
             for (var attempt = 0; attempt < 6; attempt++)
             {
                 if (!OpenClipboard(0))
@@ -237,27 +495,120 @@ internal static class ProjectImage
                 try
                 {
                     Exception? firstError = null;
-                    byte[]? encoded = null;
-                    if (CfPng != 0 && TryReadBestEffort(CfPng, maxBytes, out var clipboardPng, ref firstError))
+                    var entries = new List<(string FormatName, byte[] Bytes)>();
+                    var triedIds = new HashSet<uint>();
+
+                    foreach (var (name, id) in NamedImageFormats)
                     {
-                        if (ModelImage.Matches(clipboardPng, "image/png")) return clipboardPng;
-                        encoded = clipboardPng;
+                        if (!triedIds.Add(id) || !IsClipboardFormatAvailable(id)) continue;
+                        if (TryReadBestEffort(id, rawLimit, out var data, ref firstError) && data.Length > 0)
+                            entries.Add((name, data));
                     }
-                    byte[]? mimePng = null;
-                    if (CfImagePng != 0 && TryReadBestEffort(CfImagePng, maxBytes, out var qtPng, ref firstError))
+
+                    if (IsClipboardFormatAvailable(CfTiff) && triedIds.Add(CfTiff) &&
+                        TryReadBestEffort(CfTiff, rawLimit, out var tiffData, ref firstError) && tiffData.Length > 0)
+                        entries.Add(("image/tiff", tiffData));
+
+                    // Dynamic CopyQ / Qt image/* discovery for any additional registered MIME formats.
+                    uint dynFmt = 0;
+                    while ((dynFmt = EnumClipboardFormats(dynFmt)) != 0)
                     {
-                        if (ModelImage.Matches(qtPng, "image/png")) return qtPng;
-                        mimePng = qtPng;
+                        if (!triedIds.Add(dynFmt)) continue;
+                        var dynName = GetFormatName(dynFmt);
+                        if (NormalizeClipboardImageMime(dynName) is null) continue;
+                        if (TryReadBestEffort(dynFmt, rawLimit, out var dynData, ref firstError) && dynData.Length > 0)
+                            entries.Add((dynName!, dynData));
                     }
+
                     var rawDibLimit = Math.Max(maxBytes, MaxRawDibBytes);
                     var dibV5 = TryReadBestEffort(CfDibV5, rawDibLimit, out var vector, ref firstError) ? vector : null;
                     var dib = TryReadBestEffort(CfDib, rawDibLimit, out var bitmap, ref firstError) ? bitmap : null;
-                    if (encoded is null && mimePng is null && dibV5 is null && dib is null && firstError is not null)
+
+                    if (entries.Count == 0 && dibV5 is null && dib is null && firstError is not null)
                         throw firstError;
-                    return DecodeClipboardFormats(encoded ?? mimePng, dibV5, dib, maxBytes);
+
+                    return DecodeClipboardImageEntries(entries, dibV5, dib, maxBytes);
                 }
                 finally { CloseClipboard(); }
             }
+            return null;
+        }
+
+        internal static ClipboardImagePayload? DecodeClipboardImageEntries(
+            IReadOnlyList<(string FormatName, byte[] Bytes)> entries, byte[]? dibV5, byte[]? dib, int maxBytes)
+        {
+            Exception? lastError = null;
+            foreach (var (formatName, raw) in entries)
+            {
+                if (raw is not { Length: > 0 }) continue;
+                var declaredMime = NormalizeClipboardImageMime(formatName);
+                var sniffedMime = ImageFormats.Sniff(raw);
+                var candidates = new List<string>(2);
+                if (sniffedMime is not null) candidates.Add(sniffedMime);
+                if (declaredMime is not null && !candidates.Contains(declaredMime, StringComparer.OrdinalIgnoreCase))
+                    candidates.Add(declaredMime);
+
+                foreach (var mime in candidates)
+                {
+                    if (mime == "image/svg+xml" && ImageDecoder.UnpackAndAuditSvg(raw) is null)
+                        continue;
+                    if (ModelImage.TryInspect(raw, mime, out _, out _, out _, out var decoded))
+                    {
+                        try
+                        {
+                            var (wireBytes, wireMime) = ModelImage.PrepareModelImage("剪贴板", raw, mime, decoded, maxBytes);
+                            return new(wireBytes, wireMime);
+                        }
+                        catch (Exception ex) when (ex is IOException or InvalidDataException)
+                        {
+                            lastError ??= ex;
+                        }
+                    }
+                    else if (ImageDecoder.TryDecode(raw, mime) is { } fallbackDecoded)
+                    {
+                        try
+                        {
+                            var png = ImageDecoder.EncodePng(fallbackDecoded);
+                            if (png is { Length: > 0 })
+                            {
+                                var (wireBytes, wireMime) = ModelImage.PrepareModelImage("剪贴板", png, "image/png", null, maxBytes);
+                                return new(wireBytes, wireMime);
+                            }
+                        }
+                        catch (Exception ex) when (ex is IOException or InvalidDataException)
+                        {
+                            lastError ??= ex;
+                        }
+                    }
+                }
+            }
+
+            var rawDibLimit = Math.Max(maxBytes, MaxRawDibBytes);
+            foreach (var raw in new[] { dibV5, dib })
+                if (raw is { Length: > 0 } && raw.Length > rawDibLimit)
+                    throw new IOException($"剪贴板原始位图超过 {rawDibLimit / 1024 / 1024} MiB。");
+
+            if (dibV5 is { Length: > 0 })
+            {
+                try
+                {
+                    var png = DibToPng(dibV5, maxBytes);
+                    var (wireBytes, wireMime) = ModelImage.PrepareModelImage("剪贴板", png, "image/png", null, maxBytes);
+                    return new(wireBytes, wireMime);
+                }
+                catch (InvalidDataException ex)
+                {
+                    lastError ??= ex;
+                    if (dib is not { Length: > 0 }) throw;
+                }
+            }
+            if (dib is { Length: > 0 })
+            {
+                var png = DibToPng(dib, maxBytes);
+                var (wireBytes, wireMime) = ModelImage.PrepareModelImage("剪贴板", png, "image/png", null, maxBytes);
+                return new(wireBytes, wireMime);
+            }
+            if (lastError is not null) throw lastError;
             return null;
         }
 
@@ -282,6 +633,12 @@ internal static class ProjectImage
             }
             if (dib is { Length: > 0 }) return DibToPng(dib, maxBytes);
             return null;
+        }
+
+        private static string? GetFormatName(uint format)
+        {
+            var sb = new StringBuilder(256);
+            return GetClipboardFormatNameW(format, sb, sb.Capacity) > 0 ? sb.ToString() : null;
         }
 
         private static bool TryReadBestEffort(uint format, int maxBytes, out byte[] bytes, ref Exception? firstError)
@@ -321,8 +678,11 @@ internal static class ProjectImage
         [DllImport("user32.dll", SetLastError = true)] private static extern bool CloseClipboard();
         [DllImport("user32.dll", SetLastError = true)] private static extern bool IsClipboardFormatAvailable(uint format);
         [DllImport("user32.dll", SetLastError = true)] private static extern nint GetClipboardData(uint format);
+        [DllImport("user32.dll", SetLastError = true)] private static extern uint EnumClipboardFormats(uint format);
         [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern uint RegisterClipboardFormatW(string format);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern int GetClipboardFormatNameW(uint format, StringBuilder lpszFormatName, int cchMaxCount);
         [DllImport("kernel32.dll", SetLastError = true)] private static extern nuint GlobalSize(nint memory);
         [DllImport("kernel32.dll", SetLastError = true)] private static extern nint GlobalLock(nint memory);
         [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GlobalUnlock(nint memory);

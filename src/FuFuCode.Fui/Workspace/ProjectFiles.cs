@@ -285,10 +285,23 @@ internal sealed class ProjectFiles
         var fileName = Path.GetFileName(full);
         if (extMime is not null)
         {
-            if (!ModelImage.TryInspect(bytes, extMime, out var w, out var h, out var fmt, out var decoded))
-                throw new InvalidDataException($"{fileName} 不是有效或与扩展名相符的图片文件。");
-            var preview = decoded is not null ? ProjectImage.CreatePreview(decoded) : ProjectImage.CreatePreview(bytes, extMime);
-            return new(full, "", SHA256.HashData(bytes), extMime, bytes, w, h, fmt,
+            var effectiveMime = extMime;
+            if (!ModelImage.TryInspect(bytes, effectiveMime, out var w, out var h, out var fmt, out var decoded))
+            {
+                // Tolerate renamed external images (e.g. CopyQ/WeChat/browser saving WebP or PNG with .jpg extension).
+                if (ImageFormats.Sniff(bytes) is { } actualMime &&
+                    !string.Equals(actualMime, effectiveMime, StringComparison.OrdinalIgnoreCase) &&
+                    ModelImage.TryInspect(bytes, actualMime, out w, out h, out fmt, out decoded))
+                {
+                    effectiveMime = actualMime;
+                }
+                else
+                {
+                    throw new InvalidDataException($"{fileName} 不是有效或与扩展名相符的图片文件。");
+                }
+            }
+            var preview = decoded is not null ? ProjectImage.CreatePreview(decoded) : ProjectImage.CreatePreview(bytes, effectiveMime);
+            return new(full, "", SHA256.HashData(bytes), effectiveMime, bytes, w, h, fmt,
                 Preview: preview, Payload: bytes, Source: FileAttachmentSource.External, ByteCount: bytes.Length,
                 Kind: FileAttachmentKind.Image);
         }
@@ -418,8 +431,7 @@ internal sealed class ProjectFiles
         if (value.Length == 0) return null;
         if (value.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
         {
-            if (!Uri.TryCreate(value, UriKind.Absolute, out var uri) || !uri.IsFile) return null;
-            return Path.GetFullPath(uri.LocalPath);
+            return SmartPasteRouter.TryParseFileUri(value, out var uriPath) ? Path.GetFullPath(uriPath) : null;
         }
         var trim = value.IndexOfAny(['?', '#']);
         if (trim >= 0) value = value[..trim];
@@ -450,8 +462,8 @@ internal sealed class ProjectFiles
         var value = reference.Trim();
         if (value.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
         {
-            if (!Uri.TryCreate(value, UriKind.Absolute, out var uri) || !uri.IsFile) return null;
-            var full = Path.GetFullPath(uri.LocalPath);
+            if (!SmartPasteRouter.TryParseFileUri(value, out var uriPath)) return null;
+            var full = Path.GetFullPath(uriPath);
             var rel = Path.GetRelativePath(_root, full);
             if (Path.IsPathRooted(rel) || rel == ".." || rel.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
                 return null;
@@ -483,13 +495,18 @@ internal sealed class ProjectFiles
     private FileAttachment NormalizeClipboard(FileAttachment file)
     {
         var bytes = file.EncodedBytes;
+        var mime = file.MimeType;
         if (bytes is not { Length: > 0 } || bytes.Length > MaxAttachmentBytes ||
-            file.MimeType != "image/png" ||
-            !ModelImage.TryInspect(bytes, "image/png", out var width, out var height, out var label, out _))
-            throw new InvalidDataException("剪贴板图片不是有效的 PNG。");
+            mime is null || !ImageFormats.IsNativeModelMime(mime) ||
+            !ModelImage.TryInspect(bytes, mime, out var width, out var height, out var label, out var decoded))
+            throw new InvalidDataException("剪贴板图片无效或不受支持。");
         var digest = SHA256.HashData(bytes);
+        var preview = decoded is not null
+            ? ProjectImage.CreatePreview(decoded)
+            : ProjectImage.CreatePreview(bytes, mime);
         return file with
         {
+            MimeType = mime,
             ImageBytes = bytes,
             Payload = bytes,
             Digest = digest,
@@ -498,24 +515,34 @@ internal sealed class ProjectFiles
             FormatLabel = label,
             IsClipboard = true,
             Source = FileAttachmentSource.Clipboard,
-            Preview = ProjectImage.CreatePreview(bytes, "image/png"),
+            Preview = preview,
             ByteCount = bytes.Length,
             Kind = FileAttachmentKind.Image
         };
     }
 
-    internal FileAttachment ClipboardAttachment(byte[] bytes)
+    internal FileAttachment ClipboardAttachment(byte[] bytes, string? mimeHint = null)
     {
         bytes = bytes.ToArray();
-        if (bytes.Length > MaxAttachmentBytes)
+        var effectiveMime = ProjectImage.NormalizeClipboardImageMime(mimeHint)
+            ?? ImageFormats.Sniff(bytes)
+            ?? "image/png";
+        if (bytes.Length > ProjectImage.MaxClipboardRawBytes)
             throw new IOException($"每条消息的附件总量最多 {MaxAttachmentBytes / 1024 / 1024} MiB。");
-        if (!ModelImage.TryInspect(bytes, "image/png", out var width, out var height, out var label, out _))
-            throw new InvalidDataException("剪贴板图片不是有效的 PNG。");
-        var digest = SHA256.HashData(bytes);
-        var name = $"剪贴板-{DateTime.Now:yyyyMMdd-HHmmss}-{Convert.ToHexString(digest.AsSpan(0, 2)).ToLowerInvariant()}.png";
-        return new(name, "", digest, "image/png", bytes, width, height, label,
-            IsClipboard: true, Preview: ProjectImage.CreatePreview(bytes, "image/png"),
-            Payload: bytes, Source: FileAttachmentSource.Clipboard, ByteCount: bytes.Length,
+        if (!ModelImage.TryInspect(bytes, effectiveMime, out _, out _, out _, out var decoded))
+            throw new InvalidDataException("剪贴板图片无效或格式不受支持。");
+        var (wireBytes, wireMime) = ModelImage.PrepareModelImage("剪贴板", bytes, effectiveMime, decoded, MaxAttachmentBytes);
+        if (!ModelImage.TryInspect(wireBytes, wireMime, out var width, out var height, out var label, out var wireDecoded))
+            throw new InvalidDataException("剪贴板图片无效。");
+        var digest = SHA256.HashData(wireBytes);
+        var ext = ClipboardImage.ExtensionForMime(wireMime);
+        var name = $"剪贴板-{DateTime.Now:yyyyMMdd-HHmmss}-{Convert.ToHexString(digest.AsSpan(0, 2)).ToLowerInvariant()}{ext}";
+        var preview = wireDecoded is not null
+            ? ProjectImage.CreatePreview(wireDecoded)
+            : ProjectImage.CreatePreview(wireBytes, wireMime);
+        return new(name, "", digest, wireMime, wireBytes, width, height, label,
+            IsClipboard: true, Preview: preview,
+            Payload: wireBytes, Source: FileAttachmentSource.Clipboard, ByteCount: wireBytes.Length,
             Kind: FileAttachmentKind.Image);
     }
 
@@ -596,25 +623,30 @@ internal sealed class ProjectFiles
             DecodedImage? decoded = null;
             if (file.IsClipboardAttachment)
             {
-                if (file.MimeType is not "image/png" || file.EncodedBytes is not { Length: > 0 } payload)
+                var clipMime = file.MimeType;
+                if (clipMime is null || !ImageFormats.IsNativeModelMime(clipMime) || file.EncodedBytes is not { Length: > 0 } payload)
                     throw new InvalidDataException("剪贴板附件数据无效；请重新粘贴。");
                 if (payload.Length > remaining)
                     throw new IOException($"每条消息的附件总量最多 {MaxAttachmentBytes / 1024 / 1024} MiB。");
                 if (!SHA256.HashData(payload).AsSpan().SequenceEqual(file.Digest))
                     throw new IOException($"{file.Path} 已更改；请先移除，再重新附加。");
-                if (!ModelImage.TryInspect(payload, "image/png", out var width, out var height, out var label,
+                if (!ModelImage.TryInspect(payload, clipMime, out var width, out var height, out var label,
                         out decoded))
-                    throw new InvalidDataException("剪贴板附件不是有效的 PNG；请重新粘贴。");
+                    throw new InvalidDataException("剪贴板附件不是有效的图片；请重新粘贴。");
                 bytes = payload.ToArray();
+                var preview = decoded is not null
+                    ? ProjectImage.CreatePreview(decoded)
+                    : ProjectImage.CreatePreview(bytes, clipMime);
                 current = file with
                 {
+                    MimeType = clipMime,
                     Digest = SHA256.HashData(bytes),
                     ImageBytes = bytes,
                     Payload = bytes,
                     ImageWidth = width,
                     ImageHeight = height,
                     FormatLabel = label,
-                    Preview = ProjectImage.CreatePreview(bytes, "image/png"),
+                    Preview = preview,
                     Source = FileAttachmentSource.Clipboard,
                     IsClipboard = true,
                     ByteCount = bytes.Length,
