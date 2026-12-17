@@ -1,5 +1,15 @@
 import type { TabBrief } from "../shared/protocol";
 import { redactUrl } from "../shared/redaction";
+import { wakeFrozenTabViaCdp } from "./debugger-host";
+import {
+  DEFAULT_OVERLAY_TIMEOUT_MS,
+  DEFAULT_SCRIPT_TIMEOUT_MS,
+  isRestrictedTabUrl,
+  isTabFrozen,
+  reloadDiscardedTab,
+  withTimeout
+} from "./tab-runtime";
+export { isRestrictedTabUrl };
 
 const TAB_STATE_KEY = "fufucode.tabState.v1";
 const tabOwners = new Map<number, string>();
@@ -50,9 +60,6 @@ function persistTabState() {
   }).catch(() => {});
 }
 
-export const isRestrictedTabUrl = (url?: string) =>
-  !url || /^(chrome|edge|about|chrome-extension):|^https:\/\/chrome(webstore\.google\.com|\.google\.com\/webstore)/i.test(url);
-
 export async function notifyUser(title: string, message: string, priority: 0 | 1 | 2 = 1, id?: string): Promise<string | null> {
   const now = Date.now();
   if (!id && now - lastNotifAt < 1200 && priority < 2) return null;
@@ -64,19 +71,77 @@ export async function notifyUser(title: string, message: string, priority: 0 | 1
   return notifId;
 }
 
-export async function ensureScriptInjected(tabId: number, files: string[]) {
-  const tab = await chrome.tabs.get(tabId);
+export async function ensureTabReadyForScript(tabId: number): Promise<chrome.tabs.Tab> {
+  let tab = await chrome.tabs.get(tabId);
   if (isRestrictedTabUrl(tab.url)) throw new Error(`系统页面受保护，无法注入：${tab.url || "(empty)"}`);
-  await chrome.scripting.executeScript({ target: { tabId }, files });
+  if (tab.discarded === true) {
+    const reloaded = await reloadDiscardedTab(tabId);
+    if (reloaded) tab = reloaded;
+  }
+  if (isTabFrozen(tab)) {
+    await wakeFrozenTabViaCdp(tabId);
+  }
+  return tab;
 }
 
-export async function ensureOverlay(tabId: number) {
-  const ok = await chrome.tabs.sendMessage(tabId, { t: "overlay:ping" }).catch(() => null);
-  if (!ok?.ok) await ensureScriptInjected(tabId, ["content/overlay.js"]);
+export async function executeScriptSafe<T = unknown>(
+  tabId: number,
+  injection:
+    | { files: string[]; world?: chrome.scripting.ExecutionWorld }
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    | { func: (...args: any[]) => T; args?: any[]; world?: chrome.scripting.ExecutionWorld },
+  timeoutMs = DEFAULT_SCRIPT_TIMEOUT_MS
+): Promise<chrome.scripting.InjectionResult<chrome.scripting.Awaited<T>>[]> {
+  await ensureTabReadyForScript(tabId);
+  const run = (ms: number) =>
+    withTimeout(
+      chrome.scripting.executeScript({
+        target: { tabId },
+        ...injection
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      } as any),
+      ms,
+      "scripting.executeScript"
+    ) as Promise<chrome.scripting.InjectionResult<chrome.scripting.Awaited<T>>[]>;
+
+  try {
+    return await run(timeoutMs);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (!msg.includes("超时")) throw err;
+    // 若在查询与注入间隙被 Edge 冻结，经 CDP 唤醒后重试一次。
+    const woke = await wakeFrozenTabViaCdp(tabId);
+    if (!woke) throw err;
+    return await run(Math.min(timeoutMs, 6_000));
+  }
 }
 
-export const overlayCall = async (tabId: number, msg: Record<string, unknown>) => {
-  try { await ensureOverlay(tabId); return await chrome.tabs.sendMessage(tabId, msg); } catch { return null; }
+export async function ensureScriptInjected(tabId: number, files: string[]) {
+  await executeScriptSafe(tabId, { files });
+}
+
+export async function overlayIfPresent(tabId: number, msg: Record<string, unknown>, timeoutMs = DEFAULT_OVERLAY_TIMEOUT_MS) {
+  try {
+    return await withTimeout(chrome.tabs.sendMessage(tabId, msg, { frameId: 0 }), timeoutMs, "overlayIfPresent");
+  } catch {
+    return null;
+  }
+}
+
+export async function ensureOverlay(tabId: number, timeoutMs = DEFAULT_OVERLAY_TIMEOUT_MS) {
+  const ok = await overlayIfPresent(tabId, { t: "overlay:ping" }, timeoutMs);
+  if (!ok?.ok) await executeScriptSafe(tabId, { files: ["content/overlay.js"] }, Math.max(timeoutMs, 2_500));
+}
+
+export const overlayCall = async (tabId: number, msg: Record<string, unknown>, timeoutMs = DEFAULT_OVERLAY_TIMEOUT_MS) => {
+  try {
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (!tab || isRestrictedTabUrl(tab.url) || tab.discarded === true || isTabFrozen(tab)) return null;
+    await ensureOverlay(tabId, timeoutMs);
+    return await withTimeout(chrome.tabs.sendMessage(tabId, msg, { frameId: 0 }), timeoutMs, "overlayCall");
+  } catch {
+    return null;
+  }
 };
 
 export const getTabOwner = (tabId: number): string | null => tabOwners.get(tabId) ?? null;
@@ -101,18 +166,30 @@ export async function ensureTabInChatGroup(tabId: number, chatKey: string, label
   await ensureTabStateHydrated();
   try {
     const tab = await chrome.tabs.get(tabId);
-    if (isRestrictedTabUrl(tab.url)) return undefined;
+    if (isRestrictedTabUrl(tab.url) || tab.pinned) return undefined;
     tabOwners.set(tabId, chatKey);
 
-    let gid = chatGroups.get(chatKey);
+    // 参照 OMP groupableByWindow：按窗口独立分组，绝不把标签页跨窗口拽走。
+    const groupKey = `${chatKey}:${tab.windowId}`;
+    let gid = chatGroups.get(groupKey);
     if (gid !== undefined) {
-      try { await chrome.tabGroups.get(gid); await chrome.tabs.group({ tabIds: [tabId], groupId: gid }); }
-      catch { gid = undefined; chatGroups.delete(chatKey); }
+      try {
+        const g = await chrome.tabGroups.get(gid);
+        if (g.windowId !== tab.windowId) {
+          gid = undefined;
+          chatGroups.delete(groupKey);
+        } else {
+          await chrome.tabs.group({ tabIds: [tabId], groupId: gid });
+        }
+      } catch {
+        gid = undefined;
+        chatGroups.delete(groupKey);
+      }
     }
     if (gid === undefined) {
       gid = await chrome.tabs.group({ tabIds: [tabId], createProperties: { windowId: tab.windowId } });
       await chrome.tabGroups.update(gid, { title: `FuFuCode · ${(label || "协同").slice(0, 18)}`, color: "cyan" });
-      chatGroups.set(chatKey, gid);
+      chatGroups.set(groupKey, gid);
     }
     persistTabState();
     return (await chrome.tabGroups.get(gid)).title || "FuFuCode";
@@ -122,20 +199,22 @@ export async function ensureTabInChatGroup(tabId: number, chatKey: string, label
 export async function setWorkingTab(tabId: number, label: string, groupLabel?: string) {
   workingTabs.set(tabId, { label, groupLabel, at: Date.now() });
   persistTabState();
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab?.active || tab.discarded || isTabFrozen(tab)) return;
   await overlayCall(tabId, { t: "overlay:showWorking", label, groupLabel });
 }
 
 export async function clearWorkingTab(tabId: number) {
   workingTabs.delete(tabId);
   persistTabState();
-  await overlayCall(tabId, { t: "overlay:hideWorking" });
+  await overlayIfPresent(tabId, { t: "overlay:hideWorking" });
 }
 
 export async function clearAllWorkingTabs() {
   const ids = [...workingTabs.keys()];
   workingTabs.clear();
   persistTabState();
-  await Promise.all(ids.map((id) => overlayCall(id, { t: "overlay:hideWorking" })));
+  await Promise.all(ids.map((id) => overlayIfPresent(id, { t: "overlay:hideWorking" })));
 }
 
 export async function restoreWorkingOverlayIfNeeded(tabId: number) {
@@ -212,6 +291,7 @@ export function tabToBrief(t: chrome.tabs.Tab): TabBrief {
     windowId: t.windowId,
     pinned: t.pinned,
     discarded: t.discarded,
+    frozen: isTabFrozen(t),
     groupId: t.groupId,
     status: t.status,
     openerTabId: t.openerTabId,

@@ -369,13 +369,34 @@ declare global {
     startRegionPick
   };
 
+  const FRAME_WAIT_LIMIT_MS = 250;
+  function afterFrames(count: number, cb: () => void) {
+    if (document.visibilityState === "hidden") {
+      setTimeout(cb, 0);
+      return;
+    }
+    let finished = false;
+    const done = () => {
+      if (finished) return;
+      finished = true;
+      cb();
+    };
+    const step = (left: number) => {
+      if (finished) return;
+      if (left <= 0) done();
+      else requestAnimationFrame(() => step(left - 1));
+    };
+    step(count);
+    setTimeout(done, FRAME_WAIT_LIMIT_MS);
+  }
+
   window.__fufucodeOverlay = api;
   chrome.runtime.onMessage.addListener((m, _s, reply) => {
     const t = m?.t;
     if (typeof t !== "string" || !t.startsWith("overlay:")) return false;
     const act = t.slice(8);
     if (act === "ping") { reply({ ok: true }); return false; }
-    if (act === "conceal") { api.conceal(); requestAnimationFrame(() => requestAnimationFrame(() => reply({ ok: true }))); return true; }
+    if (act === "conceal") { api.conceal(); afterFrames(2, () => reply({ ok: true })); return true; }
     if (act === "pickElement") { api.startElementPick().then(reply); return true; }
     if (act === "pickRegion") { api.startRegionPick().then(reply); return true; }
     const syncMap: Record<string, () => void> = {

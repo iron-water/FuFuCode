@@ -259,7 +259,19 @@
       },
       startElementPick,
       startRegionPick
-    };
+    }, FRAME_WAIT_LIMIT_MS = 250;
+    function afterFrames(count, cb) {
+      if (document.visibilityState === "hidden") {
+        setTimeout(cb, 0);
+        return;
+      }
+      let finished = !1, done = () => {
+        finished || (finished = !0, cb());
+      }, step = (left) => {
+        finished || (left <= 0 ? done() : requestAnimationFrame(() => step(left - 1)));
+      };
+      step(count), setTimeout(done, FRAME_WAIT_LIMIT_MS);
+    }
     window.__fufucodeOverlay = api, chrome.runtime.onMessage.addListener((m, _s, reply) => {
       let t = m?.t;
       if (typeof t != "string" || !t.startsWith("overlay:")) return !1;
@@ -267,7 +279,7 @@
       if (act === "ping")
         return reply({ ok: !0 }), !1;
       if (act === "conceal")
-        return api.conceal(), requestAnimationFrame(() => requestAnimationFrame(() => reply({ ok: !0 }))), !0;
+        return api.conceal(), afterFrames(2, () => reply({ ok: !0 })), !0;
       if (act === "pickElement")
         return api.startElementPick().then(reply), !0;
       if (act === "pickRegion")

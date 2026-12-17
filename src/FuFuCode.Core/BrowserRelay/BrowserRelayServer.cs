@@ -29,10 +29,11 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
     private readonly Channel<ReverseCommand> _outbox = Channel.CreateUnbounded<ReverseCommand>(
         new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
     private readonly ConcurrentDictionary<string, TaskCompletionSource<string>> _pending = new(StringComparer.Ordinal);
-    private sealed record ReverseSocket(WebSocket Socket, CancellationToken Disconnected);
+    private sealed record ReverseSocket(WebSocket Socket, CancellationToken Disconnected, SemaphoreSlim SendGate);
     private readonly ConcurrentDictionary<Guid, ReverseSocket> _reverseSockets = new();
     private readonly ConcurrentDictionary<Guid, string> _socketBrowserIds = new();
     private readonly ConcurrentDictionary<string, BrowserClientState> _browsers = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _lastReloadSentUtc = new(StringComparer.Ordinal);
     private readonly Lock _claimGate = new();
     private readonly SemaphoreSlim _executeGate = new(1, 1);
 
@@ -44,6 +45,9 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
         public Guid? SocketId;
         public string? BrowserName;
         public string? BrowserVersion;
+        public string? ExtensionVersion;
+        public string? ExtensionBuild;
+        public int ReloadProtocol;
         public string? ActiveUrl;
         public string? LastHost;
         public int TabCount;
@@ -67,6 +71,9 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
     private string? _clientId;
     private string? _browserName;
     private string? _browserVersion;
+    private string? _extensionVersion;
+    private string? _extensionBuild;
+    private int _reloadProtocol;
     private int _tabCount;
     private string[] _capabilities = [];
 
@@ -274,6 +281,10 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
     public Func<string?, string?>? ExecutionModeForAgentResolver { get; set; }
     public Func<BrowserRelayCollectRequest, Task<string>>? CollectHandler { get; set; }
     public Func<BrowserRelayApprovalRequest, CancellationToken, Task<bool>>? ApprovalHandler { get; set; }
+    /// <summary>返回本机磁盘上期望的 MV3 扩展构建哈希；与握手上报不一致且扩展支持 reloadProtocol 时自动发送 reload 指令。</summary>
+    public Func<string?>? ExpectedExtensionBuildResolver { get; set; }
+    /// <summary>测试覆写单条反向命令超时；未设置时按动作类型默认 25s–90s。</summary>
+    public TimeSpan? CommandTimeoutOverride { get; set; }
 
     public void AddAllowedOrigin(string origin)
     {
@@ -342,6 +353,9 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
         _clientId = null;
         _browserName = null;
         _browserVersion = null;
+        _extensionVersion = null;
+        _extensionBuild = null;
+        _reloadProtocol = 0;
         _lastUrl = null;
         _lastHost = null;
         _tabCount = 0;
@@ -350,7 +364,7 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
         try { listener?.Stop(); } catch (SocketException) { }
         foreach (var pending in _pending.Values) pending.TrySetResult(Error("外部浏览器桥已停止。"));
         _pending.Clear();
-        foreach (var (ws, _) in _reverseSockets.Values)
+        foreach (var (ws, _, _) in _reverseSockets.Values)
         {
             try { await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "shutdown", CancellationToken.None).ConfigureAwait(false); }
             catch { }
@@ -358,6 +372,7 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
         }
         _reverseSockets.Clear();
         _socketBrowserIds.Clear();
+        _lastReloadSentUtc.Clear();
         lock (_claimGate)
         {
             foreach (var state in _browsers.Values) state.ClaimedByAgent = null;
@@ -554,6 +569,7 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
         var id = Guid.NewGuid().ToString("N");
         var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         _pending[id] = tcs;
+        var commandTimeout = ResolveCommandTimeout(action, args);
         try
         {
             // 优先走实时 WebSocket 反向通道；指定目标浏览器时严格投递到该浏览器连接。
@@ -568,29 +584,31 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
                 {
                     if (!_reverseSockets.TryGetValue(sid, out var targetWs) || targetWs.Socket.State != WebSocketState.Open)
                         return Error($"浏览器 {target.BrowserId} 的 WebSocket 连接已断开。");
-                    try
-                    {
-                        await targetWs.Socket.SendAsync(bytes, WebSocketMessageType.Text, true, cancellationToken).ConfigureAwait(false);
-                        disconnected = targetWs.Disconnected;
-                    }
-                    catch (Exception) when (!cancellationToken.IsCancellationRequested)
-                    {
+                    if (!await TrySendReverseFrameAsync(targetWs, bytes, cancellationToken).ConfigureAwait(false))
                         return Error($"浏览器 {target.BrowserId} 的 WebSocket 发送失败。");
-                    }
+                    disconnected = targetWs.Disconnected;
                 }
             }
             else
             {
-                foreach (var pair in _reverseSockets)
+                // 优先投递给已完成握手且当前活跃的浏览器连接，避免随机命中尚未握手或陈旧连接。
+                var preferredSocket = ResolvePreferredReverseSocket();
+                if (preferredSocket is not null &&
+                    await TrySendReverseFrameAsync(preferredSocket, bytes, cancellationToken).ConfigureAwait(false))
                 {
-                    if (pair.Value.Socket.State != WebSocketState.Open) continue;
-                    try
+                    disconnected = preferredSocket.Disconnected;
+                }
+                else
+                {
+                    foreach (var pair in _reverseSockets)
                     {
-                        await pair.Value.Socket.SendAsync(bytes, WebSocketMessageType.Text, true, cancellationToken).ConfigureAwait(false);
-                        disconnected = pair.Value.Disconnected;
-                        break;
+                        if (ReferenceEquals(pair.Value, preferredSocket) || pair.Value.Socket.State != WebSocketState.Open) continue;
+                        if (await TrySendReverseFrameAsync(pair.Value, bytes, cancellationToken).ConfigureAwait(false))
+                        {
+                            disconnected = pair.Value.Disconnected;
+                            break;
+                        }
                     }
-                    catch (Exception) when (!cancellationToken.IsCancellationRequested) { continue; }
                 }
             }
             cancellationToken.ThrowIfCancellationRequested();
@@ -599,9 +617,81 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
 
             // 结果只可能由接收该命令的连接返回。即便在 Send 与注册之间断开，注册也会立即唤醒等待者。
             using var registration = disconnected.Register(() => tcs.TrySetResult(Error("浏览器 WebSocket 连接已断开。")));
-            return await tcs.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(commandTimeout);
+            try
+            {
+                return await tcs.Task.WaitAsync(timeoutCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                return Error($"外部浏览器命令 '{action}' 超时（{(int)Math.Ceiling(commandTimeout.TotalSeconds)} 秒未收到扩展响应）。目标标签页可能处于休眠/冻结状态或浏览器扩展尚未重载。");
+            }
         }
         finally { _pending.TryRemove(id, out _); }
+    }
+
+    private TimeSpan ResolveCommandTimeout(string action, string argsJson)
+    {
+        if (CommandTimeoutOverride is { } custom && custom > TimeSpan.Zero)
+            return custom;
+        var extraMs = 0;
+        var act = action.ToLowerInvariant();
+        if (act is "wait" or "navigate" or "open_url" or "open_tab" or "back" or "forward" or "reload" or "download" or "downloads")
+        {
+            extraMs = ReadInt(argsJson, "timeoutMs");
+            if (extraMs <= 0) extraMs = ReadInt(argsJson, "ms");
+        }
+        var totalMs = extraMs > 0 ? Math.Clamp(extraMs + 15_000, 25_000, 90_000) : 25_000;
+        return TimeSpan.FromMilliseconds(totalMs);
+    }
+
+    private ReverseSocket? ResolvePreferredReverseSocket()
+    {
+        var now = DateTimeOffset.UtcNow;
+        if (!string.IsNullOrWhiteSpace(_clientId) && _browsers.TryGetValue(_clientId, out var primary) &&
+            IsBrowserAlive(primary, now, out _))
+        {
+            Guid? sid;
+            lock (primary.Sync) sid = primary.SocketId;
+            if (sid is { } g && _reverseSockets.TryGetValue(g, out var ws) && ws.Socket.State == WebSocketState.Open)
+                return ws;
+        }
+        foreach (var state in _browsers.Values)
+        {
+            if (!IsBrowserAlive(state, now, out _)) continue;
+            Guid? sid;
+            lock (state.Sync) sid = state.SocketId;
+            if (sid is { } g && _reverseSockets.TryGetValue(g, out var ws) && ws.Socket.State == WebSocketState.Open)
+                return ws;
+        }
+        return null;
+    }
+
+    private static async Task<bool> TrySendReverseFrameAsync(ReverseSocket targetWs, byte[] bytes, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await targetWs.SendGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException)
+        {
+            return false;
+        }
+        try
+        {
+            if (targetWs.Socket.State != WebSocketState.Open) return false;
+            await targetWs.Socket.SendAsync(bytes, WebSocketMessageType.Text, true, cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            return false;
+        }
+        finally
+        {
+            try { targetWs.SendGate.Release(); } catch (ObjectDisposedException) { }
+        }
     }
 
     private async Task AcceptLoopAsync(TcpListener listener, CancellationToken cancellationToken)
@@ -656,6 +746,9 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
         if (path == "/api/status")
         {
             var auth = Authorize(req);
+            var expectedBuild = auth ? ExpectedExtensionBuildResolver?.Invoke() : null;
+            var outdated = auth && IsConnected && !string.IsNullOrWhiteSpace(expectedBuild) &&
+                !string.Equals(_extensionBuild, expectedBuild, StringComparison.OrdinalIgnoreCase);
             var json = JsonSerializer.Serialize(new
             {
                 ok = true,
@@ -668,6 +761,11 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
                 clientId = auth ? _clientId : null,
                 browser = auth ? _browserName : null,
                 browserVersion = auth ? _browserVersion : null,
+                extensionVersion = auth ? _extensionVersion : null,
+                extensionBuild = auth ? _extensionBuild : null,
+                expectedExtensionBuild = expectedBuild,
+                extensionOutdated = outdated,
+                reloadProtocol = auth ? _reloadProtocol : 0,
                 activeUrl = auth ? _lastUrl : null,
                 tabCount = auth ? _tabCount : 0,
                 capabilities = auth ? _capabilities : [],
@@ -971,7 +1069,8 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
     {
         var id = Guid.NewGuid();
         using var disconnected = new CancellationTokenSource();
-        _reverseSockets[id] = new ReverseSocket(ws, disconnected.Token);
+        using var sendGate = new SemaphoreSlim(1, 1);
+        _reverseSockets[id] = new ReverseSocket(ws, disconnected.Token, sendGate);
         StatusChanged?.Invoke();
         try
         {
@@ -1227,6 +1326,9 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
         var trimmedId = clientId.Trim();
         var browserName = ReadString(body, "browser")?.Trim();
         var browserVersion = ReadString(body, "browserVersion")?.Trim();
+        var extensionVersion = ReadString(body, "extensionVersion")?.Trim();
+        var extensionBuild = ReadString(body, "extensionBuild")?.Trim();
+        var reloadProtocol = ReadInt(body, "reloadProtocol");
         var tabCount = ReadInt(body, "tabCount");
         var activeUrl = ReadString(body, "activeUrl");
         var host = HostOf(activeUrl);
@@ -1236,6 +1338,9 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
         _clientId = trimmedId;
         _browserName = browserName;
         _browserVersion = browserVersion;
+        _extensionVersion = extensionVersion;
+        _extensionBuild = extensionBuild;
+        _reloadProtocol = reloadProtocol;
         _tabCount = tabCount;
         _lastUrl = activeUrl;
         _lastHost = host ?? _lastHost;
@@ -1263,6 +1368,9 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
             if (socketId is { } activeSid) state.SocketId = activeSid;
             state.BrowserName = browserName;
             state.BrowserVersion = browserVersion;
+            state.ExtensionVersion = extensionVersion;
+            state.ExtensionBuild = extensionBuild;
+            state.ReloadProtocol = reloadProtocol;
             state.TabCount = tabCount;
             state.ActiveUrl = activeUrl;
             state.LastHost = host ?? state.LastHost;
@@ -1271,6 +1379,21 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
             state.LastSeenUtc = now;
         }
         StatusChanged?.Invoke();
+
+        // 参照 OMP reloadProtocol：当磁盘上的扩展构建哈希更新且扩展支持热重载时，自动通知扩展执行 chrome.runtime.reload()。
+        if (socketId is { } reloadSid && reloadProtocol >= 1 &&
+            ExpectedExtensionBuildResolver?.Invoke() is { Length: > 0 } expectedBuild &&
+            !string.Equals(extensionBuild, expectedBuild, StringComparison.OrdinalIgnoreCase))
+        {
+            var canSend = !_lastReloadSentUtc.TryGetValue(trimmedId, out var lastSent) ||
+                          now - lastSent > TimeSpan.FromSeconds(30);
+            if (canSend && _reverseSockets.TryGetValue(reloadSid, out var reloadWs))
+            {
+                _lastReloadSentUtc[trimmedId] = now;
+                var frame = Encoding.UTF8.GetBytes("{\"t\":\"reload\"}");
+                _ = Task.Run(() => TrySendReverseFrameAsync(reloadWs, frame, _cts?.Token ?? CancellationToken.None));
+            }
+        }
     }
 
     private void UpdateKnownPage(string result, string? browserId = null)

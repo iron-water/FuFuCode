@@ -88,6 +88,7 @@ internal sealed class HostBrowserRelayService : IAsyncDisposable
             ExecutionModeForAgentResolver = agentId => ResolveLiveSession(agentId)?.State.ExecutionMode,
             ApprovalHandler = HandleApprovalAsync,
             CollectHandler = HandleCollectAsync,
+            ExpectedExtensionBuildResolver = () => BrowserRelayInstaller.ReadExtensionBuild(BrowserRelayInstaller.InstalledExtensionDirectory(layout)),
         };
     }
 

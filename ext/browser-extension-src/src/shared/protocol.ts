@@ -1,4 +1,4 @@
-export type HostKind = "app" | "fui" | "cli" | "native" | "remote";
+export type HostKind = "host" | "app" | "fui" | "cli" | "native" | "remote";
 
 export interface RelayHostEndpoint {
   id: string;
@@ -38,6 +38,7 @@ export interface TabBrief {
   windowId?: number;
   pinned?: boolean;
   discarded?: boolean;
+  frozen?: boolean;
   groupId?: number;
   status?: string;
   openerTabId?: number;

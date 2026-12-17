@@ -10,6 +10,7 @@ import {
   getTabDiagnostics,
   getTabNetworkEntries,
   isDebuggerAttached,
+  listAttachedDebuggerTabs,
   listChildCdpSessions,
   sendCdpCommand
 } from "./debugger-host";
@@ -20,7 +21,7 @@ import {
   startTabDownload,
   waitForTrackedDownload
 } from "./downloads";
-import { ensureScriptInjected, overlayCall } from "./tab-groups";
+import { ensureScriptInjected, ensureTabReadyForScript, executeScriptSafe, overlayCall, overlayIfPresent } from "./tab-groups";
 
 const VK_MAP: Record<string, { code: string; vk: number; text?: string }> = {
   backspace: { code: "Backspace", vk: 8 },
@@ -122,8 +123,7 @@ interface ResolvedTarget {
 async function resolveTargetInDom(tabId: number, args: Record<string, unknown>, opts?: { focus?: boolean; selectAll?: boolean; collapseEnd?: boolean }): Promise<ResolvedTarget | null> {
   await ensureScriptInjected(tabId, ["content/dom-agent.js"]);
   const probeArgs = { ...args, ...(opts?.focus ? { focus: true } : {}), ...(opts?.selectAll ? { selectAll: true } : {}), ...(opts?.collapseEnd ? { collapseEnd: true } : {}) };
-  const res = (await chrome.scripting.executeScript({
-    target: { tabId },
+  const res = (await executeScriptSafe(tabId, {
     args: [probeArgs],
     func: (a: Record<string, unknown>) => window.__fufucodeDomAgent?.prepareTarget(a) ?? { found: false }
   }))?.[0]?.result as ResolvedTarget | undefined;
@@ -188,7 +188,7 @@ export async function waitForTabNavigation(tabId: number, waitUntil: string = "l
     const t = await chrome.tabs.get(tabId).catch(() => null);
     if (!t) throw new Error(`标签页 ${tabId} 已关闭`);
     if (target === "domcontentloaded") {
-      const rs = await chrome.scripting.executeScript({ target: { tabId }, func: () => document.readyState }).then((r) => r?.[0]?.result).catch(() => "");
+      const rs = await executeScriptSafe(tabId, { func: () => document.readyState }, 2_000).then((r) => r?.[0]?.result).catch(() => "");
       if (rs === "interactive" || rs === "complete") return;
     } else if (t.status === "complete") {
       if (!target.startsWith("networkidle")) return;
@@ -237,6 +237,7 @@ export async function runCdpEnhancedAction(
       ok: true,
       tabId,
       attached: isDebuggerAttached(tabId),
+      attachedTabIds: listAttachedDebuggerTabs(),
       childSessions: listChildCdpSessions(tabId)
     };
   }
@@ -262,8 +263,7 @@ export async function runCdpEnhancedAction(
 
   if (act === "state" || act === "snapshot") {
     await ensureScriptInjected(tabId, ["content/dom-agent.js"]);
-    const raw = (await chrome.scripting.executeScript({
-      target: { tabId },
+    const raw = (await executeScriptSafe(tabId, {
       func: () => window.__fufucodeDomAgent?.getState() ?? null
     }))?.[0]?.result as Record<string, unknown> | null;
     if (!raw) return { ok: false, error: "读取页面状态失败" };
@@ -273,8 +273,7 @@ export async function runCdpEnhancedAction(
     const diag = getTabDiagnostics(tabId);
     let aria: unknown;
     if (args.aria === true) {
-      aria = (await chrome.scripting.executeScript({
-        target: { tabId },
+      aria = (await executeScriptSafe(tabId, {
         args: [args],
         func: (a: Record<string, unknown>) => window.__fufucodeDomAgent?.ariaSnapshot(a) ?? null
       }))?.[0]?.result;
@@ -298,8 +297,7 @@ export async function runCdpEnhancedAction(
   if (act === "aria_snapshot") {
     throwIfDialogOpen(tabId, act);
     await ensureScriptInjected(tabId, ["content/dom-agent.js"]);
-    const aria = (await chrome.scripting.executeScript({
-      target: { tabId },
+    const aria = (await executeScriptSafe(tabId, {
       args: [args],
       func: (a: Record<string, unknown>) => window.__fufucodeDomAgent?.ariaSnapshot(a) ?? null
     }))?.[0]?.result as Record<string, unknown> | null;
@@ -356,7 +354,8 @@ export async function runCdpEnhancedAction(
   if (act === "screenshot") {
     const format = String(args.format || "png").toLowerCase() === "jpeg" ? "jpeg" : "png";
     const quality = typeof args.quality === "number" ? Math.min(100, Math.max(10, args.quality)) : 85;
-    await overlayCall(tabId, { t: "overlay:conceal" });
+    await ensureTabReadyForScript(tabId).catch(() => {});
+    await overlayIfPresent(tabId, { t: "overlay:conceal" });
     try {
       let dataUrl: string;
       const needsCdp = args.fullPage === true || Boolean(args.selector || args.ref || args.clip) || typeof args.tabId === "number" || !tab.active;
@@ -395,7 +394,7 @@ export async function runCdpEnhancedAction(
       await recordRunScreenshot(sessionKey, dataUrl);
       return { ok: true, tabId, url: redactUrl(tab.url || ""), title: tab.title || "", image: dataUrl };
     } finally {
-      await overlayCall(tabId, { t: "overlay:reveal" });
+      await overlayIfPresent(tabId, { t: "overlay:reveal" });
     }
   }
 
@@ -560,11 +559,11 @@ export async function runCdpEnhancedAction(
       return { ok: true, loadState: args.loadState };
     }
     await ensureScriptInjected(tabId, ["content/dom-agent.js"]);
-    const res = (await chrome.scripting.executeScript({
-      target: { tabId },
+    const waitBudget = Math.min(35_000, Math.max(8_000, (Number(args.timeoutMs ?? args.ms) || 5000) + 4_000));
+    const res = (await executeScriptSafe(tabId, {
       args: [args],
       func: (a: Record<string, unknown>) => window.__fufucodeDomAgent?.waitCondition(a)
-    }))?.[0]?.result as { ok: boolean; error?: string; [k: string]: unknown } | undefined;
+    }, waitBudget))?.[0]?.result as { ok: boolean; error?: string; [k: string]: unknown } | undefined;
     return res ?? { ok: false, error: "wait 执行失败" };
   }
 
@@ -618,8 +617,7 @@ export async function runCdpEnhancedAction(
       return { ok: true, deltaX: dx, deltaY: dy, ...(pos?.result?.value ?? {}) };
     }
     await ensureScriptInjected(tabId, ["content/dom-agent.js"]);
-    const res = (await chrome.scripting.executeScript({
-      target: { tabId },
+    const res = (await executeScriptSafe(tabId, {
       args: [args],
       func: (a: Record<string, unknown>) => window.__fufucodeDomAgent?.performAction("scroll", a)
     }))?.[0]?.result as { ok?: boolean; error?: string };
@@ -657,8 +655,7 @@ export async function runCdpEnhancedAction(
 
   // Fallback for select / get_dom / remaining DOM operations
   await ensureScriptInjected(tabId, ["content/dom-agent.js"]);
-  const res = (await chrome.scripting.executeScript({
-    target: { tabId },
+  const res = (await executeScriptSafe(tabId, {
     args: [action, args],
     func: (a: string, b: Record<string, unknown>) => window.__fufucodeDomAgent?.performAction(a, b)
   }))?.[0]?.result as { ok?: boolean; error?: string; point?: { x: number; y: number } } | undefined;

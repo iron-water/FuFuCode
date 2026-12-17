@@ -1,6 +1,6 @@
 import type { AnnotationStroke } from "../content/overlay";
 import type { InspectProResult } from "../shared/protocol";
-import { ensureOverlay, ensureScriptInjected, overlayCall } from "./tab-groups";
+import { ensureOverlay, ensureScriptInjected, overlayIfPresent } from "./tab-groups";
 
 const GIF_FRAMES_KEY = "fufucode.gifFrames.v1";
 const gifFrames = new Map<string, string[]>();
@@ -51,9 +51,9 @@ export async function getRunScreenshots(key: string): Promise<string[]> {
 export async function captureVisibleTabPng(tabId: number): Promise<string> {
   const tab = await chrome.tabs.get(tabId);
   if (tab.windowId === undefined) throw new Error("标签页缺少所属窗口");
-  await overlayCall(tabId, { t: "overlay:conceal" });
+  await overlayIfPresent(tabId, { t: "overlay:conceal" });
   try { return await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" }); }
-  finally { await overlayCall(tabId, { t: "overlay:reveal" }); }
+  finally { await overlayIfPresent(tabId, { t: "overlay:reveal" }); }
 }
 
 async function cropAndAnnotate(

@@ -1,5 +1,12 @@
 import { describe, expect, it } from "bun:test";
 import { isReverseCapableHost, pickReverseHost, reverseHostKey } from "../src/background/reverse-host";
+import {
+  isReadOnlyBrowserAction,
+  isRestrictedTabUrl,
+  pickPreferredActiveTab,
+  resolveCommandTimeoutMs,
+  withTimeout
+} from "../src/background/tab-runtime";
 import type { RelayHostEndpoint } from "../src/shared/protocol";
 
 const makeHost = (patch: Partial<RelayHostEndpoint>): RelayHostEndpoint => ({
@@ -39,5 +46,37 @@ describe("reverse browser host selection", () => {
 
     expect(reverseHostKey(oldHost)).not.toBe(reverseHostKey(rotatedToken));
     expect(reverseHostKey(oldHost)).not.toBe(reverseHostKey(rotatedPort));
+  });
+});
+
+describe("tab runtime resilience (omp-inspired)", () => {
+  it("prefers awake non-restricted tabs across multiple windows over restricted or frozen tabs", () => {
+    const restricted = { id: 1, url: "edge://newtab/", active: true, frozen: false, discarded: false };
+    const frozenActive = { id: 2, url: "https://github.com/org/repo", active: true, frozen: true, discarded: false };
+    const awakeActive = { id: 3, url: "https://www.zhihu.com/", active: true, frozen: false, discarded: false };
+
+    expect(pickPreferredActiveTab(restricted, [restricted, frozenActive, awakeActive], [restricted, frozenActive, awakeActive], isRestrictedTabUrl)?.id).toBe(3);
+    expect(pickPreferredActiveTab(restricted, [restricted, frozenActive], [restricted, frozenActive], isRestrictedTabUrl)?.id).toBe(2);
+    expect(pickPreferredActiveTab(restricted, [restricted], [restricted], isRestrictedTabUrl)?.id).toBe(1);
+  });
+
+  it("classifies read-only inspection actions without mutating tab groups or overlays", () => {
+    expect(isReadOnlyBrowserAction("state")).toBe(true);
+    expect(isReadOnlyBrowserAction("aria_snapshot")).toBe(true);
+    expect(isReadOnlyBrowserAction("cdp_targets")).toBe(true);
+    expect(isReadOnlyBrowserAction("screenshot")).toBe(true);
+    expect(isReadOnlyBrowserAction("cookies", { op: "get" })).toBe(true);
+    expect(isReadOnlyBrowserAction("cookies", { op: "set" })).toBe(false);
+    expect(isReadOnlyBrowserAction("click")).toBe(false);
+    expect(isReadOnlyBrowserAction("fill")).toBe(false);
+  });
+
+  it("enforces bounded command timeouts and rejects hung promises via withTimeout", async () => {
+    expect(resolveCommandTimeoutMs("state")).toBe(22_000);
+    expect(resolveCommandTimeoutMs("wait", { timeoutMs: 30_000 })).toBe(42_000);
+    expect(resolveCommandTimeoutMs("wait", { timeoutMs: 999_999 })).toBe(75_000);
+
+    await expect(withTimeout(new Promise(() => {}), 30, "hung-op")).rejects.toThrow(/超时/);
+    await expect(withTimeout(Promise.resolve("ok"), 1000, "fast-op")).resolves.toBe("ok");
   });
 });

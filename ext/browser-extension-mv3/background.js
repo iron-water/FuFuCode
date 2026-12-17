@@ -1,3 +1,5 @@
+const FUFUCODE_EXT_VERSION = "2.2.0";
+const FUFUCODE_EXT_BUILD = "445e90f16553a801";
 "use strict";
 (() => {
   // src/shared/constants.ts
@@ -324,355 +326,78 @@
     return candidates.find((h) => h.hostType === "host") ?? candidates.find((h) => h.hostType === "app" || h.hostType === "fui") ?? candidates[0] ?? null;
   }
 
-  // src/background/tab-groups.ts
-  var TAB_STATE_KEY = "fufucode.tabState.v1", tabOwners = /* @__PURE__ */ new Map(), chatGroups = /* @__PURE__ */ new Map(), workingTabs = /* @__PURE__ */ new Map(), lastNotifAt = 0, hydratePromise = null;
-  function ensureTabStateHydrated() {
-    return hydratePromise || (hydratePromise = (async () => {
-      try {
-        let stored = (await chrome.storage.session.get(TAB_STATE_KEY))[TAB_STATE_KEY];
-        if (stored?.owners)
-          for (let [k, v] of Object.entries(stored.owners)) {
-            let id = Number(k);
-            Number.isFinite(id) && typeof v == "string" && tabOwners.set(id, v);
-          }
-        if (stored?.groups)
-          for (let [k, v] of Object.entries(stored.groups))
-            typeof v == "number" && chatGroups.set(k, v);
-        if (stored?.working) {
-          let now = Date.now();
-          for (let [k, v] of Object.entries(stored.working)) {
-            let id = Number(k);
-            Number.isFinite(id) && v && now - (v.at || 0) < 12e4 && workingTabs.set(id, v);
-          }
+  // src/background/tab-runtime.ts
+  function withTimeout(promise, ms, label) {
+    return !Number.isFinite(ms) || ms <= 0 ? promise : new Promise((resolve, reject) => {
+      let timer = setTimeout(() => {
+        reject(new Error(`${label} \u8D85\u65F6\uFF08${Math.round(ms / 1e3)}s\uFF09`));
+      }, ms);
+      promise.then(
+        (v) => {
+          clearTimeout(timer), resolve(v);
+        },
+        (e) => {
+          clearTimeout(timer), reject(e);
         }
-      } catch {
-      }
-    })(), hydratePromise);
-  }
-  function persistTabState() {
-    chrome.storage.session.set({
-      [TAB_STATE_KEY]: {
-        owners: Object.fromEntries([...tabOwners.entries()].map(([k, v]) => [String(k), v])),
-        groups: Object.fromEntries(chatGroups.entries()),
-        working: Object.fromEntries([...workingTabs.entries()].map(([k, v]) => [String(k), v]))
-      }
-    }).catch(() => {
+      );
     });
   }
-  var isRestrictedTabUrl = (url) => !url || /^(chrome|edge|about|chrome-extension):|^https:\/\/chrome(webstore\.google\.com|\.google\.com\/webstore)/i.test(url);
-  async function notifyUser(title, message, priority = 1, id) {
-    let now = Date.now();
-    if (!id && now - lastNotifAt < 1200 && priority < 2) return null;
-    lastNotifAt = now;
-    let notifId = id || `fufu-${now}-${Math.random().toString(36).slice(2, 6)}`;
-    return chrome.notifications.create(notifId, {
-      type: "basic",
-      iconUrl: chrome.runtime.getURL("icons/icon-128.png"),
-      title,
-      message: message.slice(0, 300),
-      priority
-    }, () => void chrome.runtime.lastError), notifId;
+  function isTabFrozen(tab) {
+    return !!(tab && tab.frozen === !0);
   }
-  async function ensureScriptInjected(tabId, files) {
-    let tab = await chrome.tabs.get(tabId);
-    if (isRestrictedTabUrl(tab.url)) throw new Error(`\u7CFB\u7EDF\u9875\u9762\u53D7\u4FDD\u62A4\uFF0C\u65E0\u6CD5\u6CE8\u5165\uFF1A${tab.url || "(empty)"}`);
-    await chrome.scripting.executeScript({ target: { tabId }, files });
+  var isRestrictedTabUrl = (url) => !url || /^(chrome|edge|about|chrome-extension):|^https:\/\/chrome(webstore\.google\.com|\.google\.com\/webstore)/i.test(url), ALWAYS_READONLY_ACTIONS = /* @__PURE__ */ new Set([
+    "state",
+    "snapshot",
+    "aria_snapshot",
+    "get_dom",
+    "cdp_targets",
+    "cdp_detach",
+    "tabs",
+    "screenshot",
+    "pdf",
+    "console",
+    "network"
+  ]);
+  function isReadOnlyBrowserAction(action, args) {
+    let act = action.toLowerCase();
+    return ALWAYS_READONLY_ACTIONS.has(act) ? !0 : act === "cookies" || act === "storage" ? String(args?.op || "get").toLowerCase() === "get" : act === "downloads" ? String(args?.op || "list").toLowerCase() === "list" : act === "dialog" ? args?.status === !0 : !1;
   }
-  async function ensureOverlay(tabId) {
-    (await chrome.tabs.sendMessage(tabId, { t: "overlay:ping" }).catch(() => null))?.ok || await ensureScriptInjected(tabId, ["content/overlay.js"]);
-  }
-  var overlayCall = async (tabId, msg) => {
-    try {
-      return await ensureOverlay(tabId), await chrome.tabs.sendMessage(tabId, msg);
-    } catch {
-      return null;
+  function resolveCommandTimeoutMs(action, args) {
+    let act = action.toLowerCase(), extraMs = 0;
+    if (["wait", "navigate", "open_url", "open_tab", "back", "forward", "reload", "download", "downloads"].includes(act)) {
+      let candidate = Number(args?.timeoutMs ?? args?.ms ?? 0);
+      Number.isFinite(candidate) && candidate > 0 && (extraMs = candidate);
     }
-  }, getTabOwner = (tabId) => tabOwners.get(tabId) ?? null, setTabOwner = (tabId, chatKey) => {
-    tabOwners.set(tabId, chatKey), persistTabState();
-  }, findSessionTab = async (chatKey) => {
-    await ensureTabStateHydrated();
-    for (let [id, owner] of tabOwners.entries()) {
-      if (owner !== chatKey) continue;
-      let t = await chrome.tabs.get(id).catch(() => null);
-      if (t && !isRestrictedTabUrl(t.url)) return t;
-      t || (tabOwners.delete(id), persistTabState());
-    }
-    return null;
-  };
-  async function ensureTabInChatGroup(tabId, chatKey, label) {
-    await ensureTabStateHydrated();
-    try {
-      let tab = await chrome.tabs.get(tabId);
-      if (isRestrictedTabUrl(tab.url)) return;
-      tabOwners.set(tabId, chatKey);
-      let gid = chatGroups.get(chatKey);
-      if (gid !== void 0)
-        try {
-          await chrome.tabGroups.get(gid), await chrome.tabs.group({ tabIds: [tabId], groupId: gid });
-        } catch {
-          gid = void 0, chatGroups.delete(chatKey);
-        }
-      return gid === void 0 && (gid = await chrome.tabs.group({ tabIds: [tabId], createProperties: { windowId: tab.windowId } }), await chrome.tabGroups.update(gid, { title: `FuFuCode \xB7 ${(label || "\u534F\u540C").slice(0, 18)}`, color: "cyan" }), chatGroups.set(chatKey, gid)), persistTabState(), (await chrome.tabGroups.get(gid)).title || "FuFuCode";
-    } catch {
-      persistTabState();
-      return;
-    }
+    return extraMs > 0 ? Math.min(75e3, Math.max(2e4, extraMs + 12e3)) : 22e3;
   }
-  async function setWorkingTab(tabId, label, groupLabel) {
-    workingTabs.set(tabId, { label, groupLabel, at: Date.now() }), persistTabState(), await overlayCall(tabId, { t: "overlay:showWorking", label, groupLabel });
+  function pickPreferredActiveTab(focused, normalActives, allNormalTabs, isRestricted) {
+    let isUsable = (t) => !!(t && typeof t.id == "number" && !isRestricted(t.url)), isAwake = (t) => !isTabFrozen(t) && t.discarded !== !0;
+    if (isUsable(focused) && isAwake(focused)) return focused;
+    let awakeActive = normalActives.find((t) => isUsable(t) && isAwake(t));
+    if (awakeActive) return awakeActive;
+    if (isUsable(focused)) return focused;
+    let anyActive = normalActives.find((t) => isUsable(t));
+    if (anyActive) return anyActive;
+    let anyAwake = allNormalTabs.find((t) => isUsable(t) && isAwake(t));
+    if (anyAwake) return anyAwake;
+    let anyUsable = allNormalTabs.find((t) => isUsable(t));
+    return anyUsable || (focused ?? normalActives[0] ?? null);
   }
-  async function clearWorkingTab(tabId) {
-    workingTabs.delete(tabId), persistTabState(), await overlayCall(tabId, { t: "overlay:hideWorking" });
-  }
-  async function restoreWorkingOverlayIfNeeded(tabId) {
-    await ensureTabStateHydrated();
-    let state = workingTabs.get(tabId);
-    if (state) {
-      if (Date.now() - state.at > 12e4) {
-        workingTabs.delete(tabId), persistTabState();
-        return;
-      }
-      await overlayCall(tabId, { t: "overlay:showWorking", label: state.label, groupLabel: state.groupLabel });
-    }
-  }
-  async function groupTabsExplicit(tabIds, title, color) {
-    let validIds = [...new Set(tabIds.filter((id) => Number.isFinite(id)))];
-    if (!validIds.length) throw new Error("\u7F3A\u5C11\u6709\u6548\u7684 tabIds");
-    let tabs2 = (await Promise.all(validIds.map((id) => chrome.tabs.get(id).catch(() => null)))).filter((t) => !!t?.id), byWindow = /* @__PURE__ */ new Map();
-    for (let t of tabs2) {
-      let wid = t.windowId ?? -1, arr = byWindow.get(wid) ?? [];
-      arr.push(t.id), byWindow.set(wid, arr);
-    }
-    let groupIds = [];
-    for (let [windowId, ids] of byWindow.entries()) {
-      let gid = await chrome.tabs.group(windowId >= 0 ? { tabIds: ids, createProperties: { windowId } } : { tabIds: ids });
-      (title || color) && await chrome.tabGroups.update(gid, {
-        ...title ? { title: title.slice(0, 32) } : {},
-        ...color ? { color } : {}
-      }).catch(() => {
-      }), groupIds.push(gid);
-    }
-    return { ok: !0, groupIds, tabIds: tabs2.map((t) => t.id) };
-  }
-  async function ungroupTabsExplicit(tabIds) {
-    let validIds = [...new Set(tabIds.filter((id) => Number.isFinite(id)))];
-    if (!validIds.length) throw new Error("\u7F3A\u5C11\u6709\u6548\u7684 tabIds");
-    return await chrome.tabs.ungroup(validIds), { ok: !0, ungrouped: validIds };
-  }
-  async function removeTabClean(tabId) {
-    await chrome.tabs.ungroup(tabId).catch(() => {
+  async function reloadDiscardedTab(tabId, timeoutMs = 8e3) {
+    let settled = !1, onUpdated = null, loaded = new Promise((resolve) => {
+      let finish = () => {
+        settled || (settled = !0, onUpdated && chrome.tabs.onUpdated.removeListener(onUpdated), resolve());
+      };
+      onUpdated = (id, change) => {
+        id === tabId && change.status === "complete" && finish();
+      }, chrome.tabs.onUpdated.addListener(onUpdated), setTimeout(finish, timeoutMs);
     });
-    let lastErr;
-    for (let i = 0; i < 3; i++)
-      try {
-        await chrome.tabs.remove(tabId), workingTabs.delete(tabId), tabOwners.delete(tabId), persistTabState();
-        return;
-      } catch (e) {
-        lastErr = e, i < 2 && await new Promise((r) => setTimeout(r, 80 * (i + 1)));
-      }
-    throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
-  }
-  function tabToBrief(t) {
-    return {
-      tabId: t.id ?? -1,
-      title: t.title || t.url || `Tab ${t.id}`,
-      url: redactUrl(t.url || ""),
-      favIconUrl: t.favIconUrl,
-      active: t.active,
-      windowId: t.windowId,
-      pinned: t.pinned,
-      discarded: t.discarded,
-      groupId: t.groupId,
-      status: t.status,
-      openerTabId: t.openerTabId,
-      inChatKey: typeof t.id == "number" ? tabOwners.get(t.id) ?? null : null
-    };
-  }
-  async function listOpenTabs() {
-    return await ensureTabStateHydrated(), (await chrome.tabs.query({})).filter((t) => typeof t.id == "number").map(tabToBrief);
-  }
-  async function openOrFocusFullTab() {
-    let url = chrome.runtime.getURL("panel.html?mode=fulltab"), hit = (await chrome.tabs.query({ url }))[0];
-    if (hit?.id !== void 0) {
-      let tab = await chrome.tabs.update(hit.id, { active: !0 });
-      return tab?.windowId !== void 0 && await chrome.windows.update(tab.windowId, { focused: !0 }).catch(() => {
-      }), tab;
-    }
-    return chrome.tabs.create({ url, active: !0 });
-  }
-  chrome.tabs.onRemoved.addListener((id) => {
-    (tabOwners.delete(id) || workingTabs.delete(id)) && persistTabState();
-  });
-
-  // src/background/capture.ts
-  var GIF_FRAMES_KEY = "fufucode.gifFrames.v1", gifFrames = /* @__PURE__ */ new Map(), gifHydrate = null, offscreenInit = null;
-  async function ensureGifHydrated() {
-    return gifHydrate || (gifHydrate = (async () => {
-      try {
-        let s = (await chrome.storage.session.get(GIF_FRAMES_KEY))[GIF_FRAMES_KEY];
-        if (s && typeof s == "object")
-          for (let [k, arr] of Object.entries(s))
-            Array.isArray(arr) && gifFrames.set(k, arr.filter((x) => typeof x == "string"));
-      } catch {
-      }
-    })(), gifHydrate);
-  }
-  function persistGifFrames() {
-    let totalChars = 0;
-    for (let arr of gifFrames.values()) for (let f of arr) totalChars += f.length;
-    if (totalChars > 65e5)
-      for (let arr of gifFrames.values())
-        for (; totalChars > 6e6 && arr.length > 1; ) totalChars -= arr.shift().length;
-    chrome.storage.session.set({ [GIF_FRAMES_KEY]: Object.fromEntries(gifFrames.entries()) }).catch(() => {
-    });
-  }
-  async function recordRunScreenshot(key, url) {
-    await ensureGifHydrated();
-    let arr = gifFrames.get(key) ?? [];
-    arr.push(url), arr.length > 30 && arr.shift(), gifFrames.set(key, arr), persistGifFrames();
-  }
-  async function getRunScreenshots(key) {
-    return await ensureGifHydrated(), [...gifFrames.get(key) ?? []];
-  }
-  async function captureVisibleTabPng(tabId) {
-    let tab = await chrome.tabs.get(tabId);
-    if (tab.windowId === void 0) throw new Error("\u6807\u7B7E\u9875\u7F3A\u5C11\u6240\u5C5E\u7A97\u53E3");
-    await overlayCall(tabId, { t: "overlay:conceal" });
     try {
-      return await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" });
+      await chrome.tabs.reload(tabId), await loaded;
     } finally {
-      await overlayCall(tabId, { t: "overlay:reveal" });
+      onUpdated && chrome.tabs.onUpdated.removeListener(onUpdated);
     }
-  }
-  async function cropAndAnnotate(srcUrl, rect, strokes) {
-    let bmp = await createImageBitmap(await (await fetch(srcUrl)).blob());
-    try {
-      let scaleX = rect.vw && rect.vw > 0 ? bmp.width / rect.vw : rect.dpr && rect.dpr > 0 ? rect.dpr : 1, scaleY = rect.vh && rect.vh > 0 ? bmp.height / rect.vh : scaleX, sx = Math.max(0, Math.min(bmp.width - 1, Math.round(rect.x * scaleX))), sy = Math.max(0, Math.min(bmp.height - 1, Math.round(rect.y * scaleY))), sw = Math.max(1, Math.min(bmp.width - sx, Math.round(rect.width * scaleX))), sh = Math.max(1, Math.min(bmp.height - sy, Math.round(rect.height * scaleY))), cv = new OffscreenCanvas(sw, sh), ctx = cv.getContext("2d");
-      if (ctx.drawImage(bmp, sx, sy, sw, sh, 0, 0, sw, sh), strokes?.length) {
-        let avgScale = (scaleX + scaleY) / 2;
-        ctx.lineCap = "round", ctx.lineJoin = "round", ctx.lineWidth = Math.max(2, 3 * avgScale);
-        for (let s of strokes)
-          if (ctx.strokeStyle = s.color || "#4BBCE0", ctx.fillStyle = s.color || "#4BBCE0", s.kind === "pen" && s.points.length)
-            ctx.beginPath(), s.points.forEach((p, i) => ctx[i ? "lineTo" : "moveTo"](p.x * scaleX - sx, p.y * scaleY - sy)), ctx.stroke();
-          else if (s.kind === "rect" && s.points.length >= 2) {
-            let [a, b] = s.points;
-            ctx.strokeRect(
-              Math.min(a.x, b.x) * scaleX - sx,
-              Math.min(a.y, b.y) * scaleY - sy,
-              Math.abs(b.x - a.x) * scaleX,
-              Math.abs(b.y - a.y) * scaleY
-            );
-          } else if (s.kind === "text" && s.text && s.points.length) {
-            let tx = s.points[0].x * scaleX - sx, ty = s.points[0].y * scaleY - sy;
-            ctx.font = `600 ${Math.round(14 * avgScale)}px "Segoe UI", system-ui, sans-serif`, ctx.lineWidth = Math.max(2.5, 3.5 * avgScale), ctx.strokeStyle = "rgba(15, 23, 34, 0.9)", ctx.strokeText(s.text, tx, ty), ctx.fillText(s.text, tx, ty), ctx.lineWidth = Math.max(2, 3 * avgScale);
-          }
-      }
-      let buf = await (await cv.convertToBlob({ type: "image/png" })).arrayBuffer(), bytes = new Uint8Array(buf), bin = "";
-      for (let i = 0; i < bytes.length; i += 32768) bin += String.fromCharCode(...bytes.subarray(i, i + 32768));
-      return `data:image/png;base64,${btoa(bin)}`;
-    } finally {
-      bmp.close?.();
-    }
-  }
-  async function probeMainWorldFramework(tabId, x, y, selector) {
-    try {
-      return (await chrome.scripting.executeScript({
-        target: { tabId },
-        world: "MAIN",
-        args: [x, y, selector || ""],
-        func: (px, py, sel) => {
-          let el = ((cx, cy) => {
-            let doc = document, lx = cx, ly = cy;
-            for (let d = 0; d < 8; d++) {
-              let hit = doc.elementFromPoint(lx, ly);
-              if (!hit || hit.tagName === "FUFUCODE-RELAY-OVERLAY") return null;
-              if (hit.shadowRoot) {
-                let inner = hit.shadowRoot.elementFromPoint(lx, ly);
-                if (inner && inner !== hit) {
-                  doc = hit.shadowRoot;
-                  continue;
-                }
-              }
-              if (hit.tagName === "IFRAME")
-                try {
-                  let idoc = hit.contentDocument;
-                  if (idoc) {
-                    let ir = hit.getBoundingClientRect();
-                    lx -= ir.left, ly -= ir.top, doc = idoc;
-                    continue;
-                  }
-                } catch {
-                }
-              return hit;
-            }
-            return null;
-          })(px, py) || (sel ? (() => {
-            try {
-              return document.querySelector(sel);
-            } catch {
-              return null;
-            }
-          })() : null);
-          if (!el) return { kind: "unknown", componentChain: [] };
-          let chain = [], sourceFile, lineNumber, fk = Object.keys(el).find((k) => k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$")), f = fk ? el[fk] : null;
-          if (f) {
-            for (let i = 0; i < 24 && f; i++, f = f.return) {
-              let t = f.type, n = typeof t == "function" ? t.displayName || t.name : t?.displayName || t?.type?.displayName || t?.type?.name || t?.render?.displayName || t?.render?.name;
-              if (n && !chain.includes(n) && chain.push(n), !sourceFile && f._debugSource && (sourceFile = f._debugSource.fileName, lineNumber = f._debugSource.lineNumber), !sourceFile && typeof f._debugStack?.stack == "string") {
-                let m = /\((?:https?:\/\/[^/]+)?([^():\s]+):(\d+):\d+\)/.exec(f._debugStack.stack);
-                m && (sourceFile = m[1], lineNumber = Number(m[2]));
-              }
-            }
-            return { kind: "react", componentName: chain[0], componentChain: chain, sourceFile, lineNumber };
-          }
-          let v = el.__vueParentComponent || el.__vue__;
-          if (v) {
-            for (let i = 0; i < 16 && v; i++, v = v.parent || v.$parent) {
-              let opts = v.type || v.$options, n = opts?.name || opts?.__name;
-              n && !chain.includes(n) && chain.push(n), !sourceFile && opts?.__file && (sourceFile = opts.__file);
-            }
-            return { kind: "vue", componentName: chain[0], componentChain: chain, sourceFile, lineNumber };
-          }
-          return { kind: "unknown", componentChain: [] };
-        }
-      }))?.[0]?.result ?? { kind: "unknown", componentChain: [] };
-    } catch {
-      return { kind: "unknown", componentChain: [] };
-    }
-  }
-  async function runInspectProPick(tabId) {
-    await ensureOverlay(tabId);
-    let picked = await chrome.tabs.sendMessage(tabId, { t: "overlay:pickElement" });
-    if (!picked || picked.cancelled || !picked.rect || !picked.point) return { cancelled: !0 };
-    await ensureScriptInjected(tabId, ["content/inspect-pro.js"]);
-    let base = (await chrome.scripting.executeScript({ target: { tabId }, args: [{ x: picked.point.x, y: picked.point.y, selector: picked.selector }], func: (p) => window.__fufucodeInspectPro?.(p) ?? null }))?.[0]?.result;
-    if (!base) return { cancelled: !0 };
-    let [framework, shot] = await Promise.all([probeMainWorldFramework(tabId, picked.point.x, picked.point.y, base.selector), captureVisibleTabPng(tabId)]), screenshotDataUrl = await cropAndAnnotate(shot, {
-      x: Math.max(0, picked.rect.x - 10),
-      y: Math.max(0, picked.rect.y - 10),
-      width: picked.rect.width + 20,
-      height: picked.rect.height + 20,
-      dpr: picked.rect.dpr,
-      vw: picked.rect.vw,
-      vh: picked.rect.vh
-    });
-    return { ...base, framework, screenshotDataUrl, screenshotMimeType: "image/png" };
-  }
-  async function runRegionCapturePick(tabId) {
-    await ensureOverlay(tabId);
-    let picked = await chrome.tabs.sendMessage(tabId, { t: "overlay:pickRegion" });
-    if (!picked || picked.cancelled || !picked.rect) return { cancelled: !0 };
-    let shot = await captureVisibleTabPng(tabId);
-    return { dataUrl: picked.fullViewport && !picked.strokes?.length ? shot : await cropAndAnnotate(shot, picked.rect, picked.strokes), note: picked.note, rect: picked.rect };
-  }
-  async function encodeFramesToGif(frames, delayMs = 700, maxWidth = 960) {
-    if (!frames.length) throw new Error("\u6682\u65E0\u8FD0\u884C\u622A\u56FE\u53EF\u751F\u6210 GIF");
-    await chrome.offscreen.hasDocument() || await (offscreenInit ??= chrome.offscreen.createDocument({ url: "offscreen.html", reasons: [chrome.offscreen.Reason.DOM_SCRAPING], justification: "GIF encode" }).finally(() => {
-      offscreenInit = null;
-    }));
-    let r = await chrome.runtime.sendMessage({ target: "offscreen", t: "gif:encode", frames, delayMs, maxWidth });
-    if (!r?.ok || !r.dataUrl) throw new Error(r?.error || "GIF \u7F16\u7801\u5931\u8D25");
-    return r.dataUrl;
+    return chrome.tabs.get(tabId).catch(() => null);
   }
 
   // src/background/downloads.ts
@@ -819,9 +544,11 @@
     l.push(v), l.length > cap && l.shift(), m.set(id, l);
   };
   function serializeTab(tabId, fn) {
-    let next = (tabQueues.get(tabId) ?? Promise.resolve()).then(fn, fn);
-    return tabQueues.set(tabId, next.catch(() => {
-    })), next;
+    let next = (tabQueues.get(tabId) ?? Promise.resolve()).then(fn, fn), settled = next.catch(() => {
+    });
+    return tabQueues.set(tabId, settled), settled.then(() => {
+      tabQueues.get(tabId) === settled && tabQueues.delete(tabId);
+    }), next;
   }
   function cleanupTabAttachment(tabId) {
     let st = tabs.get(tabId);
@@ -830,7 +557,7 @@
       info.tabId === tabId && childSessions.delete(sid);
     pendingDialogs.delete(tabId), reqMap.delete(tabId), inflightReqs.delete(tabId);
   }
-  var isDebuggerAttached = (tabId) => tabs.has(tabId), getTabDiagnostics = (tabId) => ({
+  var isDebuggerAttached = (tabId) => tabs.has(tabId), listAttachedDebuggerTabs = () => [...tabs.keys()], getTabDiagnostics = (tabId) => ({
     attached: tabs.has(tabId),
     consoleErrors: [...cErrs.get(tabId) ?? []],
     networkFailures: [...nErrs.get(tabId) ?? []]
@@ -853,20 +580,32 @@
     let all = [...childSessions.values()];
     return typeof tabId == "number" ? all.filter((s) => s.tabId === tabId) : all;
   }
+  var FOREIGN_FRAME_RETRIES_MS = [50, 100, 200, 400];
   async function clearForeignExtensionIframes(tabId) {
     try {
-      let r = await chrome.scripting.executeScript({
-        target: { tabId },
-        func: () => {
-          let removed = 0;
-          for (let el of Array.from(document.querySelectorAll("iframe"))) {
-            let src = el.getAttribute("src") || "";
-            /^chrome-extension:\/\//i.test(src) && (el.remove(), removed++);
+      return (await withTimeout(
+        chrome.scripting.executeScript({
+          target: { tabId, allFrames: !0 },
+          injectImmediately: !0,
+          args: [chrome.runtime.id],
+          func: (selfId) => {
+            let removed = 0, visit = (root) => {
+              let walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+              for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+                let el = node, tag = el.tagName.toUpperCase();
+                if (tag === "IFRAME" || tag === "FRAME") {
+                  let src = el.getAttribute("src") || "";
+                  src.startsWith("chrome-extension://") && !src.startsWith(`chrome-extension://${selfId}/`) && (tag === "FRAME" ? el.setAttribute("src", "about:blank") : el.getAttribute("srcdoc") === null && el.setAttribute("srcdoc", ""), el.style.setProperty("display", "none", "important"), removed++);
+                }
+                el.shadowRoot && visit(el.shadowRoot);
+              }
+            };
+            return visit(document), removed;
           }
-          return removed;
-        }
-      });
-      return Number(r?.[0]?.result ?? 0);
+        }),
+        3e3,
+        "clearForeignExtensionIframes"
+      ) ?? []).reduce((sum, item) => sum + Number(item?.result ?? 0), 0);
     } catch {
       return 0;
     }
@@ -881,13 +620,17 @@
       ["DOM.enable"]
     ];
     for (let [method, params] of commands)
-      st.domainsEnabled.has(method) || (await chrome.debugger.sendCommand(target, method, params).catch(() => {
+      st.domainsEnabled.has(method) || (await withTimeout(chrome.debugger.sendCommand(target, method, params), 4e3, `CDP ${method}`).catch(() => {
       }), st.domainsEnabled.add(method));
-    st.domainsEnabled.has("Target.setAutoAttach") || (await chrome.debugger.sendCommand(target, "Target.setAutoAttach", {
-      autoAttach: !0,
-      waitForDebuggerOnStart: !1,
-      flatten: !0
-    }).catch(() => {
+    st.domainsEnabled.has("Target.setAutoAttach") || (await withTimeout(
+      chrome.debugger.sendCommand(target, "Target.setAutoAttach", {
+        autoAttach: !0,
+        waitForDebuggerOnStart: !1,
+        flatten: !0
+      }),
+      4e3,
+      "CDP Target.setAutoAttach"
+    ).catch(() => {
     }), st.domainsEnabled.add("Target.setAutoAttach"));
   }
   function scheduleAutomationIdleDetach(tabId, st) {
@@ -899,18 +642,31 @@
     return serializeTab(tabId, async () => {
       let st = tabs.get(tabId), target = { tabId };
       if (!st) {
+        let attached = !1;
         try {
-          await chrome.debugger.attach(target, "1.3");
+          await withTimeout(chrome.debugger.attach(target, "1.3"), 15e3, "chrome.debugger.attach"), attached = !0;
         } catch (e) {
           let raw = e instanceof Error ? e.message : String(e);
-          if (/Another debugger is already attached|different extension|chrome-extension:\/\//i.test(raw))
-            if (opts?.clearForeignFrames === !0 && await clearForeignExtensionIframes(tabId) > 0)
-              await chrome.debugger.attach(target, "1.3").catch(() => {
-                throw new Error(ATTACH_ERROR_HINT);
-              });
-            else
-              throw new Error(ATTACH_ERROR_HINT);
-          else
+          if (/Another debugger is already attached/i.test(raw))
+            if (await withTimeout(
+              chrome.debugger.sendCommand(target, "Target.getTargetInfo"),
+              2e3,
+              "CDP Target.getTargetInfo"
+            ).then(() => !0).catch(() => !1)) attached = !0;
+            else throw new Error(ATTACH_ERROR_HINT);
+          else if (/different extension|chrome-extension:\/\//i.test(raw)) {
+            if (opts?.clearForeignFrames === !0)
+              for (let delay of FOREIGN_FRAME_RETRIES_MS) {
+                if (await clearForeignExtensionIframes(tabId) <= 0) break;
+                await new Promise((r) => setTimeout(r, delay));
+                try {
+                  await withTimeout(chrome.debugger.attach(target, "1.3"), 15e3, "chrome.debugger.attach"), attached = !0;
+                  break;
+                } catch {
+                }
+              }
+            if (!attached) throw new Error(ATTACH_ERROR_HINT);
+          } else
             throw e instanceof Error ? e : new Error(raw);
         }
         st = { holders: /* @__PURE__ */ new Set(), domainsEnabled: /* @__PURE__ */ new Set(), lastLifecycle: /* @__PURE__ */ new Set() }, tabs.set(tabId, st);
@@ -936,6 +692,9 @@
       }));
     });
   }
+  async function detachAllHolders(holderKey) {
+    await Promise.all([...tabs.keys()].map((id) => detachDebuggerHolder(id, holderKey)));
+  }
   async function toggleErrorCapture(tabId) {
     return tabs.get(tabId)?.holders.has("manual") ? (await detachDebuggerHolder(tabId, "manual"), !1) : (await attachDebuggerWithSweep(tabId), !0);
   }
@@ -949,8 +708,19 @@
       let st = tabs.get(tabId);
       st && holder === "automation" && scheduleAutomationIdleDetach(tabId, st);
       let target = opts?.sessionId ? { tabId, sessionId: opts.sessionId } : { tabId };
-      return await chrome.debugger.sendCommand(target, method, params);
+      return await withTimeout(
+        chrome.debugger.sendCommand(target, method, params),
+        15e3,
+        `CDP ${method}`
+      );
     });
+  }
+  async function wakeFrozenTabViaCdp(tabId) {
+    try {
+      return await sendCdpCommand(tabId, "Page.setWebLifecycleState", { state: "active" }), !0;
+    } catch {
+      return !1;
+    }
   }
   async function evaluateInTabViaDebugger(tabId, expression, sessionId) {
     let res = await sendCdpCommand(
@@ -1064,6 +834,392 @@
     });
   }
 
+  // src/background/tab-groups.ts
+  var TAB_STATE_KEY = "fufucode.tabState.v1", tabOwners = /* @__PURE__ */ new Map(), chatGroups = /* @__PURE__ */ new Map(), workingTabs = /* @__PURE__ */ new Map(), lastNotifAt = 0, hydratePromise = null;
+  function ensureTabStateHydrated() {
+    return hydratePromise || (hydratePromise = (async () => {
+      try {
+        let stored = (await chrome.storage.session.get(TAB_STATE_KEY))[TAB_STATE_KEY];
+        if (stored?.owners)
+          for (let [k, v] of Object.entries(stored.owners)) {
+            let id = Number(k);
+            Number.isFinite(id) && typeof v == "string" && tabOwners.set(id, v);
+          }
+        if (stored?.groups)
+          for (let [k, v] of Object.entries(stored.groups))
+            typeof v == "number" && chatGroups.set(k, v);
+        if (stored?.working) {
+          let now = Date.now();
+          for (let [k, v] of Object.entries(stored.working)) {
+            let id = Number(k);
+            Number.isFinite(id) && v && now - (v.at || 0) < 12e4 && workingTabs.set(id, v);
+          }
+        }
+      } catch {
+      }
+    })(), hydratePromise);
+  }
+  function persistTabState() {
+    chrome.storage.session.set({
+      [TAB_STATE_KEY]: {
+        owners: Object.fromEntries([...tabOwners.entries()].map(([k, v]) => [String(k), v])),
+        groups: Object.fromEntries(chatGroups.entries()),
+        working: Object.fromEntries([...workingTabs.entries()].map(([k, v]) => [String(k), v]))
+      }
+    }).catch(() => {
+    });
+  }
+  async function notifyUser(title, message, priority = 1, id) {
+    let now = Date.now();
+    if (!id && now - lastNotifAt < 1200 && priority < 2) return null;
+    lastNotifAt = now;
+    let notifId = id || `fufu-${now}-${Math.random().toString(36).slice(2, 6)}`;
+    return chrome.notifications.create(notifId, {
+      type: "basic",
+      iconUrl: chrome.runtime.getURL("icons/icon-128.png"),
+      title,
+      message: message.slice(0, 300),
+      priority
+    }, () => void chrome.runtime.lastError), notifId;
+  }
+  async function ensureTabReadyForScript(tabId) {
+    let tab = await chrome.tabs.get(tabId);
+    if (isRestrictedTabUrl(tab.url)) throw new Error(`\u7CFB\u7EDF\u9875\u9762\u53D7\u4FDD\u62A4\uFF0C\u65E0\u6CD5\u6CE8\u5165\uFF1A${tab.url || "(empty)"}`);
+    if (tab.discarded === !0) {
+      let reloaded = await reloadDiscardedTab(tabId);
+      reloaded && (tab = reloaded);
+    }
+    return isTabFrozen(tab) && await wakeFrozenTabViaCdp(tabId), tab;
+  }
+  async function executeScriptSafe(tabId, injection, timeoutMs = 8e3) {
+    await ensureTabReadyForScript(tabId);
+    let run = (ms) => withTimeout(
+      chrome.scripting.executeScript({
+        target: { tabId },
+        ...injection
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      }),
+      ms,
+      "scripting.executeScript"
+    );
+    try {
+      return await run(timeoutMs);
+    } catch (err) {
+      if (!(err instanceof Error ? err.message : String(err)).includes("\u8D85\u65F6") || !await wakeFrozenTabViaCdp(tabId)) throw err;
+      return await run(Math.min(timeoutMs, 6e3));
+    }
+  }
+  async function ensureScriptInjected(tabId, files) {
+    await executeScriptSafe(tabId, { files });
+  }
+  async function overlayIfPresent(tabId, msg, timeoutMs = 800) {
+    try {
+      return await withTimeout(chrome.tabs.sendMessage(tabId, msg, { frameId: 0 }), timeoutMs, "overlayIfPresent");
+    } catch {
+      return null;
+    }
+  }
+  async function ensureOverlay(tabId, timeoutMs = 800) {
+    (await overlayIfPresent(tabId, { t: "overlay:ping" }, timeoutMs))?.ok || await executeScriptSafe(tabId, { files: ["content/overlay.js"] }, Math.max(timeoutMs, 2500));
+  }
+  var overlayCall = async (tabId, msg, timeoutMs = 800) => {
+    try {
+      let tab = await chrome.tabs.get(tabId).catch(() => null);
+      return !tab || isRestrictedTabUrl(tab.url) || tab.discarded === !0 || isTabFrozen(tab) ? null : (await ensureOverlay(tabId, timeoutMs), await withTimeout(chrome.tabs.sendMessage(tabId, msg, { frameId: 0 }), timeoutMs, "overlayCall"));
+    } catch {
+      return null;
+    }
+  }, getTabOwner = (tabId) => tabOwners.get(tabId) ?? null, setTabOwner = (tabId, chatKey) => {
+    tabOwners.set(tabId, chatKey), persistTabState();
+  }, findSessionTab = async (chatKey) => {
+    await ensureTabStateHydrated();
+    for (let [id, owner] of tabOwners.entries()) {
+      if (owner !== chatKey) continue;
+      let t = await chrome.tabs.get(id).catch(() => null);
+      if (t && !isRestrictedTabUrl(t.url)) return t;
+      t || (tabOwners.delete(id), persistTabState());
+    }
+    return null;
+  };
+  async function ensureTabInChatGroup(tabId, chatKey, label) {
+    await ensureTabStateHydrated();
+    try {
+      let tab = await chrome.tabs.get(tabId);
+      if (isRestrictedTabUrl(tab.url) || tab.pinned) return;
+      tabOwners.set(tabId, chatKey);
+      let groupKey = `${chatKey}:${tab.windowId}`, gid = chatGroups.get(groupKey);
+      if (gid !== void 0)
+        try {
+          (await chrome.tabGroups.get(gid)).windowId !== tab.windowId ? (gid = void 0, chatGroups.delete(groupKey)) : await chrome.tabs.group({ tabIds: [tabId], groupId: gid });
+        } catch {
+          gid = void 0, chatGroups.delete(groupKey);
+        }
+      return gid === void 0 && (gid = await chrome.tabs.group({ tabIds: [tabId], createProperties: { windowId: tab.windowId } }), await chrome.tabGroups.update(gid, { title: `FuFuCode \xB7 ${(label || "\u534F\u540C").slice(0, 18)}`, color: "cyan" }), chatGroups.set(groupKey, gid)), persistTabState(), (await chrome.tabGroups.get(gid)).title || "FuFuCode";
+    } catch {
+      persistTabState();
+      return;
+    }
+  }
+  async function setWorkingTab(tabId, label, groupLabel) {
+    workingTabs.set(tabId, { label, groupLabel, at: Date.now() }), persistTabState();
+    let tab = await chrome.tabs.get(tabId).catch(() => null);
+    !tab?.active || tab.discarded || isTabFrozen(tab) || await overlayCall(tabId, { t: "overlay:showWorking", label, groupLabel });
+  }
+  async function clearWorkingTab(tabId) {
+    workingTabs.delete(tabId), persistTabState(), await overlayIfPresent(tabId, { t: "overlay:hideWorking" });
+  }
+  async function restoreWorkingOverlayIfNeeded(tabId) {
+    await ensureTabStateHydrated();
+    let state = workingTabs.get(tabId);
+    if (state) {
+      if (Date.now() - state.at > 12e4) {
+        workingTabs.delete(tabId), persistTabState();
+        return;
+      }
+      await overlayCall(tabId, { t: "overlay:showWorking", label: state.label, groupLabel: state.groupLabel });
+    }
+  }
+  async function groupTabsExplicit(tabIds, title, color) {
+    let validIds = [...new Set(tabIds.filter((id) => Number.isFinite(id)))];
+    if (!validIds.length) throw new Error("\u7F3A\u5C11\u6709\u6548\u7684 tabIds");
+    let tabs2 = (await Promise.all(validIds.map((id) => chrome.tabs.get(id).catch(() => null)))).filter((t) => !!t?.id), byWindow = /* @__PURE__ */ new Map();
+    for (let t of tabs2) {
+      let wid = t.windowId ?? -1, arr = byWindow.get(wid) ?? [];
+      arr.push(t.id), byWindow.set(wid, arr);
+    }
+    let groupIds = [];
+    for (let [windowId, ids] of byWindow.entries()) {
+      let gid = await chrome.tabs.group(windowId >= 0 ? { tabIds: ids, createProperties: { windowId } } : { tabIds: ids });
+      (title || color) && await chrome.tabGroups.update(gid, {
+        ...title ? { title: title.slice(0, 32) } : {},
+        ...color ? { color } : {}
+      }).catch(() => {
+      }), groupIds.push(gid);
+    }
+    return { ok: !0, groupIds, tabIds: tabs2.map((t) => t.id) };
+  }
+  async function ungroupTabsExplicit(tabIds) {
+    let validIds = [...new Set(tabIds.filter((id) => Number.isFinite(id)))];
+    if (!validIds.length) throw new Error("\u7F3A\u5C11\u6709\u6548\u7684 tabIds");
+    return await chrome.tabs.ungroup(validIds), { ok: !0, ungrouped: validIds };
+  }
+  async function removeTabClean(tabId) {
+    await chrome.tabs.ungroup(tabId).catch(() => {
+    });
+    let lastErr;
+    for (let i = 0; i < 3; i++)
+      try {
+        await chrome.tabs.remove(tabId), workingTabs.delete(tabId), tabOwners.delete(tabId), persistTabState();
+        return;
+      } catch (e) {
+        lastErr = e, i < 2 && await new Promise((r) => setTimeout(r, 80 * (i + 1)));
+      }
+    throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
+  }
+  function tabToBrief(t) {
+    return {
+      tabId: t.id ?? -1,
+      title: t.title || t.url || `Tab ${t.id}`,
+      url: redactUrl(t.url || ""),
+      favIconUrl: t.favIconUrl,
+      active: t.active,
+      windowId: t.windowId,
+      pinned: t.pinned,
+      discarded: t.discarded,
+      frozen: isTabFrozen(t),
+      groupId: t.groupId,
+      status: t.status,
+      openerTabId: t.openerTabId,
+      inChatKey: typeof t.id == "number" ? tabOwners.get(t.id) ?? null : null
+    };
+  }
+  async function listOpenTabs() {
+    return await ensureTabStateHydrated(), (await chrome.tabs.query({})).filter((t) => typeof t.id == "number").map(tabToBrief);
+  }
+  async function openOrFocusFullTab() {
+    let url = chrome.runtime.getURL("panel.html?mode=fulltab"), hit = (await chrome.tabs.query({ url }))[0];
+    if (hit?.id !== void 0) {
+      let tab = await chrome.tabs.update(hit.id, { active: !0 });
+      return tab?.windowId !== void 0 && await chrome.windows.update(tab.windowId, { focused: !0 }).catch(() => {
+      }), tab;
+    }
+    return chrome.tabs.create({ url, active: !0 });
+  }
+  chrome.tabs.onRemoved.addListener((id) => {
+    (tabOwners.delete(id) || workingTabs.delete(id)) && persistTabState();
+  });
+
+  // src/background/capture.ts
+  var GIF_FRAMES_KEY = "fufucode.gifFrames.v1", gifFrames = /* @__PURE__ */ new Map(), gifHydrate = null, offscreenInit = null;
+  async function ensureGifHydrated() {
+    return gifHydrate || (gifHydrate = (async () => {
+      try {
+        let s = (await chrome.storage.session.get(GIF_FRAMES_KEY))[GIF_FRAMES_KEY];
+        if (s && typeof s == "object")
+          for (let [k, arr] of Object.entries(s))
+            Array.isArray(arr) && gifFrames.set(k, arr.filter((x) => typeof x == "string"));
+      } catch {
+      }
+    })(), gifHydrate);
+  }
+  function persistGifFrames() {
+    let totalChars = 0;
+    for (let arr of gifFrames.values()) for (let f of arr) totalChars += f.length;
+    if (totalChars > 65e5)
+      for (let arr of gifFrames.values())
+        for (; totalChars > 6e6 && arr.length > 1; ) totalChars -= arr.shift().length;
+    chrome.storage.session.set({ [GIF_FRAMES_KEY]: Object.fromEntries(gifFrames.entries()) }).catch(() => {
+    });
+  }
+  async function recordRunScreenshot(key, url) {
+    await ensureGifHydrated();
+    let arr = gifFrames.get(key) ?? [];
+    arr.push(url), arr.length > 30 && arr.shift(), gifFrames.set(key, arr), persistGifFrames();
+  }
+  async function getRunScreenshots(key) {
+    return await ensureGifHydrated(), [...gifFrames.get(key) ?? []];
+  }
+  async function captureVisibleTabPng(tabId) {
+    let tab = await chrome.tabs.get(tabId);
+    if (tab.windowId === void 0) throw new Error("\u6807\u7B7E\u9875\u7F3A\u5C11\u6240\u5C5E\u7A97\u53E3");
+    await overlayIfPresent(tabId, { t: "overlay:conceal" });
+    try {
+      return await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" });
+    } finally {
+      await overlayIfPresent(tabId, { t: "overlay:reveal" });
+    }
+  }
+  async function cropAndAnnotate(srcUrl, rect, strokes) {
+    let bmp = await createImageBitmap(await (await fetch(srcUrl)).blob());
+    try {
+      let scaleX = rect.vw && rect.vw > 0 ? bmp.width / rect.vw : rect.dpr && rect.dpr > 0 ? rect.dpr : 1, scaleY = rect.vh && rect.vh > 0 ? bmp.height / rect.vh : scaleX, sx = Math.max(0, Math.min(bmp.width - 1, Math.round(rect.x * scaleX))), sy = Math.max(0, Math.min(bmp.height - 1, Math.round(rect.y * scaleY))), sw = Math.max(1, Math.min(bmp.width - sx, Math.round(rect.width * scaleX))), sh = Math.max(1, Math.min(bmp.height - sy, Math.round(rect.height * scaleY))), cv = new OffscreenCanvas(sw, sh), ctx = cv.getContext("2d");
+      if (ctx.drawImage(bmp, sx, sy, sw, sh, 0, 0, sw, sh), strokes?.length) {
+        let avgScale = (scaleX + scaleY) / 2;
+        ctx.lineCap = "round", ctx.lineJoin = "round", ctx.lineWidth = Math.max(2, 3 * avgScale);
+        for (let s of strokes)
+          if (ctx.strokeStyle = s.color || "#4BBCE0", ctx.fillStyle = s.color || "#4BBCE0", s.kind === "pen" && s.points.length)
+            ctx.beginPath(), s.points.forEach((p, i) => ctx[i ? "lineTo" : "moveTo"](p.x * scaleX - sx, p.y * scaleY - sy)), ctx.stroke();
+          else if (s.kind === "rect" && s.points.length >= 2) {
+            let [a, b] = s.points;
+            ctx.strokeRect(
+              Math.min(a.x, b.x) * scaleX - sx,
+              Math.min(a.y, b.y) * scaleY - sy,
+              Math.abs(b.x - a.x) * scaleX,
+              Math.abs(b.y - a.y) * scaleY
+            );
+          } else if (s.kind === "text" && s.text && s.points.length) {
+            let tx = s.points[0].x * scaleX - sx, ty = s.points[0].y * scaleY - sy;
+            ctx.font = `600 ${Math.round(14 * avgScale)}px "Segoe UI", system-ui, sans-serif`, ctx.lineWidth = Math.max(2.5, 3.5 * avgScale), ctx.strokeStyle = "rgba(15, 23, 34, 0.9)", ctx.strokeText(s.text, tx, ty), ctx.fillText(s.text, tx, ty), ctx.lineWidth = Math.max(2, 3 * avgScale);
+          }
+      }
+      let buf = await (await cv.convertToBlob({ type: "image/png" })).arrayBuffer(), bytes = new Uint8Array(buf), bin = "";
+      for (let i = 0; i < bytes.length; i += 32768) bin += String.fromCharCode(...bytes.subarray(i, i + 32768));
+      return `data:image/png;base64,${btoa(bin)}`;
+    } finally {
+      bmp.close?.();
+    }
+  }
+  async function probeMainWorldFramework(tabId, x, y, selector) {
+    try {
+      return (await chrome.scripting.executeScript({
+        target: { tabId },
+        world: "MAIN",
+        args: [x, y, selector || ""],
+        func: (px, py, sel) => {
+          let el = ((cx, cy) => {
+            let doc = document, lx = cx, ly = cy;
+            for (let d = 0; d < 8; d++) {
+              let hit = doc.elementFromPoint(lx, ly);
+              if (!hit || hit.tagName === "FUFUCODE-RELAY-OVERLAY") return null;
+              if (hit.shadowRoot) {
+                let inner = hit.shadowRoot.elementFromPoint(lx, ly);
+                if (inner && inner !== hit) {
+                  doc = hit.shadowRoot;
+                  continue;
+                }
+              }
+              if (hit.tagName === "IFRAME")
+                try {
+                  let idoc = hit.contentDocument;
+                  if (idoc) {
+                    let ir = hit.getBoundingClientRect();
+                    lx -= ir.left, ly -= ir.top, doc = idoc;
+                    continue;
+                  }
+                } catch {
+                }
+              return hit;
+            }
+            return null;
+          })(px, py) || (sel ? (() => {
+            try {
+              return document.querySelector(sel);
+            } catch {
+              return null;
+            }
+          })() : null);
+          if (!el) return { kind: "unknown", componentChain: [] };
+          let chain = [], sourceFile, lineNumber, fk = Object.keys(el).find((k) => k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$")), f = fk ? el[fk] : null;
+          if (f) {
+            for (let i = 0; i < 24 && f; i++, f = f.return) {
+              let t = f.type, n = typeof t == "function" ? t.displayName || t.name : t?.displayName || t?.type?.displayName || t?.type?.name || t?.render?.displayName || t?.render?.name;
+              if (n && !chain.includes(n) && chain.push(n), !sourceFile && f._debugSource && (sourceFile = f._debugSource.fileName, lineNumber = f._debugSource.lineNumber), !sourceFile && typeof f._debugStack?.stack == "string") {
+                let m = /\((?:https?:\/\/[^/]+)?([^():\s]+):(\d+):\d+\)/.exec(f._debugStack.stack);
+                m && (sourceFile = m[1], lineNumber = Number(m[2]));
+              }
+            }
+            return { kind: "react", componentName: chain[0], componentChain: chain, sourceFile, lineNumber };
+          }
+          let v = el.__vueParentComponent || el.__vue__;
+          if (v) {
+            for (let i = 0; i < 16 && v; i++, v = v.parent || v.$parent) {
+              let opts = v.type || v.$options, n = opts?.name || opts?.__name;
+              n && !chain.includes(n) && chain.push(n), !sourceFile && opts?.__file && (sourceFile = opts.__file);
+            }
+            return { kind: "vue", componentName: chain[0], componentChain: chain, sourceFile, lineNumber };
+          }
+          return { kind: "unknown", componentChain: [] };
+        }
+      }))?.[0]?.result ?? { kind: "unknown", componentChain: [] };
+    } catch {
+      return { kind: "unknown", componentChain: [] };
+    }
+  }
+  async function runInspectProPick(tabId) {
+    await ensureOverlay(tabId);
+    let picked = await chrome.tabs.sendMessage(tabId, { t: "overlay:pickElement" });
+    if (!picked || picked.cancelled || !picked.rect || !picked.point) return { cancelled: !0 };
+    await ensureScriptInjected(tabId, ["content/inspect-pro.js"]);
+    let base = (await chrome.scripting.executeScript({ target: { tabId }, args: [{ x: picked.point.x, y: picked.point.y, selector: picked.selector }], func: (p) => window.__fufucodeInspectPro?.(p) ?? null }))?.[0]?.result;
+    if (!base) return { cancelled: !0 };
+    let [framework, shot] = await Promise.all([probeMainWorldFramework(tabId, picked.point.x, picked.point.y, base.selector), captureVisibleTabPng(tabId)]), screenshotDataUrl = await cropAndAnnotate(shot, {
+      x: Math.max(0, picked.rect.x - 10),
+      y: Math.max(0, picked.rect.y - 10),
+      width: picked.rect.width + 20,
+      height: picked.rect.height + 20,
+      dpr: picked.rect.dpr,
+      vw: picked.rect.vw,
+      vh: picked.rect.vh
+    });
+    return { ...base, framework, screenshotDataUrl, screenshotMimeType: "image/png" };
+  }
+  async function runRegionCapturePick(tabId) {
+    await ensureOverlay(tabId);
+    let picked = await chrome.tabs.sendMessage(tabId, { t: "overlay:pickRegion" });
+    if (!picked || picked.cancelled || !picked.rect) return { cancelled: !0 };
+    let shot = await captureVisibleTabPng(tabId);
+    return { dataUrl: picked.fullViewport && !picked.strokes?.length ? shot : await cropAndAnnotate(shot, picked.rect, picked.strokes), note: picked.note, rect: picked.rect };
+  }
+  async function encodeFramesToGif(frames, delayMs = 700, maxWidth = 960) {
+    if (!frames.length) throw new Error("\u6682\u65E0\u8FD0\u884C\u622A\u56FE\u53EF\u751F\u6210 GIF");
+    await chrome.offscreen.hasDocument() || await (offscreenInit ??= chrome.offscreen.createDocument({ url: "offscreen.html", reasons: [chrome.offscreen.Reason.DOM_SCRAPING], justification: "GIF encode" }).finally(() => {
+      offscreenInit = null;
+    }));
+    let r = await chrome.runtime.sendMessage({ target: "offscreen", t: "gif:encode", frames, delayMs, maxWidth });
+    if (!r?.ok || !r.dataUrl) throw new Error(r?.error || "GIF \u7F16\u7801\u5931\u8D25");
+    return r.dataUrl;
+  }
+
   // src/background/cdp-actions.ts
   var VK_MAP = {
     backspace: { code: "Backspace", vk: 8 },
@@ -1137,8 +1293,7 @@
   }
   async function resolveTargetInDom(tabId, args, opts) {
     await ensureScriptInjected(tabId, ["content/dom-agent.js"]);
-    let probeArgs = { ...args, ...opts?.focus ? { focus: !0 } : {}, ...opts?.selectAll ? { selectAll: !0 } : {}, ...opts?.collapseEnd ? { collapseEnd: !0 } : {} }, res = (await chrome.scripting.executeScript({
-      target: { tabId },
+    let probeArgs = { ...args, ...opts?.focus ? { focus: !0 } : {}, ...opts?.selectAll ? { selectAll: !0 } : {}, ...opts?.collapseEnd ? { collapseEnd: !0 } : {} }, res = (await executeScriptSafe(tabId, {
       args: [probeArgs],
       func: (a) => window.__fufucodeDomAgent?.prepareTarget(a) ?? { found: !1 }
     }))?.[0]?.result;
@@ -1189,7 +1344,7 @@
       let t = await chrome.tabs.get(tabId).catch(() => null);
       if (!t) throw new Error(`\u6807\u7B7E\u9875 ${tabId} \u5DF2\u5173\u95ED`);
       if (target === "domcontentloaded") {
-        let rs = await chrome.scripting.executeScript({ target: { tabId }, func: () => document.readyState }).then((r) => r?.[0]?.result).catch(() => "");
+        let rs = await executeScriptSafe(tabId, { func: () => document.readyState }, 2e3).then((r) => r?.[0]?.result).catch(() => "");
         if (rs === "interactive" || rs === "complete") return;
       } else if (t.status === "complete") {
         if (!target.startsWith("networkidle")) return;
@@ -1219,6 +1374,7 @@
         ok: !0,
         tabId,
         attached: isDebuggerAttached(tabId),
+        attachedTabIds: listAttachedDebuggerTabs(),
         childSessions: listChildCdpSessions(tabId)
       };
     if (act === "cdp_detach")
@@ -1234,14 +1390,12 @@
     }
     if (act === "state" || act === "snapshot") {
       await ensureScriptInjected(tabId, ["content/dom-agent.js"]);
-      let raw = (await chrome.scripting.executeScript({
-        target: { tabId },
+      let raw = (await executeScriptSafe(tabId, {
         func: () => window.__fufucodeDomAgent?.getState() ?? null
       }))?.[0]?.result;
       if (!raw) return { ok: !1, error: "\u8BFB\u53D6\u9875\u9762\u72B6\u6001\u5931\u8D25" };
       let zoom = await chrome.tabs.getZoom(tabId).catch(() => 1), vp = raw.viewport && typeof raw.viewport == "object" ? raw.viewport : {}, pendingDialog = getPendingDialog(tabId), diag = getTabDiagnostics(tabId), aria;
-      return args.aria === !0 && (aria = (await chrome.scripting.executeScript({
-        target: { tabId },
+      return args.aria === !0 && (aria = (await executeScriptSafe(tabId, {
         args: [args],
         func: (a) => window.__fufucodeDomAgent?.ariaSnapshot(a) ?? null
       }))?.[0]?.result), {
@@ -1261,8 +1415,7 @@
     }
     if (act === "aria_snapshot") {
       throwIfDialogOpen(tabId, act), await ensureScriptInjected(tabId, ["content/dom-agent.js"]);
-      let aria = (await chrome.scripting.executeScript({
-        target: { tabId },
+      let aria = (await executeScriptSafe(tabId, {
         args: [args],
         func: (a) => window.__fufucodeDomAgent?.ariaSnapshot(a) ?? null
       }))?.[0]?.result;
@@ -1303,7 +1456,8 @@
     }
     if (act === "screenshot") {
       let format = String(args.format || "png").toLowerCase() === "jpeg" ? "jpeg" : "png", quality = typeof args.quality == "number" ? Math.min(100, Math.max(10, args.quality)) : 85;
-      await overlayCall(tabId, { t: "overlay:conceal" });
+      await ensureTabReadyForScript(tabId).catch(() => {
+      }), await overlayIfPresent(tabId, { t: "overlay:conceal" });
       try {
         let dataUrl;
         if (args.fullPage === !0 || !!(args.selector || args.ref || args.clip) || typeof args.tabId == "number" || !tab.active) {
@@ -1336,7 +1490,7 @@
           dataUrl = await captureVisibleTabPng(tabId);
         return await recordRunScreenshot(sessionKey, dataUrl), { ok: !0, tabId, url: redactUrl(tab.url || ""), title: tab.title || "", image: dataUrl };
       } finally {
-        await overlayCall(tabId, { t: "overlay:reveal" });
+        await overlayIfPresent(tabId, { t: "overlay:reveal" });
       }
     }
     if (act === "pdf") {
@@ -1441,12 +1595,16 @@
       }
       return { ok: !1, error: `\u672A\u77E5 downloads \u64CD\u4F5C\uFF1A${op}` };
     }
-    if (act === "wait")
-      return throwIfDialogOpen(tabId, act), typeof args.loadState == "string" && args.loadState ? (await waitForTabNavigation(tabId, args.loadState, Number(args.timeoutMs) || 15e3), { ok: !0, loadState: args.loadState }) : (await ensureScriptInjected(tabId, ["content/dom-agent.js"]), (await chrome.scripting.executeScript({
-        target: { tabId },
+    if (act === "wait") {
+      if (throwIfDialogOpen(tabId, act), typeof args.loadState == "string" && args.loadState)
+        return await waitForTabNavigation(tabId, args.loadState, Number(args.timeoutMs) || 15e3), { ok: !0, loadState: args.loadState };
+      await ensureScriptInjected(tabId, ["content/dom-agent.js"]);
+      let waitBudget = Math.min(35e3, Math.max(8e3, (Number(args.timeoutMs ?? args.ms) || 5e3) + 4e3));
+      return (await executeScriptSafe(tabId, {
         args: [args],
         func: (a) => window.__fufucodeDomAgent?.waitCondition(a)
-      }))?.[0]?.result ?? { ok: !1, error: "wait \u6267\u884C\u5931\u8D25" });
+      }, waitBudget))?.[0]?.result ?? { ok: !1, error: "wait \u6267\u884C\u5931\u8D25" };
+    }
     throwIfDialogOpen(tabId, act);
     let mods = modifierMask(args);
     if (act === "click" || act === "dblclick" || act === "rightclick" || act === "hover") {
@@ -1479,8 +1637,7 @@
         return { ok: !0, deltaX: dx, deltaY: dy, ...pos?.result?.value ?? {} };
       }
       await ensureScriptInjected(tabId, ["content/dom-agent.js"]);
-      let res2 = (await chrome.scripting.executeScript({
-        target: { tabId },
+      let res2 = (await executeScriptSafe(tabId, {
         args: [args],
         func: (a) => window.__fufucodeDomAgent?.performAction("scroll", a)
       }))?.[0]?.result;
@@ -1495,8 +1652,7 @@
       return (args.selector !== void 0 || args.ref !== void 0) && !await resolveTargetInDom(tabId, args, { focus: !0 }) ? { ok: !1, error: "\u672A\u627E\u5230\u6309\u952E\u76EE\u6807\u5143\u7D20\u3002" } : (await dispatchCdpKey(tabId, key, mods), { ok: !0, key, ...getPendingDialog(tabId) ? { pendingDialog: getPendingDialog(tabId) } : {} });
     }
     await ensureScriptInjected(tabId, ["content/dom-agent.js"]);
-    let res = (await chrome.scripting.executeScript({
-      target: { tabId },
+    let res = (await executeScriptSafe(tabId, {
       args: [action, args],
       func: (a, b) => window.__fufucodeDomAgent?.performAction(a, b)
     }))?.[0]?.result;
@@ -1622,17 +1778,26 @@
   }
 
   // src/background/main.ts
-  var PENDING_DRAFTS_KEY = "fufucode.pendingDrafts.v1", KEEPALIVE_ALARM = "fufucode-relay-keepalive", RELAY_CAPS = ["dom", "cdp", "aria", "screenshot", "debugger", "downloads", "emulation", "cookies", "inspect-pro", "tab-groups", "tabs"], nativeRelay = new NativeRelayClient(), panelPorts = /* @__PURE__ */ new Set(), hostsCache = [], selectedHostId = null, activeSessionId = null, activeProjectPath = null, reverseWs = null, reverseHostId = null, reverseConnKey = null, lpAbort = null, reverseReconnectTimer = null, reverseBackoffMs = 1e3, sessionWs = null, sessionWsKey = null, hydrateOnce = null, lastSeqMap = /* @__PURE__ */ new Map(), pendingConfirms = /* @__PURE__ */ new Map(), notifActions = /* @__PURE__ */ new Map(), broadcast = (p) => {
+  var PENDING_DRAFTS_KEY = "fufucode.pendingDrafts.v1", KEEPALIVE_ALARM = "fufucode-relay-keepalive", RELOAD_PROTOCOL_VERSION = 1, RELAY_CAPS = ["dom", "cdp", "aria", "screenshot", "debugger", "downloads", "emulation", "cookies", "inspect-pro", "tab-groups", "tabs"], extensionVersion = () => typeof FUFUCODE_EXT_VERSION == "string" ? FUFUCODE_EXT_VERSION : chrome.runtime.getManifest().version, extensionBuild = () => typeof FUFUCODE_EXT_BUILD == "string" ? FUFUCODE_EXT_BUILD : void 0;
+  async function setReverseBadge(connected) {
+    try {
+      await chrome.action.setBadgeText({ text: connected ? "on" : "" }), await chrome.action.setBadgeBackgroundColor({ color: connected ? "#1a7f37" : "#8b8b8b" }), await chrome.action.setTitle({ title: connected ? "FuFuCode \xB7 \u5DF2\u8FDE\u63A5 FUMO \u6D4F\u89C8\u5668\u4E2D\u7EE7" : "FuFuCode \xB7 \u6253\u5F00\u534F\u540C\u4FA7\u680F" });
+    } catch {
+    }
+  }
+  var nativeRelay = new NativeRelayClient(), panelPorts = /* @__PURE__ */ new Set(), hostsCache = [], selectedHostId = null, activeSessionId = null, activeProjectPath = null, reverseWs = null, reverseHostId = null, reverseConnKey = null, lpAbort = null, reverseReconnectTimer = null, reverseBackoffMs = 1e3, sessionWs = null, sessionWsKey = null, hydrateOnce = null, lastSeqMap = /* @__PURE__ */ new Map(), pendingConfirms = /* @__PURE__ */ new Map(), notifActions = /* @__PURE__ */ new Map(), broadcast = (p) => {
     for (let port of panelPorts) try {
       port.postMessage(p);
     } catch {
       panelPorts.delete(port);
     }
   }, activeTab = async () => {
-    let focused = (await chrome.tabs.query({ active: !0, lastFocusedWindow: !0 }))[0] ?? null;
-    if (focused?.id && !isRestrictedTabUrl(focused.url)) return focused;
-    let normalActives = await chrome.tabs.query({ active: !0, windowType: "normal" }).catch(() => []), usableActive = normalActives.find((t) => t.id && !isRestrictedTabUrl(t.url));
-    return usableActive || (focused ?? normalActives[0] ?? null);
+    let [focusedList, normalActives, allNormal] = await Promise.all([
+      chrome.tabs.query({ active: !0, lastFocusedWindow: !0 }).catch(() => []),
+      chrome.tabs.query({ active: !0, windowType: "normal" }).catch(() => []),
+      chrome.tabs.query({ windowType: "normal" }).catch(() => [])
+    ]);
+    return pickPreferredActiveTab(focusedList[0] ?? null, normalActives, allNormal, isRestrictedTabUrl);
   }, getHost = () => hostsCache.find((h) => h.id === selectedHostId) ?? hostsCache[0] ?? null, getReverseHost = () => pickReverseHost(hostsCache, selectedHostId), getSensitiveDomains = async () => (await chrome.storage.local.get(STORAGE_KEYS.sensitiveDomains))[STORAGE_KEYS.sensitiveDomains] ?? [];
   async function enqueuePendingDraft(patch) {
     try {
@@ -1734,26 +1899,33 @@
       if (reverseConnKey !== nextKey) return;
       let ws = new WebSocket(toWebSocketUrl(host.url, "/api/reverse-browser"), host.token ? ["fufucode", host.token] : ["fufucode"]);
       reverseWs = ws, ws.onopen = async () => {
-        reverseBackoffMs = 1e3;
+        reverseBackoffMs = 1e3, setReverseBadge(!0);
         let tabs2 = await listOpenTabs().catch(() => []);
         ws.send(JSON.stringify({
           t: "handshake",
           clientId,
           browser: navigator.userAgent.includes("Edg/") ? "Edge" : "Chrome",
           browserVersion: "MV3",
+          extensionVersion: extensionVersion(),
+          extensionBuild: extensionBuild(),
+          reloadProtocol: RELOAD_PROTOCOL_VERSION,
           tabCount: tabs2.length,
-          activeUrl: tabs2.find((t) => t.active)?.url || "",
+          activeUrl: tabs2.find((t) => t.active && !isRestrictedTabUrl(t.url))?.url || tabs2.find((t) => t.active)?.url || "",
           capabilities: RELAY_CAPS,
           tabs: tabs2
         })), broadcast({ t: "host:reverseState", connected: !0 });
       }, ws.onmessage = (e) => {
         let m = JSON.parse(String(e.data));
+        if (m?.t === "reload") {
+          chrome.runtime.reload();
+          return;
+        }
         m?.t === "command" && runReverseCommand(m.action, m.arguments ?? {}, async (ok, result, error) => {
           ws.readyState === WebSocket.OPEN ? ws.send(JSON.stringify({ t: "result", id: m.id, ok, result, error })) : await callHostHttp(host, "POST", "/api/result", { id: m.id, ok, result, error }).catch(() => {
           });
         });
       }, ws.onclose = () => {
-        reverseWs === ws && (reverseWs = null, broadcast({ t: "host:reverseState", connected: !1 }), reverseConnKey === nextKey && (scheduleReverseReconnect(host), startLongPoll(host)));
+        reverseWs === ws && (reverseWs = null, setReverseBadge(!1), broadcast({ t: "host:reverseState", connected: !1 }), reverseConnKey === nextKey && (scheduleReverseReconnect(host), startLongPoll(host)));
       };
     } catch {
       scheduleReverseReconnect(host), startLongPoll(host);
@@ -1763,7 +1935,15 @@
     lpAbort?.abort();
     let ac = lpAbort = new AbortController(), clientId = await getClientInstanceId(), browserName = navigator.userAgent.includes("Edg/") ? "Edge" : "Chrome";
     try {
-      await callHostHttp(host, "POST", "/api/extension/handshake", { clientId, browser: browserName, browserVersion: "MV3", capabilities: RELAY_CAPS });
+      await callHostHttp(host, "POST", "/api/extension/handshake", {
+        clientId,
+        browser: browserName,
+        browserVersion: "MV3",
+        extensionVersion: extensionVersion(),
+        extensionBuild: extensionBuild(),
+        reloadProtocol: RELOAD_PROTOCOL_VERSION,
+        capabilities: RELAY_CAPS
+      });
     } catch {
       return;
     }
@@ -1828,17 +2008,34 @@
         pendingConfirms.set(confirmId, { request, resolve, timer });
       });
     } finally {
-      notifId && notifActions.delete(notifId), await overlayCall(tabId, { t: "overlay:clearNeedsYou" });
+      notifId && notifActions.delete(notifId), await overlayIfPresent(tabId, { t: "overlay:clearNeedsYou" });
     }
   }
-  async function runReverseCommand(action, rawArgs, reply) {
+  async function runReverseCommand(action, rawArgs, rawReply) {
+    let replied = !1, reply = async (ok, res, err) => {
+      replied || (replied = !0, await rawReply(ok, res, err));
+    }, deadlineMs = resolveCommandTimeoutMs(action, rawArgs), watchdog = setTimeout(() => {
+      reply(!1, null, `\u6269\u5C55\u6267\u884C '${action}' \u8D85\u65F6\uFF08${Math.round(deadlineMs / 1e3)}s\uFF09\uFF0C\u76EE\u6807\u6807\u7B7E\u9875\u53EF\u80FD\u65E0\u54CD\u5E94\u6216\u5DF2\u4F11\u7720\u3002`);
+    }, deadlineMs);
     try {
       await ensureHydrated();
       let args = { ...rawArgs || {} }, owner = typeof args.__owner == "string" ? args.__owner : void 0, preApproved = args.__preApproved === !0, hostConfirmed = args.__confirmed === !0 || args.confirmed === !0;
       delete args.__owner, delete args.__preApproved, delete args.__confirmed, delete args.confirmed;
       let act = action.toLowerCase(), isHostAgent = owner !== "browser-extension", sessionKey = isHostAgent ? "agent" : activeSessionId || "default";
       if (act === "tabs")
-        return reply(!0, { ok: !0, tabs: await listOpenTabs() });
+        return await reply(!0, { ok: !0, tabs: await listOpenTabs() });
+      if (act === "cdp_targets") {
+        let explicitTabId = typeof args.tabId == "number" ? args.tabId : null, targetTab = explicitTabId !== null ? await chrome.tabs.get(explicitTabId).catch(() => null) : await activeTab(), tid = targetTab?.id && !isRestrictedTabUrl(targetTab.url) ? targetTab.id : null;
+        return await reply(!0, {
+          ok: !0,
+          tabId: tid,
+          attached: tid !== null ? isDebuggerAttached(tid) : !1,
+          attachedTabIds: listAttachedDebuggerTabs(),
+          childSessions: tid !== null ? listChildCdpSessions(tid) : listChildCdpSessions()
+        });
+      }
+      if (act === "cdp_detach" && args.all === !0)
+        return await detachAllHolders("automation"), await reply(!0, { ok: !0, detachedAll: !0, attachedTabIds: listAttachedDebuggerTabs() });
       if (act === "group_tabs") {
         let ids = Array.isArray(args.tabIds) ? args.tabIds.map(Number) : [];
         return reply(!0, await groupTabsExplicit(ids, typeof args.title == "string" ? args.title : void 0, typeof args.color == "string" ? args.color : void 0));
@@ -1882,8 +2079,8 @@
           if (!tab?.id || isRestrictedTabUrl(tab.url)) return reply(!1, null, "\u65E0\u53EF\u7528\u7684\u975E\u53D7\u4FDD\u62A4\u6807\u7B7E\u9875");
           let activeOwner2 = getTabOwner(tab.id);
           if (!isHostAgent && activeOwner2 && activeOwner2 !== sessionKey) return reply(!1, null, `\u76EE\u6807\u6807\u7B7E\u9875\u6B63\u88AB\u53E6\u4E00\u4F1A\u8BDD (${activeOwner2}) \u5360\u7528`);
-          let gLabel2 = await ensureTabInChatGroup(tab.id, sessionKey);
-          await setWorkingTab(tab.id, `FuFuCode \xB7 ${navDir}`, gLabel2);
+          let gLabel = await ensureTabInChatGroup(tab.id, sessionKey);
+          await setWorkingTab(tab.id, `FuFuCode \xB7 ${navDir}`, gLabel);
           try {
             let res = await runCdpEnhancedAction(tab, navDir, args, sessionKey);
             return reply(res.ok !== !1, res, res.error);
@@ -1895,8 +2092,8 @@
         if (!/^https?:\/\//i.test(url)) return reply(!1, null, "\u4EC5\u5141\u8BB8 http/https \u5730\u5740");
         let activeOwner = tab?.id ? getTabOwner(tab.id) : null;
         if (tab = !tab?.id || isRestrictedTabUrl(tab.url) || !isHostAgent && activeOwner && activeOwner !== sessionKey ? await chrome.tabs.create({ url, active: !0 }) : await chrome.tabs.update(tab.id, { url }) ?? tab, tab?.id) {
-          let navTabId = tab.id, gLabel2 = await ensureTabInChatGroup(navTabId, sessionKey);
-          await setWorkingTab(navTabId, "FuFuCode \xB7 navigate", gLabel2);
+          let navTabId = tab.id, gLabel = await ensureTabInChatGroup(navTabId, sessionKey);
+          await setWorkingTab(navTabId, "FuFuCode \xB7 navigate", gLabel);
           try {
             await waitForTabNavigation(navTabId, String(args.waitUntil || "load"), Number(args.timeoutMs) || 12e3), tab = await chrome.tabs.get(navTabId).catch(() => tab);
           } finally {
@@ -1924,7 +2121,7 @@
       if (["click", "dblclick", "rightclick", "drag", "type", "fill", "input", "press_key", "key", "submit"].includes(act)) {
         await ensureScriptInjected(tab.id, ["content/dom-agent.js"]);
         let targetArgs = act === "drag" ? { selector: args.fromSelector ?? args.toSelector, ref: args.fromRef ?? args.toRef, x: args.fromX ?? args.toX, y: args.fromY ?? args.toY } : args;
-        peek = (await chrome.scripting.executeScript({ target: { tabId: tab.id }, args: [targetArgs], func: (b) => window.__fufucodeDomAgent?.peekTarget(b) ?? { found: !1 } }))?.[0]?.result;
+        peek = (await executeScriptSafe(tab.id, { args: [targetArgs], func: (b) => window.__fufucodeDomAgent?.peekTarget(b) ?? { found: !1 } }))?.[0]?.result;
       }
       let risk = requiresExtensionConfirmation({
         action,
@@ -1938,23 +2135,28 @@
       });
       if (risk.required && !hostConfirmed) {
         if (isHostAgent || panelPorts.size === 0)
-          return reply(!0, { ok: !1, needsConfirmation: !0, reason: risk.reason, text: peek?.text || risk.reason, url: redactUrl(tab.url || "") });
+          return await reply(!0, { ok: !1, needsConfirmation: !0, reason: risk.reason, text: peek?.text || risk.reason, url: redactUrl(tab.url || "") });
         if (!preApproved || risk.highRisk) {
           let summary = typeof args.method == "string" ? `${action} ${args.method} ${JSON.stringify(args.params ?? {}).slice(0, 80)}` : Array.isArray(args.files) ? `${action} ${args.files.join(", ").slice(0, 100)}` : `${action} ${JSON.stringify(args).slice(0, 120)}`;
-          if (!await waitConfirm(tab.id, tab.windowId, tab.url || "", action, risk.reason, summary)) return reply(!1, null, `\u6269\u5C55\u4FA7\u5B89\u5168\u62E6\u622A\uFF1A${risk.reason}`);
+          if (!await waitConfirm(tab.id, tab.windowId, tab.url || "", action, risk.reason, summary)) return await reply(!1, null, `\u6269\u5C55\u4FA7\u5B89\u5168\u62E6\u622A\uFF1A${risk.reason}`);
         }
       }
-      let gLabel = await ensureTabInChatGroup(tab.id, sessionKey);
-      await setWorkingTab(tab.id, `FuFuCode \xB7 ${action}`, gLabel);
+      let readOnly = isReadOnlyBrowserAction(act, args);
+      if (!readOnly) {
+        let gLabel = await ensureTabInChatGroup(tab.id, sessionKey);
+        await setWorkingTab(tab.id, `FuFuCode \xB7 ${action}`, gLabel);
+      }
       try {
-        if (act === "evaluate") return reply(!0, { ok: !0, value: await evaluateInTabViaDebugger(tab.id, String(args.script || args.expression || ""), typeof args.sessionId == "string" ? args.sessionId : void 0) });
+        if (act === "evaluate") return await reply(!0, { ok: !0, value: await evaluateInTabViaDebugger(tab.id, String(args.script || args.expression || ""), typeof args.sessionId == "string" ? args.sessionId : void 0) });
         let res = await runCdpEnhancedAction(tab, action, args, sessionKey);
-        return reply(res.ok !== !1, res, res.error);
+        return await reply(res.ok !== !1, res, res.error);
       } finally {
-        await clearWorkingTab(tab.id);
+        readOnly || await clearWorkingTab(tab.id);
       }
     } catch (e) {
       await reply(!1, null, e instanceof Error ? e.message : String(e));
+    } finally {
+      clearTimeout(watchdog);
     }
   }
   async function collectTabMd(tabId) {

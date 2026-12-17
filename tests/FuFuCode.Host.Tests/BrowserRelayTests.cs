@@ -622,6 +622,91 @@ internal static class BrowserRelayTests
             finally { CleanupTempDir(temp); }
         });
 
+        await RunCaseAsync("11. Command timeout releases gate without deadlock & stale extensionBuild triggers OMP-style reload", async () =>
+        {
+            var temp = CreateTempDir();
+            try
+            {
+                var layout = new AppDataLayout(temp);
+                var devices = new BrowserRelayDeviceStore(layout);
+                devices.ConfigureLegacyCredentials("6677", "tok-resilience");
+                await using var server = new BrowserRelayServer(layout, devices)
+                {
+                    IsExternalBrowserEnabled = () => true,
+                    SitePermissionEvaluator = _ => "allow",
+                    ApprovalHandler = (_, _) => Task.FromResult(true),
+                    CommandTimeoutOverride = TimeSpan.FromMilliseconds(250),
+                    ExpectedExtensionBuildResolver = () => "build-new-002",
+                };
+                Assert(await server.StartAsync(0, IPAddress.Loopback, fallbackRandomPort: true), "server started");
+
+                // 1) Stale extensionBuild with reloadProtocol=1 receives {"t":"reload"} automatically
+                using var staleWs = new ClientWebSocket();
+                staleWs.Options.AddSubProtocol("fufucode");
+                staleWs.Options.AddSubProtocol("tok-resilience");
+                await staleWs.ConnectAsync(new Uri($"ws://127.0.0.1:{server.Port}/api/reverse-browser"), CancellationToken.None);
+                await staleWs.SendAsync(Encoding.UTF8.GetBytes(
+                    "{\"t\":\"handshake\",\"clientId\":\"edge-stale\",\"browser\":\"Edge\",\"browserVersion\":\"MV3\",\"extensionVersion\":\"2.2.0\",\"extensionBuild\":\"build-old-001\",\"reloadProtocol\":1,\"activeUrl\":\"https://example.com\",\"tabCount\":1}"),
+                    WebSocketMessageType.Text, true, CancellationToken.None);
+
+                var buf = new byte[16 * 1024];
+                using var reloadCts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                var reloadRecv = await staleWs.ReceiveAsync(buf, reloadCts.Token);
+                var reloadText = Encoding.UTF8.GetString(buf, 0, reloadRecv.Count);
+                Assert(reloadText.Contains("\"t\":\"reload\"", StringComparison.Ordinal), $"expected reload frame, got {reloadText}");
+
+                using var http = new HttpClient();
+                using var statusReq1 = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{server.Port}/api/status");
+                statusReq1.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "tok-resilience");
+                var statusJson1 = await (await http.SendAsync(statusReq1)).Content.ReadAsStringAsync();
+                Assert(statusJson1.Contains("\"extensionOutdated\":true", StringComparison.Ordinal), $"status should report outdated: {statusJson1}");
+                await staleWs.CloseAsync(WebSocketCloseStatus.NormalClosure, "reloading", CancellationToken.None);
+
+                // 2) Fresh extensionBuild connects cleanly without reload, then hangs command #1 -> times out cleanly -> command #2 succeeds!
+                using var ws = new ClientWebSocket();
+                ws.Options.AddSubProtocol("fufucode");
+                ws.Options.AddSubProtocol("tok-resilience");
+                await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{server.Port}/api/reverse-browser"), CancellationToken.None);
+                await ws.SendAsync(Encoding.UTF8.GetBytes(
+                    "{\"t\":\"handshake\",\"clientId\":\"edge-fresh\",\"browser\":\"Edge\",\"browserVersion\":\"MV3\",\"extensionVersion\":\"2.2.0\",\"extensionBuild\":\"build-new-002\",\"reloadProtocol\":1,\"activeUrl\":\"https://example.com\",\"tabCount\":1}"),
+                    WebSocketMessageType.Text, true, CancellationToken.None);
+                await Task.Delay(60);
+
+                using var statusReq2 = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{server.Port}/api/status");
+                statusReq2.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "tok-resilience");
+                var statusJson2 = await (await http.SendAsync(statusReq2)).Content.ReadAsStringAsync();
+                Assert(statusJson2.Contains("\"extensionOutdated\":false", StringComparison.Ordinal), $"status should report up-to-date: {statusJson2}");
+
+                // Command #1: receive it over WS but intentionally NEVER reply (simulating frozen tab hang)
+                var hungTask = server.ExecuteAsync("state", "{}", "edge-fresh", "agent-1", CancellationToken.None);
+                var cmd1Recv = await ws.ReceiveAsync(buf, CancellationToken.None);
+                var cmd1Text = Encoding.UTF8.GetString(buf, 0, cmd1Recv.Count);
+                Assert(cmd1Text.Contains("\"t\":\"command\"", StringComparison.Ordinal), $"fresh build should get command (not reload), got {cmd1Text}");
+
+                var hungResult = await hungTask;
+                Assert(hungResult.Contains("超时", StringComparison.Ordinal), $"hung command should time out cleanly: {hungResult}");
+
+                // Command #2: must NOT be deadlocked behind command #1
+                var okTask = server.ExecuteAsync("tabs", "{}", "edge-fresh", "agent-1", CancellationToken.None);
+                var cmd2Recv = await ws.ReceiveAsync(buf, CancellationToken.None);
+                using (var doc2 = JsonDocument.Parse(Encoding.UTF8.GetString(buf, 0, cmd2Recv.Count)))
+                {
+                    await ws.SendAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+                    {
+                        t = "result",
+                        id = doc2.RootElement.GetProperty("id").GetString()!,
+                        ok = true,
+                        result = new { ok = true, tabs = Array.Empty<object>() }
+                    })), WebSocketMessageType.Text, true, CancellationToken.None);
+                }
+                var okResult = await okTask;
+                Assert(okResult.Contains("\"ok\":true", StringComparison.Ordinal), $"subsequent command should succeed after timeout: {okResult}");
+
+                await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "ok", CancellationToken.None);
+            }
+            finally { CleanupTempDir(temp); }
+        });
+
         Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");
         if (failed > 0) throw new InvalidOperationException($"BrowserRelayTests failed ({failed} case(s)).");
     }

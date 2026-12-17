@@ -90,14 +90,17 @@ public static class BrowserRelayInstaller
             : new List<string>();
 
         var installsPath = InstallsJsonPath(layout);
-        var extVersion = ReadManifestVersion(sourceDir ?? extTarget);
+        var extDirForMeta = Directory.Exists(extTarget) ? extTarget : (sourceDir ?? extTarget);
+        var extVersion = ReadManifestVersion(extDirForMeta);
+        var extBuild = ReadExtensionBuild(extDirForMeta);
         var installsPayload = new
         {
             hostName = HostName,
             dataRoot = layout.Root,
             extensionId = DefaultExtensionId,
             extensionVersion = extVersion,
-            extensionDirectory = Directory.Exists(extTarget) ? extTarget : (sourceDir ?? extTarget),
+            extensionBuild = extBuild,
+            extensionDirectory = extDirForMeta,
             nativeHostScriptPath = launcherPath,
             nativeHostManifestPath = manifestPath,
             allowedOrigins = origins,
@@ -371,6 +374,24 @@ public static class BrowserRelayInstaller
             var dstFile = Path.Combine(targetDir, rel);
             Directory.CreateDirectory(Path.GetDirectoryName(dstFile)!);
             File.Copy(srcFile, dstFile, overwrite: true);
+        }
+    }
+
+    public static string? ReadExtensionBuild(string? extDir)
+    {
+        if (string.IsNullOrWhiteSpace(extDir)) return null;
+        var metaPath = Path.Combine(extDir, "build-meta.json");
+        if (!File.Exists(metaPath)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(metaPath, Encoding.UTF8));
+            return doc.RootElement.TryGetProperty("build", out var b) && b.ValueKind == JsonValueKind.String
+                ? b.GetString()?.Trim()
+                : null;
+        }
+        catch
+        {
+            return null;
         }
     }
 

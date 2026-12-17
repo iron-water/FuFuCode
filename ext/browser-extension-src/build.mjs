@@ -1,4 +1,5 @@
 import esbuild from "esbuild";
+import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, rmSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -68,4 +69,34 @@ await Promise.all([
   })
 ]);
 
-console.log(`[fufucode-ext] Built lean MV3 extension into ${outDir}`);
+// Stamp deterministic extension build hash (OMP reloadProtocol pattern) so FumoHost detects stale SW caches and auto-reloads.
+const hash = createHash("sha256");
+for (const rel of [
+  "manifest.json",
+  "background.js",
+  "content/overlay.js",
+  "content/dom-agent.js",
+  "content/collector.js",
+  "content/inspect-pro.js",
+  "content/recorder.js",
+  "offscreen.js"
+]) {
+  const full = path.join(outDir, rel);
+  if (existsSync(full)) {
+    hash.update(rel);
+    hash.update("\0");
+    hash.update(readFileSync(full));
+  }
+}
+const buildHash = hash.digest("hex").slice(0, 16);
+const bgPath = path.join(outDir, "background.js");
+const bgBody = readFileSync(bgPath, "utf8");
+const header = `const FUFUCODE_EXT_VERSION = ${JSON.stringify(pkg.version)};\nconst FUFUCODE_EXT_BUILD = ${JSON.stringify(buildHash)};\n`;
+writeFileSync(bgPath, header + bgBody, "utf8");
+writeFileSync(
+  path.join(outDir, "build-meta.json"),
+  JSON.stringify({ version: pkg.version, build: buildHash }, null, 2) + "\n",
+  "utf8"
+);
+
+console.log(`[fufucode-ext] Built lean MV3 extension v${pkg.version} (${buildHash}) into ${outDir}`);

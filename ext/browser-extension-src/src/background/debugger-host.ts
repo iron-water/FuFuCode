@@ -1,6 +1,7 @@
 import { redactHeaders, redactText, redactUrl } from "../shared/redaction";
 import type { DiagnosticConsoleError, DiagnosticNetworkFailure } from "../shared/protocol";
 import { recordDownloadWillBegin } from "./downloads";
+import { DEFAULT_CDP_TIMEOUT_MS, withTimeout } from "./tab-runtime";
 
 export interface ConsoleEntry {
   level: string;
@@ -83,7 +84,11 @@ const pushCapped = <T>(m: Map<number, T[]>, id: number, v: T, cap = 120) => {
 function serializeTab<T>(tabId: number, fn: () => Promise<T>): Promise<T> {
   const prev = tabQueues.get(tabId) ?? Promise.resolve();
   const next = prev.then(fn, fn);
-  tabQueues.set(tabId, next.catch(() => {}));
+  const settled = next.catch(() => {});
+  tabQueues.set(tabId, settled);
+  void settled.then(() => {
+    if (tabQueues.get(tabId) === settled) tabQueues.delete(tabId);
+  });
   return next;
 }
 
@@ -100,6 +105,7 @@ function cleanupTabAttachment(tabId: number) {
 }
 
 export const isDebuggerAttached = (tabId: number) => tabs.has(tabId);
+export const listAttachedDebuggerTabs = (): number[] => [...tabs.keys()];
 
 export const getTabDiagnostics = (tabId: number) => ({
   attached: tabs.has(tabId),
@@ -143,23 +149,42 @@ export function listChildCdpSessions(tabId?: number): ChildCdpSession[] {
   return typeof tabId === "number" ? all.filter((s) => s.tabId === tabId) : all;
 }
 
+const FOREIGN_FRAME_RETRIES_MS = [50, 100, 200, 400];
+
 async function clearForeignExtensionIframes(tabId: number): Promise<number> {
   try {
-    const r = await chrome.scripting.executeScript({
-      target: { tabId },
-      func: () => {
-        let removed = 0;
-        for (const el of Array.from(document.querySelectorAll("iframe"))) {
-          const src = el.getAttribute("src") || "";
-          if (/^chrome-extension:\/\//i.test(src)) {
-            el.remove();
-            removed++;
-          }
+    const r = await withTimeout(
+      chrome.scripting.executeScript({
+        target: { tabId, allFrames: true },
+        injectImmediately: true,
+        args: [chrome.runtime.id],
+        func: (selfId: string) => {
+          let removed = 0;
+          const visit = (root: Document | ShadowRoot) => {
+            const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+            for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+              const el = node as HTMLElement;
+              const tag = el.tagName.toUpperCase();
+              if (tag === "IFRAME" || tag === "FRAME") {
+                const src = el.getAttribute("src") || "";
+                if (src.startsWith("chrome-extension://") && !src.startsWith(`chrome-extension://${selfId}/`)) {
+                  if (tag === "FRAME") el.setAttribute("src", "about:blank");
+                  else if (el.getAttribute("srcdoc") === null) el.setAttribute("srcdoc", "");
+                  el.style.setProperty("display", "none", "important");
+                  removed++;
+                }
+              }
+              if (el.shadowRoot) visit(el.shadowRoot);
+            }
+          };
+          visit(document);
+          return removed;
         }
-        return removed;
-      }
-    });
-    return Number(r?.[0]?.result ?? 0);
+      }),
+      3_000,
+      "clearForeignExtensionIframes"
+    );
+    return (r ?? []).reduce((sum, item) => sum + Number(item?.result ?? 0), 0);
   } catch {
     return 0;
   }
@@ -177,15 +202,19 @@ async function enableBaseCdpDomains(tabId: number, st: TabAttachState) {
   ];
   for (const [method, params] of commands) {
     if (st.domainsEnabled.has(method)) continue;
-    await chrome.debugger.sendCommand(target, method, params).catch(() => {});
+    await withTimeout(chrome.debugger.sendCommand(target, method, params), 4_000, `CDP ${method}`).catch(() => {});
     st.domainsEnabled.add(method);
   }
   if (!st.domainsEnabled.has("Target.setAutoAttach")) {
-    await chrome.debugger.sendCommand(target, "Target.setAutoAttach", {
-      autoAttach: true,
-      waitForDebuggerOnStart: false,
-      flatten: true
-    }).catch(() => {});
+    await withTimeout(
+      chrome.debugger.sendCommand(target, "Target.setAutoAttach", {
+        autoAttach: true,
+        waitForDebuggerOnStart: false,
+        flatten: true
+      }),
+      4_000,
+      "CDP Target.setAutoAttach"
+    ).catch(() => {});
     st.domainsEnabled.add("Target.setAutoAttach");
   }
 }
@@ -207,18 +236,34 @@ export async function acquireDebuggerHolder(
     let st = tabs.get(tabId);
     const target: chrome.debugger.Debuggee = { tabId };
     if (!st) {
+      let attached = false;
       try {
-        await chrome.debugger.attach(target, "1.3");
+        await withTimeout(chrome.debugger.attach(target, "1.3"), DEFAULT_CDP_TIMEOUT_MS, "chrome.debugger.attach");
+        attached = true;
       } catch (e) {
         const raw = e instanceof Error ? e.message : String(e);
-        if (/Another debugger is already attached|different extension|chrome-extension:\/\//i.test(raw)) {
-          if (opts?.clearForeignFrames === true && (await clearForeignExtensionIframes(tabId)) > 0) {
-            await chrome.debugger.attach(target, "1.3").catch(() => {
-              throw new Error(ATTACH_ERROR_HINT);
-            });
-          } else {
-            throw new Error(ATTACH_ERROR_HINT);
+        if (/Another debugger is already attached/i.test(raw)) {
+          // 参照 OMP ownedDebuggerTabs：若实际由本扩展自己残留持有（如 SW 重启后），探活通过即直接接管。
+          const owned = await withTimeout(
+            chrome.debugger.sendCommand(target, "Target.getTargetInfo"),
+            2_000,
+            "CDP Target.getTargetInfo"
+          ).then(() => true).catch(() => false);
+          if (owned) attached = true;
+          else throw new Error(ATTACH_ERROR_HINT);
+        } else if (/different extension|chrome-extension:\/\//i.test(raw)) {
+          if (opts?.clearForeignFrames === true) {
+            for (const delay of FOREIGN_FRAME_RETRIES_MS) {
+              if ((await clearForeignExtensionIframes(tabId)) <= 0) break;
+              await new Promise((r) => setTimeout(r, delay));
+              try {
+                await withTimeout(chrome.debugger.attach(target, "1.3"), DEFAULT_CDP_TIMEOUT_MS, "chrome.debugger.attach");
+                attached = true;
+                break;
+              } catch { /* retry */ }
+            }
           }
+          if (!attached) throw new Error(ATTACH_ERROR_HINT);
         } else {
           throw e instanceof Error ? e : new Error(raw);
         }
@@ -299,8 +344,26 @@ export async function sendCdpCommand<T = unknown>(
     const st = tabs.get(tabId);
     if (st && holder === "automation") scheduleAutomationIdleDetach(tabId, st);
     const target = (opts?.sessionId ? { tabId, sessionId: opts.sessionId } : { tabId }) as chrome.debugger.Debuggee;
-    return (await chrome.debugger.sendCommand(target, method, params)) as T;
+    return (await withTimeout(
+      chrome.debugger.sendCommand(target, method, params),
+      DEFAULT_CDP_TIMEOUT_MS,
+      `CDP ${method}`
+    )) as T;
   });
+}
+
+/**
+ * 唤醒 Edge Sleeping Tabs / Chromium 冻结标签页（不抢窗口焦点）：
+ * 实测冻结标签页会令 chrome.scripting.executeScript 与 tabs.sendMessage 永久挂起，
+ * 而 CDP attach + Page.setWebLifecycleState({ state: "active" }) 可在毫秒级解除冻结。
+ */
+export async function wakeFrozenTabViaCdp(tabId: number): Promise<boolean> {
+  try {
+    await sendCdpCommand(tabId, "Page.setWebLifecycleState", { state: "active" });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function evaluateInTabViaDebugger(tabId: number, expression: string, sessionId?: string) {
