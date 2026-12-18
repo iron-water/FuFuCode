@@ -284,8 +284,12 @@
         <Setter Property="Foreground" Value="{DynamicResource AppTextSecondary}"/>
     </Style>
     <Style Selector="TextBlock.body">
-        <Setter Property="FontSize" Value="14"/>
-        <Setter Property="LineHeight" Value="20"/>
+        <Setter Property="FontSize" Value="{DynamicResource AppFontSizeBody}"/>
+        <Setter Property="LineHeight" Value="{DynamicResource AppLineHeightBody}"/>
+    </Style>
+    <Style Selector="SelectableTextBlock.body">
+        <Setter Property="FontSize" Value="{DynamicResource AppFontSizeBody}"/>
+        <Setter Property="LineHeight" Value="{DynamicResource AppLineHeightBody}"/>
     </Style>
     <Style Selector="TextBlock.bodyStrong">
         <Setter Property="FontSize" Value="14"/>
@@ -336,7 +340,7 @@
         <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
         <Setter Property="Padding" Value="10,6"/>
         <Setter Property="Margin" Value="0,1"/>
-        <Setter Property="MinHeight" Value="40"/>
+        <Setter Property="MinHeight" Value="{DynamicResource AppRowHeight}"/>
         <Setter Property="VerticalContentAlignment" Value="Center"/>
         <Setter Property="Transitions">
             <Transitions>
@@ -847,7 +851,8 @@
 
     <!-- WinUI 选中面用圆角而非方形高亮 -->
     <Style Selector="ListBoxItem">
-        <Setter Property="CornerRadius" Value="4"/>
+        <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
+        <Setter Property="MinHeight" Value="{DynamicResource AppRowHeight}"/>
     </Style>
 
     <!-- ComboBox：下拉项内缩 4 使悬停填充不碰弹层圆角边框 -->
@@ -858,7 +863,7 @@
         <Setter Property="Margin" Value="4,0"/>
         <Setter Property="Padding" Value="8,4"/>
         <Setter Property="MinHeight" Value="32"/>
-        <Setter Property="CornerRadius" Value="4"/>
+        <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
         <Setter Property="VerticalContentAlignment" Value="Center"/>
         <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
     </Style>
@@ -887,7 +892,7 @@
         <Setter Property="Margin" Value="4,0"/>
         <Setter Property="Padding" Value="8,4"/>
         <Setter Property="MinHeight" Value="32"/>
-        <Setter Property="CornerRadius" Value="4"/>
+        <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
     </Style>
     <Style Selector="ContextMenu">
         <Setter Property="Background" Value="{DynamicResource MenuSurfaceBrush}"/>
@@ -899,7 +904,7 @@
         <Setter Property="Margin" Value="4,0"/>
         <Setter Property="Padding" Value="8,4"/>
         <Setter Property="MinHeight" Value="32"/>
-        <Setter Property="CornerRadius" Value="4"/>
+        <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
     </Style>
 
     <!-- CheckBox / RadioButton / ToggleSwitch：选中态走 accent 三档 -->

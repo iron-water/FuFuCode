@@ -55,7 +55,7 @@
     <Setter Property="BorderThickness" Value="1"/>
     <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
     <Setter Property="Padding" Value="16,12"/>
-    <Setter Property="MinHeight" Value="68"/>
+    <Setter Property="MinHeight" Value="{DynamicResource AppCardRowMinHeight}"/>
     <Setter Property="Margin" Value="0"/>
     <!-- 卡片的极轻浮起阴影：让同色系的卡与页底之间有"高一线"的层次。 -->
     <Setter Property="BoxShadow" Value="{DynamicResource FluentCardShadow}"/>
@@ -66,7 +66,7 @@
     </Setter>
   </Style>
   <Style Selector="Border.settingsRow.compact">
-    <Setter Property="MinHeight" Value="48"/>
+    <Setter Property="MinHeight" Value="{DynamicResource AppCardRowCompactMinHeight}"/>
     <Setter Property="Padding" Value="16,8"/>
   </Style>
   <Style Selector="Border.settingsRow.clickable">
@@ -89,7 +89,7 @@
     <Setter Property="BorderThickness" Value="1"/>
     <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
     <Setter Property="Padding" Value="16,12"/>
-    <Setter Property="MinHeight" Value="68"/>
+    <Setter Property="MinHeight" Value="{DynamicResource AppCardRowMinHeight}"/>
     <Setter Property="Margin" Value="0"/>
     <Setter Property="HorizontalAlignment" Value="Stretch"/>
     <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
@@ -261,8 +261,8 @@
   <Style Selector="ListBox.settingsNav ListBoxItem">
     <Setter Property="Padding" Value="0"/>
     <Setter Property="Margin" Value="0,0,0,2"/>
-    <Setter Property="MinHeight" Value="40"/>
-    <Setter Property="CornerRadius" Value="4"/>
+    <Setter Property="MinHeight" Value="{DynamicResource AppRowHeight}"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
     <Setter Property="Background" Value="Transparent"/>
   </Style>
   <!-- 单一 navFill 整行背景层：常态透明，pointerover 染浅（AppListHover）、
@@ -535,6 +535,8 @@
     <Setter Property="BorderBrush" Value="Transparent"/>
     <Setter Property="Background" Value="Transparent"/>
     <Setter Property="Foreground" Value="{DynamicResource AppTextSecondary}"/>
+    <Setter Property="MinHeight" Value="{DynamicResource AppDockTabHeight}"/>
+    <Setter Property="Height" Value="{DynamicResource AppDockTabHeight}"/>
     <Setter Property="Padding" Value="12,4,4,4"/>
     <Setter Property="HorizontalContentAlignment" Value="Left"/>
     <Setter Property="VerticalContentAlignment" Value="Center"/>

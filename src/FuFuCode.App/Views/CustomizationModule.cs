@@ -22,7 +22,6 @@ internal sealed class CustomizationModule(IMainWindowShell shell)
 {
     private readonly IMainWindowShell _shell = shell;
 
-    private Styles? _customStyles;
     private readonly Dictionary<string, object?> _fluentColorOverrides = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<TextBlock>> _statusLabels = new(StringComparer.Ordinal);
     internal DispatcherTimer StatusTimer { get; } = new() { Interval = TimeSpan.FromSeconds(1) };
@@ -177,23 +176,8 @@ internal sealed class CustomizationModule(IMainWindowShell shell)
         _shell.Window.Resources["UiShowUserNames"] = settings.ShowUserNames; _shell.Window.Resources["UiShowAssistantNames"] = settings.ShowAssistantNames;
         _shell.Window.Resources["UiShowAvatars"] = settings.ShowAvatars; _shell.Window.Resources["UiShowMessageTimes"] = settings.ShowMessageTimes;
         _shell.Window.Resources["UiShowChangeSummary"] = settings.ShowChangeSummary; _shell.Window.Resources["UiShowArtifactSummary"] = settings.ShowArtifactSummary;
-        if (_customStyles is not null) _shell.Window.Styles.Remove(_customStyles);
-        _customStyles = new Styles();
-        Add(s => s.OfType<TextBlock>().Class("body"), TextBlock.FontSizeProperty, settings.FontSize);
-        Add(s => s.OfType<SelectableTextBlock>().Class("body"), TextBlock.FontSizeProperty, settings.FontSize);
-        Add(s => s.OfType<Button>(), TemplatedControl.CornerRadiusProperty, new CornerRadius(settings.Corner));
-        foreach (var buttonClass in new[] { "iconButton", "subtle", "accent", "dockTab" })
-            Add(s => s.OfType<Button>().Class(buttonClass), TemplatedControl.CornerRadiusProperty, new CornerRadius(settings.Corner));
-        // Fluent 页签的选中态是左上直角描边，圆角会把描边拐成弧线；只对这一类按钮压回直角。
-        Add(s => s.OfType<Button>().Class("fluentDockTab"), TemplatedControl.CornerRadiusProperty, new CornerRadius(0));
-        Add(s => s.OfType<TextBox>(), TemplatedControl.CornerRadiusProperty, new CornerRadius(settings.Corner));
-        Add(s => s.OfType<ComboBox>(), TemplatedControl.CornerRadiusProperty, new CornerRadius(settings.Corner));
-        Add(s => s.OfType<Border>().Class("userBubble"), Border.CornerRadiusProperty, new CornerRadius(settings.Corner));
-        Add(s => s.OfType<Button>().Class("dockTab"), TemplatedControl.MinHeightProperty, settings.RowHeight - 2);
-        Add(s => s.OfType<Button>().Class("dockTab"), TemplatedControl.HeightProperty, settings.RowHeight - 2);
-        Add(s => s.OfType<ListBoxItem>(), TemplatedControl.MinHeightProperty, settings.RowHeight);
-        _shell.Window.Styles.Add(_customStyles);
-        FuFuCode.Core.Diagnostics.StartupProbe.Mark("custom.styles", "custom styles rebuilt");
+        ApplyDesignTokenOverrides(settings);
+        FuFuCode.Core.Diagnostics.StartupProbe.Mark("custom.styles", "design tokens updated");
         _shell.Window.Classes.Set("fluentWorkbench", true);
         ApplyFluentColorOverrides(settings);
         FuFuCode.Core.Diagnostics.StartupProbe.Mark("custom.skin", "window skin applied");
@@ -211,9 +195,36 @@ internal sealed class CustomizationModule(IMainWindowShell shell)
         FuFuCode.Core.Diagnostics.StartupProbe.Mark("custom.actions", "action surfaces rebuilt");
         _shell.ApplyWorkspaceLayout();
         FuFuCode.Core.Diagnostics.StartupProbe.Mark("custom.layout", "workspace layout applied");
+    }
 
-        void Add(Func<Selector?, Selector> selector, AvaloniaProperty property, object value)
-        { var style = new Style(selector); style.Setters.Add(new Setter(property, value)); _customStyles.Add(style); }
+    /// <summary>用户定制只改写语义资源令牌（DesignTokens），不再按控件类型注入运行时样式。</summary>
+    private void ApplyDesignTokenOverrides(WorkbenchAppearance settings)
+    {
+        var (smallRadius, controlRadius, cardRadius, overlayRadius) = settings.Radius switch
+        {
+            "none" => (0.0, 0.0, 0.0, 0.0),
+            "high" => (2.0, 8.0, 12.0, 12.0),
+            _ => (2.0, 4.0, 8.0, 8.0),
+        };
+        var lineHeight = Math.Abs(settings.FontSize - 14.0) < 0.01
+            ? 20.0
+            : Math.Ceiling(settings.FontSize * 1.5 / 2.0) * 2.0;
+        var (rowMinHeight, rowCompactMinHeight) = settings.Density switch
+        {
+            "compact" => (48.0, 40.0),
+            "airy" => (76.0, 56.0),
+            _ => (68.0, 48.0),
+        };
+        _shell.Window.Resources["AppFontSizeBody"] = settings.FontSize;
+        _shell.Window.Resources["AppLineHeightBody"] = lineHeight;
+        _shell.Window.Resources["AppRadiusSmall"] = new CornerRadius(smallRadius);
+        _shell.Window.Resources["ControlCornerRadius"] = new CornerRadius(controlRadius);
+        _shell.Window.Resources["AppCornerCard"] = new CornerRadius(cardRadius);
+        _shell.Window.Resources["OverlayCornerRadius"] = new CornerRadius(overlayRadius);
+        _shell.Window.Resources["AppRowHeight"] = settings.RowHeight;
+        _shell.Window.Resources["AppDockTabHeight"] = Math.Max(24.0, settings.RowHeight - 2.0);
+        _shell.Window.Resources["AppCardRowMinHeight"] = rowMinHeight;
+        _shell.Window.Resources["AppCardRowCompactMinHeight"] = rowCompactMinHeight;
     }
     internal void BuildActionSurfaces(WorkbenchAppearance settings)
     {
