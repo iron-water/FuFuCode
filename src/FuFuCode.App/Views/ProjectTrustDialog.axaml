@@ -9,7 +9,7 @@
   <Grid RowDefinitions="Auto,*,Auto">
     <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="10" Margin="24,20,24,4">
       <PathIcon Data="{StaticResource Icon.ShieldCheckmark}" Width="20" Height="20"
-                VerticalAlignment="Center" Foreground="{DynamicResource AppAccentText}"/>
+                VerticalAlignment="Center" Foreground="{DynamicResource AppTextPrimary}"/>
       <TextBlock Classes="subtitle" Text="是否信任此项目？"
                  VerticalAlignment="Center" />
     </StackPanel>

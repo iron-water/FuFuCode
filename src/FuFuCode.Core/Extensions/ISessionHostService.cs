@@ -10,7 +10,8 @@ public sealed record SessionListEntry(
     bool IsResumable,
     int MessageCount = 0,
     string? Preview = null,
-    string? ParentSessionId = null);
+    string? ParentSessionId = null,
+    bool IsRunning = false);
 
 /// <summary>当前项目活跃与可恢复会话快照（按 <see cref="SessionAttention"/> 与 <see cref="SessionAttentionCatalog.OrderForAttention"/> 口径）。</summary>
 public sealed record SessionHostSnapshot(

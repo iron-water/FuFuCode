@@ -60,7 +60,7 @@ internal sealed partial class LabmenView
 
         _inspectorInboxHint.Classes.Add("card");
         _inspectorInboxHint.Padding = new Thickness(10, 8);
-        _inspectorInboxHint.Bind(Border.BorderBrushProperty, new DynamicResourceExtension("AppAccent"));
+        _inspectorInboxHint.Bind(Border.BorderBrushProperty, new DynamicResourceExtension("CardStrokeColorDefaultBrush"));
         _inspectorInboxHint.BorderThickness = new Thickness(1);
         var openInboxBtn = ButtonFor("打开侧栏收件箱", OpenInboxAsync);
         openInboxBtn.Classes.Add("subtle");

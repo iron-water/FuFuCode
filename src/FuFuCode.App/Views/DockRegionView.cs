@@ -344,7 +344,7 @@ internal sealed class DockRegionView : UserControl
                 };
                 var stroke = new Border { BorderThickness = strokeThickness, CornerRadius = new CornerRadius(0),
                     IsHitTestVisible = false, Opacity = 0, ZIndex = 1, Margin = new Thickness(0, 1, 0, 1) };
-                stroke.Bind(Border.BorderBrushProperty, new DynamicResourceExtension("AppAccent"));
+                stroke.Bind(Border.BorderBrushProperty, new DynamicResourceExtension("SystemControlFocusVisualPrimaryBrush"));
                 Grid.SetColumnSpan(stroke, 2);
                 row.Children.Add(stroke);
                 _strokes.Add(id, stroke);

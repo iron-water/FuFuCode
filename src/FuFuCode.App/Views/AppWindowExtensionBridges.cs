@@ -467,6 +467,14 @@ internal sealed class AppWindowExtensionBridges : IDisposable
                 cards.Where(c => (c.Resumable || string.Equals(c.Record.Id, current.Id, StringComparison.Ordinal)) &&
                                  SessionAttention.IsOwnProject(c.Record, project)),
                 current.Id);
+            var runningIds = new HashSet<string>(StringComparer.Ordinal);
+            if (host.Current.Remote.State.Busy || shell.ViewModel?.Input.IsTurnActive == true)
+                runningIds.Add(current.Id);
+            foreach (var bg in shell.BackgroundHosts)
+            {
+                if (bg.HasLiveSession && bg.Current.Remote.State.Busy)
+                    runningIds.Add(bg.Current.Session.Id);
+            }
             var entries = ordered.Select(c => new SessionListEntry(
                 c.Record.Id,
                 SessionTitles.Display(c.Record),
@@ -476,7 +484,8 @@ internal sealed class AppWindowExtensionBridges : IDisposable
                 c.Resumable,
                 c.Summary.Count,
                 c.Summary.Preview,
-                c.Record.ParentSessionId)).ToArray();
+                c.Record.ParentSessionId,
+                runningIds.Contains(c.Record.Id))).ToArray();
             return new SessionHostSnapshot(project.Path, current.Id, entries);
         }
 

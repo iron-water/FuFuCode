@@ -154,24 +154,24 @@ internal sealed class CustomizationModule(IMainWindowShell shell)
             (byte)(from.R + (to.R - from.R) * amount),
             (byte)(from.G + (to.G - from.G) * amount),
             (byte)(from.B + (to.B - from.B) * amount));
-        foreach (var key in new[] { "AccentFillColorDefaultBrush", "SystemControlBackgroundAccentBrush", "SystemControlForegroundAccentBrush", "SystemControlHighlightAccentBrush", "SystemControlHighlightAltAccentBrush", "SystemControlRevealFocusVisualBrush", "TextControlBorderBrushFocused", "TabItemHeaderSelectedPipeFill", "AccentButtonBackground" })
+        foreach (var key in new[] { "AccentFillColorDefaultBrush", "SystemControlBackgroundAccentBrush", "SystemControlForegroundAccentBrush", "SystemControlHighlightAccentBrush", "SystemControlHighlightAltAccentBrush", "AccentButtonBackground" })
             _shell.Window.Resources[key] = new SolidColorBrush(fill);
         _shell.Window.Resources["AccentTextFillColorPrimaryBrush"] = new SolidColorBrush(textFill);
         _shell.Window.Resources["AccentFillColorSecondaryBrush"] = new SolidColorBrush(AccentColor(darkTheme ? "SystemAccentColorLight1" : "SystemAccentColorDark1"));
         _shell.Window.Resources["AccentFillColorTertiaryBrush"] = new SolidColorBrush(darkTheme ? accent : AccentColor("SystemAccentColorDark2"));
         _shell.Window.Resources["AccentButtonForeground"] = new SolidColorBrush(contrast);
-        _shell.Window.Resources["AppUserBubble"] = new SolidColorBrush(fill, darkTheme ? .42 : .26);
+        // 2026-12-19：主题色仅用于确认/发送等主操作实心按钮及勾选/开关/小指示条；
+        // 气泡、聚焦外框、diff 新增绿与卡片边框均回到中性或各自语义色。
+        _shell.Window.Resources["AppUserBubble"] = new SolidColorBrush(darkTheme ? Color.FromArgb(0x14, 255, 255, 255) : Color.FromArgb(0x0D, 0, 0, 0));
+        _shell.Window.Resources["SystemControlRevealFocusVisualBrush"] = new SolidColorBrush(darkTheme ? Colors.White : Colors.Black);
+        _shell.Window.Resources["TextControlBorderBrushFocused"] = new SolidColorBrush(darkTheme ? Color.FromArgb(0x40, 255, 255, 255) : Color.FromArgb(0x40, 0, 0, 0));
+        _shell.Window.Resources["TabItemHeaderSelectedPipeFill"] = new SolidColorBrush(darkTheme ? Colors.White : Colors.Black);
         _shell.Window.Resources["SystemAccentColor"] = accent;
         _shell.Window.Resources["AppAccent"] = new SolidColorBrush(fill);
         _shell.Window.Resources["AppAccentText"] = new SolidColorBrush(textFill);
         _shell.Window.Resources["AppAccentForeground"] = new SolidColorBrush(contrast);
         _shell.Window.Resources["AppAccentSubtle"] = new SolidColorBrush(Color.FromArgb(30, accent.R, accent.G, accent.B));
-        // 变更 diff 的新增色跟随主题强调色：行内文字用强调色本身，整行色块用同色低透明度叠加。
-        _shell.Window.Resources["AppDiffAddedForeground"] = new SolidColorBrush(fill);
-        _shell.Window.Resources["AppDiffAddedBackground"] = new SolidColorBrush(Color.FromArgb(0x22, accent.R, accent.G, accent.B));
-        _shell.Window.Resources["AppDiffAddedStrong"] = new SolidColorBrush(Color.FromArgb(0x4A, accent.R, accent.G, accent.B));
-        // 卡片描边用强调色线：比中性描边更容易区分卡与卡，又不抢正文。
-        _shell.Window.Resources["AppAccentBorder"] = new SolidColorBrush(Color.FromArgb(170, accent.R, accent.G, accent.B));
+        _shell.Window.Resources["AppAccentBorder"] = new SolidColorBrush(darkTheme ? Color.FromArgb(0x26, 255, 255, 255) : Color.FromArgb(0x24, 0, 0, 0));
         _shell.Window.Resources["UiUserName"] = settings.UserName; _shell.Window.Resources["UiAssistantName"] = settings.AssistantName;
         _shell.Window.Resources["UiShowUserNames"] = settings.ShowUserNames; _shell.Window.Resources["UiShowAssistantNames"] = settings.ShowAssistantNames;
         _shell.Window.Resources["UiShowAvatars"] = settings.ShowAvatars; _shell.Window.Resources["UiShowMessageTimes"] = settings.ShowMessageTimes;

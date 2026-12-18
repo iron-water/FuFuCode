@@ -9,6 +9,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
+using Avalonia.Media;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using FuFuCode.App.Abstractions;
@@ -32,6 +33,9 @@ internal sealed class DockWorkspace(IMainWindowShell shell)
 
 
     private bool _applyingWorkspaceLayout;
+    private TranslateTransform? _centralOffset;
+    private IDisposable? _centralSettleAnimation;
+    private EventHandler? _centralPinHandler;
 
     /// <summary>下一次布局是否由用户主动开关触发；只有这种布局才做宽度动画。</summary>
     internal bool AnimateNextLayout { get; set; }
@@ -258,23 +262,138 @@ internal sealed class DockWorkspace(IMainWindowShell shell)
         SaveWorkspaceDimensions();
     }
 
+    private void ClearCentralPin(bool resetOffset)
+    {
+        if (_centralPinHandler is { } handler)
+        {
+            _shell.ShellGrid.LayoutUpdated -= handler;
+            _centralPinHandler = null;
+        }
+        _centralSettleAnimation?.Dispose();
+        _centralSettleAnimation = null;
+        if (resetOffset && _centralOffset is not null)
+        {
+            _centralOffset.X = 0;
+            _centralOffset.Y = 0;
+        }
+    }
+
+    private TranslateTransform EnsureCentralOffset()
+    {
+        if (_centralOffset is not null)
+        {
+            if (ReferenceEquals(_shell.PageHost.RenderTransform, _centralOffset)) return _centralOffset;
+            if (_shell.PageHost.RenderTransform is TransformGroup existingGroup && existingGroup.Children.Contains(_centralOffset))
+                return _centralOffset;
+        }
+        var offset = new TranslateTransform();
+        switch (_shell.PageHost.RenderTransform)
+        {
+            case null:
+                _shell.PageHost.RenderTransform = offset;
+                break;
+            case Transform existing:
+                _shell.PageHost.RenderTransform = new TransformGroup { Children = { existing, offset } };
+                break;
+            default:
+                _shell.PageHost.RenderTransform = offset;
+                break;
+        }
+        _centralOffset = offset;
+        return offset;
+    }
+
+    /// <summary>
+    /// 侧栏收起期间锁死中央区域的视觉位置与宽高（不动一像素）；
+    /// 待全部停靠区动画完全结束后，再经 Motion.Slow（250ms Decelerate）缓缓归位扩展。
+    /// </summary>
     private void FreezeCentralLayoutDuringDockMotion()
     {
         if (Views.Motion.Reduced || MemoryProfile.DisableVisualEffects || _shell.PageHost.Bounds.Width <= 0) return;
+        if (_shell.PageHost.Parent is not Control cell) return;
+
         var generation = ++_shell.DockContentFreezeGeneration;
-        _shell.PageHost.Width = _shell.PageHost.Bounds.Width;
-        _shell.PageHost.Height = _shell.PageHost.Bounds.Height;
+        var currentOrigin = _shell.PageHost.TranslatePoint(default, _shell.ShellGrid);
+        var startWidth = _shell.PageHost.Bounds.Width;
+        var startHeight = _shell.PageHost.Bounds.Height;
+        ClearCentralPin(resetOffset: false);
+
+        var offset = EnsureCentralOffset();
+        var startX = currentOrigin?.X ?? 0;
+        var startY = currentOrigin?.Y ?? 0;
+
+        _shell.PageHost.Width = startWidth;
+        _shell.PageHost.Height = startHeight;
         _shell.PageHost.HorizontalAlignment = HorizontalAlignment.Left;
         _shell.PageHost.VerticalAlignment = VerticalAlignment.Top;
-        DispatcherTimer.RunOnce(Release, Views.Motion.Slow);
-        void Release()
+
+        void Pin()
+        {
+            if (generation != _shell.DockContentFreezeGeneration) return;
+            if (cell.TranslatePoint(default, _shell.ShellGrid) is not { } cellOrigin) return;
+            // 仅在侧栏收起（cellOrigin 向左/上移动）时反向补偿，让中央区域纹丝不动；
+            // 展开时不把中央区域推到侧栏下方。
+            offset.X = cellOrigin.X < startX ? startX - cellOrigin.X : 0;
+            offset.Y = cellOrigin.Y < startY ? startY - cellOrigin.Y : 0;
+        }
+
+        _centralPinHandler = (_, _) => Pin();
+        _shell.ShellGrid.LayoutUpdated += _centralPinHandler;
+        Pin();
+
+        DispatcherTimer.RunOnce(WaitForDockFinish, TimeSpan.FromMilliseconds(16));
+
+        void WaitForDockFinish()
         {
             if (generation != _shell.DockContentFreezeGeneration) return;
             if (LeftDockMotion.IsAnimating || RightDockMotion.IsAnimating || BottomDockMotion.IsAnimating)
             {
-                DispatcherTimer.RunOnce(Release, TimeSpan.FromMilliseconds(16));
+                Pin();
+                DispatcherTimer.RunOnce(WaitForDockFinish, TimeSpan.FromMilliseconds(16));
                 return;
             }
+
+            if (_centralPinHandler is { } handler)
+            {
+                _shell.ShellGrid.LayoutUpdated -= handler;
+                _centralPinHandler = null;
+            }
+            Pin();
+
+            var targetWidth = cell.Bounds.Width;
+            var targetHeight = cell.Bounds.Height;
+            var fromX = offset.X;
+            var fromY = offset.Y;
+            var fromWidth = startWidth;
+            var fromHeight = startHeight;
+
+            if (targetWidth <= 0 || targetHeight <= 0 ||
+                (Math.Abs(fromX) < 0.5 && Math.Abs(fromY) < 0.5 &&
+                 Math.Abs(targetWidth - fromWidth) < 0.5 && Math.Abs(targetHeight - fromHeight) < 0.5))
+            {
+                FinishSettle();
+                return;
+            }
+
+            _centralSettleAnimation = Views.Motion.AnimateValue(0, 1, Views.Motion.Slow, t =>
+            {
+                if (generation != _shell.DockContentFreezeGeneration) return;
+                offset.X = fromX * (1 - t);
+                offset.Y = fromY * (1 - t);
+                _shell.PageHost.Width = fromWidth + (targetWidth - fromWidth) * t;
+                _shell.PageHost.Height = fromHeight + (targetHeight - fromHeight) * t;
+            }, () =>
+            {
+                if (generation != _shell.DockContentFreezeGeneration) return;
+                FinishSettle();
+            }, frameOwner: _shell.Window, easing: Views.Motion.Decelerate);
+        }
+
+        void FinishSettle()
+        {
+            _centralSettleAnimation = null;
+            offset.X = 0;
+            offset.Y = 0;
             _shell.PageHost.ClearValue(Layoutable.WidthProperty);
             _shell.PageHost.ClearValue(Layoutable.HeightProperty);
             _shell.PageHost.ClearValue(Layoutable.HorizontalAlignmentProperty);

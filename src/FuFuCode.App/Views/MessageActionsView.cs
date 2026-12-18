@@ -72,11 +72,11 @@ public sealed class MessageActionsView : UserControl
         _fork = WorkbenchUi.IconButton("Branch", "从此消息分叉");
         _retry = WorkbenchUi.IconButton("ArrowClockwise", "分叉并重试");
 
-        SetColor(_copy, "AppAccent");
-        SetColor(_quote, "AppAccent");
-        SetColor(_fork, "AppAccent");
-        SetColor(_retry, "AppEmphasis");
-        SetColor(_edit, "AppAccent");
+        SetColor(_copy, "AppTextSecondary");
+        SetColor(_quote, "AppTextSecondary");
+        SetColor(_fork, "AppTextSecondary");
+        SetColor(_retry, "AppTextSecondary");
+        SetColor(_edit, "AppTextSecondary");
 
         _usage = new TextBlock { Classes = { "meta", "numeric" }, VerticalAlignment = VerticalAlignment.Center, IsVisible = false };
         _model = new TextBlock { Classes = { "meta" }, VerticalAlignment = VerticalAlignment.Center, IsVisible = false };

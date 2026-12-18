@@ -23,7 +23,7 @@
   </Style>
   <Style Selector="TextBox.searchInput:focus /template/ Border#PART_BorderElement, TextBox.searchInput:focus-within /template/ Border#PART_BorderElement">
     <Setter Property="Background" Value="{DynamicResource ControlFillColorInputActiveBrush}"/>
-    <Setter Property="BorderBrush" Value="{DynamicResource AppAccent}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource SystemControlFocusVisualPrimaryBrush}"/>
     <Setter Property="BorderThickness" Value="1,1,1,2"/>
   </Style>
   <Style Selector="TextBox.searchInput:disabled /template/ Border#PART_BorderElement">

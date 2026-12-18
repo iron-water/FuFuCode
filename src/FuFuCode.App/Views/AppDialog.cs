@@ -33,7 +33,7 @@ internal static class AppDialog
     {
         var glyph = new PathIcon { Width = 20, Height = 20, VerticalAlignment = VerticalAlignment.Center };
         Infrastructure.IconResources.Apply(glyph, iconResourceKey);
-        glyph.Bind(PathIcon.ForegroundProperty, new DynamicResourceExtension("AppAccentText"));
+        glyph.Bind(PathIcon.ForegroundProperty, new DynamicResourceExtension("AppTextPrimary"));
 
         var texts = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
         texts.Children.Add(new TextBlock { Text = title, Classes = { "subtitle" } });

@@ -117,7 +117,7 @@
                       </Border>
                     </Grid>
                     <Border Grid.Column="1" Classes="avatar" AutomationProperties.AutomationId="MSG-USER-AVATAR" Width="24" Height="24" CornerRadius="12" VerticalAlignment="Top" IsVisible="{DynamicResource UiShowAvatars}"
-                            Background="{DynamicResource AppAccentSubtle}">
+                            Background="{DynamicResource ControlFillColorSecondaryBrush}">
                       <PathIcon Data="{StaticResource Icon.Person}" Width="16" Height="16"/>
                     </Border>
                   </Grid>
@@ -135,7 +135,7 @@
                 <Grid Margin="0,6" ColumnDefinitions="Auto,*">
                   <Border Grid.Column="0" Classes="avatar" AutomationProperties.AutomationId="MSG-ASSISTANT-AVATAR" Width="28" Height="28" CornerRadius="14" IsVisible="{DynamicResource UiShowAvatars}"
                           VerticalAlignment="Top" Margin="0,2,0,0"
-                          Background="{DynamicResource AppAccentSubtle}">
+                          Background="{DynamicResource ControlFillColorSecondaryBrush}">
                     <PathIcon Data="{StaticResource Icon.Sparkle}" Width="16" Height="16"/>
                   </Border>
                   <StackPanel Grid.Column="1" Margin="12,0,0,0" AutomationProperties.AutomationId="MSG-ASSISTANT-BUBBLE">
@@ -670,7 +670,7 @@
           </Border>
 
           <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding Input.HasReferenceContext}" Margin="0,0,0,4">
-            <Border Classes="turnSummary" Margin="0" Padding="10,2,0,2" BorderBrush="{DynamicResource AppAccent}">
+            <Border Classes="turnSummary" Margin="0" Padding="10,2,0,2" BorderBrush="{DynamicResource ControlStrokeColorSecondaryBrush}">
               <TextBlock Text="{Binding Input.ReferenceContext}" Classes="caption" TextTrimming="CharacterEllipsis" MaxLines="2" TextWrapping="Wrap"/>
             </Border>
             <Button Grid.Column="1" Classes="iconButton toolButton" VerticalAlignment="Top" Command="{Binding Input.ClearReferenceCommand}" AutomationProperties.Name="移除引用">
@@ -786,7 +786,7 @@
                           <Setter Property="CornerRadius" Value="4"/>
                         </Style>
                         <Style Selector="Border.modelChoiceOutline.confirmed">
-                          <Setter Property="BorderBrush" Value="{DynamicResource AppAccent}"/>
+                          <Setter Property="BorderBrush" Value="{DynamicResource SystemControlFocusVisualPrimaryBrush}"/>
                         </Style>
                         <Style Selector="Border.keywordChip">
                           <Setter Property="Background" Value="Transparent"/>
@@ -862,7 +862,7 @@
                                             CommandParameter="{Binding}">
                                       <Panel>
                                         <PathIcon Data="{StaticResource Icon.PinFilled}" Width="12" Height="12"
-                                                  Foreground="{DynamicResource AppAccent}" IsVisible="{Binding IsPinned}"/>
+                                                  Foreground="{DynamicResource AppTextPrimary}" IsVisible="{Binding IsPinned}"/>
                                         <PathIcon Data="{StaticResource Icon.Pin}" Width="12" Height="12"
                                                   Foreground="{DynamicResource AppTextPrimary}" IsVisible="{Binding !IsPinned}"/>
                                       </Panel>

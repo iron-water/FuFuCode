@@ -385,13 +385,13 @@ public partial class ChatPage
             Width = 34, Height = 34, CornerRadius = new Avalonia.CornerRadius(8),
             VerticalAlignment = VerticalAlignment.Top,
         };
-        tile.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("AppAccentSubtle"));
+        tile.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("ControlFillColorSecondaryBrush"));
         tile.Child = BindIcon(new PathIcon
         {
             Width = 16, Height = 16,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
-        }, iconKey, "AppAccentText");
+        }, iconKey, "AppTextPrimary");
 
         // 统一字阶：行标题 13 归入 14（正文级）。
         var caption = new TextBlock { Text = title, FontSize = 14, FontWeight = Avalonia.Media.FontWeight.SemiBold };

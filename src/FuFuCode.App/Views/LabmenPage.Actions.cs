@@ -112,7 +112,7 @@ internal sealed partial class LabmenView
     }
 
     private static string ReviewTone(PendingAction pending) => pending.Command is { Action: "delete" } or { Action: "lifetime", Body: "cancel" }
-        ? "AppCriticalForeground" : "AppAccentText";
+        ? "AppCriticalForeground" : "AppTextPrimary";
 
     private Task Review(PendingAction pending, string confirmText, string message)
     {

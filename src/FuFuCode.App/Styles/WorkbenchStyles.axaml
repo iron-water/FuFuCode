@@ -211,7 +211,7 @@
   </Style>
   <Style Selector="TextBox.dialogInput:focus /template/ Border#PART_BorderElement">
     <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
-    <Setter Property="BorderBrush" Value="{DynamicResource AppAccent}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource ControlStrokeColorSecondaryBrush}"/>
     <Setter Property="BorderThickness" Value="1"/>
   </Style>
   <!-- 设置行内输入框/下拉保留 Fluent 外描边（用户 2026-12-19 明确要求恢复组件外框）。 -->
@@ -222,7 +222,7 @@
   </Style>
   <Style Selector="Border.settingsRow TextBox:focus /template/ Border#PART_BorderElement">
     <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
-    <Setter Property="BorderBrush" Value="{DynamicResource AppAccent}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource ControlStrokeColorSecondaryBrush}"/>
     <Setter Property="BorderThickness" Value="1"/>
   </Style>
   <Style Selector="Border.settingsRow TextBox:pointerover /template/ Border#PART_BorderElement">
@@ -615,8 +615,8 @@
     <Setter Property="IsHitTestVisible" Value="True"/>
   </Style>
   <Style Selector="Border.dockDropTarget">
-    <Setter Property="BorderBrush" Value="{DynamicResource AppAccent}"/>
-    <Setter Property="Background" Value="{DynamicResource AppAccentSubtle}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource SystemControlFocusVisualPrimaryBrush}"/>
+    <Setter Property="Background" Value="{DynamicResource AppListSelected}"/>
   </Style>
   <Style Selector="TextBlock.dockEmpty">
     <Setter Property="Foreground" Value="{DynamicResource AppTextDim}"/>
@@ -636,7 +636,7 @@
     <Setter Property="Background" Value="{DynamicResource AppListSelected}"/>
   </Style>
   <Style Selector="Button.toolButton.active PathIcon">
-    <Setter Property="Foreground" Value="{DynamicResource AppAccentText}"/>
+    <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
   </Style>
 
   <!-- Expander 精修：贴 WinUI 的紧凑 disclosure，头部去闭合边框、
@@ -906,9 +906,9 @@
   <Style Selector="Border.sessionIsland PathIcon">
     <Setter Property="Foreground" Value="{DynamicResource AppTextDim}"/>
   </Style>
-  <!-- 状态圆点：语义色（accent 运行 / 灰空闲 / critical 失败）；呼吸动效由 SessionIsland 受 Motion.Reduced 与 IsActive 门控。 -->
+  <!-- 状态圆点：中性色表达运行（不用主题色）；呼吸动效由 SessionIsland 受 Motion.Reduced 与 IsActive 门控。 -->
   <Style Selector="Border.sessionIsland Border.running">
-    <Setter Property="Background" Value="{DynamicResource AppAccent}"/>
+    <Setter Property="Background" Value="{DynamicResource AppTextPrimary}"/>
   </Style>
   <Style Selector="Border.sessionIsland Border.idle">
     <Setter Property="Background" Value="{DynamicResource AppTextDim}"/>
@@ -938,7 +938,7 @@
     <Setter Property="RenderTransform" Value="scale(1.08)"/>
   </Style>
   <Style Selector="Border.islandSatellite TextBlock">
-    <Setter Property="Foreground" Value="{DynamicResource AppAccentText}"/>
+    <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
   </Style>
   <!-- 展开面板：MenuSurfaceBrush + AppCardStroke + OverlayCornerRadius + FluentFlyoutShadow。 -->
   <Style Selector="Border.islandPanel">
@@ -965,7 +965,7 @@
   </Style>
   <!-- 状态卡占位点：呼吸动效由 SessionIsland 受 Motion.Reduced 与 IsActive 门控。 -->
   <Style Selector="Border.islandStatusDot.running">
-    <Setter Property="Background" Value="{DynamicResource AppAccent}"/>
+    <Setter Property="Background" Value="{DynamicResource AppTextPrimary}"/>
   </Style>
   <Style Selector="Border.islandStatusDot.idle">
     <Setter Property="Background" Value="{DynamicResource AppTextDim}"/>
@@ -1176,7 +1176,7 @@
   </Style>
   <Style Selector="Border.turnSummary">
     <Setter Property="Background" Value="Transparent"/>
-    <Setter Property="BorderBrush" Value="{DynamicResource AppAccent}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource ControlStrokeColorSecondaryBrush}"/>
     <Setter Property="BorderThickness" Value="2,0,0,0"/>
     <Setter Property="Padding" Value="12,4,0,4"/>
     <Setter Property="Margin" Value="0,10,0,0"/>
@@ -1186,7 +1186,7 @@
     <Setter Property="VerticalContentAlignment" Value="Center"/>
   </Style>
   <Style Selector="Border.toolGroupCard:focus-within, Border.thinkingBlock:focus-within">
-    <Setter Property="BorderBrush" Value="{DynamicResource AppAccent}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource SystemControlFocusVisualPrimaryBrush}"/>
     <Setter Property="BorderThickness" Value="1"/>
   </Style>
   <Style Selector="Border.toolGroupCard">
@@ -1223,7 +1223,7 @@
   </Style>
   <Style Selector="Border.toolCard">
     <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
-    <Setter Property="BorderBrush" Value="{DynamicResource AppAccentBorder}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}"/>
     <Setter Property="BorderThickness" Value="1"/>
     <Setter Property="CornerRadius" Value="{DynamicResource OverlayCornerRadius}"/>
   </Style>
@@ -1261,7 +1261,7 @@
     <Setter Property="Opacity" Value="1"/>
   </Style>
   <Style Selector="Button.rulerTick.pinned TextBlock">
-    <Setter Property="Foreground" Value="{DynamicResource AppAccent}"/>
+    <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
     <Setter Property="FontWeight" Value="SemiBold"/>
   </Style>
 
@@ -1400,7 +1400,7 @@
     <Setter Property="VerticalAlignment" Value="Center"/>
   </Style>
   <Style Selector="TextBlock.additions">
-    <Setter Property="Foreground" Value="{DynamicResource AppAccent}"/>
+    <Setter Property="Foreground" Value="{DynamicResource AppDiffAddedForeground}"/>
     <Setter Property="VerticalAlignment" Value="Center"/>
   </Style>
   <Style Selector="TextBlock.deletions">
@@ -1443,7 +1443,7 @@
   </Style>
   <Style Selector="Button.accentSwatch.selected">
     <Setter Property="BorderThickness" Value="2"/>
-    <Setter Property="BorderBrush" Value="{DynamicResource AppAccent}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource SystemControlFocusVisualPrimaryBrush}"/>
   </Style>
 
   <!-- Labmen 拓扑命令栏（沿用旧 Graph Office 功能区布局）：分组带底部标题，组间发丝竖线；可停靠顶部或底部。 -->
@@ -1524,13 +1524,13 @@
   </Style>
   <Style Selector="Button.labmenNode:pointerover /template/ ContentPresenter#PART_ContentPresenter">
     <Setter Property="Background" Value="{DynamicResource AppCardHover}"/>
-    <Setter Property="BorderBrush" Value="{DynamicResource AppAccentBorder}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppCardStrokeHover}"/>
   </Style>
   <Style Selector="Button.labmenNode.attention">
     <Setter Property="BorderBrush" Value="{DynamicResource AppCriticalForeground}"/>
   </Style>
   <Style Selector="Button.labmenNode.selected">
-    <Setter Property="BorderBrush" Value="{DynamicResource AppAccent}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource SystemControlFocusVisualPrimaryBrush}"/>
     <Setter Property="BorderThickness" Value="1"/>
   </Style>
   <Style Selector="Button.labmenSubteamToggle">
@@ -1561,7 +1561,7 @@
     <Setter Property="VerticalAlignment" Value="Center"/>
   </Style>
   <Style Selector="Border.labmenStateBadge.running">
-    <Setter Property="Background" Value="{DynamicResource AppAccentSubtle}"/>
+    <Setter Property="Background" Value="{DynamicResource ControlFillColorSecondaryBrush}"/>
   </Style>
   <Style Selector="Border.labmenStateBadge.failed">
     <Setter Property="BorderBrush" Value="{DynamicResource AppCriticalForeground}"/>

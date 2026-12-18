@@ -24,7 +24,7 @@
     <Style Selector="Ellipse.unreadDot">
       <Setter Property="Width" Value="6"/>
       <Setter Property="Height" Value="6"/>
-      <Setter Property="Fill" Value="{DynamicResource AppAccent}"/>
+      <Setter Property="Fill" Value="{DynamicResource AppTextPrimary}"/>
       <Setter Property="VerticalAlignment" Value="Center"/>
     </Style>
     <Style Selector="Border.notificationEmptyCard">
@@ -35,8 +35,8 @@
     <Style Selector="TextBlock.notificationFailed"><Setter Property="Foreground" Value="{DynamicResource AppCriticalForeground}"/></Style>
     <Style Selector="TextBlock.notificationApproval"><Setter Property="Foreground" Value="{DynamicResource SystemFillColorAttentionBrush}"/></Style>
     <Style Selector="Button.notificationFilter.selected">
-      <Setter Property="Background" Value="{DynamicResource AppAccentSubtle}"/>
-      <Setter Property="BorderBrush" Value="{DynamicResource AppAccent}"/>
+      <Setter Property="Background" Value="{DynamicResource AppListSelected}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource ControlStrokeColorSecondaryBrush}"/>
     </Style>
   </UserControl.Styles>
   <Border Classes="overlayPanel">
@@ -55,7 +55,7 @@
                   MinHeight="28" Padding="10,2" Command="{Binding SetFilterCommand}" CommandParameter="actionable"/>
         </StackPanel>
         <Border x:Name="ChannelPrompt" IsVisible="False" Margin="12,0,12,0" Padding="10"
-                Classes="card" Background="{DynamicResource AppAccentSubtle}" AutomationProperties.Name="通知页提醒">
+                Classes="card" Background="{DynamicResource AppSubtleBackground}" AutomationProperties.Name="通知页提醒">
           <TextBlock x:Name="ChannelPromptText" Classes="caption" TextWrapping="Wrap"/>
         </Border>
       </StackPanel>
@@ -134,7 +134,7 @@
                         <Button Classes="subtle" Content="核对封存版本" HorizontalAlignment="Left" MinHeight="30"
                                 IsVisible="{Binding CanReviewPublish}" IsEnabled="{Binding CanAct}"
                                 Click="ReviewPublish_Click"/>
-                        <Border Classes="card" Padding="8" BorderBrush="{DynamicResource AppAccent}" BorderThickness="1"
+                        <Border Classes="card" Padding="8" BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="1"
                                 IsVisible="{Binding CanConfirmPublish}">
                           <StackPanel Spacing="6">
                             <TextBlock Classes="caption" TextWrapping="Wrap"

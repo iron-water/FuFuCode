@@ -45,7 +45,8 @@ public partial class App : Application
                 ToolTip.SetServiceEnabled(control, false));
         }
         Infrastructure.AppTypography.Initialize();
-        Infrastructure.InteractiveFocusRing.Install();
+        // 2026-12-19：外框仅在选中/键盘聚焦时通过 AdornerLayer.DefaultFocusAdorner（白色双层框）呈现，
+        // 不再由 InteractiveFocusRing 在鼠标悬停时无差别绘制外框。
         AvaloniaXamlLoader.Load(this);
         FuFuCode.Core.Diagnostics.StartupProbe.Mark("app.xaml", "Avalonia XAML loaded");
         // 扩展对话框经宿主展示以继承当前皮肤；扩展只依赖 ExtensionUi 契约，不引用宿主内部类型。

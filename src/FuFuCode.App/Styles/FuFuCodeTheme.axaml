@@ -71,7 +71,7 @@
                     <SolidColorBrush x:Key="AppNavAccentBrush" Color="{DynamicResource SystemAccentColorDark2}"/>
                     <!-- Win11 设置侧栏面（浅色）：白底浮起。 -->
                     <SolidColorBrush x:Key="AppSettingsNavBackground" Color="#FAFAFA"/>
-                    <SolidColorBrush x:Key="AppUserBubble" Color="{DynamicResource SystemAccentColor}" Opacity="0.26"/>
+                    <SolidColorBrush x:Key="AppUserBubble" Color="#0D000000"/>
                     <StaticResource x:Key="AppToolCardBackground" ResourceKey="CardBackgroundFillColorDefaultBrush"/>
                     <StaticResource x:Key="AppInnerWell"          ResourceKey="CardBackgroundFillColorSecondaryBrush"/>
                     <StaticResource x:Key="AppCodeBackground"     ResourceKey="SolidBackgroundFillColorSecondaryBrush"/>
@@ -179,7 +179,7 @@
                     <SolidColorBrush x:Key="AppSkeletonShimmer"     Color="#1FFFFFFF"/>
                     <SolidColorBrush x:Key="AppNavAccentBrush" Color="{DynamicResource SystemAccentColorLight2}"/>
                     <StaticResource x:Key="AppSettingsNavBackground" ResourceKey="SolidBackgroundFillColorBaseBrush"/>
-                    <SolidColorBrush x:Key="AppUserBubble" Color="{DynamicResource SystemAccentColorLight2}" Opacity="0.34"/>
+                    <SolidColorBrush x:Key="AppUserBubble" Color="#14FFFFFF"/>
                     <StaticResource x:Key="AppToolCardBackground" ResourceKey="CardBackgroundFillColorDefaultBrush"/>
                     <StaticResource x:Key="AppInnerWell"          ResourceKey="CardBackgroundFillColorSecondaryBrush"/>
                     <StaticResource x:Key="AppCodeBackground"     ResourceKey="SolidBackgroundFillColorSecondaryBrush"/>

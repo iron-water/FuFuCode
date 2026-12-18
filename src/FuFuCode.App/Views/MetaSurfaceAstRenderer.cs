@@ -224,7 +224,7 @@ internal static class MetaSurfaceAstRenderer
                 VerticalAlignment = VerticalAlignment.Bottom,
             };
             if (accent is not null) bar.Background = accent;
-            else bar[!Border.BackgroundProperty] = new DynamicResourceExtension("AppAccentText");
+            else bar[!Border.BackgroundProperty] = new DynamicResourceExtension("AppTextSecondary");
             Grid.SetColumn(bar, i);
             barGrid.Children.Add(bar);
         }

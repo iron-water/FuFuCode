@@ -64,7 +64,7 @@ internal sealed partial class LabmenView
 
             var bg = ResolveBrush("AppCardBackground", FallbackBackground);
             var border = new Pen(ResolveBrush("CardStrokeColorDefaultBrush", FallbackBorder), 1);
-            var accent = ResolveBrush("AppAccent", FallbackAccent);
+            var accent = ResolveBrush("SystemControlFocusVisualPrimaryBrush", FallbackAccent);
             var frame = new Pen(accent, 1.5);
             var nodeBrush = ResolveBrush("AppTextDim", FallbackNode);
 

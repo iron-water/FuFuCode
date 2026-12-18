@@ -42,7 +42,7 @@ public sealed class ComposerFocusBorder : Border
 
     private void UpdateStrokeColor()
     {
-        var key = IsKeyboardFocusWithin ? "AppAccent" : "AppComposerStroke";
+        var key = IsKeyboardFocusWithin ? "SystemControlFocusVisualPrimaryBrush" : "AppComposerStroke";
         if (this.TryFindResource(key, ActualThemeVariant, out var value))
             _stroke.Color = value switch { ISolidColorBrush brush => brush.Color, Color color => color, _ => _stroke.Color };
     }
