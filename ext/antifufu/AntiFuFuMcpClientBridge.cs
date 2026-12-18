@@ -197,14 +197,19 @@ public sealed class AntiFuFuMcpClientBridge : ICapabilityProvider, IAsyncDisposa
             return new PureToolResult(call.Id, false, parseError!);
 
         await _callGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var requestId = 0;
         try
         {
-            using var request = JsonDocument.Parse(BuildToolCallRequest(call.Name, arguments));
+            requestId = NextId();
+            using var request = JsonDocument.Parse(BuildToolCallRequest(requestId, call.Name, arguments));
             var response = await SendAsync(process, request.RootElement, cancellationToken).ConfigureAwait(false);
             return InterpretToolResult(call.Id, response);
         }
         catch (OperationCanceledException)
         {
+            // 取消要告诉服务端（P5-h 的 notifications/cancelled hook 会杀掉工具子进程树）。
+            // 不发的话：服务端跑完后会写回一个没人读的响应，后面的调用就得靠 id 错位辨别。
+            await NotifyCancelledAsync(process, requestId, "client cancelled").ConfigureAwait(false);
             throw;
         }
         catch (Exception error)
@@ -240,14 +245,38 @@ public sealed class AntiFuFuMcpClientBridge : ICapabilityProvider, IAsyncDisposa
         }
     }
 
-    private static string BuildToolCallRequest(string toolName, JsonElement arguments) =>
+    /// <summary>
+    /// 构造 tools/call 请求。id 必须每条递增：若固定用同一个 id，
+    /// 上一次被取消的调用后到的响应会与下一次请求的 id 撞上，把旧结果当成新结果返回。
+    /// </summary>
+    private static string BuildToolCallRequest(int requestId, string toolName, JsonElement arguments) =>
         JsonSerializer.Serialize(new
         {
             jsonrpc = "2.0",
-            id = 0,
+            id = requestId,
             method = "tools/call",
             @params = new { name = toolName, arguments },
         });
+
+    /// <summary>向服务端发 notifications/cancelled（无 id，不等响应）；进程已退出时静默忽略。</summary>
+    private static async Task NotifyCancelledAsync(IAfProcess process, int requestId, string reason)
+    {
+        try
+        {
+            var payload = JsonSerializer.Serialize(new
+            {
+                jsonrpc = "2.0",
+                method = "notifications/cancelled",
+                @params = new { requestId, reason },
+            });
+            await process.StandardInput.WriteLineAsync(payload).ConfigureAwait(false);
+            await process.StandardInput.FlushAsync().ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // 子进程已退出或管道已断：取消通知送不到不影响调用方拿到取消异常。
+        }
+    }
 
     private async Task InitializeAsync(IAfProcess process, CancellationToken cancellationToken)
     {
