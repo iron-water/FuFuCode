@@ -21,6 +21,7 @@ public partial class MainWindow
     private TeamSnapshot[]? _teamSnapshots;
     private LabmenView? _labmen;
     private LabmenCommandBarSettings? _labmenCommandBar;
+    private (string? Session, Task? Applied) _conversationHook;
 
     private LabmenCommandBarSettings LabmenCommandBar
     {
@@ -153,14 +154,32 @@ public partial class MainWindow
         return target is not null || !visible && state != WindowState.Minimized;
     }
 
+    private string? LiveConversation => _host is { HasLiveSession: true } host && ReferenceEquals(_vm?.Session, host.Chat)
+        ? host.Current.Session.Id : null;
+
+    // 启动时预载的会话不代表用户打开过对话。只认本窗最近一次实际展示且已确认的挂钩；
+    // 迟到的旧请求完成时也只重读当前意图，不将旧会话重新设为起源。
+    internal static string? InteractiveOrigin(string? session, (string? Session, Task? Applied) hook) =>
+        session == hook.Session && hook.Applied?.IsCompletedSuccessfully == true ? session : null;
+
     private async void SyncConversationHook()
     {
         if (_closed || _teams is not { } client) return;
-        var session = _host is { HasLiveSession: true } host && ReferenceEquals(_vm?.Session, host.Chat) ? host.Current.Session.Id : null;
-        if (!TryConversationHookUpdate(_vm?.CurrentPage, IsVisible, WindowState, session, out var id)) return;
-        try { await client.SetConversationHookAsync(id, _bootstrapCts.Token); }
+        if (!TryConversationHookUpdate(_vm?.CurrentPage, IsVisible, WindowState, LiveConversation, out var id))
+        {
+            _labmen?.RefreshTeamActions();
+            return;
+        }
+        try
+        {
+            var applied = client.SetConversationHookAsync(id, _bootstrapCts.Token);
+            _conversationHook = (id, applied);
+            if (!applied.IsCompleted) _labmen?.RefreshTeamActions();
+            await applied;
+        }
         catch (OperationCanceledException) when (_closed) { }
         catch (Exception error) { Trace.TraceWarning("Labmen 对话挂钩更新失败：" + error.Message); }
+        finally { if (!_closed) _labmen?.RefreshTeamActions(); }
     }
 
     private async Task StopLabmenClientAsync()
@@ -175,7 +194,7 @@ public partial class MainWindow
         catch (Exception error) { Trace.TraceWarning("Labmen 连接释放失败：" + error.Message); }
     }
 
-    private LabmenView LabmenPage => _labmen ??= new(SendTeamCommandAsync, () => CurrentSessionId, async id =>
+    private LabmenView LabmenPage => _labmen ??= new(SendTeamCommandAsync, () => InteractiveOrigin(LiveConversation, _conversationHook), async id =>
     {
         if (id is null) { await Commands.NewChatAsync(); return; }
         if (id != CurrentSessionId) await SwitchSessionAsync(id);

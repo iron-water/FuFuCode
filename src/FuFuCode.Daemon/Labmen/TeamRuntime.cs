@@ -43,7 +43,12 @@ internal sealed partial class TeamRuntime : IDisposable
         StopWaitTimers();
         DrainConflictWatch();
         DrainWorkspaceCollection();
-        lock (_gate) { _changed.TrySetCanceled(); _store.Dispose(); }
+        lock (_gate)
+        {
+            _changed.TrySetCanceled();
+            Interlocked.Exchange(ref _watchChanged, null)?.TrySetCanceled();
+            _store.Dispose();
+        }
     }
 
     internal TeamSnapshot[] List() => _store.List();
@@ -81,11 +86,21 @@ internal sealed partial class TeamRuntime : IDisposable
     {
         _shutdown.Token.ThrowIfCancellationRequested();
         if (kind is "summon" or "attach" or "policy") team = WithPeerEdges(team);
+        var edgeCount = team.Edges.Length;
         team = RestrictConflictEdges(team);
         var saved = _store.Append(team.Id, kind, team with { Updated = DateTimeOffset.UtcNow }, notice, intents);
+        if (edgeCount != team.Edges.Length || kind is "connect" or "policy" or "canceled" or "root-stopped" ||
+            kind == "intent" && notice?.Delivery is "ask" or "reply")
+            ArmRoutesLocked(saved);
+        NotifyJournalChanged();
+        return saved;
+    }
+
+    private void NotifyJournalChanged()
+    {
         _changed.TrySetResult();
         _changed = Signal();
-        return saved;
+        NotifyTeamWatch();
     }
     private TeamSnapshot Resolve(string? id, string? actor)
     {
@@ -172,11 +187,17 @@ internal sealed partial class TeamRuntime : IDisposable
             {
                 var a = Member(team, command.MemberId);
                 var b = Member(team, command.OtherId);
-                if (a == b || actor != null && (!Linked(team, actor, a.Id) || !Linked(team, actor, b.Id) ||
+                if (a == b || CannotAct(a) || CannotAct(b) || !AcceptsIntroduction(a) || !AcceptsIntroduction(b) ||
+                    actor != null && (!CanRoute(team, Member(team, actor), a) || !CanRoute(team, Member(team, actor), b) ||
                     !Allowed(Member(team, actor), AgentGrants.Introduce))) throw new UnauthorizedAccessException("无权引介。");
-                if (!Linked(team, a.Id, b.Id))
-                    team = Save(team with { Edges = [.. team.Edges, new(a.Id, b.Id, "introduction",
-                        command.TimeoutSeconds is > 0 ? DateTimeOffset.UtcNow.AddSeconds(command.TimeoutSeconds.Value) : null)] }, "connect");
+                // A temporary conflict observation or peer opt-in cannot stand in for a deliberate
+                // introduction. Its revocation must not remove the separately issued connection.
+                var now = DateTimeOffset.UtcNow;
+                var expires = command.TimeoutSeconds is int seconds ? now.AddSeconds(seconds) : (DateTimeOffset?)null;
+                var introduction = team.Edges.FirstOrDefault(e => e.Kind == "introduction" && Joins(e, a.Id, b.Id, now));
+                if (introduction == null || introduction.Expires != null && (expires == null || expires > introduction.Expires))
+                    team = Save(team with { Edges = [.. team.Edges.Where(e => e != introduction && (e.Expires == null || e.Expires > now)),
+                        new(a.Id, b.Id, "introduction", expires)] }, "connect");
                 return new([View(team, actor)]);
             }
             throw new ArgumentException("未知团队命令。");
@@ -186,7 +207,6 @@ internal sealed partial class TeamRuntime : IDisposable
     private static bool Allowed(TeamMember m, AgentGrants grant) => m.Identity?.MemberId == m.Id && m.Identity.Permissions.Grants.HasFlag(grant);
     private static bool Joins(TeamEdge e, string from, string to, DateTimeOffset now) =>
         (e.From == from && e.To == to || e.From == to && e.To == from) && (e.Expires == null || e.Expires > now);
-    private static bool Linked(TeamSnapshot team, string from, string to) => team.Edges.Any(e => Joins(e, from, to, DateTimeOffset.UtcNow));
 
     // No sibling fanout by default. Only materialize peer edges when BOTH identities opted in;
     // recompute on membership/policy changes without touching independent host introductions.

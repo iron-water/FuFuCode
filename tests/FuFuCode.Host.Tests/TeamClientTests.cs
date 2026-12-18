@@ -1,4 +1,5 @@
 using FuFuCode.Core;
+using FuFuCode.Core.Backend;
 using FuFuCode.Core.Hosting;
 
 namespace FuFuCode.Host.Tests;
@@ -195,6 +196,15 @@ internal static class TeamClientTests
         await another.TeamExternalAsync(new("attach", team.Id), token);
         await another.TeamExternalAsync(new("send", team.Id, child.Id, Body: "after attach"), token);
         await another.TeamExternalAsync(new("wait", team.Id), token);
+        var (worker, pin) = await fixture.Runtime.Hub.AcquireAsync(child.Id, token);
+        using (pin)
+        {
+            var log = ((NativeCSharpChatSession)worker.Session.Chat).KernelEvents;
+            checks.Check(log.Read().Single(e => e.Inbound?.Body == "after attach").Inbound is
+                { From: "mcp", Authority: InboundAuthority.Operator, Delivery: InboundDelivery.Followup } &&
+                !log.Read().Any(e => e.Inbound?.Body == "before attach"),
+                "only an attached external operator can direct the child; it never becomes the human or root");
+        }
         var first = await local.RequestAsync<HostTeamSubscription>(HostProtocol.Ops.TeamSubscribe, null);
         await local.RequestAsync(HostProtocol.Ops.TeamUnsubscribe, null);
         var second = await local.RequestAsync<HostTeamSubscription>(HostProtocol.Ops.TeamSubscribe, null);

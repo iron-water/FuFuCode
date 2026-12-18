@@ -17,8 +17,9 @@ internal sealed partial class TeamRuntime
             // Restart never grants a closed team permission to wake the model. Its original
             // absolute deadlines are reconciled on the next interactive resume instead.
             foreach (var team in teams)
-                if (!team.RunsWithoutWindow && team.Members.Any(m => m.State == "suspended"))
+                if (!team.RunsWithoutWindow && TeamHooks.HasPendingWork(team))
                     _pausedWaitTeams.Add(team.Id);
+            _routesReady = true;
         }
         foreach (var team in teams) _ = RecoverAsync(team);
     }
@@ -120,6 +121,8 @@ internal sealed partial class TeamRuntime
             {
                 "human" => InboundAuthority.Human,
                 "host" => InboundAuthority.Host,
+                "mcp" when notice is { ExternalOperatorRoot: { } root, Delivery: "send" or "steer" } &&
+                    root == target.OperatorId => InboundAuthority.Operator,
                 _ when notice.From == target.OperatorId || target.Identity?.OperatorChain.Contains(notice.From) == true => InboundAuthority.Operator,
                 _ => InboundAuthority.Agent
             };
@@ -152,20 +155,17 @@ internal sealed partial class TeamRuntime
             {
                 if (CannotAct(Member(Get(teamId), target.Id)) ||
                     !_store.IsPending(teamId, notice.DeliveryId)) return;
-                // A window may have closed after the intent was committed but before the K1
-                // handoff. Keep the same pending delivery ID for resume, without touching asks.
-                if (delivery == InboundDelivery.Reply && log.PendingSuspensions.Any(e =>
-                    e.Call?.Id == notice.InReplyTo && e.Call?.Name == CapabilityNames.Team))
-                {
-                    lock (_gate)
-                        if (_pausedWaitTeams.Contains(teamId)) return;
-                }
-                if (delivery != InboundDelivery.Passive) PrepareTurn(session);
+                // A lifetime pause applies to *all* active deliveries, not only team(wait).
+                // The intent retains its ID and is drained when the window barrier is lifted.
+                if (delivery != InboundDelivery.Passive && HasWindowBarrier(teamId)) return;
+                if (delivery != InboundDelivery.Passive && (!log.IsBlocked || delivery == InboundDelivery.Reply))
+                    PrepareTurn(session);
                 await session.DeliverAsync(new KernelInbound(notice.DeliveryId, notice.From, notice.Body, authority,
                     delivery, notice.InReplyTo, notice.Refs,
                     External: IsPassiveDelivery(notice.Delivery) && authority != InboundAuthority.Agent)
                 {
-                    SafePoint = safePoint
+                    SafePoint = safePoint,
+                    ReplyRequested = notice.Delivery == "ask",
                 }).ConfigureAwait(false);
                 lock (_gate)
                 {
@@ -242,8 +242,9 @@ internal sealed partial class TeamRuntime
                     // A reply intent clears WaitCall before delivery. Cancellation can still
                     // win this handoff, even if the receiver was evicted in the meantime.
                     var pendingReplies = _store.Pending(teamId).Where(n => n.Delivery == "reply").Select(n => n.To).ToHashSet();
+                    var openQuestions = team.Inbox.Where(n => n.Delivery is "ask" or "approval").Select(n => n.From).ToHashSet();
                     foreach (var m in team.Members)
-                        if (subtree.Contains(m.Id) && (m.WaitCall != null || pendingReplies.Contains(m.Id)))
+                        if (subtree.Contains(m.Id) && (m.WaitCall != null || pendingReplies.Contains(m.Id) || openQuestions.Contains(m.Id)))
                             suspendedWaitersToUnblock.Add(m.Id);
                     var stoppedRoot = IsRoot(target);
                     team = team with

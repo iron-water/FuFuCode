@@ -332,25 +332,51 @@ internal sealed class HostScheduleRunner : IAsyncDisposable
         try
         {
             store.Reload();
+            if (store.LoadError is not null) return;
             var now = DateTimeOffset.UtcNow;
             var due = store.Tasks
                 .Where(t => t.State == "pending" && t.DueAt <= now)
                 .OrderBy(t => t.DueAt)
                 .ToArray();
-            foreach (var task in due)
+            foreach (var candidate in due)
             {
                 ct.ThrowIfCancellationRequested();
+                if (candidate.AutoRun && candidate.Tasks is null && string.IsNullOrWhiteSpace(candidate.SessionId)) continue;
+                if (candidate.AutoRun && candidate.SessionId is { } origin && _hub.FindLive(origin) is { Busy: true }) continue;
+
+                // TryClaim 重新读取存储。只执行认领时仍有效的定义，不能沿用轮询时的旧 AutoRun 授权。
+                var state = candidate.AutoRun ? "dispatching" : "ready";
+                if (!store.TryClaim(candidate.Id, state)) continue;
+                var task = store.Tasks.SingleOrDefault(t => t.Id == candidate.Id);
+                if (task is null || task.State != state) continue;
+                if (task.AutoRun != candidate.AutoRun || task.SessionId != candidate.SessionId || task.DueAt > now)
+                {
+                    store.Update(task.Id, t => t.State == state ? t with { State = "pending" } : t);
+                    continue;
+                }
                 if (!task.AutoRun)
                 {
-                    if (store.TryClaim(task.Id, "ready") && !string.IsNullOrWhiteSpace(task.SessionId))
+                    if (!string.IsNullOrWhiteSpace(task.SessionId))
                         _hub.TryNotifySession(task.SessionId, "info", "计划任务已到期，等待确认：" + task.Prompt);
                     continue;
                 }
-                if (string.IsNullOrWhiteSpace(task.SessionId)) continue;
-                if (_hub.FindLive(task.SessionId) is { Busy: true }) continue;
-                if (!store.TryClaim(task.Id, "dispatching")) continue;
                 try
                 {
+                    if (string.IsNullOrWhiteSpace(task.SessionId))
+                        throw new InvalidOperationException("定时调集需要已有的起源会话。");
+                    if (task.Tasks is { } tasks)
+                    {
+                        // 空批次也走同一校验；团队调集失败时绝不回退成发给起源会话的用户消息。
+                        var result = await _hub.Teams.SummonScheduledAsync(task.SessionId, task.Prompt, tasks, task.DoneWhen, ct)
+                            .ConfigureAwait(false);
+                        var teamId = result.Teams.Single().Id;
+                        store.Update(task.Id, t => t.State == "dispatching" ? t with
+                        {
+                            State = "accepted", Error = null, TeamId = teamId, CreatedMemberIds = result.CreatedMemberIds
+                        } : t);
+                        _log.Write($"cron summoned task={task.Id} session={task.SessionId} team={teamId}");
+                        continue;
+                    }
                     var (session, pin) = await _hub.AcquireAsync(task.SessionId, ct).ConfigureAwait(false);
                     using (pin)
                     {
@@ -361,13 +387,19 @@ internal sealed class HostScheduleRunner : IAsyncDisposable
                         }
                         await session.SendAsync("cron", new HostSendArgs(task.SessionId, task.Prompt, HostDelivery.Immediate))
                             .ConfigureAwait(false);
-                        store.Update(task.Id, t => t.State == "dispatching" ? t with { State = "accepted" } : t);
+                        store.Update(task.Id, t => t.State == "dispatching" ? t with
+                        {
+                            State = "accepted", Error = null, TeamId = null, CreatedMemberIds = null
+                        } : t);
                         _log.Write($"cron dispatched task={task.Id} session={task.SessionId}");
                     }
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
                 {
-                    store.Update(task.Id, t => t with { State = "failed", Error = ex.GetBaseException().Message });
+                    store.Update(task.Id, t => t.State == "dispatching" ? t with
+                    {
+                        State = "failed", Error = ex.GetBaseException().Message, TeamId = null, CreatedMemberIds = null
+                    } : t);
                     _log.Write($"cron failed task={task.Id}: {ex.GetBaseException().Message}");
                 }
             }

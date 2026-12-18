@@ -29,9 +29,12 @@ internal sealed partial class LabmenView : Grid
     private readonly LabmenToolbar _toolbar;
     private readonly ComboBox _teams = new() { MinWidth = 170, MaxWidth = 310, Height = 28, Padding = new(8, 2), PlaceholderText = "选择团队" };
     private readonly TextBox _goal = new() { PlaceholderText = "从当前对话调集成员，输入目标" };
+    private readonly TextBlock _originLabel = Label("");
+    private (string? Id, string? Team) _shownOrigin;
     private readonly TextBox _text = new() { PlaceholderText = "给选中的成员发消息" };
     private readonly TextBlock _status = Label("正在准备…");
     private TeamSnapshot[] _snapshots = [];
+    private bool _hasSnapshot;
     private TeamSnapshot? _team;
     private TeamMember? _member;
     private CancellationTokenSource? _visible;
@@ -68,6 +71,8 @@ internal sealed partial class LabmenView : Grid
         _overview = new Overview(this);
         _publishButton = CompactActionButton("发布", () => ActAsync("publish"), "labmen-member-publish");
         _inspectorToggleSubteam = CompactActionButton("展开子团队", () => { ToggleSelectedSubteam(); return Task.CompletedTask; }, "labmen-inspector-toggle-subteam");
+        _summonConfirm = CompactActionButton("确认调集", SummonAsync, "labmen-summon-confirm");
+        _emptySummonButton = CompactActionButton("调集成员", () => { ToggleSummonPopover(true); return Task.CompletedTask; }, "labmen-empty-summon");
         _restoreRibbon = ButtonFor("显示工具栏", () => { _barSettings.IsHidden = false; return Task.CompletedTask; });
 
         AutomationProperties.SetAutomationId(this, "LabmenTopology");
@@ -79,7 +84,8 @@ internal sealed partial class LabmenView : Grid
             teamPicker: _teams,
             statusLine: _status,
             settings: _barSettings,
-            summon: new("LabmenSummon", "Add", "调集", () => ToggleSummonPopover(), Tooltip: "从当前对话调集新成员"),
+            summon: new("LabmenSummon", "Add", "调集", () => ToggleSummonPopover(), CanSummon, "从当前对话调集新成员"),
+            lifetime: new("LabmenLifetime", "History", "存活策略", () => RunSafe(PrepareLifetime), CanLifetime, "设置最后一个交互窗口关闭时的整队存活策略"),
             attach: new("LabmenAttach", "PlugConnected", "接入当前对话", () => RunSafe(PrepareAttach), CanAttach),
             delete: new("LabmenDelete", "DismissCircle", "删除整队", () => RunSafe(PrepareDelete), CanDelete),
             openInbox: new("LabmenOpenInbox", "Alert", "收件箱", () => RunSafe(OpenInboxAsync), Tooltip: "打开侧栏收件箱与通知"),
@@ -112,6 +118,7 @@ internal sealed partial class LabmenView : Grid
         AttachedToVisualTree += async (_, _) =>
         {
             _visible = new();
+            RefreshTeamActions();
             if (_deferred is not null) ApplyDeferred();
             else await RefreshAsync();
         };
@@ -217,6 +224,7 @@ internal sealed partial class LabmenView : Grid
     private void ApplySnapshot(TeamSnapshot[] teams)
     {
         _deferred = null;
+        _hasSnapshot = true;
         var id = _requestedTeam ?? _team?.Id;
         _snapshots = teams.OrderByDescending(t => t.Updated).ThenBy(t => t.Id, StringComparer.Ordinal).ToArray();
         var teamIds = _snapshots.Select(t => t.Id).ToHashSet(StringComparer.Ordinal);
@@ -292,9 +300,15 @@ internal sealed partial class LabmenView : Grid
 
     private Task SummonAsync()
     {
-        if (_origin() is not { } id || string.IsNullOrWhiteSpace(_goal.Text)) { _status.Text = "请打开对话并填写目标。"; return Task.CompletedTask; }
+        var id = _origin();
+        if (!_hasSnapshot || string.IsNullOrWhiteSpace(id) || _shownOrigin != (id, OriginTeam(_deferred ?? _snapshots, id)?.Id))
+        {
+            _status.Text = "调集起源不可用或已变化，请先打开对话并核对起源。";
+            return Task.CompletedTask;
+        }
+        if (string.IsNullOrWhiteSpace(_goal.Text)) { _status.Text = "请填写调集目标。"; return Task.CompletedTask; }
         var goal = _goal.Text.Trim();
-        return ExecuteAsync(new("summon", MemberId: id, Goal: goal, Tasks: [new(goal)]), () =>
+        return ExecuteAsync(new("summon", _shownOrigin.Team, MemberId: id, Goal: goal, Tasks: [new(goal)]), () =>
         {
             if (_goal.Text?.Trim() == goal) _goal.Text = "";
             _summonCard.IsVisible = false;
@@ -326,14 +340,14 @@ internal sealed partial class LabmenView : Grid
     }
 
     private static TeamOption TeamCaption(TeamSnapshot team) => new(team.Id,
-        $"{team.Updated.ToLocalTime():MM-dd HH:mm}  {Short(team.Goal)}");
+        $"{TeamPresentation.State(team)} · {team.Updated.ToLocalTime():MM-dd HH:mm}  {Short(team.Goal)}");
 
     private void Show(TeamSnapshot? team, bool forceOpenInspector = false)
     {
         var changed = _team?.Id != team?.Id;
         _team = team;
         if (changed) CancelConfirmation();
-        ToolTip.SetTip(_teams, team is null ? null : $"{team.Id} · {team.Goal}\n运行 {team.ActiveSlots}/{team.Members.Length} · {team.Bill.TokenDisplay} tokens");
+        ToolTip.SetTip(_teams, team is null ? null : $"{team.Id} · {team.Goal}\n{TeamPresentation.State(team)} · {LifetimeSummary(team)}\n运行 {team.ActiveSlots}/{team.Members.Length} · {team.Bill.TokenDisplay} tokens");
         if (team is null)
         {
             ToolTip.SetTip(_status, null);

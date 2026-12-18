@@ -46,10 +46,10 @@ internal sealed partial class TeamRuntime
                         }
                         _store.Delete(id);
                         _pausedWaitTeams.Remove(id);
+                        DisarmRoutesLocked(id);
                         foreach (var member in team.Members) DisarmWaitLocked(member.Id);
                         foreach (var key in _routeTimes.Keys.Where(k => k.Team == id).ToArray()) _routeTimes.Remove(key);
-                        _changed.TrySetResult();
-                        _changed = Signal();
+                        NotifyJournalChanged();
                         QueueWorkspaceCollection(team, retire: true);
                     }
                 }).ConfigureAwait(false);

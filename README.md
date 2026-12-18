@@ -9,7 +9,9 @@
 
 Give FuFuCode a repository and any OpenAI-compatible, Anthropic Messages, or Google Gemini endpoint. Start a session in the **CLI**, continue interactively inside the **FUI** full-screen terminal workbench (with SIXEL graphics, KaTeX math, TikZ, 15 Mermaid diagram engines, and live diffs), or open the exact same shared **`FumoHost`** session in the **Avalonia Desktop App** with multi-zone docking, the Chrome MV3 companion extension, Labmen teams, and Git/ReFS checkpoints.
 
-**English** · [简体中文](README.zh-CN.md) · [Latest Releases](https://github.com/iron-water/FuFuCode/releases) · [Third-Party Notices](THIRD-PARTY-NOTICES.md)
+**English** · [简体中文](README.zh-CN.md) · [Documentation Wiki](https://github.com/iron-water/FuFuCode/wiki) · [Latest Releases](https://github.com/iron-water/FuFuCode/releases) · [Third-Party Notices](THIRD-PARTY-NOTICES.md)
+
+> **User Handbook (Wiki)**: [Home (中文)](https://github.com/iron-water/FuFuCode/wiki) · [English Quick Start](https://github.com/iron-water/FuFuCode/wiki/English) · [Models](https://github.com/iron-water/FuFuCode/wiki/Models) · [Permissions](https://github.com/iron-water/FuFuCode/wiki/Permissions) · [Desktop](https://github.com/iron-water/FuFuCode/wiki/Desktop) · [FUI](https://github.com/iron-water/FuFuCode/wiki/FUI) · [CLI](https://github.com/iron-water/FuFuCode/wiki/CLI) · [Labmen](https://github.com/iron-water/FuFuCode/wiki/Labmen) · [Workspaces](https://github.com/iron-water/FuFuCode/wiki/Workspaces) · [Extensions](https://github.com/iron-water/FuFuCode/wiki/Extensions) · [FUMO](https://github.com/iron-water/FuFuCode/wiki/FUMO) · [Build & Test](https://github.com/iron-water/FuFuCode/wiki/Build-and-Test) · [Troubleshooting](https://github.com/iron-water/FuFuCode/wiki/Troubleshooting)
 
 ---
 
@@ -84,7 +86,7 @@ flowchart TB
 | [`src/FuFuCode.Fumo/`](src/FuFuCode.Fumo/) | Full agent harness: 9 primitive tools, meta-tools, prefix-cached generation engine, compaction + `recall`, Shadow Git history, security evaluator, Windows write sandbox, MCP client, team role templates | `Fumo.Kernel`, `Fumo.Protocols`, `Fumo.Scripting`, `FuFuReFS` |
 | [`src/FuFuCode.Imaging/`](src/FuFuCode.Imaging/) | Cross-platform image decoding (`PNG`, `JPEG`, `WebP`, `GIF`, `BMP`, `ICO`, `SVG`, `QOI`, `TGA`, `Netpbm`, `Farbfeld`, `Radiance HDR`, Windows WIC), model image normalization, SIXEL quantizer | `Fumo`, `SkiaSharp` `2.88.9`, `Svg.Skia` `4.0.0` |
 | [`src/FuFuCode.App.Abstractions/`](src/FuFuCode.App.Abstractions/) | UI-agnostic session interfaces, timeline rebuilders, and harness contracts | Pure BCL |
-| [`src/FuFuCode.Core/`](src/FuFuCode.Core/) | `AppDataLayout`, SQLite metadata store, `FumoHostClient`, WebSocket framing, `ExtensionCatalog`/`ExtensionRuntime` (`sdk: 2`), `ToolchainCatalog`, `BuildInfo`, browser relay bridge | `Fumo`, `App.Abstractions`, `Microsoft.Data.Sqlite` `11.0.0` |
+| [`src/FuFuCode.Core/`](src/FuFuCode.Core/) | `AppDataLayout`, SQLite metadata store, `FumoHostClient`, WebSocket framing, `CapabilityRegistry`, `PermissionLockStore` (`locks.json`), `SurfaceStore` (`surfaces.json`), `ExtensionCatalog`/`ExtensionRuntime` (`sdk: 2`), `ToolchainCatalog`, `BuildInfo`, browser relay bridge | `Fumo`, `App.Abstractions`, `Microsoft.Data.Sqlite` `11.0.0` |
 | [`src/FuFuCode.App.ExtensionUi/`](src/FuFuCode.App.ExtensionUi/) | Shared Avalonia extension surface (`UiExtensionRegistry`, `IWorkspacePage`, file preview plugins, export plugins, widgets) | `Core`, `Avalonia` `12.1.3`, `CommunityToolkit.Mvvm` `8.4.2` |
 | [`src/FuFuCode.Daemon/`](src/FuFuCode.Daemon/) | `FumoHost` single-instance localhost WebSocket server owning live sessions, resource pools, extension schedules, browser relay & autostart | `Core`, `Imaging` |
 | [`src/FuFuCode.Cli/`](src/FuFuCode.Cli/) | Headless CLI (`fufucode`, short alias `ffc`) covering chat, sessions, approvals, settings, runtimes, extensions, Labmen teams, browser relay, host lifecycle, updates & UI automation | `Core` |
@@ -190,14 +192,17 @@ All tools declare explicit `CapabilityDescriptor` metadata (`ToolEffect` flags, 
 | **Primitive** | `run_command` | `Execute` | `pwsh\|powershell\|cmd\|git-bash\|sh\|bash`, timeout `1–3600s` (default `300s`), `40 KB` head/tail output cap, `Detachable`, optional `escalate` + `prefix_rule`, wrapped in Windows Job Object (`KILL_ON_JOB_CLOSE`) or `ISandboxExecutionService` |
 | **Primitive** | `update_plan` | `Session` | Up to `50` structured steps (`pending`, single `in_progress`, `completed`) + `2000`-char `notes` |
 | **Primitive** | `ask_user` | `Session` | Interactive prompt with `1–4` questions, up to `8` options each, `multi_select`, and `allow_custom` |
-| **Meta** | `kernel` | `Session` | `inspect`, `context`, `configure` (timeout/threshold/renderer gated by `ModelGrant`), `tighten_approval` |
+| **Meta** | `kernel` | `Session` | `inspect`, `models`, `context`, `permissions` / `search` / `get`, `set_permission` / `set`, `lock` (self-lock/narrow only), `configure` (timeout/threshold/renderer gated by `ModelGrant`), `tighten_approval` |
+| **Meta** | `surface` | `Session` | `inspect`, `layout`, `mount`, `update`, `test`, `unmount`, `compile_native` — inspects/arranges App & FUI meta-sidebars and `SessionIsland` slots under `ui.*` locks |
 | **Meta** | `script` | `Unknown` | `scaffold`, `test`, `mount`, `unmount`, `call` for dynamic JSON / JS / Lua / C# tools |
 | **Meta** | `workspace` | `Write` | `diff(from, to)` and `restore(id)` on Shadow Git checkpoints (requires ancestry verification & creates safety `"before"` checkpoint) |
 | **Meta** | `recall` | `Read` | Fetches uncompacted JSONL events by inclusive sequence bounds (`from`, `to`, `offset`, `limit` max `32,000`) |
 | **Meta** | `skill` | `External` | `list`, `get`, `upsert`, `delete`, `reload` across layered Markdown skill directories |
 | **Meta** | `mcp` | `External` | `list_servers`, `list_tools`, `call`, `upsert_server`, `remove_server`, `toggle_server`, `reload` (pool limit `4`) |
 | **Meta** | `team` | `Session` | Summon and coordinate Labmen members, inspect status, and collect results through `FumoHost` |
-| **Meta** | `msg`, `board` | `Session` | Team members can exchange messages over connected edges and post or read shared notes |
+| **Meta** | `msg`, `board` | `Session` | Team members can exchange messages over connected edges (`ask`/`reply`/`send`/`steer`) and post or read shared notes |
+
+> Deep dive: [FUMO Microkernel & FumoHost (Wiki)](https://github.com/iron-water/FuFuCode/wiki/FUMO)
 
 ---
 
@@ -217,8 +222,13 @@ FuFuCode follows a **geek-tool explicit-responsibility baseline** while providin
 - **Policy Evaluator & TOCTOU Re-verification (`SecurityPolicyEvaluator`, `SecurityToolDispatcher`)**:
   - Evaluates path rules (including 10 sensitive presets covering `**/.ssh/**`, `**/.aws/**`, `**/.azure/**`, `**/.gnupg/**`, `**/.kube/**`, `**/.env*`, `**/secrets/**`, `**/*credentials*`, `**/.config/**`, `**/.fumo/**`), command regex/prefix rules, remote/local HTTP rules, blocked binaries, and 5 secret-leakage regexes.
   - Re-checks the live policy snapshot **after** human approval (5-minute approval timeout) to prevent time-of-check/time-of-use drift.
+- **Unified Capability Registry & Two-Lock Model (`CapabilityRegistry`, `locks.json`)**:
+  - Every exposed setting, policy, grant, and dynamic surface gate is declared once with three governance gates (`ModelExposed`, `PromptVisible`, `Lockable`), optional range bounds (`minimum`/`maximum`/`enum`), and advisory risk notes across `<dataRoot>/locks.json`, `<project>/.fumo/locks.json`, and session self-locks.
+  - Unlocked items can be queried or tuned by the model via `kernel(action="permissions" | "set_permission" | "lock")`; human-locked entries or bounds require human unlock in App/FUI Settings (both share the exact isomorphic permission catalog).
 - **Optional Windows Write-Restricted Sandbox (`WindowsWriteSandbox`)**:
   - Enabled via `fumo.write-isolation` (`security.json`). Generates a fresh synthetic `SecurityIdentifier`, calls Win32 `CreateRestrictedToken`, creates an isolated `Winsta0\Fumo-<guid>` desktop, grants temporary `Modify | Synchronize` ACLs strictly to the active workspace plus explicit validated `WritableRoots` (rejecting drive roots, home folders, `%TEMP%`, `<dataRoot>`, and reparse points), launches processes suspended, and revokes ACLs immediately on teardown.
+
+> Handbook: [Permissions, Trust & Approval Modes (Wiki)](https://github.com/iron-water/FuFuCode/wiki/Permissions)
 
 ---
 
@@ -283,14 +293,14 @@ All clients (`App`, `FUI`, and `CLI`) talk to a single per-user, per-data-root `
 
 - **Fluent v2 & Native Chrome**: Built on Avalonia `12.1.3` + `SkiaSharp` `3.119.4` + `LiveMarkdown.Avalonia` `2.4.3`, custom 48 px titlebar (`SessionIsland` header pill), Mica translucency support, and configurable `MemoryProfile` (software raster fallback & GPU cache bounds).
 - **Flexible Workbench**: 3 collapsible dock regions (`Left`, `Right`, `Bottom` with animated transitions & narrow-screen overlay drawers), drag-out **Floating Windows** (single tab or entire dock region, optional `Topmost`, persistent bounds), multi-window shared live session (`window.new` / `window.session`), and **Scratch Workspace** mode.
-- **Team and extension panels**: Open **Labmen** to inspect members and connections. Current builds from `main` bundle the Sessions sidebar (`sidebar.sessions`), token-rate island widget (`island.token-meter`), diagram renderers, Browser Use, and AntifuFu; earlier standalone extensions such as `sidechat` and `notifications` live in the [archive](ext/future/).
-- **Command Palette (`Ctrl+K` / `Ctrl+Shift+P`)**: Searches actions, open sessions across projects, and settings categories; default global bindings include `Ctrl+P` (files), `Ctrl+J` (bottom dock), and `Alt+Left` (back). Single-instance activation and system tray (`CloseToTray`, session switcher, accent palette).
+- **Team, Surface & Extension Panels**: Open **Labmen** (`F6`) with the redesigned Ribbon toolbar, pan/zoom canvas, floating inspector card, lifetime selector (**存活策略**), and unified Notification Center inbox; toggle App/FUI isomorphic permission settings, `MetaSurface` dynamic tabs & `SessionIsland` cards (`island.token-meter`), plus bundled diagram renderers, `agent.browser-use` (with MV3 CDP focus emulation), and `tool.antifufu`. Earlier experimental plugins such as `sidechat`, `cron`, `memory`, `sidebar-jobs`, and `notifications` live in [`ext/future/`](ext/future/).
+- **Command Palette (`Ctrl+K` / `Ctrl+Shift+P`)**: Searches actions, open sessions across projects, and settings categories; default global bindings include `Ctrl+P` (files), `Ctrl+J` (bottom dock), and `Alt+Left` (back). Single-instance activation and system tray (`CloseToTray`, session switcher, accent palette). See the [Desktop Guide (Wiki)](https://github.com/iron-water/FuFuCode/wiki/Desktop).
 
 ### Terminal Workbench — FUI (`src/FuFuCode.Fui`)
 
-A standalone full-screen terminal IDE (`fui.exe`) documented in full in [`src/FuFuCode.Fui/README.md`](src/FuFuCode.Fui/README.md):
+A standalone full-screen terminal IDE (`fui.exe`) documented in full in [`src/FuFuCode.Fui/README.md`](src/FuFuCode.Fui/README.md) and the [FUI Guide (Wiki)](https://github.com/iron-water/FuFuCode/wiki/FUI):
 - **Rendering**: Differential `TerminalSurface` at 80 ms animation cadence; CJK width-aware GFM tables with `||`/`^^` spans and inline formulas; alerts, footnotes, TOC, collapsible `<details>`, syntax-highlighted code blocks; **2x SSAA LaTeX** (`CSharpMath.SkiaSharp`) + mhchem `\ce{...}` + bounded macros; **Typst**; **pure-C# TikZ**; all **15 Mermaid** diagram kinds; built-in vector/Unicode **Graphviz DOT, Vega-Lite, Plot, Mindmap, WaveDrom, Relation, Decision Tree, Venn, UpSet** charts; **SIXEL (240-color Floyd-Steinberg) & half-block images** across 15+ formats (`PNG`, `JPEG`, `WebP`, `GIF`, `SVG/SVGZ`, `QOI`, `TGA`, `HDR`, `DDS`, Windows WIC `HEIC`/`AVIF`/`JXL`/`RAW`); and `<audio>`/`*.wav` RIFF cards.
-- **Workflow & Keys**: Multi-tab sessions with background wake indicators; slash commands (`/connect`, `/mode`, `/model`, `/thinking`, `/resume [ID|all]`, `/fork`, `/team`, `/compact`, `/kernel [reload|rollback]`, `/capabilities`, `/extensions`, `/steer`, `/queue`, `/jobs`, `/diff`, `/attach`, `/paste`, `/transcript`, `/copy`, `/retry`, `/history`, `/tools`, `/plan`, `/context`, `/panel`, `/settings`, `/doctor [terminal]`, `/update`, `/math-syntax`, `/math-size`, `/quit`, etc.); configurable Enter-to-newline vs Enter-to-send profiles; 17 rebindable chords + built-in **Vim** subset (`Normal`/`Insert`); `@path` `Tab` attachment, `Ctrl+Space` local word completion, `:shortcode:` emoji completion, kill ring, OSC 8 hyperlinks, OSC 52 clipboard, and OSC 777/9/BEL alerts.
+- **Workflow & Keys**: Multi-tab sessions with background wake indicators; MRU frequency-sorted slash commands (`/connect`, `/mode`, `/model`, `/thinking`, `/resume [ID|all]` hiding untouched team member sessions by default, `/fork`, `/team`, `/compact`, `/kernel [reload|rollback]`, `/capabilities`, `/extensions`, `/steer`, `/queue`, `/jobs`, `/diff`, `/attach`, `/paste` incl. multi-format clipboard images, `/transcript`, `/copy`, `/retry`, `/history`, `/tools`, `/plan`, `/context`, `/panel`, `/settings` isomorphic to Desktop, `/doctor [terminal]`, `/update`, `/math-syntax`, `/math-size`, `/quit`, etc.) with scrollback inspection during active dialogs; configurable Enter-to-newline vs Enter-to-send profiles; 17 rebindable chords + built-in **Vim** subset (`Normal`/`Insert`); `@path` `Tab` attachment, `Ctrl+Space` local word completion, `:shortcode:` emoji completion, kill ring, OSC 8 hyperlinks, OSC 52 clipboard, and OSC 777/9/9;4/9;9/BEL alerts.
 
 ### Command-Line Interface (`src/FuFuCode.Cli`)
 
@@ -309,13 +319,16 @@ fufucode runtime <subcommand>        status | install <node|bun|python|git-bash>
 fufucode extensions <subcommand>     status | enable | disable | reset <id>  (alias: ext)
 fufucode changes <list|diff>         Inspect workspace or session-scoped file diffs
 fufucode usage show                  Print reported token usage breakdown
-fufucode team <subcommand>           help | list | summon | status | send | wait | read_result | board | publish | export | mcp | ...
+fufucode team <subcommand>           help | list | summon | status | send | wait | read_result | board | publish | export | lifetime | mcp | ...
+fufucode trust <trusted|untrusted>   Persist project trust decision for scripts/skills/MCP
 fufucode browser-relay <subcommand>  install | sync | status | pair | devices [list|revoke] | serve | native-host
 fufucode host <subcommand>           status | start | stop | restart | log | autostart [status|enable|disable]
 fufucode update [check|apply]        Verify SHA-256 & atomically update components (--component all|fui|host|cli|app)
 fufucode diag export [PATH]          Export diagnostic bundle
 fufucode ui <subcommand>             snapshot | screenshot | invoke | click | focus | toggle | set  (via optional tool.headless-ui)
 ```
+
+> Handbook: [CLI Guide (Wiki)](https://github.com/iron-water/FuFuCode/wiki/CLI)
 
 ---
 
@@ -330,9 +343,14 @@ fufucode team summon --wait "Check test coverage"
 
 - **Follow progress**: Omit `--wait` for an immediate snapshot. `--wait` returns only the new members, in task order. Adding `--timeout 60` stops waiting after 60 seconds without canceling the members. Use `fufucode team list`, `fufucode team status <teamId>` and `fufucode team bill <teamId>` to inspect existing teams. A `?` means usage is unknown; `≥` indicates a known subtotal.
 - **Organize**: `fufucode team connect <teamId> <memberId> <otherId>` introduces members. `fufucode team policy <teamId> <memberId>` reads a JSON patch such as `{"requirePublishCheck":true}` from stdin. See `fufucode team help` for more commands.
-- **Inspect**: Open Labmen in the desktop app or type `/team` in FUI. Use `Space` to expand a subtree, `Tab` for the inbox and `B` for the bill. `A` attaches the current conversation and `D` deletes a whole team, both after confirmation. Opening the topology does not close your existing conversation. If publication checks are enabled, review the exact checkpoint and acceptance criteria in the inbox before confirming.
-- **Isolated work**: A member with `workspace: "fork"` works in a separate branch. `fufucode team publish <teamId> <memberId>` publishes a sealed checkpoint to the team branch, not to the project working tree. A human can then run `fufucode team export <teamId>` to create a local Git commit in the project without pushing it. See the [Labmen host](src/FuFuCode.Daemon/Labmen/).
+- **Inspect**: Open Labmen (`F6`) in the desktop app or type `/team` in FUI. In FUI, use `Space` to expand a subtree, `Tab` for the inbox, `L` for lifetime policy and `B` for the bill; in the desktop app, click nodes for the floating inspector, use the Ribbon toolbar for **存活策略** / stats / attach / delete, and open the sidebar inbox for notifications. `A` attaches the current conversation and `D` deletes a whole team, both after confirmation. Opening the topology does not close your existing conversation. If publication checks are enabled, review the exact checkpoint and acceptance criteria in the inbox before confirming.
+- **Team lifetime**: In the App, select a team in Labmen, choose **存活策略** (Lifetime), review the effect and confirm. In FUI, open `/team`, press `L`, choose `1`–`4`, then `Y` to confirm or `Esc` to cancel. The choices are `1` auto, `2` run in the background until finished, `3` suspend or `4` cancel the root’s subtasks when the last interactive window closes. Viewing the topology alone does not count as an interactive window.
+- **Schedule a new team**: When an extension providing `IScheduleStore` (e.g. the archived [cron](ext/future/cron/) prototype once re-enabled) is loaded, set `AutoRun: true` on a `scheduled-tasks.json` entry. Use `SessionId` for an existing idle session with no team or interactive subscribers, `Prompt` for the team goal, nonempty `Tasks` (e.g. `[{"Prompt":"Check coverage","Workspace":"shared_ro"}]`) and optional `DoneWhen`. The project must already be explicitly trusted. Scheduling can only start a new headless team. `accepted` records `TeamId` and `CreatedMemberIds` as a receipt, not completion or permission to reuse the team. Omit `Tasks` for ordinary single-session delivery; an empty array or failed summon never falls back to it.
+- **Isolated work**: A member with `workspace: "fork"` works in a separate branch. `fufucode team publish <teamId> <memberId>` publishes a sealed checkpoint to the team branch, not to the project working tree. See the [Labmen host](src/FuFuCode.Daemon/Labmen/).
+- **Export and retry**: A human runs `fufucode team export <teamId>` to fast-forward the bound local Git branch to a new commit without pushing. After an interruption, explicitly rerun the same command. At the original HEAD it rebuilds the export; at the verified export commit it finishes recording that commit without duplicating it. A dirty worktree or index, a different repository or branch, or any other HEAD blocks recovery.
 - **Workspace backends**: Labmen uses [FuFuReFS](vendor/FuFuReFS/) when available and a shadow Git repository otherwise. A fork never silently switches to writing the shared project. Run the [ReFS regression script](scripts/test-refs-workspace.ps1) separately with `-DevDrive` to test a specific drive.
+
+> Handbooks: [Labmen Teams (Wiki)](https://github.com/iron-water/FuFuCode/wiki/Labmen) · [Workspaces & Checkpoints (Wiki)](https://github.com/iron-water/FuFuCode/wiki/Workspaces)
 
 ---
 
@@ -341,7 +359,7 @@ fufucode team summon --wait "Check test coverage"
 FuFuCode uses a unified **`sdk: 2`** plugin contract (`manifest.json` + `IExtension` + LIFO `IExtensionScope` cleanup):
 - **Core vs UI Split**: Headless `fumo` assemblies load in `FumoHost` (never referencing `Avalonia` or terminal types); cross-platform settings and dashboards use pure-data contracts (`ExtensionSettingsSection`, `ExtensionPanel`); desktop-only canvases ship optional `faces.app` assemblies via `FuFuCode.App.ExtensionUi`; standalone CLI tools expose `bin` + `command`. Shared host assemblies are stripped from plugin payloads by [`plugins-catalog.psd1`](scripts/packaging/plugins-catalog.psd1).
 
-For builds from `main`, the catalog's `BundledInNativeSetup` flag controls which plugins ship in the native package. Separate plugin archives are written to `out/ext/`. The [archive](ext/future/) is not a source of installable plugins.
+For builds from `main`, the catalog's `BundledInNativeSetup` flag controls which plugins ship in the native package. Separate plugin archives are written to `out/ext/`. The [archive](ext/future/) is not a source of installable plugins. See the [Extensions Guide (Wiki)](https://github.com/iron-water/FuFuCode/wiki/Extensions).
 
 | Folder | Extension ID | Version | Entrypoints | Purpose |
 | --- | --- | --- | --- | --- |
@@ -398,8 +416,10 @@ Both `host.c` and `fufucode.c` support an optional `data-root.txt` beside `<Inst
 
 ```text
 <dataRoot>/
-├── settings.json                 # Global settings, endpoint (no raw secrets), security toggles
+├── settings.json                 # Global settings, endpoint (no raw secrets), security & teamReports toggles
 ├── security.json                 # Security rules, ModelGrants, WriteIsolation, audit settings
+├── locks.json                    # Global CapabilityRegistry lock & range-bound overrides (+ project .fumo/locks.json)
+├── surfaces.json                 # Global MetaSurface specs & semantic layout (+ project .fumo/surfaces.json)
 ├── mcp.json                      # Global MCP servers
 ├── desktop.db                    # SQLite project trust, workspace & session metadata
 ├── sessions/<projectId>/fumo/    # Append-only *.jsonl + .jsonl.assets/ + .locks/
@@ -449,7 +469,7 @@ pwsh -NoProfile -File scripts/packaging/package-native.ps1 -AppVersion "$(dotnet
 
 ### Offline Verification Suites (`scripts/test-offline.ps1`)
 
-Most test projects are standalone executables using isolated temporary directories (`FUFUCODE_DATA_ROOT`) and local fixtures (no API keys or model quota used):
+Most test projects are standalone executables using isolated temporary directories (`FUFUCODE_DATA_ROOT`) and local fixtures (no API keys or model quota used; see also [Build & Test (Wiki)](https://github.com/iron-water/FuFuCode/wiki/Build-and-Test)):
 
 ```sh
 # Build Debug and run the solution's test suites, workspace checks, packaging and available JS tests

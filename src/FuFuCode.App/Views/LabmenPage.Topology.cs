@@ -20,7 +20,7 @@ namespace FuFuCode.App;
 internal sealed partial class LabmenView
 {
     private const double NodeWidth = 172;
-    private const double NodeHeight = 42;
+    private const double NodeHeight = 46;
     private const double MinScale = 0.35;
     private const double MaxScale = 2.0;
 
@@ -201,13 +201,13 @@ internal sealed partial class LabmenView
         _map.Width = _points.Values.Select(p => p.X + NodeWidth + 68).DefaultIfEmpty().Max();
         _map.Height = _points.Values.Select(p => p.Y + NodeHeight + 44).DefaultIfEmpty().Max();
 
-        var summary = $"运行 {team.ActiveSlots}/{team.Members.Length} · 节点 {graph.Nodes.Length} · {team.Bill.TokenDisplay} tok";
+        var summary = $"{TeamPresentation.State(team)} · {LifetimeSummary(team)} · 运行 {team.ActiveSlots}/{team.Members.Length} · 节点 {graph.Nodes.Length} · {team.Bill.TokenDisplay} tok";
         _status.Text = summary;
         var assessment = team.Bill.CompletionMet switch { true => "满足", false => "未满足", _ => "未评估" };
-        ToolTip.SetTip(_status, $"团队 {team.Id}\n{team.Goal}\n验收条件：{(string.IsNullOrWhiteSpace(team.DoneWhen) ? "未指定" : team.DoneWhen)}（{assessment}）");
+        ToolTip.SetTip(_status, $"团队 {team.Id}\n{team.Goal}\n{LifetimeSummary(team)}\n验收条件：{(string.IsNullOrWhiteSpace(team.DoneWhen) ? "未指定" : team.DoneWhen)}（{assessment}）");
 
         string Name(string id) => id == "human" ? "人工答复" : members.GetValueOrDefault(id)?.Name ?? id;
-        var human = team.Inbox.Where(i => i.To == "human" && i.Delivery is ("ask" or "approval")).ToLookup(i => i.From, i => i.Delivery);
+        var human = team.Inbox.Where(i => TeamPresentation.NeedsAction(i) && i.Delivery is ("ask" or "approval")).ToLookup(i => i.From, i => i.Delivery);
         var waits = graph.Edges.Where(e => e.Kind == "wait").ToLookup(e => e.From, e => e.To);
 
         foreach (var edge in graph.Edges.OrderBy(e => e.Kind is "wait" or "conflict"))
@@ -236,15 +236,16 @@ internal sealed partial class LabmenView
             var caption = $"{n.Symbol} {m.Name}";
             var node = BuildNodeButton(n, m, caption, pendingForMember > 0, graph);
             _nodes.Add(m.Id, node);
+            var activity = TeamPresentation.Activity(m);
             if (_attention.Contains(m.Id)) node.Classes.Add("attention");
 
             var tip = new StackPanel { MaxWidth = 350, Spacing = 5 };
             tip.Children.Add(new TextBlock { Text = $"{m.Name} · {StateLabel(m.State)}", FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+            tip.Children.Add(Label("活动：" + activity));
             tip.Children.Add(Label(goal));
             if (wait is not null) tip.Children.Add(Label(wait));
             if (subteam.Length > 0) tip.Children.Add(Label(subteam));
             ToolTip.SetTip(node, tip);
-
             var point = _points[m.Id];
             Place(node, point.X, point.Y);
             if (n.Column == 0 || n.Descendants == 0) continue;
@@ -295,12 +296,24 @@ internal sealed partial class LabmenView
         {
             Text = m.Name,
             TextTrimming = TextTrimming.CharacterEllipsis,
+            FontSize = 13,
+        };
+        var activity = new TextBlock
+        {
+            Text = TeamPresentation.Activity(m),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            FontSize = 11,
+        };
+        activity.Classes.Add("caption");
+        var textStack = new StackPanel
+        {
+            Spacing = 1,
             VerticalAlignment = VerticalAlignment.Center,
-            FontSize = 14,
+            Children = { name, activity },
         };
         var row = new Grid { ColumnDefinitions = new("Auto,*,Auto"), ColumnSpacing = 8 };
         AddAt(row, symbol, 0, 0);
-        AddAt(row, name, 0, 1);
+        AddAt(row, textStack, 0, 1);
         if (hasPending)
         {
             var dot = new Ellipse { Width = 7, Height = 7, Fill = WaitEdgeBrush, VerticalAlignment = VerticalAlignment.Center };

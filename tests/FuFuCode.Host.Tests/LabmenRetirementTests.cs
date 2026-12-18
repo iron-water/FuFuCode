@@ -9,13 +9,9 @@ namespace FuFuCode.Host.Tests;
 
 internal static class LabmenRetirementTests
 {
-    public static async Task RunAsync()
-    {
-        var checks = new Checks();
-        await DeleteAfterStopAsync(checks);
-        await WaitAndCloseWindowAsync(checks);
-        await RootRemainsReusableAfterInterruptStopFailureAndLegacyReplayAsync(checks);
-    }
+    internal static Task DeleteAfterStopAsync() => DeleteAfterStopAsync(new Checks());
+    internal static Task WaitAndCloseWindowAsync() => WaitAndCloseWindowAsync(new Checks());
+    internal static Task RootRemainsReusableAsync() => RootRemainsReusableAfterInterruptStopFailureAndLegacyReplayAsync(new Checks());
 
     private static async Task UntilAsync(Func<bool> condition, CancellationToken token)
     {

@@ -68,10 +68,12 @@ public sealed class CronSchedulesExtension : IExtension
             .Select(t =>
             {
                 var mode = t.AutoRun ? "自动" : "确认";
-                var prompt = t.Prompt.Replace('\r', ' ').Replace('\n', ' ').Trim();
+                if (t.Tasks is { } batch) mode += $"·调集 {batch.Length} 人";
+                var prompt = (t.Prompt ?? string.Empty).Replace('\r', ' ').Replace('\n', ' ').Trim();
                 if (prompt.Length > 60) prompt = prompt[..60] + "…";
+                var receipt = t.State == "accepted" && t.TeamId is { } teamId ? $" | 团队 {teamId}" : string.Empty;
                 var errSuffix = string.IsNullOrWhiteSpace(t.Error) ? string.Empty : $" | {t.Error}";
-                return $"{t.DueAt.LocalDateTime:yyyy-MM-dd HH:mm} | {t.State} | {mode} | {prompt}{errSuffix}";
+                return $"{t.DueAt.LocalDateTime:yyyy-MM-dd HH:mm} | {t.State} | {mode} | {prompt}{receipt}{errSuffix}";
             })
             .ToArray();
 

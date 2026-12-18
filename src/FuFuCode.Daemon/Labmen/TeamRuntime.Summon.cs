@@ -55,6 +55,28 @@ internal sealed partial class TeamRuntime
         return (model, effort);
     }
 
+    // A schedule may request a fresh batch, never attach to a team or act as a human operator.
+    // Resolve authority from the saved origin under the same gate as attach and hook changes.
+    internal Task<TeamResult> SummonScheduledAsync(string origin, string goal, TeamTask[] tasks, string? doneWhen,
+        CancellationToken token)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(origin);
+        ArgumentException.ThrowIfNullOrWhiteSpace(goal);
+        if (tasks is not { Length: > 0 }) throw new ArgumentException("定时调集必须指定团队任务。");
+        void CheckOrigin(TeamSnapshot? existing)
+        {
+            if (existing != null || Hooks.HasInteractiveSubscriber(origin) || _hub.FindLive(origin)?.State.Busy == true)
+                throw new InvalidOperationException("定时调集需要未入队、未挂钩的空闲起源会话。");
+            var manager = _services.Manager;
+            var record = manager.Metadata.GetSession(origin);
+            var project = manager.Metadata.GetProject(record.ProjectId);
+            if (manager.GetProjectTrustStatus(project.Path).Decision != FuFuCode.Core.ProjectTrustDecision.Trust)
+                throw new UnauthorizedAccessException("定时调集需要明确受信任的项目。");
+        }
+        return SummonAsync(new("summon", Goal: goal, Tasks: [.. tasks], DoneWhen: doneWhen),
+            origin, token, authorizeOrigin: CheckOrigin);
+    }
+
     private async Task<TeamResult> SummonAsync(TeamCommand command, string? actor, CancellationToken token, string? scribeModel = null,
         Action<TeamSnapshot?>? authorizeOrigin = null)
     {
@@ -223,9 +245,14 @@ internal sealed partial class TeamRuntime
                                 (KernelEventLog)((NativeCSharpChatSession)child.Session.Chat).KernelEvents, origin);
                     }
                 }
+                // Session preparation can include filesystem work. Recheck the origin before
+                // committing any intent; a revoked or now-busy scheduled origin rolls back as a batch.
+                authorizeOrigin?.Invoke(_store.ForMember(origin));
                 lock (_gate)
                 {
                     team = _store.Get(id) ?? team;
+                    if (_pausedWaitTeams.Contains(id))
+                        throw new InvalidOperationException("团队已随窗口挂起，请先重开对话或切换为继续运行。");
                     var latestOwner = Member(team, origin);
                     if (CannotAct(latestOwner))
                         throw new InvalidOperationException("操作者已结束。");

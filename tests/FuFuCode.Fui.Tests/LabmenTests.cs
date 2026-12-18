@@ -105,6 +105,8 @@ internal static class LabmenTests
                 new("ee", "cc", "conflict"), new("aa", "bb", "peer", Expires: now)]
         };
         Canvas(nested);
+        Presentation(team);
+        Lifetime(team);
         HumanActions(team);
         Bill(team);
         Controller(nested);
@@ -167,6 +169,76 @@ internal static class LabmenTests
             Check(clipped.Mouse!.LabmenHits!.All(h => h.Row >= 0 && h.Row < height && h.Start >= 0 && h.Start < h.End &&
                 h.End <= TerminalText.Width(clipped.Rows[h.Row].Text)), "No mouse targets outside the painted raster");
         }
+    }
+
+    private static void Presentation(TeamSnapshot team)
+    {
+        var question = team.Inbox[0];
+        var routed = question with { To = "aa", Id = "private", Body = "not-for-human" };
+        var report = question with { To = "aa", Id = "report", Delivery = "result" };
+        var fact = question with { From = "host", To = "bb", Id = "fact", Delivery = "deadlock" };
+        var current = team with
+        {
+            KeepAlive = "finish", Inbox = [routed, report, fact],
+            Members = [team.Members[0] with { Activity = "读取配置\u001b[2J", Result = "过往结果" }, team.Members[1]]
+        };
+        var view = new LabmenView([current]);
+        var frame = view.Render(112, 22);
+        Check(frame.Rows[1].Text.Contains(TeamPresentation.State(current)) &&
+            frame.Rows[1].Text.Contains(TeamPresentation.Lifetime(current.KeepAlive)) &&
+            frame.Rows[^4].Text.Contains("读取配置") && !frame.Rows[^4].Text.Contains("过往结果") && !Text(frame).Contains('\u001b'),
+            "Team state and policy are distinct from the member's current, sanitized activity");
+        var preview = view.Move(1) with { PreviewId = "aa" };
+        Check(preview.Render(112, 22).Rows[^4].Text.Contains("预览 · operator · 读取配置") && preview.Member?.Id == "bb",
+            "Hover reports the previewed member's activity without changing the action target");
+        var inbox = view.Click("inbox");
+        Check(inbox.Notice == report && inbox.Move(1).Notice == fact && inbox.Click("notice:private").Notice == report &&
+            Text(frame).Contains("收件箱 (2)") && !Text(frame).Contains("not-for-human"),
+            "Clicks, keyboard, counts and rendering use the same human inbox, including reports and deadlocks");
+        HashSet<(string Team, string Id)>? seen = null;
+        Check(!LabmenView.UpdateNotices([current], ref seen) && seen?.Count == 2 &&
+            !LabmenView.UpdateNotices([current with { Inbox = [report, fact] }], ref seen) &&
+            LabmenView.UpdateNotices([current with { Inbox = [report, fact, question] }], ref seen),
+            "Historical reports and facts are silent; a new human question needs attention");
+        seen = null;
+        Check(LabmenView.UpdateNotices([team], ref seen), "A pending human question is actionable on first connection");
+    }
+
+    private static void Lifetime(TeamSnapshot team)
+    {
+        var other = team with { Id = "other" };
+        var view = new LabmenView([team, other], MemberId: "bb", Inbox: true);
+        var picker = view.PrepareAction(ConsoleKey.L, null);
+        var options = picker.Render(108, 20);
+        Check(picker.LifetimeIndex == 0 && picker.PickLifetime(ConsoleKey.Enter).Pending == null &&
+            picker.PickLifetime(ConsoleKey.Escape) is { Inbox: true, EditingLifetime: false } &&
+            options.Mouse!.LabmenHits!.All(h => h.Action != "Y") && Text(options).Contains("5 分钟"),
+            "Lifetime starts at the current policy, can be canceled and never submits a no-op");
+        foreach (var (key, mode) in new[] { (ConsoleKey.D1, "auto"), (ConsoleKey.D2, "finish"),
+                     (ConsoleKey.D3, "suspend"), (ConsoleKey.D4, "cancel") })
+        {
+            var source = mode == "auto" ? team with { KeepAlive = "finish", Headless = true } : team;
+            var review = new LabmenView([source]).PrepareAction(ConsoleKey.L, null).PickLifetime(key);
+            var command = review.ConfirmedAction(null);
+            var frame = review.Render(108, 16);
+            Check(command == new TeamCommand("lifetime", team.Id, Body: mode) &&
+                Text(options).Contains(TeamPresentation.Lifetime(mode)) && Text(frame).Contains(team.Id) &&
+                Text(frame).Contains($"({source.KeepAlive}) →") && Text(frame).Contains($"({mode})") &&
+                frame.Mouse!.LabmenHits!.Any(h => h.Action == "Y" && ReferenceEquals(h.Confirmation, command)) &&
+                review.Render(28, 5).Mouse!.LabmenHits!.All(h => h.Action != "Y"),
+                "Review a fully visible team, old policy and new policy before sending " + mode);
+            if (source.Headless) Check(Text(frame).Contains("无窗口"), "Headless auto can run without a window");
+        }
+        var pending = picker.PickLifetime(ConsoleKey.DownArrow).PickLifetime(ConsoleKey.Enter);
+        var progress = team with { Members = [.. team.Members.Reverse()], Updated = team.Updated.AddMinutes(1) };
+        Check(pending.Pending is { Action: "lifetime", Body: "finish" } &&
+            ReferenceEquals(pending.Refresh([other, progress], null).Pending, pending.Pending) &&
+            pending.Move(1, teams: true).Pending == null && pending.Refresh([other], null).Pending == null,
+            "A progress-only push preserves the command, never transfer it to another team");
+        foreach (var changed in new[] { team with { KeepAlive = "cancel" }, team with { Headless = true },
+                     team with { Goal = "replaced" }, team with { Members = [team.Members[0]] } })
+            Check(!picker.Refresh([changed], team.Id).EditingLifetime && pending.Refresh([changed], team.Id).ConfirmedAction(null) == null,
+                "A changed policy, origin or team invalidates both the picker and its confirmation");
     }
 
     private static void HumanActions(TeamSnapshot team)
@@ -252,8 +324,29 @@ internal static class LabmenTests
             "Editing an inbox answer keeps the underlying live conversation attached");
         var observer = new Session("");
         var watch = new TuiController(observer, CancellationToken.None);
-        watch.ApplyLabmen(new(observer, new("list"), new([team])));
+        var other = team with { Id = "other" };
+        watch.ApplyLabmen(new(observer, new("list"), new([team, other])));
         Check(watch.LabmenConversationId == null, "The projected operator is not an observer's conversation hook");
+        void Press(ConsoleKey key) => watch.Key(new('\0', key, false, false, false), 20, 0);
+        void Click(string action)
+        {
+            var frame = watch.View().Labmen!.Render(110, 22);
+            watch.UpdateLayoutMetrics(110, 0, 0, lastFrame: frame);
+            var zone = frame.Mouse!.LabmenHits!.First(h => h.Action == action);
+            var mouse = new MouseEvent(0, zone.Start, zone.Row, false, MouseWheel.None, false, true);
+            watch.Mouse(mouse, 20, 0, 0, MouseInput.HitTest(frame.Mouse, mouse));
+        }
+        Click("L"); Click("D2"); Press(ConsoleKey.Y);
+        Check(watch.View().Labmen?.Pending == new TeamCommand("lifetime", team.Id, Body: "finish") && watch.LabmenConversationId == null,
+            "Mouse policy selection needs a painted confirmation, never an observer hook");
+        watch.UpdateLayoutMetrics(110, 0, 0, lastFrame: watch.View().Labmen!.Render(110, 22));
+        Press(ConsoleKey.RightArrow); Press(ConsoleKey.L); Press(ConsoleKey.D2); Press(ConsoleKey.Y);
+        Check(watch.View().Labmen?.Pending == new TeamCommand("lifetime", other.Id, Body: "finish"),
+            "A previous team's displayed Y cannot confirm the new team's command");
+        watch.ApplyLabmen(new(observer, new("list"), new([other with { KeepAlive = "suspend" }])));
+        Press(ConsoleKey.Y);
+        Check(watch.View().Labmen is { EditingLifetime: false, Team.KeepAlive: "suspend" } && watch.LabmenConversationId == null,
+            "Manual refresh discards the old review and keeps observation read-only");
     }
 
     private static void ResumeTeamFilteringFacts(TeamSnapshot team)

@@ -157,6 +157,19 @@ internal static class LabmenConflictTests
         await runtime.SyncConflictWatchAsync(id).WaitAsync(token);
         checks.Check(Snapshot().Edges.Any(e => e.From == left && e.To == third && e.Kind == "introduction") && Edges(Snapshot()) == 1,
             "acknowledging a co-edit cannot remove a permanent human introduction");
+        watch.Emit("src/introduced-later.cs", right, third);
+        await runtime.SyncConflictWatchAsync(id).WaitAsync(token);
+        var temporary = Facts(Snapshot()).Single(n => n.Refs![0] == "src/introduced-later.cs");
+        await AwaitNotice(temporary, right, third);
+        await AwaitNotice(temporary, third, right);
+        checks.Equal(2, Edges(Snapshot()), "a second pair has only its own temporary route");
+        await client.TeamAsync(new("connect", id, right, OtherId: third, TimeoutSeconds: 120), token);
+        await client.TeamAsync(new("connect", id, third, OtherId: right), token);
+        await client.TeamAsync(new("resolve_conflict", id, Id: temporary.Id), token);
+        await runtime.SyncConflictWatchAsync(id).WaitAsync(token);
+        checks.Check(Edges(Snapshot()) == 1 && Snapshot().Edges.Single(e => e.Kind == "introduction" &&
+            (e.From == right || e.To == right)).Expires == null,
+            "a deliberate introduction can be added and extended during a conflict and survives resolution");
         var inFlight = watch.PauseNext();
         var polling = runtime.SyncConflictWatchAsync(id);
         await inFlight.Started.Task.WaitAsync(token);
@@ -173,16 +186,16 @@ internal static class LabmenConflictTests
         await fixture.RestartAsync();
         await fixture.Runtime.Hub.Teams.SyncConflictWatchAsync(id).WaitAsync(token);
         var after = fixture.Runtime.Hub.Teams.List().Single(t => t.Id == id);
-        checks.Check(watch.Disposed && Edges(after) == 0 && after.Bill.Conflicts == 6 && after.Inbox.Any(n => n.Delivery == "conflict_interrupted"),
+        checks.Check(watch.Disposed && Edges(after) == 0 && after.Bill.Conflicts == 7 && after.Inbox.Any(n => n.Delivery == "conflict_interrupted"),
             "shutdown disposes the watch; replay retains warnings but never resurrects temporary authority");
         var path = Directory.EnumerateFiles(Path.Combine(fixture.Layout.Root, "teams"), "team.jsonl", SearchOption.AllDirectories).Single();
         var events = File.ReadLines(path).Select(line => JsonSerializer.Deserialize<TeamEvent>(line)!).ToArray();
         var delivered = events.Where(e => e.Kind == "delivered" && e.Notice is { From: "host", Delivery: "passive" })
             .Select(e => e.Notice!.DeliveryId).ToHashSet(StringComparer.Ordinal);
-        checks.Check(received.Count == 10 && received.IsSubsetOf(delivered) &&
+        checks.Check(received.Count == 12 && received.IsSubsetOf(delivered) &&
             !events.Any(e => e.Kind == "intent" && e.Notice?.Refs?.FirstOrDefault() == deniedFact.Id),
             "each kernel receipt has a matching delivery journal entry; restricted participants received no notification");
-        checks.Check(events.Count(e => e.Kind == "workspace_conflict") == 6 && events.Count(e => e.Kind == "conflict_resolved") == 3 &&
+        checks.Check(events.Count(e => e.Kind == "workspace_conflict") == 7 && events.Count(e => e.Kind == "conflict_resolved") == 4 &&
             events.Any(e => e.Kind == "conflict_watch_degraded") && events.Any(e => e.Kind == "conflict_watch_reset") &&
             events.Any(e => e.Kind == "intent" && e.Notice is { From: "host", Delivery: "passive" } n && n.Refs?.FirstOrDefault() == firstFact.Id),
             "conflict facts, passive notifications, fallback, explicit resolution and restart are durable journal events");

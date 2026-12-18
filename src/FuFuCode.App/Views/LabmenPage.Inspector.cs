@@ -27,6 +27,8 @@ internal sealed partial class LabmenView
     private readonly Border _inspectorInboxHint = new() { IsVisible = false };
     private readonly TextBlock _inspectorInboxHintText = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap };
     private readonly Button _publishButton;
+    private readonly Button _summonConfirm;
+    private readonly Button _emptySummonButton;
     private readonly Border _summonCard = new() { IsVisible = false, Width = 420, ZIndex = 15 };
     private readonly Border _statsCard = new() { IsVisible = false, MinWidth = 360, MaxWidth = 540, ZIndex = 15 };
     private readonly StackPanel _statsBody = new() { Spacing = 8 };
@@ -128,9 +130,10 @@ internal sealed partial class LabmenView
         var summonHeader = new Grid { ColumnDefinitions = new("*,Auto") };
         AddAt(summonHeader, new TextBlock { Text = "调集新成员", FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center }, 0, 0);
         AddAt(summonHeader, IconCloseButton("labmen-summon-close", "关闭调集框", () => _summonCard.IsVisible = false), 0, 1);
-        var summonConfirm = CompactActionButton("确认调集", SummonAsync, "labmen-summon-confirm");
-        summonConfirm.Classes.Add("accent");
-        summonConfirm.HorizontalAlignment = HorizontalAlignment.Right;
+        _originLabel.FontSize = 12;
+        _originLabel.Classes.Add("caption");
+        _summonConfirm.Classes.Add("accent");
+        _summonConfirm.HorizontalAlignment = HorizontalAlignment.Right;
         _goal.KeyDown += (_, args) =>
         {
             if (args.Key == Key.Enter && args.KeyModifiers == KeyModifiers.None)
@@ -142,7 +145,7 @@ internal sealed partial class LabmenView
         _summonCard.Child = new StackPanel
         {
             Spacing = 10,
-            Children = { summonHeader, _goal, summonConfirm },
+            Children = { summonHeader, _originLabel, _goal, _summonConfirm },
         };
         _summonCard.PointerPressed += (_, e) => e.Handled = true;
 
@@ -177,9 +180,8 @@ internal sealed partial class LabmenView
         _emptyState.VerticalAlignment = VerticalAlignment.Center;
         _emptyState.Classes.Add("labmenFloatingCard");
         _emptyState.Padding = new Thickness(28, 22);
-        var emptySummon = CompactActionButton("调集成员", () => { ToggleSummonPopover(true); return Task.CompletedTask; }, "labmen-empty-summon");
-        emptySummon.Classes.Add("accent");
-        emptySummon.HorizontalAlignment = HorizontalAlignment.Center;
+        _emptySummonButton.Classes.Add("accent");
+        _emptySummonButton.HorizontalAlignment = HorizontalAlignment.Center;
         var emptyIcon = LabmenToolbar.CreateIcon("Branch", 28);
         emptyIcon.HorizontalAlignment = HorizontalAlignment.Center;
         emptyIcon.Bind(PathIcon.ForegroundProperty, new DynamicResourceExtension("AppTextDim"));
@@ -200,7 +202,7 @@ internal sealed partial class LabmenView
                 emptyIcon,
                 new TextBlock { Text = "暂无协作团队", FontSize = 14, FontWeight = FontWeight.SemiBold, HorizontalAlignment = HorizontalAlignment.Center },
                 emptySub,
-                emptySummon,
+                _emptySummonButton,
             },
         };
 
@@ -276,13 +278,14 @@ internal sealed partial class LabmenView
             _statsBody.Children.Add(new StackPanel { Spacing = 2, Children = { label, content } });
         }
 
+        Section("状态与存活", $"{TeamPresentation.State(team)} · {LifetimeSummary(team)}");
         Section("团队目标", $"{team.Goal}\nID：{team.Id}", selectable: true);
         var assessment = b.CompletionMet switch { true => " · 评估参考：满足", false => " · 评估参考：未满足", _ => "" };
         Section("验收与评估", $"验收条件：{(string.IsNullOrWhiteSpace(team.DoneWhen) ? "未指定" : team.DoneWhen)}{assessment}", selectable: true);
         _statsBody.Children.Add(Hairline());
         Section("结果", $"发布核验 {b.PublishChecks} · 已核验发布 {b.VerifiedPublications} · 发布 {b.Publications} · 导出 {b.Exports} · 发布失败 {b.PublicationFailures}");
         Section("速度", $"运行槽 {team.ActiveSlots} · 耗时 {b.WallSeconds:F1}s · 活跃 {b.ActiveSeconds:F1}s · 并行度 {b.EffectiveParallelism:F2}× · 关键路径 {b.CriticalSeconds:F1}s · 墙钟差 {b.LossSeconds:F1}s · 等待 {b.WaitSeconds:F1}s");
-        Section("成本", $"{b.TokenDisplay} tokens · 消息 {b.Messages}" + (b.TokensPerPublication is { } per ? $" · 每次发布 {per:N0} tokens" : ""));
+        Section("成本", $"{b.TokenDisplay} tokens" + (b.UnknownTokenMessages > 0 ? $" · 未报告 {b.UnknownTokenMessages} 条" : "") + $" · 消息 {b.Messages}" + (b.TokensPerPublication is { } per ? $" · 每次发布 {per:N0} tokens" : ""));
         Section("摩擦", $"失败 {b.Failures} · 取消 {b.Cancellations} · 冲突 {b.Conflicts} · 死锁 {b.Deadlocks}");
         Section("人工", $"等人 {b.HumanWaitSeconds:F1}s · 提问 {b.Questions} · 人工消息 {b.HumanMessages} · 收件 {b.InboxItems}");
     }
@@ -305,7 +308,7 @@ internal sealed partial class LabmenView
         _inspectorStateBadge.Classes.Set("failed", member.State == "failed");
         _inspectorStateBadge.Classes.Set("suspended", member.State == "suspended");
 
-        var metaParts = new List<string> { member.Workspace, $"{member.TokenDisplay} tokens" };
+        var metaParts = new List<string> { $"活动：{TeamPresentation.Activity(member)}", member.Workspace, $"{member.TokenDisplay} tokens" };
         if (member.OperatorId is { } opId && _team.Members.FirstOrDefault(m => m.Id == opId) is { } op)
             metaParts.Add($"操作者 {op.Name}");
         _inspectorMeta.Text = string.Join("  ·  ", metaParts);

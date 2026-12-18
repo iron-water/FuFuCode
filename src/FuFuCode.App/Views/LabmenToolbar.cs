@@ -89,6 +89,7 @@ internal sealed class LabmenToolbar : Border
         TextBlock statusLine,
         LabmenCommandBarSettings settings,
         LabmenCommand summon,
+        LabmenCommand lifetime,
         LabmenCommand attach,
         LabmenCommand delete,
         LabmenCommand openInbox,
@@ -121,13 +122,14 @@ internal sealed class LabmenToolbar : Border
         _teamGroup.MaxWidth = 340;
         groups.Children.Add(_teamGroup);
 
-        // 协作：调集成员与团队级操作（接入 / 删除整队）。
+        // 协作：调集成员与团队级操作（存活策略 / 接入 / 删除整队）。
         var summonBtn = Large(summon);
+        var lifetimeBtn = Large(lifetime);
         var attachBtn = Small(attach, label: true);
         var deleteBtn = Small(delete, label: true);
         AddGroup(groups, "LabmenGroupCollaborate", "协作", "Add", priority: 4,
-            Row(summonBtn, Rows(attachBtn, deleteBtn)),
-            (summon, summonBtn), (attach, attachBtn), (delete, deleteBtn));
+            Row(summonBtn, lifetimeBtn, Rows(attachBtn, deleteBtn)),
+            (summon, summonBtn), (lifetime, lifetimeBtn), (attach, attachBtn), (delete, deleteBtn));
 
         // 导航：侧栏收件箱与对话切换。
         var inboxBtn = Large(openInbox);

@@ -88,6 +88,13 @@ internal static class TeamHookTests
         await OpenAndCloseAsync();
         Expect();
 
+        teams = [Snapshot("idle") with { KeepAlive = "suspend" }];
+        await OpenAndCloseAsync();
+        Expect();
+        teams = [teams[0] with { Inbox = [new("pending", "child", "root", "question", "ask", DateTimeOffset.UnixEpoch)] }];
+        await OpenAndCloseAsync();
+        Expect("team/suspend"); // An idle nonblocking question may still wake its sender on expiry.
+
         var barrier = false;
         var raced = new TeamHooks(() => teams, (team, action) =>
         {

@@ -32,6 +32,9 @@ public sealed record TeamMember(string Id, string Name, string Goal, string Stat
     Backend.MemberSchemaMode SchemaMode = Backend.MemberSchemaMode.Permissive, string? OutputWarning = null,
     Backend.BoardSubscription? BoardSubscription = null, long SettledThrough = 0, DateTimeOffset? WaitDeadline = null)
 {
+    // Volatile, human-client projection only. Never persisted as a turn fact or used for scheduling.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Activity { get; init; }
     // Usage is scoped to the membership, not to the (possibly much older) conversation.
     public long UsageThrough { get; init; }
     // Later and nested summons may add criteria, but never replace the team's original condition.
@@ -51,6 +54,10 @@ public sealed record TeamNotice(string Id, string From, string To, string Body, 
     // A provider tool-call ID is scoped to a model batch. Never reuse it as a journal delivery key.
     [System.Text.Json.Serialization.JsonIgnore]
     public string DeliveryId => ReceiptId ?? Id;
+    // A host-checked external command names the root it acts through, never a human identity.
+    // Absent in legacy events; a sender label alone is not evidence of operator authority.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExternalOperatorRoot { get; init; }
 }
 public sealed record BoardEntry(string Id, string Author, DateTimeOffset Time, string Title, string? Body,
     string[]? Refs = null, string[]? Tags = null, string[]? Supersedes = null);

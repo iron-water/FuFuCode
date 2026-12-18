@@ -236,7 +236,7 @@ public sealed partial class NotificationCenterViewModel : ViewModelBase, IDispos
         return team.Members.FirstOrDefault(m => m.OperatorId is null) ?? team.Members.FirstOrDefault();
     }
 
-    /// <summary>首包是历史基线，只有仍待人处理的提问与审批可主动提示。后续完整快照按投递 ID 去重。</summary>
+    /// <summary>首包是历史基线，仅未决人工请求（包括有效发布核验）可主动提示。后续按投递 ID 去重。</summary>
     internal void SyncTeamInbox(TeamSnapshot[] teams)
     {
         if (_disposed) return;
@@ -247,7 +247,7 @@ public sealed partial class NotificationCenterViewModel : ViewModelBase, IDispos
         foreach (var notice in team.Inbox)
         {
             var hostFact = notice.From == "host";
-            if (!hostFact && notice.Delivery != "result" && notice.To != "human") continue;
+            if (!TeamPresentation.InInbox(notice)) continue;
             var key = $"labmen/{team.Id}/{notice.DeliveryId}";
             if (!current.TryAdd(key, notice.Delivery)) continue;
             var publish = notice.To == "human" ? team.PublicationConfirmation(notice) : null;
@@ -269,8 +269,7 @@ public sealed partial class NotificationCenterViewModel : ViewModelBase, IDispos
             }
             var member = InboxTarget(team, notice);
             if (member is null) continue;
-            var pending = hostFact ? publish != null :
-                notice.To == "human" && notice.Delivery is "ask" or "approval";
+            var pending = TeamPresentation.NeedsAction(notice) && (!hostFact || publish is not null);
             var proactive = previous is null && (pending || _inboxDeliveries is not null) && ShouldPrompt(pending, _windowFocused);
             var label = notice.Delivery switch
             {

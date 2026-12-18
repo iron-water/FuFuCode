@@ -81,6 +81,10 @@ internal static class LabmenTests
         checks.Check(LabmenCommandBarSettings.Parse(barSettings.Serialize()).Placement == LabmenCommandBarPlacement.Bottom,
             "Command bar placement round-trips");
 
+        var parser = ById("labmen-node-child");
+        checks.Check(parser.GetLogicalDescendants().OfType<TextBlock>().Any(t => t.Text == child.Name) &&
+            parser.GetLogicalDescendants().OfType<TextBlock>().Any(t => t.Text == TeamPresentation.Activity(child)),
+            "Node keeps its name and activity");
         Click("◌ parser");
         checks.Check(view.IsInspectorOpenForTesting, "Clicking a member node opens the floating inspector card");
         LabmenTests.Click(ById("labmen-member-follow"));
@@ -95,8 +99,8 @@ internal static class LabmenTests
         checks.Check(view.IsSummonOpenForTesting, "Summon toolbar button opens popover");
         Find<TextBox>().Single(t => t.PlaceholderText?.Contains("调集") == true).Text = "verify";
         LabmenTests.Click(ById("labmen-summon-confirm"));
-        checks.Check(commands[^2] is { Action: "summon", MemberId: "root", Goal: "verify" } && !view.IsSummonOpenForTesting,
-            "Labmen summons from popover and closes it on success");
+        checks.Check(commands[^2] is { Action: "summon", TeamId: "one", MemberId: "root", Goal: "verify" } && !view.IsSummonOpenForTesting,
+            "Labmen summons from the shown conversation and its team, closing popover on success");
         var points = LabmenView.Positions(TeamTopology.Project(snapshot with { Members = [child, root, child with { Id = "peer" }] }));
         checks.Check(points["root"].X < points["child"].X && points["peer"].Y != points["child"].Y, "Labmen topology respects depth and sibling rows");
 
@@ -122,6 +126,8 @@ internal static class LabmenTests
             "A system inbox notification routes to a team and sender, without a project switch");
         CheckTopology(checks, snapshot);
         CheckHumanActions(checks, snapshot, unrelated);
+        CheckLifetime(checks, snapshot, unrelated);
+        CheckSummonOrigin(checks, snapshot, unrelated);
         CheckInbox(checks, inbox, child.Id);
         CheckSidebar(checks);
         CheckModelScope(checks);
@@ -141,13 +147,14 @@ internal static class LabmenTests
         var root = sample.Members[0] with { WaitCall = "join", UnknownTokenMessages = 1 };
         var branch = sample.Members[1] with { State = "idle" };
         TeamMember failed = new("leaf", "build failure", "compile", "failed", branch.Id, "shared_ro");
-        TeamMember worker = new("worker", "busy", "check", "running", branch.Id, "shared_ro", Tokens: 45) { UnknownTokenMessages = 1 };
+        TeamMember worker = new("worker", "busy", "check", "running", branch.Id, "shared_ro", Tokens: 45)
+            { UnknownTokenMessages = 1, Activity = "执行工具：read_file" };
         TeamMember peer = new("peer", "reviewer", "review", "running", root.Id, "shared_ro", WaitingFor: failed.Id);
         var team = sample with
         {
             Members = [failed, root, branch, peer, worker], Inbox = [], DoneWhen = "green checks",
             Edges = [new(failed.Id, peer.Id, "introduction"), new(peer.Id, root.Id, "peer", DateTimeOffset.UnixEpoch)],
-            Bill = sample.Bill with { PublishChecks = 4, VerifiedPublications = 2, UnknownTokenMessages = 1, CompletionMet = false },
+            Bill = sample.Bill with { PublishChecks = 4, VerifiedPublications = 2, Publications = 2, UnknownTokenMessages = 1, CompletionMet = false },
         };
         var alternate = team with { Id = "second", Updated = sample.Updated.AddMinutes(-1) };
         string? followed = null;
@@ -167,11 +174,14 @@ internal static class LabmenTests
         checks.Check(edges.Count(e => e?.EndsWith("· wait") == true) == 2 &&
             edges.Contains("parser → reviewer · introduction") && edges.Contains("reviewer → parser · wait") &&
             edges.All(e => e?.EndsWith("· peer") != true), "Labmen uses projected waits and folded endpoints but not expired edges");
+        checks.Check(picker.SelectedItem?.ToString()?.Contains(TeamPresentation.State(team)) == true &&
+            Has(TeamPresentation.State(team)) && Has("存活：" + TeamPresentation.Lifetime("auto")),
+            "Current team and team picker expose the shared state and effective window policy");
         Click(Find<Button>().Single(b => AutomationProperties.GetAutomationId(b) == "LabmenStats"));
-        checks.Check(view.IsStatsOpenForTesting && Has("验收条件：green checks") && Has("评估参考：未满足") &&
+        checks.Check(view.IsStatsOpenForTesting && Has("状态与存活") && Has("结果") && Has("速度") && Has("活跃") &&
+            Has("未报告 1 条") && !Has("每次发布") && Has("验收条件：green checks") && Has("评估参考：未满足") &&
             Has("发布核验 4") && Has("已核验发布 2") && Has("≥123 tokens"),
-            "Stats popover surfaces team completion condition and verified bill with unknown usage");
-        Click(Find<Button>().Single(b => AutomationProperties.GetAutomationId(b) == "labmen-stats-close"));
+            "Stats popover surfaces metric groups, team completion condition and verified bill without fabricating unit cost");
         checks.Check(ToolTip.GetTip(Node(peer.Id)!) is StackPanel card &&
             card.Children.OfType<TextBlock>().Any(t => t.Text == "目标：review") &&
             card.Children.OfType<TextBlock>().Any(t => t.Text == "等待：build failure"),
@@ -179,14 +189,17 @@ internal static class LabmenTests
         checks.Check(Has("? tokens"), "An unknown member total is not reported as zero");
         Toggle();
         Click(Node(worker.Id)!);
-        checks.Check(view.IsInspectorOpenForTesting && Has("≥45 tokens") && !Has("tokens tokens"),
-            "A partial member total shows its lower bound with one unit in inspector");
+        checks.Check(view.IsInspectorOpenForTesting && Has("≥45 tokens") && !Has("tokens tokens") &&
+            Node(worker.Id)!.GetLogicalDescendants().OfType<TextBlock>().Any(t => t.Text == worker.Activity) &&
+            ToolTip.GetTip(Node(worker.Id)!) is StackPanel preview &&
+            preview.Children.OfType<TextBlock>().Any(t => t.Text == "活动：" + worker.Activity) &&
+            Has("活动：" + worker.Activity), "Live activity and partial usage are visible in node, hover card and inspector");
         Click(Find<Button>().Single(b => AutomationProperties.GetAutomationId(b) == "LabmenCollapseAll"));
         checks.Check(Node(worker.Id) is null && Node(failed.Id) is null, "Collapse all folds expanded subteams even when a leaf is selected");
         Click(Find<Button>().Single(b => AutomationProperties.GetAutomationId(b) == "LabmenExpandAll"));
         checks.Check(Node(worker.Id) is not null && Node(failed.Id) is not null, "Expand all reveals nested subteams");
         Click(Node(worker.Id)!);
-        alternate = alternate with { Updated = sample.Updated.AddMinutes(1) };
+        alternate = alternate with { Updated = sample.Updated.AddMinutes(1), Bill = sample.Bill with { Tokens = 200, Publications = 2 } };
         team = team with { Members = [peer, worker, root, failed, branch] };
         view.RefreshAsync().GetAwaiter().GetResult();
         Follow();
@@ -195,6 +208,8 @@ internal static class LabmenTests
         picker.SelectedIndex = 0;
         Follow();
         checks.Check(followed == root.Id && Node(worker.Id) is null, "Another team does not inherit the selected member or open branches");
+        checks.Check(Has("每次发布 100 tokens"), "The stats popover follows team changes and shows known unit costs");
+        Click(Find<Button>().Single(b => AutomationProperties.GetAutomationId(b) == "labmen-stats-close"));
         picker.SelectedIndex = 1;
         Follow();
         checks.Check(followed == worker.Id && Node(worker.Id) is not null, "Returning to a team restores its own display state");
@@ -256,6 +271,100 @@ internal static class LabmenTests
         Click(confirm);
         checks.Check(sent.Count == 2 && sent[^1] == new TeamCommand("delete", team.Id),
             "A confirmed deletion sends exactly one team ID, without the selected member");
+    }
+
+    private static void CheckLifetime(Checks checks, TeamSnapshot sample, TeamSnapshot other)
+    {
+        var team = sample with { Headless = true };
+        var sent = new List<TeamCommand>();
+        var view = new LabmenView((command, _) =>
+        {
+            if (command.Action != "list") sent.Add(command);
+            if (command.Action == "lifetime") team = team with { KeepAlive = command.Body! };
+            return Task.FromResult(new TeamResult([team, other]));
+        }, () => null, _ => Task.CompletedTask, () => Task.CompletedTask);
+        view.FocusTeam(team.Id, "child");
+        view.RefreshAsync().GetAwaiter().GetResult();
+        IEnumerable<T> Find<T>() => view.GetLogicalDescendants().OfType<T>();
+        Button Action(string label) => Find<Button>().Single(b => Equals(b.Content, label) || AutomationProperties.GetName(b) == label);
+        Button Option(string value) => Find<Button>().Single(b => AutomationProperties.GetAutomationId(b) == "labmen-lifetime-" + value);
+        Button Choose(string value)
+        {
+            Click(Action("存活策略"));
+            Click(Option(value));
+            return Action("确认更改存活策略");
+        }
+        checks.Check(Find<TextBlock>().Any(t => t.Text is { } text && text.Contains("无窗起源") && text.Contains("无窗继续")),
+            "The selected team shows its actual windowless behavior even without a local chat");
+        Click(Action("存活策略"));
+        var staleChoice = Option("cancel");
+        checks.Check(!Option("auto").IsEnabled && sent.Count == 0, "Viewing policies disables the current value and sends nothing");
+        Click(Action("取消"));
+        Click(staleChoice);
+        checks.Check(!Find<Button>().Any(b => Equals(b.Content, "确认更改存活策略")), "An expired choice cannot open another review");
+        var confirm = Choose("cancel");
+        checks.Check(sent.Count == 0 && Find<SelectableTextBlock>().Any(t => t.Text?.Contains("不会立即停止") == true),
+            "Changing the last-window behavior requires explicit confirmation and explains that it is not stop");
+        Find<ComboBox>().Single().SelectedIndex = 0;
+        Click(confirm);
+        view.FocusTeam(team.Id, "child");
+        confirm = Choose("finish");
+        view.ReceiveSnapshot([team with { KeepAlive = "suspend" }, other]);
+        Click(confirm);
+        view.RefreshAsync().GetAwaiter().GetResult();
+        confirm = Choose("suspend");
+        view.ReceiveSnapshot([team with { Headless = false }, other]);
+        Click(confirm);
+        view.RefreshAsync().GetAwaiter().GetResult();
+        confirm = Choose("suspend");
+        view.RefreshAsync().GetAwaiter().GetResult();
+        Click(confirm);
+        checks.Equal(0, sent.Count, "Switching teams, delayed policy/origin changes and manual refresh expire lifetime confirmations");
+        foreach (var value in new[] { "finish", "suspend", "cancel", "auto" })
+        {
+            var before = sent.Count;
+            confirm = Choose(value);
+            checks.Check(sent.Count == before && Find<SelectableTextBlock>().Any(t => t.Text?.Contains($"({value})") == true),
+                "Review shows the chosen wire value before sending: " + value);
+            Click(confirm);
+            Click(confirm);
+            checks.Check(sent.Count == before + 1 && sent[^1] == new TeamCommand("lifetime", team.Id, Body: value) &&
+                Find<TextBlock>().Any(t => t.Text?.Contains("存活：" + TeamPresentation.Lifetime(value)) == true),
+                "A confirmed lifetime change targets only the reviewed team and refreshes once: " + value);
+        }
+    }
+
+    private static void CheckSummonOrigin(Checks checks, TeamSnapshot team, TeamSnapshot other)
+    {
+        string? origin = null;
+        var sent = new List<TeamCommand>();
+        var view = new LabmenView((command, _) =>
+        {
+            if (command.Action != "list") sent.Add(command);
+            return Task.FromResult(new TeamResult([team, other]));
+        }, () => origin, _ => Task.CompletedTask, () => Task.CompletedTask);
+        view.RefreshAsync().GetAwaiter().GetResult();
+        IEnumerable<T> Find<T>() => view.GetLogicalDescendants().OfType<T>();
+        var toolbarSummon = Find<Button>().Single(b => AutomationProperties.GetAutomationId(b) == "LabmenSummon");
+        var summon = Find<Button>().Single(b => AutomationProperties.GetAutomationId(b) == "labmen-summon-confirm");
+        Find<TextBox>().Single(t => t.PlaceholderText?.Contains("调集") == true).Text = "verify";
+        Click(summon);
+        checks.Check(!toolbarSummon.IsEnabled && !summon.IsEnabled && sent.Count == 0 && Find<TextBlock>().Any(t => t.Text?.Contains("返回对话") == true),
+            "A topology-only window cannot use a preloaded chat, even when a click is raised manually");
+        origin = "root";
+        view.RefreshTeamActions();
+        checks.Check(toolbarSummon.IsEnabled && summon.IsEnabled && Find<TextBlock>().Any(t => t.Text?.Contains("调集起源：对话 root · 团队 one") == true),
+            "The conversation, not the selected team, defines the visible summon origin");
+        origin = "other-root";
+        Click(summon);
+        origin = "root";
+        view.ReceiveSnapshot([other]);
+        Click(summon);
+        checks.Equal(0, sent.Count, "A changed session or deferred change to its team does not silently retarget a summon");
+        view.RefreshAsync().GetAwaiter().GetResult();
+        Click(summon);
+        checks.Check(sent is [{ Action: "summon", TeamId: "one", MemberId: "root", Goal: "verify" }],
+            "After returning to an interactive chat the original draft can be explicitly dispatched");
     }
 
     private static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

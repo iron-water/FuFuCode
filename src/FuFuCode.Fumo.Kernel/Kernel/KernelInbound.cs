@@ -7,6 +7,10 @@ public sealed record KernelInbound(string Id, string From, string Body, InboundA
     InboundDelivery Delivery = InboundDelivery.Steer, string? InReplyTo = null, IReadOnlyList<string>? Refs = null,
     string? BatchId = null, bool External = false)
 {
+    // A question uses ordinary steering delivery. Its receipt, not a provider call ID in the body,
+    // is the return address. This carries no authority and is absent in older logs.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ReplyRequested { get; init; }
     public IReadOnlyList<PureImageAttachment>? Images { get; init; }
     /// <summary>允许在活跃回合的工具批安全点直接消费，不拆散工具组也不触发运行中工具的 Steer 后台移交。</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
