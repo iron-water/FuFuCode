@@ -12,6 +12,7 @@ internal static class Program
             await PluginCapabilityTests.RunAsync(checks);
             await PluginDistributionInstallTests.RunAsync(checks);
             await BrowserUseExtensionTests.RunAsync(checks);
+            await AntiFuFuBridgeTests.RunAsync(checks);
             return await ExtensionRuntimeTests.RunAsync();
         }).GetAwaiter().GetResult();
         if (backendResult != 0) return backendResult;

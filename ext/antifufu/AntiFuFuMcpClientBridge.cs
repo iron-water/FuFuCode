@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -33,12 +34,15 @@ public sealed class AntiFuFuMcpClientBridge : ICapabilityProvider, IAsyncDisposa
 
     private readonly IAfProcessFactory _factory;
     private readonly AfProcessSpec _processSpec;
-    private readonly SemaphoreSlim _callGate = new(1, 1);
+    private readonly SemaphoreSlim _startGate = new(1, 1);   // Start/Stop 互斥（生命周期）
+    private readonly SemaphoreSlim _writeGate = new(1, 1);   // 写 stdin 序列化（并发调用共用一条管道）
+    private readonly ConcurrentDictionary<int, TaskCompletionSource<JsonElement>> _pending = new();
     private readonly object _gate = new();
     private readonly List<PureToolDefinition> _registrations = new();
     private readonly Dictionary<string, string> _descriptions = new(StringComparer.Ordinal);
 
     private IAfProcess? _process;
+    private Task? _readerTask;
     private int _nextRequestId;
     private bool _disposed;
 
@@ -113,12 +117,15 @@ public sealed class AntiFuFuMcpClientBridge : ICapabilityProvider, IAsyncDisposa
             return Array.Empty<PureToolDefinition>();
         }
 
-        await _callGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await _startGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             StopCore();
             var process = _factory.Start(_processSpec);
             lock (_gate) _process = process;
+
+            // 后台读循环：按 JSON-RPC id 把响应分发给对应的等待者（支持并发调用）。
+            _readerTask = Task.Run(() => ReadLoopAsync(process));
 
             await InitializeAsync(process, cancellationToken).ConfigureAwait(false);
             var tools = await ListToolsAsync(process, cancellationToken).ConfigureAwait(false);
@@ -143,7 +150,7 @@ public sealed class AntiFuFuMcpClientBridge : ICapabilityProvider, IAsyncDisposa
         }
         finally
         {
-            _callGate.Release();
+            _startGate.Release();
         }
     }
 
@@ -168,9 +175,19 @@ public sealed class AntiFuFuMcpClientBridge : ICapabilityProvider, IAsyncDisposa
             _descriptions.Clear();
             ServerInfo = null;
         }
+        // 进程停掉：所有等响应的调用都失败（不让它们傻等到超时）。
+        FailPending(new InvalidOperationException("AntiFuFu 工作台 MCP 子进程已停止。"));
         if (process is null) return;
         try { process.Dispose(); }
         catch (Exception error) { LastError = $"终止 antifufu MCP 子进程时发生异常：{error.GetType().Name}"; }
+    }
+
+    private void FailPending(Exception error)
+    {
+        foreach (var key in _pending.Keys.ToArray())
+        {
+            if (_pending.TryRemove(key, out var tcs)) tcs.TrySetException(error);
+        }
     }
 
     /// <summary>执行一次已注册工具调用；工具名不在清单中时如实拒绝，不透传给其它调度器。</summary>
@@ -196,13 +213,12 @@ public sealed class AntiFuFuMcpClientBridge : ICapabilityProvider, IAsyncDisposa
         if (!TryParseArguments(argumentsJson, out var arguments, out var parseError))
             return new PureToolResult(call.Id, false, parseError!);
 
-        await _callGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         var requestId = 0;
         try
         {
             requestId = NextId();
             using var request = JsonDocument.Parse(BuildToolCallRequest(requestId, call.Name, arguments));
-            var response = await SendAsync(process, request.RootElement, cancellationToken).ConfigureAwait(false);
+            var response = await SendRequestAsync(process, request.RootElement, cancellationToken).ConfigureAwait(false);
             return InterpretToolResult(call.Id, response);
         }
         catch (OperationCanceledException)
@@ -215,10 +231,6 @@ public sealed class AntiFuFuMcpClientBridge : ICapabilityProvider, IAsyncDisposa
         catch (Exception error)
         {
             return new PureToolResult(call.Id, false, $"AntiFuFu 工作台工具 '{call.Name}' 调用失败：{error.Message}");
-        }
-        finally
-        {
-            _callGate.Release();
         }
     }
 
@@ -293,7 +305,7 @@ public sealed class AntiFuFuMcpClientBridge : ICapabilityProvider, IAsyncDisposa
             },
         });
         using var doc = JsonDocument.Parse(request);
-        var response = await SendAsync(process, doc.RootElement, cancellationToken).ConfigureAwait(false);
+        var response = await SendRequestAsync(process, doc.RootElement, cancellationToken).ConfigureAwait(false);
         if (!response.TryGetProperty("result", out var result) || result.ValueKind != JsonValueKind.Object)
             throw new InvalidOperationException("MCP initialize 未返回 result。");
 
@@ -322,7 +334,7 @@ public sealed class AntiFuFuMcpClientBridge : ICapabilityProvider, IAsyncDisposa
             @params = new { },
         });
         using var doc = JsonDocument.Parse(request);
-        var response = await SendAsync(process, doc.RootElement, cancellationToken).ConfigureAwait(false);
+        var response = await SendRequestAsync(process, doc.RootElement, cancellationToken).ConfigureAwait(false);
         if (!response.TryGetProperty("result", out var result) ||
             result.ValueKind != JsonValueKind.Object ||
             !result.TryGetProperty("tools", out var tools) ||
@@ -359,44 +371,78 @@ public sealed class AntiFuFuMcpClientBridge : ICapabilityProvider, IAsyncDisposa
     private int NextId() => Interlocked.Increment(ref _nextRequestId);
 
     /// <summary>
-    /// 发送一条请求并读取匹配 id 的响应；服务端主动通知（如 logging）会被跳过。
-    /// 子进程在等待期间退出时如实抛异常，不无限阻塞。
+    /// 发送一条请求并等它的响应：按 JSON-RPC id 在 pending 表里登记，由后台读循环
+    /// <see cref="ReadLoopAsync"/> 分发。并发调用互不阻塞（各自等自己的 id）。
+    /// 取消时从 pending 表摘除并抛 OperationCanceledException。
     /// </summary>
-    private static async Task<JsonElement> SendAsync(
+    private async Task<JsonElement> SendRequestAsync(
         IAfProcess process, JsonElement request, CancellationToken cancellationToken)
     {
         var requestId = request.TryGetProperty("id", out var id) ? id.GetInt32() : -1;
-        await WriteLineAsync(process, request.GetRawText(), cancellationToken).ConfigureAwait(false);
-
-        while (true)
+        var tcs = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _pending[requestId] = tcs;
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var line = await process.StandardOutput.ReadLineAsync(cancellationToken).ConfigureAwait(false);
-            if (line is null)
-                throw new InvalidOperationException("antifufu MCP 子进程已退出，未返回响应。");
-            if (string.IsNullOrWhiteSpace(line)) continue;
-
-            JsonDocument document;
-            try { document = JsonDocument.Parse(line); }
-            catch (JsonException) { continue; } // 非 JSON 噪声行（如告警）不参与协议判定。
-
-            using (document)
+            // 写 stdin 需要串行（并发调用共用一条管道），用独立的小闸门。
+            await _writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
             {
-                var root = document.RootElement;
-                if (root.ValueKind != JsonValueKind.Object) continue;
-                if (!root.TryGetProperty("id", out var responseId) || responseId.ValueKind != JsonValueKind.Number)
-                    continue; // 通知（无 id）直接跳过。
-                if (responseId.GetInt32() != requestId) continue;
-
-                if (root.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object)
-                {
-                    var message = error.TryGetProperty("message", out var m) ? m.GetString() : null;
-                    var code = error.TryGetProperty("code", out var c) && c.ValueKind == JsonValueKind.Number
-                        ? c.GetInt32().ToString(CultureInfo.InvariantCulture) : "?";
-                    throw new InvalidOperationException($"MCP 错误 {code}：{message ?? "未提供原因"}");
-                }
-                return root.Clone();
+                await WriteLineAsync(process, request.GetRawText(), cancellationToken).ConfigureAwait(false);
             }
+            finally
+            {
+                _writeGate.Release();
+            }
+
+            var response = await tcs.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            if (response.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object)
+            {
+                var message = error.TryGetProperty("message", out var m) ? m.GetString() : null;
+                var code = error.TryGetProperty("code", out var c) && c.ValueKind == JsonValueKind.Number
+                    ? c.GetInt32().ToString(CultureInfo.InvariantCulture) : "?";
+                throw new InvalidOperationException($"MCP 错误 {code}：{message ?? "未提供原因"}");
+            }
+            return response;
+        }
+        finally
+        {
+            _pending.TryRemove(requestId, out _);
+        }
+    }
+
+    /// <summary>
+    /// 后台读循环：读子进程 stdout 的每一行，按 JSON-RPC id 把响应分发给对应的等待者。
+    /// 通知（无 id）与非 JSON 噪声行直接跳过；进程退出时让所有 pending 失败。
+    /// </summary>
+    private async Task ReadLoopAsync(IAfProcess process)
+    {
+        try
+        {
+            while (true)
+            {
+                var line = await process.StandardOutput.ReadLineAsync().ConfigureAwait(false);
+                if (line is null) break;
+                if (string.IsNullOrWhiteSpace(line)) continue;
+
+                JsonDocument document;
+                try { document = JsonDocument.Parse(line); }
+                catch (JsonException) { continue; } // 非 JSON 噪声行（如告警）不参与协议判定。
+
+                using (document)
+                {
+                    var root = document.RootElement;
+                    if (root.ValueKind != JsonValueKind.Object) continue;
+                    if (!root.TryGetProperty("id", out var idElement) || idElement.ValueKind != JsonValueKind.Number)
+                        continue; // 通知（无 id）跳过。
+                    if (!_pending.TryRemove(idElement.GetInt32(), out var tcs)) continue;
+                    tcs.TrySetResult(root.Clone());
+                }
+            }
+            FailPending(new InvalidOperationException("antifufu MCP 子进程已退出，未返回响应。"));
+        }
+        catch (Exception)
+        {
+            FailPending(new InvalidOperationException("antifufu MCP 子进程读取循环中断。"));
         }
     }
 
@@ -447,7 +493,8 @@ public sealed class AntiFuFuMcpClientBridge : ICapabilityProvider, IAsyncDisposa
         }
         await StopAsync().ConfigureAwait(false);
         lock (_gate) _disposed = true;
-        _callGate.Dispose();
+        _startGate.Dispose();
+        _writeGate.Dispose();
     }
 
     /// <summary>从启动参数反推工作台根目录（脚本路径形如 &lt;root&gt;\Tool\... 时取 &lt;root&gt;）。</summary>
