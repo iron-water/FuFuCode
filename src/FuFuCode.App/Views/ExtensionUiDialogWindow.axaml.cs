@@ -147,17 +147,16 @@ public partial class ExtensionUiDialogWindow : Window
 
         void RenderCurrentQuestion()
         {
-            var questionIndex = model.ActiveIndex;
-            var question = model.CurrentQuestion;
+            var pageIndex = model.ActiveIndex;
 
-            DialogTitle.Text = model.DialogTitleFor(questionIndex);
+            DialogTitle.Text = model.DialogTitleFor(pageIndex);
             DialogBody.Children.Clear();
             DialogButtons.Children.Clear();
 
-            if (model.QuestionCount > 1)
+            if (model.TotalCount > 1)
             {
                 var tabStrip = new WrapPanel { Orientation = Orientation.Horizontal };
-                for (var i = 0; i < model.QuestionCount; i++)
+                for (var i = 0; i < model.TotalCount; i++)
                 {
                     var target = i;
                     var label = model.IsAnswered(i)
@@ -169,7 +168,7 @@ public partial class ExtensionUiDialogWindow : Window
                         Margin = new Thickness(0, 0, 6, 6),
                         Padding = new Thickness(10, 4),
                     };
-                    if (i == questionIndex)
+                    if (i == pageIndex)
                     {
                         tabButton.Classes.Add("accent");
                     }
@@ -186,6 +185,81 @@ public partial class ExtensionUiDialogWindow : Window
 
                 DialogBody.Children.Add(tabStrip);
             }
+
+            if (model.IsElevationPage(pageIndex))
+            {
+                var elev = model.CurrentElevation;
+                var infoStack = new StackPanel { Spacing = 6 };
+                infoStack.Children.Add(new TextBlock
+                {
+                    Text = $"提权申请：{elev.Title} ({elev.Key})",
+                    TextWrapping = TextWrapping.Wrap,
+                    FontWeight = FontWeight.SemiBold,
+                    FontSize = 14,
+                });
+                var lockDesc = elev.LockState switch
+                {
+                    "Locked" => $"已锁定（开关锁 · 来源：{elev.LockLayer ?? "global"}/{elev.LockSetBy ?? "human"}）",
+                    "Bounded" => $"范围受限 [{elev.CurrentBound}]（范围锁 · 来源：{elev.LockLayer ?? "global"}/{elev.LockSetBy ?? "human"}）",
+                    _ => "未锁定",
+                };
+                var actionDesc = elev.Action switch
+                {
+                    "unlock" => "解除开关锁",
+                    "widen" => string.IsNullOrWhiteSpace(elev.RequestedBound) ? "解除范围锁" : $"调整范围锁 → {elev.RequestedBound}",
+                    _ => string.IsNullOrWhiteSpace(elev.RequestedValue) ? "授予权限" : $"授权/设为 → {elev.RequestedValue}",
+                };
+                infoStack.Children.Add(new TextBlock
+                {
+                    Text = $"当前值：{elev.CurrentValue ?? "（无）"} · 锁态：{lockDesc}\n请求动作：{actionDesc} · 风险：{AskUserDialogModel.AdvisoryLabel(elev.Advisory)}",
+                    TextWrapping = TextWrapping.Wrap,
+                });
+                if (!string.IsNullOrWhiteSpace(elev.Reason))
+                    infoStack.Children.Add(new TextBlock { Text = $"原因：{elev.Reason}", TextWrapping = TextWrapping.Wrap });
+                if (!elev.Supported && !string.IsNullOrWhiteSpace(elev.UnsupportedReason))
+                    infoStack.Children.Add(new TextBlock { Text = $"不可提权：{elev.UnsupportedReason}", TextWrapping = TextWrapping.Wrap });
+
+                var optionsPanel = new StackPanel { Spacing = 8, Margin = new Thickness(0, 6, 0, 0) };
+                var currentDecision = model.GetElevationDecision(pageIndex);
+                var groupName = $"ask_user_elev_{request.Id}_{pageIndex}";
+                foreach (var scope in elev.AllowedScopes)
+                {
+                    var captured = scope;
+                    var isRecommended = elev.Supported && string.Equals(scope, elev.SuggestedScope, StringComparison.OrdinalIgnoreCase);
+                    var radio = new RadioButton
+                    {
+                        GroupName = groupName,
+                        IsChecked = string.Equals(currentDecision, scope, StringComparison.OrdinalIgnoreCase),
+                        Content = BuildOptionContent(AskUserDialogModel.ScopeLabel(scope, elev.Action), null, isRecommended),
+                        HorizontalAlignment = HorizontalAlignment.Stretch,
+                    };
+                    radio.IsCheckedChanged += (_, _) =>
+                    {
+                        if (radio.IsChecked == true)
+                            model.SetElevationDecision(pageIndex, captured);
+                    };
+                    optionsPanel.Children.Add(radio);
+                }
+                DialogBody.Children.Add(infoStack);
+                DialogBody.Children.Add(optionsPanel);
+
+                AddButton("取消", () => Answer(PiExtensionUiResponse.Cancel()));
+                if (model.TotalCount > 1 && pageIndex > 0)
+                    AddButton("上一项", () => { if (model.MovePrevious()) RenderCurrentQuestion(); });
+                if (model.TotalCount > 1 && pageIndex < model.TotalCount - 1)
+                {
+                    AddButton("提交", () => Answer(PiExtensionUiResponse.WithValue(model.BuildResponseJson())));
+                    AddButton("下一项", () => { if (model.MoveNext()) RenderCurrentQuestion(); }, accent: true);
+                }
+                else
+                {
+                    AddButton("确认并应用", () => Answer(PiExtensionUiResponse.WithValue(model.BuildResponseJson())), accent: true);
+                }
+                return;
+            }
+
+            var questionIndex = pageIndex;
+            var question = model.CurrentQuestion;
 
             var questionBlock = new TextBlock
             {
@@ -308,9 +382,9 @@ public partial class ExtensionUiDialogWindow : Window
             }
 
             AddButton("取消", () => Answer(PiExtensionUiResponse.Cancel()));
-            if (model.QuestionCount > 1 && questionIndex > 0)
+            if (model.TotalCount > 1 && questionIndex > 0)
             {
-                AddButton("上一题", () =>
+                AddButton("上一项", () =>
                 {
                     if (model.MovePrevious())
                     {
@@ -319,10 +393,10 @@ public partial class ExtensionUiDialogWindow : Window
                 });
             }
 
-            if (model.QuestionCount > 1 && questionIndex < model.QuestionCount - 1)
+            if (model.TotalCount > 1 && questionIndex < model.TotalCount - 1)
             {
                 AddButton("提交", () => Answer(PiExtensionUiResponse.WithValue(model.BuildResponseJson())));
-                AddButton("下一题", () =>
+                AddButton("下一项", () =>
                 {
                     if (model.MoveNext())
                     {

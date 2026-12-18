@@ -78,14 +78,15 @@ internal static class CommandShellTests
 
     private static async Task PerShellBehaviour(Checks checks, string workspace)
     {
-        foreach (var kind in CommandShells.All)
+        async Task RunShellAsync(CommandShellKind kind, Checks target)
         {
             if (CommandShells.FindExecutable(kind.Id) is null)
             {
                 Console.WriteLine($"SKIP {kind.Id}：本机未安装");
-                continue;
+                return;
             }
-            var dispatcher = new ProductionToolDispatcher(workspace) { FumoSettingsProvider = () => new FumoSettings(Shell: kind.Id) };
+            var shellDir = Directory.CreateDirectory(Path.Combine(workspace, kind.Id)).FullName;
+            var dispatcher = new ProductionToolDispatcher(shellDir) { FumoSettingsProvider = () => new FumoSettings(Shell: kind.Id) };
             Task<PureToolResult> Run(string command, int timeout = 60) => dispatcher.DispatchAsync(new PureToolCall(
                 "s-" + kind.Id, "run_command", JsonSerializer.Serialize(new { command, timeout_seconds = timeout })));
 
@@ -99,52 +100,68 @@ internal static class CommandShellTests
             };
 
             var ok = await Run(echo);
-            checks.Check(ok.Success && ok.ExitCode == 0 && ok.Content.StartsWith("ExitCode: 0", StringComparison.Ordinal) && ok.Content.Contains("中文输出✓"),
+            target.Check(ok.Success && ok.ExitCode == 0 && ok.Content.StartsWith("ExitCode: 0", StringComparison.Ordinal) && ok.Content.Contains("中文输出✓"),
                 $"{kind.Id}：UTF-8 中文输出不乱码且退出码 0");
             var native = await Run(failNative);
-            checks.Check(native.Success && native.ExitCode == 7 && native.Content.StartsWith("ExitCode: 7", StringComparison.Ordinal),
+            target.Check(native.Success && native.ExitCode == 7 && native.Content.StartsWith("ExitCode: 7", StringComparison.Ordinal),
                 $"{kind.Id}：外部程序非零退出时透传退出码且不误报工具失败");
             var explicitExit = await Run(failExplicit);
-            checks.Check(explicitExit.Success && explicitExit.ExitCode == 5 && explicitExit.Content.StartsWith("ExitCode: 5", StringComparison.Ordinal),
+            target.Check(explicitExit.Success && explicitExit.ExitCode == 5 && explicitExit.Content.StartsWith("ExitCode: 5", StringComparison.Ordinal),
                 $"{kind.Id}：显式 exit 生效且保留退出码");
             var quotes = await Run(quoted);
-            checks.Check(quotes.Success && quotes.Content.Contains("a  b") && quotes.Content.Contains("c\"d"),
+            target.Check(quotes.Success && quotes.Content.Contains("a  b") && quotes.Content.Contains("c\"d"),
                 $"{kind.Id}：命令中的引号与连续空格原样传递");
 
             if (kind.Family == CommandShellFamily.PowerShell)
             {
                 var cmdlet = await Run("Get-Item -LiteralPath './definitely-missing-file'");
-                checks.Check(cmdlet.Success && cmdlet.ExitCode == 1 && cmdlet.Content.StartsWith("ExitCode: 1", StringComparison.Ordinal) &&
+                target.Check(cmdlet.Success && cmdlet.ExitCode == 1 && cmdlet.Content.StartsWith("ExitCode: 1", StringComparison.Ordinal) &&
                              cmdlet.Content.Contains("definitely-missing-file"),
                     $"{kind.Id}：cmdlet 出错时退出码 1、错误进入输出且不标为工具失败");
                 var recoveredCmd = OperatingSystem.IsWindows()
                     ? "cmd.exe /c exit 3; Write-Output after"
                     : "/bin/sh -c 'exit 3'; Write-Output after";
                 var recovered = await Run(recoveredCmd);
-                checks.Check(recovered.Success && recovered.Content.Contains("after"),
+                target.Check(recovered.Success && recovered.Content.Contains("after"),
                     $"{kind.Id}：退出码取最后一条语句");
                 var profile = await Run("Write-Output ([Environment]::CommandLine)");
-                checks.Check(profile.Content.Contains("-NoProfile", StringComparison.OrdinalIgnoreCase),
+                target.Check(profile.Content.Contains("-NoProfile", StringComparison.OrdinalIgnoreCase),
                     $"{kind.Id}：默认不加载用户配置文件");
                 var longScript = "$x = 0\n" + string.Concat(Enumerable.Repeat("$x++\n", 3000)) + "Write-Output \"count=$x 长脚本\"";
-                checks.Check(longScript.Length > 10_000, "长脚本超过 EncodedCommand 阈值");
+                target.Check(longScript.Length > 10_000, "长脚本超过 EncodedCommand 阈值");
                 var userTag = string.Concat((Environment.UserName ?? "user").Where(char.IsAsciiLetterOrDigit));
                 if (userTag.Length == 0) userTag = "user";
                 var tempDir = Path.Combine(Path.GetTempPath(), OperatingSystem.IsWindows() ? "fufucode-shell" : "fufucode-shell-" + userTag);
                 var before = Directory.Exists(tempDir) ? Directory.GetFiles(tempDir).Length : 0;
                 var longRun = await Run(longScript);
-                checks.Check(longRun.Success && longRun.Content.Contains("count=3000 长脚本"),
+                target.Check(longRun.Success && longRun.Content.Contains("count=3000 长脚本"),
                     $"{kind.Id}：超长脚本经临时 .ps1 执行，中文不乱码");
                 var after = Directory.Exists(tempDir) ? Directory.GetFiles(tempDir).Length : 0;
-                checks.Check(after <= before, $"{kind.Id}：临时脚本执行后被删除");
+                target.Check(after <= before, $"{kind.Id}：临时脚本执行后被删除");
                 if (kind.Id == CommandShells.Pwsh)
                 {
                     var chain = await Run("Write-Output one && Write-Output two");
-                    checks.Check(chain.Success && chain.Content.Contains("one") && chain.Content.Contains("two"),
+                    target.Check(chain.Success && chain.Content.Contains("one") && chain.Content.Contains("two"),
                         "pwsh：支持 && 串联");
                 }
             }
         }
+
+        // Run PowerShell shells sequentially to avoid overlapping temp .ps1 file counts,
+        // while running non-PowerShell shells concurrently alongside them.
+        var psShells = CommandShells.All.Where(k => k.Family == CommandShellFamily.PowerShell).ToArray();
+        var otherShells = CommandShells.All.Where(k => k.Family != CommandShellFamily.PowerShell).ToArray();
+        var outputLock = new Lock();
+        var psChecks = new Checks(line => { lock (outputLock) Console.WriteLine(line); });
+        var psTask = Task.Run(async () =>
+        {
+            foreach (var kind in psShells) await RunShellAsync(kind, psChecks);
+        });
+        var otherChecks = otherShells.Select(_ => new Checks(line => { lock (outputLock) Console.WriteLine(line); })).ToArray();
+        var otherTasks = otherShells.Select((kind, idx) => RunShellAsync(kind, otherChecks[idx])).ToArray();
+        await Task.WhenAll([psTask, .. otherTasks]);
+        checks.Merge(psChecks);
+        foreach (var c in otherChecks) checks.Merge(c);
     }
 
     private static async Task DispatcherSettings(Checks checks, string workspace)

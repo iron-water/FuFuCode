@@ -9,6 +9,7 @@ using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
 using FuFuCode.App.Infrastructure;
 using FuFuCode.App.ViewModels;
+using FuFuCode.Core.Backend;
 
 namespace FuFuCode.App.Views;
 
@@ -127,13 +128,30 @@ public sealed class SettingsExtensionsView : UserControl
             if (!_syncing) vm.TogglePluginEnabledCommand.Execute(item);
         };
 
-        var lockButton = new Button { VerticalAlignment = VerticalAlignment.Center };
-        lockButton.Classes.Add("subtle");
-        lockButton.Bind(ContentControl.ContentProperty, new Binding(nameof(PluginItemViewModel.LockButtonText)));
-        lockButton.Bind(IsEnabledProperty, new Binding(nameof(PluginItemViewModel.CanToggleLock)));
-        AutomationProperties.SetName(lockButton, "锁状态：" + item.Name);
-        AutomationProperties.SetAutomationId(lockButton, "extension-lock-" + item.Id);
-        lockButton.Click += (_, _) => vm.TogglePluginLockCommand.Execute(item);
+        Control lockControl;
+        var extLocks = vm.ResolveExtensionLockStore();
+        if (extLocks is not null && CapabilityRegistry.TryResolve("ext." + item.Id, out var extDef))
+        {
+            var ctrl = SettingsLockControl.Create(
+                extDef,
+                extLocks,
+                onError: msg => item.StatusMessage = "操作失败：" + msg,
+                onChanged: () => vm.SyncExtensionLockFromStore(item, extLocks),
+                automationId: "extension-lock-" + item.Id);
+            ctrl.Bind(IsEnabledProperty, new Binding(nameof(PluginItemViewModel.CanToggleLock)));
+            lockControl = ctrl;
+        }
+        else
+        {
+            var lockButton = new Button { VerticalAlignment = VerticalAlignment.Center };
+            lockButton.Classes.Add("subtle");
+            lockButton.Bind(ContentControl.ContentProperty, new Binding(nameof(PluginItemViewModel.LockButtonText)));
+            lockButton.Bind(IsEnabledProperty, new Binding(nameof(PluginItemViewModel.CanToggleLock)));
+            AutomationProperties.SetName(lockButton, "锁状态：" + item.Name);
+            AutomationProperties.SetAutomationId(lockButton, "extension-lock-" + item.Id);
+            lockButton.Click += (_, _) => vm.TogglePluginLockCommand.Execute(item);
+            lockControl = lockButton;
+        }
 
         var action = new Button { VerticalAlignment = VerticalAlignment.Center };
         action.Classes.Add("subtle");
@@ -152,7 +170,7 @@ public sealed class SettingsExtensionsView : UserControl
 
         var controls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
         controls.Children.Add(toggle);
-        controls.Children.Add(lockButton);
+        controls.Children.Add(lockControl);
         controls.Children.Add(action);
         controls.Children.Add(open);
 

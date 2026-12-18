@@ -8,6 +8,7 @@ using Avalonia.LogicalTree;
 using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
 using FuFuCode.App.ViewModels;
+using FuFuCode.Core.Backend;
 
 namespace FuFuCode.App.Views;
 
@@ -56,10 +57,10 @@ public sealed class SettingsSystemView : UserControl
         presetDesc.Bind(TextBlock.TextProperty, new Binding("PerformanceStateText"));
 
         section.Children.Add(SettingsLayout.Group(
-            SettingsLayout.ToggleRow("软件渲染", null, TwoWayToggle("SoftwareRendering"), "Settings"),
-            SettingsLayout.ToggleRow("关闭视觉特效", null, TwoWayToggle("DisableVisualEffects"), "Settings"),
-            SettingsLayout.ToggleRow("减少终端回滚", null, TwoWayToggle("ReduceTerminalScrollback"), "Settings"),
-            SettingsLayout.ToggleRow("浏览器后台降内存", null, TwoWayToggle("ReduceBackgroundBrowserMemory"), "Settings"),
+            PerfToggleRow("performance.software-rendering", "软件渲染", "SoftwareRendering", "Settings"),
+            PerfToggleRow("performance.disable-visual-effects", "关闭视觉特效", "DisableVisualEffects", "Settings"),
+            PerfToggleRow("performance.reduce-terminal-scrollback", "减少终端回滚", "ReduceTerminalScrollback", "Terminal"),
+            PerfToggleRow("performance.reduce-browser-memory", "浏览器后台降内存", "ReduceBackgroundBrowserMemory", "Globe"),
             presetRow));
         return section;
     }
@@ -116,8 +117,9 @@ public sealed class SettingsSystemView : UserControl
         closeToTray.Bind(ToggleSwitch.IsCheckedProperty, new Binding("CloseToTray") { Mode = BindingMode.TwoWay });
         AutomationProperties.SetName(closeToTray, "关闭窗口时最小化到托盘");
 
+        var bgDef = CapabilityRegistry.TryResolve("background.close-to-tray", out var resolvedBg) ? resolvedBg : null;
         section.Children.Add(SettingsLayout.Group(
-            SettingsLayout.ToggleRow("关闭窗口时最小化到托盘", null, closeToTray, "WindowNew")));
+            SettingsLayout.ToggleRow(bgDef?.Title ?? "关闭窗口时最小化到托盘", bgDef?.Description, closeToTray, bgDef?.Ui?.Icon ?? "WindowNew")));
 
         var error = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(2, 8, 0, 0) };
         error.Classes.Add("meta");
@@ -126,6 +128,16 @@ public sealed class SettingsSystemView : UserControl
         error.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("AppCriticalForeground"));
         section.Children.Add(error);
         return section;
+    }
+
+    private static Control PerfToggleRow(string key, string fallbackTitle, string property, string fallbackIcon)
+    {
+        var def = CapabilityRegistry.TryResolve(key, out var resolved) ? resolved : null;
+        return SettingsLayout.ToggleRow(
+            def?.Title ?? fallbackTitle,
+            def?.Description,
+            TwoWayToggle(property),
+            def?.Ui?.Icon ?? fallbackIcon);
     }
 
     private static ToggleSwitch TwoWayToggle(string property)

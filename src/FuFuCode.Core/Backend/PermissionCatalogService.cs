@@ -25,6 +25,7 @@ public sealed class PermissionCatalogService : IPermissionGovernance
     private readonly Func<ApprovalLevel, string?>? _syncSessionApproval;
     private readonly IPermissionLocks _locks;
     private readonly SessionLockTracker? _sessionLocks;
+    private readonly SessionElevationTracker? _sessionElevations;
     private readonly Func<bool>? _isPlanMode;
     private readonly IReadOnlyList<IEntrySource>? _dynamicSources;
 
@@ -39,7 +40,8 @@ public sealed class PermissionCatalogService : IPermissionGovernance
         IPermissionLocks? locks = null,
         SessionLockTracker? sessionLocks = null,
         Func<bool>? isPlanMode = null,
-        IReadOnlyList<IEntrySource>? dynamicSources = null)
+        IReadOnlyList<IEntrySource>? dynamicSources = null,
+        SessionElevationTracker? sessionElevations = null)
     {
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _security = security ?? throw new ArgumentNullException(nameof(security));
@@ -50,6 +52,7 @@ public sealed class PermissionCatalogService : IPermissionGovernance
         _syncSessionApproval = syncSessionApproval;
         _locks = locks ?? new PermissionLockStore(settings.DataRoot, _projectRoot);
         _sessionLocks = sessionLocks;
+        _sessionElevations = sessionElevations;
         _isPlanMode = isPlanMode;
         _dynamicSources = dynamicSources;
     }
@@ -69,8 +72,22 @@ public sealed class PermissionCatalogService : IPermissionGovernance
     private bool IsKnownExtension(string extensionId) =>
         _extensions is null || _extensions.Catalog.Find(extensionId) is not null;
 
-    private PermissionLockResolution ResolveLock(string canonicalKey) =>
-        _locks.Resolve(canonicalKey, _sessionLocks?.Get(canonicalKey));
+    private PermissionLockResolution ResolveLock(string canonicalKey)
+    {
+        var modelLockEntry = _sessionLocks?.GetWithSequence(canonicalKey);
+        var baseRes = _locks.Resolve(canonicalKey, modelLockEntry?.Record);
+        if (_sessionElevations?.GetWithSequence(canonicalKey) is not { } elevEntry)
+            return baseRes;
+
+        // If the model explicitly self-locked *after* the human's session elevation, honor the newer self-lock.
+        if (modelLockEntry is { } ml && ml.Sequence > elevEntry.Sequence)
+            return baseRes;
+
+        var elev = elevEntry.Record;
+        if (string.Equals(elev.Action, "widen", StringComparison.OrdinalIgnoreCase) && elev.Bound is { } widenedBound)
+            return new(canonicalKey, PermissionLockState.Bounded, widenedBound.Clone(), "session-elevation", "human", elev.At);
+        return new(canonicalKey, PermissionLockState.Free, null, "session-elevation", "human", elev.At);
+    }
 
     private static (bool Locked, JsonElement? Bound, string? Layer, string? SetBy) EvaluateApprovalLock(
         KernelPermissions? permissions, AgentPolicyLocks agentLocks, PermissionLockResolution lockRes)
@@ -118,7 +135,7 @@ public sealed class PermissionCatalogService : IPermissionGovernance
         var subordinate = IsSubordinate(agent);
         var agentLocks = agent?.Permissions.EffectiveLocks ?? default;
         var grantCeiling = (_host?.GrantCeiling ?? ModelGrant.All) & (agent?.Permissions.ModelGrants ?? ModelGrant.All);
-        var projectGrants = sec.GrantsFor(_projectRoot);
+        var projectGrants = sec.GrantsFor(_projectRoot) | (_sessionElevations?.GetElevatedModelGrants() ?? ModelGrant.None);
         var effectiveDispatch = _host is null ? sec.Dispatch : sec.Dispatch.Intersect(_host.Dispatch);
 
         var entries = new List<PolicyEntry>(96);
@@ -452,19 +469,19 @@ public sealed class PermissionCatalogService : IPermissionGovernance
             if (entry.Locked || lockRes.IsLocked)
             {
                 var source = FormatLockSource(lockRes.Layer ?? entry.LockLayer, lockRes.SetBy ?? entry.LockSetBy);
-                return new(false, $"权限 '{entry.Key}' 已锁定{source}，仅人类可解锁。");
+                return new(false, $"权限 '{entry.Key}' 已锁定{source}，仅人类可解锁。如需提权，请调用 ask_user 并携带 elevations（key: \"{entry.Key}\", action: \"grant\"|\"unlock\", scope: \"session\"|\"global\", reason: \"...\"）。");
             }
             if (IsSubordinate(agent) && !string.Equals(entry.Key, PermissionKeyRegistry.SessionApproval, StringComparison.OrdinalIgnoreCase))
                 return new(false, "团队子成员不能修改宿主机全局权限；请由根会话调整或通过上级经 team(policy) 调整成员授权。");
             if (lockRes.IsBounded && lockRes.Bound is { } bound && !PermissionLockBound.Allows(bound, value))
             {
                 return new(false,
-                    $"权限 '{entry.Key}' 的值超出范围锁边界（允许：{PermissionLockBound.Format(bound)}，来源：{lockRes.Layer}/{lockRes.SetBy}）。");
+                    $"权限 '{entry.Key}' 的值超出范围锁边界（允许：{PermissionLockBound.Format(bound)}，来源：{lockRes.Layer}/{lockRes.SetBy}）。如需放宽范围，请调用 ask_user 并携带 elevations（key: \"{entry.Key}\", action: \"widen\"|\"grant\", bound: ..., value: ..., reason: \"...\"）。");
             }
             if (entry.Bound is { } entryBound && !PermissionLockBound.Allows(entryBound, value))
             {
                 return new(false,
-                    $"权限 '{entry.Key}' 的值超出允许范围（允许：{PermissionLockBound.Format(entryBound)}{FormatLockSource(entry.LockLayer, entry.LockSetBy)}）。");
+                    $"权限 '{entry.Key}' 的值超出允许范围（允许：{PermissionLockBound.Format(entryBound)}{FormatLockSource(entry.LockLayer, entry.LockSetBy)}）。如需放宽，请调用 ask_user 并携带 elevations 向人类申请。");
             }
         }
 
@@ -487,6 +504,9 @@ public sealed class PermissionCatalogService : IPermissionGovernance
 
             if (keyDef.Kind == EntryKind.SurfaceControl || keyDef.Store == CapabilityRegistry.StoreSurface)
                 return SetSurfaceControlKey(entry.Key, value);
+
+            if (keyDef.Store == CapabilityRegistry.StoreBrowser)
+                return SetBrowserKey(entry.Key, value);
 
             return SetFumoKey(entry.Key, value);
         }
@@ -551,6 +571,286 @@ public sealed class PermissionCatalogService : IPermissionGovernance
         return new(true, $"已在当前会话锁定 '{def.Key}'。", FindEntry(def.Key));
     }
 
+    public PreparedElevation PrepareElevation(
+        string id,
+        string key,
+        string action,
+        string? requestedValue,
+        string? requestedBound,
+        string? reason,
+        string? suggestedScope)
+    {
+        var normAction = string.IsNullOrWhiteSpace(action) ? "grant" : action.Trim().ToLowerInvariant();
+        if (normAction is not ("grant" or "unlock" or "widen"))
+            normAction = "grant";
+        var normScope = suggestedScope?.Trim().ToLowerInvariant() is "project" or "global"
+            ? suggestedScope!.Trim().ToLowerInvariant()
+            : "session";
+
+        var canonicalInput = NormalizeElevationKey(key);
+        if (!CapabilityRegistry.TryResolve(canonicalInput, out var def, IsKnownExtension, _dynamicSources))
+        {
+            return new(id, key, key, normAction, requestedValue, requestedBound, null, "Free", null, null, null,
+                PolicyAdvisory.AskHuman.ToString(), reason, normScope, ["deny"], Supported: false,
+                UnsupportedReason: $"未在 CapabilityRegistry 登记的权限键：'{key}'。");
+        }
+        if (string.Equals(def.Key, SecurityPolicyKeys.ModelGrants, StringComparison.OrdinalIgnoreCase))
+        {
+            return new(id, def.Key, def.Title, normAction, requestedValue, requestedBound, null, "Free", null, null, null,
+                def.Advisory.ToString(), reason, normScope, ["deny"], Supported: false,
+                UnsupportedReason: "请针对具体授权位请求提权（如 fumo.model-grant.saveproject / fumo.model-grant.saveglobal），不支持整表覆盖。");
+        }
+        if (!def.Lockable || string.Equals(def.Store, CapabilityRegistry.StoreReadOnly, StringComparison.OrdinalIgnoreCase))
+        {
+            return new(id, def.Key, def.Title, normAction, requestedValue, requestedBound, null, "Locked", null, "readonly", "system",
+                def.Advisory.ToString(), reason, normScope, ["deny"], Supported: false,
+                UnsupportedReason: $"'{def.Key}' 为只读或不可锁项，不支持经 ask_user 提权。");
+        }
+
+        var agent = CurrentAgent();
+        var subordinate = IsSubordinate(agent);
+        var entry = FindEntry(def.Key);
+        var lockRes = ResolveLock(def.Key);
+        var rawGlobalLock = _locks.Resolve(def.Key);
+        var currentText = entry?.Value is null ? null : FormatJsonValue(JsonSerializer.SerializeToElement(entry.Value));
+        var curBoundText = (entry?.Bound ?? lockRes.Bound) is { } cb ? PermissionLockBound.Format(cb) : null;
+
+        if (subordinate)
+        {
+            var canSessionApproval = string.Equals(def.Key, CapabilityRegistry.SessionApproval, StringComparison.OrdinalIgnoreCase)
+                                     && !(agent?.Permissions.EffectiveLocks.Has(AgentPolicyField.Approval) == true);
+            if (!canSessionApproval)
+            {
+                return new(id, def.Key, def.Title, normAction, requestedValue, requestedBound,
+                    currentText, lockRes.State.ToString(), curBoundText, lockRes.Layer, lockRes.SetBy,
+                    def.Advisory.ToString(), reason, "session", ["deny"], Supported: false,
+                    UnsupportedReason: "当前会话为团队子成员，不得突破上级团队权限天花板。");
+            }
+            return new(id, def.Key, def.Title, normAction, requestedValue, requestedBound,
+                currentText, lockRes.State.ToString(), curBoundText, lockRes.Layer, lockRes.SetBy,
+                def.Advisory.ToString(), reason, "session", ["deny", "session"], Supported: true);
+        }
+
+        var scopes = new List<string>(4) { "deny", "session" };
+        var isModelGrant = def.Kind == EntryKind.Grant && def.DelegatedFields.ModelGrants != ModelGrant.None;
+        var hasProjectLayer = _locks is PermissionLockStore pls && !string.IsNullOrWhiteSpace(pls.ProjectFilePath);
+        if (isModelGrant && !rawGlobalLock.IsLocked)
+            scopes.Add("project");
+        else if (!isModelGrant && hasProjectLayer && !rawGlobalLock.IsLocked && normAction is "unlock" or "widen")
+            scopes.Add("project");
+        scopes.Add("global");
+
+        if (!scopes.Contains(normScope, StringComparer.Ordinal))
+            normScope = scopes.Contains("session") ? "session" : "deny";
+
+        var effectiveLockState = entry?.Locked == true ? "Locked" : lockRes.State.ToString();
+        return new(id, def.Key, def.Title, normAction, requestedValue, requestedBound,
+            currentText, effectiveLockState, curBoundText, entry?.LockLayer ?? lockRes.Layer, entry?.LockSetBy ?? lockRes.SetBy,
+            def.Advisory.ToString(), reason, normScope, scopes, Supported: true);
+    }
+
+    public ElevationApplyResult ApplyHumanElevation(PreparedElevation request, ElevationDecisionScope decision)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (decision == ElevationDecisionScope.Deny)
+            return new(request.Id, request.Key, decision, Applied: false, $"人类拒绝了 '{request.Key}' 的提权请求。");
+        if (!request.Supported)
+            return new(request.Id, request.Key, decision, Applied: false, request.UnsupportedReason ?? $"'{request.Key}' 不支持提权。");
+        var scopeToken = decision.ToString().ToLowerInvariant();
+        if (!request.AllowedScopes.Contains(scopeToken, StringComparer.OrdinalIgnoreCase))
+            return new(request.Id, request.Key, decision, Applied: false, $"'{request.Key}' 不支持生效范围 '{scopeToken}'。");
+
+        if (!CapabilityRegistry.TryResolve(request.Key, out var def, IsKnownExtension, _dynamicSources) || !def.Lockable)
+            return new(request.Id, request.Key, decision, Applied: false, $"无法解析可提权键：'{request.Key}'。");
+
+        var agent = CurrentAgent();
+        if (IsSubordinate(agent) && decision != ElevationDecisionScope.Session)
+            return new(request.Id, def.Key, decision, Applied: false, "团队子成员不能修改项目/全局持久化权限。");
+
+        JsonElement? parsedValue = null;
+        if (!string.IsNullOrWhiteSpace(request.RequestedValue))
+        {
+            parsedValue = ParseElevationValue(request.RequestedValue, def.Schema);
+        }
+        else if (def.Kind == EntryKind.Grant && def.DelegatedFields.ModelGrants != ModelGrant.None && request.Action == "grant")
+        {
+            parsedValue = JsonSerializer.SerializeToElement(true);
+        }
+
+        JsonElement? parsedBound = null;
+        var clearBound = false;
+        if (request.Action == "widen")
+        {
+            if (string.IsNullOrWhiteSpace(request.RequestedBound))
+            {
+                clearBound = true;
+            }
+            else if (PermissionLockBound.TryParseHumanSpec(request.RequestedBound, def.Schema, out var bState, out var bElem, out var bErr))
+            {
+                if (bState == PermissionLockState.Free) clearBound = true;
+                else if (bState == PermissionLockState.Bounded) parsedBound = bElem;
+                else return new(request.Id, def.Key, decision, Applied: false, $"范围锁目标不能为 '{bState}'。");
+            }
+            else
+            {
+                return new(request.Id, def.Key, decision, Applied: false, bErr);
+            }
+        }
+
+        try
+        {
+            if (decision == ElevationDecisionScope.Session)
+            {
+                if (_sessionElevations is null)
+                    return new(request.Id, def.Key, decision, Applied: false, "当前会话未配置事件日志，无法保存会话级提权。");
+                _sessionElevations.AppendHumanElevation(def.Key, request.Action, parsedValue, parsedBound);
+
+                if (string.Equals(def.Key, CapabilityRegistry.SessionApproval, StringComparison.OrdinalIgnoreCase) &&
+                    parsedValue is { } approvalVal)
+                {
+                    var res = SetSessionApproval(approvalVal, human: true);
+                    if (!res.Success) return new(request.Id, def.Key, decision, Applied: false, res.Message);
+                }
+
+                var updatedEntry = FindEntry(def.Key);
+                var msg = def.Kind == EntryKind.Grant && def.DelegatedFields.ModelGrants != ModelGrant.None
+                    ? $"已在本会话临时授予 '{def.Title}'（未改动全局 security.json）；可直接重试原操作。"
+                    : string.Equals(def.Key, CapabilityRegistry.SessionApproval, StringComparison.OrdinalIgnoreCase)
+                        ? $"已在本会话临时调整并放行 '{def.Title}'（当前：{updatedEntry?.Value}）。"
+                        : $"已在本会话临时放行/解锁 '{def.Title}'（未改动全局配置）；你现在可直接调整或重试原操作。";
+                return new(request.Id, def.Key, decision, Applied: true, msg, updatedEntry);
+            }
+
+            if (decision == ElevationDecisionScope.Project)
+            {
+                var isModelGrant = def.Kind == EntryKind.Grant && def.DelegatedFields.ModelGrants != ModelGrant.None;
+                if (isModelGrant)
+                {
+                    var flag = def.DelegatedFields.ModelGrants;
+                    var enable = parsedValue is null || ReadBool(parsedValue.Value, def.Key);
+                    _security.Update(before =>
+                    {
+                        var map = new Dictionary<string, ModelGrant>(
+                            before.ProjectModelGrants,
+                            OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+                        var currentProj = before.GrantsFor(_projectRoot);
+                        map[_projectRoot] = enable ? (currentProj | flag) : (currentProj & ~flag);
+                        return before with { ProjectModelGrants = map };
+                    });
+                }
+
+                if (_locks is PermissionLockStore store && !string.IsNullOrWhiteSpace(store.ProjectFilePath))
+                {
+                    if (request.Action == "widen" && !clearBound && parsedBound is { } pb)
+                        store.SetProject(def.Key, new LockSpec(PermissionLockState.Bounded, pb, SetBy: "human"));
+                    else
+                        store.ClearProject(def.Key);
+                }
+                return new(request.Id, def.Key, decision, Applied: true,
+                    $"已在当前项目授权并调整 '{def.Title}'（未修改其他项目）；可直接重试原操作。", FindEntry(def.Key));
+            }
+
+            // Global scope
+            if (request.Action == "widen" && !clearBound && parsedBound is { } globalBound)
+            {
+                var lockRes = _locks.SetHuman(def.Key, new LockSpec(PermissionLockState.Bounded, globalBound, SetBy: "human"));
+                if (!lockRes.Success) return new(request.Id, def.Key, decision, Applied: false, lockRes.Message);
+            }
+            else
+            {
+                var clearRes = _locks.ClearHuman(def.Key);
+                if (!clearRes.Success) return new(request.Id, def.Key, decision, Applied: false, clearRes.Message);
+                if (_locks is PermissionLockStore store && !string.IsNullOrWhiteSpace(store.ProjectFilePath))
+                    store.ClearProject(def.Key);
+            }
+
+            if (request.Action == "grant" && parsedValue is { } targetVal)
+            {
+                var mut = SetValue(def.Key, targetVal, human: true);
+                if (!mut.Success) return new(request.Id, def.Key, decision, Applied: false, mut.Message, mut.Entry);
+                return new(request.Id, def.Key, decision, Applied: true,
+                    $"已全局永久解锁并更新 '{def.Title}'（当前：{mut.Entry?.Value}）；可直接重试原操作。", mut.Entry);
+            }
+
+            return new(request.Id, def.Key, decision, Applied: true,
+                $"已全局永久解除/调整 '{def.Title}' 的锁；可直接重试原操作。", FindEntry(def.Key));
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or UnauthorizedAccessException or FormatException or IOException or InvalidDataException)
+        {
+            return new(request.Id, def.Key, decision, Applied: false, ex.Message);
+        }
+    }
+
+    private static string NormalizeElevationKey(string rawKey)
+    {
+        var trimmed = rawKey.Trim();
+        if (trimmed.StartsWith("ModelGrant.", StringComparison.OrdinalIgnoreCase))
+            trimmed = trimmed["ModelGrant.".Length..].Trim();
+        if (Enum.TryParse<ModelGrant>(trimmed, ignoreCase: true, out var grant) &&
+            grant != ModelGrant.None && grant != ModelGrant.All &&
+            System.Numerics.BitOperations.PopCount((uint)grant) == 1)
+            return "fumo.model-grant." + grant.ToString().ToLowerInvariant();
+        return trimmed;
+    }
+
+    private static JsonElement ParseElevationValue(string rawValue, JsonElement? schema)
+    {
+        var trimmed = rawValue.Trim();
+        if (trimmed.StartsWith('[') || trimmed.StartsWith('{'))
+        {
+            try { return JsonDocument.Parse(trimmed).RootElement.Clone(); }
+            catch (JsonException) { }
+        }
+        if (bool.TryParse(trimmed, out var b))
+            return JsonSerializer.SerializeToElement(b);
+        var isNumber = schema is { ValueKind: JsonValueKind.Object } s && s.TryGetProperty("type", out var t) &&
+                       ((t.ValueKind == JsonValueKind.String && t.GetString() is "integer" or "number") ||
+                        (t.ValueKind == JsonValueKind.Array && t.EnumerateArray().Any(x => x.ValueKind == JsonValueKind.String && x.GetString() is "integer" or "number")));
+        if (isNumber && double.TryParse(trimmed, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var num))
+            return JsonSerializer.SerializeToElement(num % 1 == 0 && Math.Abs(num) < long.MaxValue ? (object)(long)num : num);
+        return JsonSerializer.SerializeToElement(trimmed);
+    }
+
+    private PolicyMutationResult SetBrowserKey(string key, JsonElement value)
+    {
+        var field = key switch
+        {
+            CapabilityRegistry.BrowserEnabled => "browserUseEnabled",
+            CapabilityRegistry.BrowserSiteTools => "enableSiteTools",
+            CapabilityRegistry.BrowserDefaultBrowse => "defaultBrowsePermission",
+            CapabilityRegistry.BrowserDefaultDownload => "defaultDownloadPermission",
+            CapabilityRegistry.BrowserFullCdp => "enableFullCdpAccess",
+            _ => throw new ArgumentException($"未知浏览器权限键：{key}")
+        };
+        var path = Path.Combine(_settings.DataRoot, "browser-settings.json");
+        var dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir)) PlatformFs.EnsurePrivateDirectory(dir);
+        JsonObject doc;
+        try
+        {
+            doc = File.Exists(path) ? (JsonNode.Parse(File.ReadAllText(path)) as JsonObject ?? new JsonObject()) : new JsonObject();
+        }
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+        {
+            throw new InvalidDataException($"读取 browser-settings.json 失败：{ex.Message}");
+        }
+        if (key is CapabilityRegistry.BrowserDefaultBrowse or CapabilityRegistry.BrowserDefaultDownload)
+        {
+            var mode = FormatJsonValue(value).Trim().ToLowerInvariant();
+            if (mode is not ("approval" or "allow" or "block"))
+                throw new ArgumentException($"{key} 必须为 approval、allow 或 block。");
+            doc[field] = mode;
+        }
+        else
+        {
+            doc[field] = ReadBool(value, key);
+        }
+        doc["version"] ??= 1;
+        var bytes = System.Text.Encoding.UTF8.GetBytes(doc.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        PlatformFs.WritePrivateBytesAtomic(path, bytes);
+        return new(true, $"浏览器权限 '{key}' 已更新。", FindEntry(key));
+    }
+
     public string BuildPromptSummary()
     {
         var planMode = _isPlanMode?.Invoke() == true;
@@ -600,7 +900,7 @@ public sealed class PermissionCatalogService : IPermissionGovernance
         if (HostElevation.IsCurrentProcessElevated())
             sb.AppendLine("- 宿主机进程权限：管理员/root（命令行调用将继承系统高权限）");
 
-        sb.Append("- 权限规则（三闸门）：开放权限可通过 `kernel(action=\"permissions\")` 查看当前值、默认值、locked、可调范围（bound）与风险建议；未锁项可在边界内通过 `kernel(action=\"set_permission\")`（本会话/全局）或 `team(action=\"policy\")`（空闲下属）调整，也可通过 `kernel(action=\"lock\")` 在本会话收紧自锁；已锁项仅人类可解锁。本段为换代快照，实时锁态以 `kernel(action=\"permissions\")` 为准。");
+        sb.Append("- 权限规则（三闸门）：开放权限可通过 `kernel(action=\"permissions\")` 查看当前值、默认值、locked、可调范围（bound）与风险建议；未锁项可在边界内通过 `kernel(action=\"set_permission\")`（本会话/全局）或 `team(action=\"policy\")`（空闲下属）调整，也可通过 `kernel(action=\"lock\")` 在本会话收紧自锁；已锁项、超界或缺失授权（如 SaveProject / SaveGlobal）不得只回复口头提示，应调用 `ask_user(elevations=[{key, action, value?, bound?, reason, suggestedScope?}])` 发起结构化提权请求，由用户直接选择 拒绝/仅本会话/本项目/全局 后生效。本段为换代快照，实时锁态以 `kernel(action=\"permissions\")` 为准。");
         return sb.ToString();
     }
 

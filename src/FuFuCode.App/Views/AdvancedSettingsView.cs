@@ -85,7 +85,7 @@ public sealed class AdvancedSettingsView : UserControl
             {
                 var shellLock = SettingsLockControl.Create(
                     shellEntry, locks, () => JsonSerializer.SerializeToElement(_model.SelectedShellId),
-                    msg => _model.SetShell(_model.SelectedShellId), () => Sync(), "advanced-lock-fumo.shell");
+                    msg => _model.ReportError(msg), () => Sync(), "advanced-lock-fumo.shell");
                 AppendInline(shellRow, shellLock);
                 _refreshActions.Add(() => SettingsLockControl.Refresh(shellLock, shellEntry, locks));
             }
@@ -104,8 +104,9 @@ public sealed class AdvancedSettingsView : UserControl
             if (CapabilityRegistry.TryResolve(CapabilityRegistry.SessionApproval, out var approvalDef) && locks is not null)
             {
                 var approvalLock = SettingsLockControl.Create(
-                    approvalDef, locks, null, null, () => Sync(), "advanced-lock-session.approval");
-                fumoControls.Add(SettingsLayout.Row("会话审批档位锁（session.approval）", approvalDef.Description, approvalLock, "ShieldCheckmark"));
+                    approvalDef, locks, null, msg => _model.ReportError(msg), () => Sync(), "advanced-lock-session.approval");
+                var approvalDesc = $"{approvalDef.Description}（支持开关锁 + 范围锁：Full / Automatic / Rules / Human）";
+                fumoControls.Add(SettingsLayout.Row("会话审批档位锁（session.approval）", approvalDesc, approvalLock, "ShieldCheckmark"));
                 _refreshActions.Add(() => SettingsLockControl.Refresh(approvalLock, approvalDef, locks));
             }
 
@@ -297,7 +298,15 @@ public sealed class AdvancedSettingsView : UserControl
         var rootControls = new List<Control> { rootInput, addRootBtn };
         if (CapabilityRegistry.TryResolve(SecurityPolicyKeys.WritableRoots, out var rootsDef) && locks is not null)
         {
-            rootControls.Add(SettingsLockControl.Create(rootsDef, locks, null, null, () => Sync(), "advanced-writable-roots-lock"));
+            var rootsLock = SettingsLockControl.Create(
+                rootsDef,
+                locks,
+                () => JsonSerializer.SerializeToElement(_model.Policy.WritableRoots),
+                msg => _model.ReportError(msg),
+                () => Sync(),
+                "advanced-writable-roots-lock");
+            rootControls.Add(rootsLock);
+            _refreshActions.Add(() => SettingsLockControl.Refresh(rootsLock, rootsDef, locks));
         }
         isoControls.Add(Panel(Actions(rootControls.ToArray())));
         foreach (var root in p.WritableRoots)

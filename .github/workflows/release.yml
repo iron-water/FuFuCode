@@ -305,11 +305,12 @@ jobs:
           $notesPath = Join-Path $env:RUNNER_TEMP 'release-notes.md'
           [IO.File]::WriteAllText($notesPath, $notes + "`n", [Text.UTF8Encoding]::new($false))
 
+          $title = if ($tag -eq 'v3.0.0') { '革新与激变' } else { "FuFuCode $tag" }
           $allFiles = @(Get-ChildItem -LiteralPath $assetDir -File | Sort-Object Name | ForEach-Object { $_.FullName })
           & gh release create $tag @allFiles `
             --repo $repo `
             --target $sha `
-            --title "FuFuCode $tag" `
+            --title $title `
             --notes-file $notesPath `
             --generate-notes `
             --draft

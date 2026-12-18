@@ -23,11 +23,24 @@ public sealed record UserQuestionItem(
     bool MultiSelect = false,
     bool AllowCustom = true);
 
+/// <summary>One structured permission elevation request bundled into <c>ask_user</c>.</summary>
+public sealed record UserElevationRequest(
+    string Id,
+    string Key,
+    string Action = "grant",
+    string? Value = null,
+    string? Bound = null,
+    string? Reason = null,
+    string? Scope = null);
+
 /// <summary>Host-agnostic interactive Q&amp;A request issued by the <c>ask_user</c> primitive.</summary>
 public sealed record UserQuestionRequest(
     string? Title,
     IReadOnlyList<UserQuestionItem> Questions)
 {
+    /// <summary>Optional structured permission elevation requests approved by human UI.</summary>
+    public IReadOnlyList<UserElevationRequest>? Elevations { get; init; }
+
     // The correlation key is supplied by the dispatcher, never parsed from model arguments.
     [System.Text.Json.Serialization.JsonIgnore]
     public string? CallId { get; init; }
@@ -46,12 +59,19 @@ public sealed record UserQuestionResponse(
     string? Note = null)
 {
     public ToolSuspension? Suspension { get; init; }
+
+    /// <summary>Raw human elevation decisions parsed from UI response payload.</summary>
+    public IReadOnlyList<ElevationDecision>? ElevationDecisions { get; init; }
+
+    /// <summary>Host-executed elevation apply results returned to the model.</summary>
+    public IReadOnlyList<ElevationApplyResult>? ElevationResults { get; init; }
 }
 
 public sealed partial class ProductionToolDispatcher
 {
     public const string AskUserToolName = "ask_user";
     private const int MaxAskUserQuestions = 10;
+    private const int MaxAskUserElevations = 8;
     private const int MaxAskUserOptions = 20;
     private static readonly JsonSerializerOptions AskUserJsonOptions = new()
     {
@@ -66,7 +86,7 @@ public sealed partial class ProductionToolDispatcher
     public Func<UserQuestionRequest, CancellationToken, Task<UserQuestionResponse>>? AskUserHandler { get; set; }
 
     private static readonly Primitive AskUser = new(new(new(AskUserToolName,
-            "发起结构化交互提问（单选/多选/自由输入，1–10 题），仅在存在真实歧义或高影响决策时调用。",
+            "发起结构化交互提问（单选/多选/自由输入，1–10 题）与/或权限提权确认（elevations，1–8 项；人类批准后宿主直接提权/解锁/放宽并立即生效，未获批绝不变更）。",
             """
             {
                 "type": "object",
@@ -74,9 +94,9 @@ public sealed partial class ProductionToolDispatcher
                     "title": { "type": "string", "description": "简短标题" },
                     "questions": {
                         "type": "array",
-                        "minItems": 1,
+                        "minItems": 0,
                         "maxItems": 10,
-                        "description": "问题列表（1–10 题）",
+                        "description": "问题列表（0–10 题；未传 elevations 时至少 1 题）",
                         "items": {
                             "type": "object",
                             "properties": {
@@ -102,9 +122,27 @@ public sealed partial class ProductionToolDispatcher
                             },
                             "required": ["question"]
                         }
+                    },
+                    "elevations": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 8,
+                        "description": "可选：结构化提权请求列表（人类批准后由宿主直接生效：拒绝/仅本会话/本项目/全局永久）",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "id": { "type": "string", "description": "请求 ID（默认 e1..eN）" },
+                                "key": { "type": "string", "description": "CapabilityRegistry 权限键（如 fumo.model-grant.saveproject / session.approval / fumo.command-timeout / ui.sidebar.scripts / ext.<id>）" },
+                                "action": { "type": "string", "enum": ["grant", "unlock", "widen"], "description": "grant=授权/改值并必要时解锁（默认）；unlock=解除开关锁；widen=调整/解除范围锁" },
+                                "value": { "description": "目标新值（grant 时可选；支持布尔/数字/字符串/数组）" },
+                                "bound": { "description": "目标范围锁边界（widen 时可选；JSON 对象或 min..max / enum:a,b）" },
+                                "scope": { "type": "string", "enum": ["session", "project", "global"], "description": "建议生效范围（默认 session，人类可在界面自行调整或拒绝）" },
+                                "reason": { "type": "string", "description": "申请提权的原因说明" }
+                            },
+                            "required": ["key"]
+                        }
                     }
-                },
-                "required": ["questions"]
+                }
             }
             """), ToolEffect.Session)
         {
@@ -173,11 +211,21 @@ public sealed partial class ProductionToolDispatcher
             };
         }).ToArray();
 
+        var elevationResults = response.ElevationResults?.Select(r => new
+        {
+            id = r.Id,
+            key = r.Key,
+            decision = r.Decision.ToString().ToLowerInvariant(),
+            applied = r.Applied,
+            message = r.Message
+        }).ToArray();
+
         var resultJson = JsonSerializer.Serialize(new
         {
             status = "answered",
             title = request.Title,
             answers = formattedAnswers,
+            elevationResults,
             note = string.IsNullOrWhiteSpace(response.Note) ? null : response.Note
         }, AskUserJsonOptions);
         return new PureToolResult(call.Id, true, resultJson);
@@ -217,23 +265,102 @@ public sealed partial class ProductionToolDispatcher
                 }
             }
 
-            if (!root.TryGetProperty("questions", out var questionsElem) || questionsElem.ValueKind != JsonValueKind.Array)
+            var hasQuestions = root.TryGetProperty("questions", out var questionsElem) && questionsElem.ValueKind != JsonValueKind.Null;
+            if (hasQuestions && questionsElem.ValueKind != JsonValueKind.Array)
             {
-                error = "缺少必需参数 'questions' 数组。";
+                error = "参数 'questions' 必须是数组。";
                 return false;
             }
 
-            var qCount = questionsElem.GetArrayLength();
-            if (qCount < 1 || qCount > MaxAskUserQuestions)
+            var qCount = hasQuestions ? questionsElem.GetArrayLength() : 0;
+            if (qCount > MaxAskUserQuestions)
             {
-                error = $"参数 'questions' 需包含 1 到 {MaxAskUserQuestions} 个问题（当前：{qCount}）。";
+                error = $"参数 'questions' 最多允许 {MaxAskUserQuestions} 个问题（当前：{qCount}）。";
+                return false;
+            }
+
+            var elevations = new List<UserElevationRequest>();
+            if (root.TryGetProperty("elevations", out var elevElem) && elevElem.ValueKind != JsonValueKind.Null)
+            {
+                if (elevElem.ValueKind != JsonValueKind.Array)
+                {
+                    error = "参数 'elevations' 必须是数组。";
+                    return false;
+                }
+                if (elevElem.GetArrayLength() > MaxAskUserElevations)
+                {
+                    error = $"参数 'elevations' 最多允许 {MaxAskUserElevations} 项提权请求（当前：{elevElem.GetArrayLength()}）。";
+                    return false;
+                }
+                var seenElevIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var elevIndex = 0;
+                foreach (var item in elevElem.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.Object)
+                    {
+                        error = $"elevations[{elevIndex}] 必须是 JSON 对象。";
+                        return false;
+                    }
+                    if (!ToolJsonArgs.TryGetOptionalString(item, out var keyText, out var keyErr, trim: true, "key") ||
+                        string.IsNullOrEmpty(keyText))
+                    {
+                        error = string.IsNullOrEmpty(keyErr)
+                            ? $"elevations[{elevIndex}] 缺少非空 'key' 字符串。"
+                            : $"elevations[{elevIndex}] {keyErr}";
+                        return false;
+                    }
+                    var rawId = ReadOptionalString(item, "id");
+                    var eId = string.IsNullOrWhiteSpace(rawId) ? $"e{elevIndex + 1}" : rawId.Trim();
+                    if (!seenElevIds.Add(eId)) eId = $"{eId}_{elevIndex + 1}";
+
+                    var actionText = (ReadOptionalString(item, "action") ?? "grant").Trim().ToLowerInvariant();
+                    if (actionText is not ("grant" or "unlock" or "widen"))
+                    {
+                        error = $"elevations[{elevIndex}].action 必须为 grant、unlock 或 widen。";
+                        return false;
+                    }
+
+                    string? valText = null;
+                    if (item.TryGetProperty("value", out var vElem) && vElem.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined))
+                    {
+                        valText = vElem.ValueKind == JsonValueKind.String ? vElem.GetString() : vElem.GetRawText();
+                    }
+
+                    string? boundText = null;
+                    if (item.TryGetProperty("bound", out var bElem) && bElem.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined))
+                    {
+                        boundText = bElem.ValueKind == JsonValueKind.String ? bElem.GetString() : bElem.GetRawText();
+                    }
+
+                    var reason = ReadOptionalString(item, "reason")?.Trim();
+                    if (!string.IsNullOrEmpty(reason) && reason.Length > 600)
+                        reason = reason[..600];
+
+                    var scope = ReadOptionalString(item, "scope")?.Trim().ToLowerInvariant();
+                    if (scope is not (null or "" or "session" or "project" or "global"))
+                    {
+                        error = $"elevations[{elevIndex}].scope 必须为 session、project 或 global。";
+                        return false;
+                    }
+
+                    elevations.Add(new UserElevationRequest(
+                        eId, keyText, actionText, valText, boundText,
+                        string.IsNullOrEmpty(reason) ? null : reason,
+                        string.IsNullOrEmpty(scope) ? null : scope));
+                    elevIndex++;
+                }
+            }
+
+            if (qCount == 0 && elevations.Count == 0)
+            {
+                error = "缺少必需参数 'questions' 或 'elevations'（至少提供其一）。";
                 return false;
             }
 
             var questions = new List<UserQuestionItem>(qCount);
             var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var index = 0;
-            foreach (var item in questionsElem.EnumerateArray())
+            if (hasQuestions) foreach (var item in questionsElem.EnumerateArray())
             {
                 if (item.ValueKind != JsonValueKind.Object)
                 {
@@ -333,7 +460,10 @@ public sealed partial class ProductionToolDispatcher
                 index++;
             }
 
-            request = new UserQuestionRequest(title, questions);
+            request = new UserQuestionRequest(title, questions)
+            {
+                Elevations = elevations.Count > 0 ? elevations : null
+            };
             return true;
         }
         catch (JsonException ex)

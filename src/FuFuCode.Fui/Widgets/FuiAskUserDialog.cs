@@ -30,44 +30,131 @@ internal static class FuiAskUserDialog
         public bool Touched { get; set; }
     }
 
+    private sealed class ElevationItem
+    {
+        public required string Id { get; init; }
+        public required string Key { get; init; }
+        public required string Title { get; init; }
+        public required string Action { get; init; }
+        public string? RequestedValue { get; init; }
+        public string? RequestedBound { get; init; }
+        public string? CurrentValue { get; init; }
+        public required string LockState { get; init; }
+        public string? CurrentBound { get; init; }
+        public string? LockLayer { get; init; }
+        public string? LockSetBy { get; init; }
+        public required string Advisory { get; init; }
+        public string? Reason { get; init; }
+        public required string SuggestedScope { get; init; }
+        public required IReadOnlyList<string> AllowedScopes { get; init; }
+        public bool Supported { get; init; } = true;
+        public string? UnsupportedReason { get; init; }
+        public string Decision { get; set; } = "deny";
+        public bool Touched { get; set; }
+    }
+
+    private static List<ElevationItem> ParseElevations(string payloadJson)
+    {
+        var list = new List<ElevationItem>();
+        try
+        {
+            using var doc = JsonDocument.Parse(payloadJson);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty("elevations", out var arr) ||
+                arr.ValueKind != JsonValueKind.Array)
+                return list;
+            foreach (var e in arr.EnumerateArray())
+            {
+                if (e.ValueKind != JsonValueKind.Object) continue;
+                string? S(string name) => e.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
+                var id = S("id");
+                var key = S("key");
+                if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(key)) continue;
+                var scopes = new List<string>();
+                if (e.TryGetProperty("allowedScopes", out var sa) && sa.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var sc in sa.EnumerateArray())
+                        if (sc.ValueKind == JsonValueKind.String && sc.GetString() is { Length: > 0 } st)
+                            scopes.Add(st);
+                }
+                if (scopes.Count == 0) scopes.Add("deny");
+                list.Add(new ElevationItem
+                {
+                    Id = id,
+                    Key = key,
+                    Title = S("title") ?? key,
+                    Action = S("action") ?? "grant",
+                    RequestedValue = S("requestedValue"),
+                    RequestedBound = S("requestedBound"),
+                    CurrentValue = S("currentValue"),
+                    LockState = S("lockState") ?? "Free",
+                    CurrentBound = S("currentBound"),
+                    LockLayer = S("lockLayer"),
+                    LockSetBy = S("lockSetBy"),
+                    Advisory = S("advisory") ?? "AskHuman",
+                    Reason = S("reason"),
+                    SuggestedScope = S("suggestedScope") ?? "session",
+                    AllowedScopes = scopes,
+                    Supported = !e.TryGetProperty("supported", out var sup) || sup.ValueKind != JsonValueKind.False,
+                    UnsupportedReason = S("unsupportedReason")
+                });
+            }
+        }
+        catch (JsonException) { }
+        return list;
+    }
+
     internal static FuiDialog? TryCreate(
         TuiEvent.DialogRequest request,
         Action<PiExtensionUiResponse> respond)
     {
-        if (string.IsNullOrWhiteSpace(request.PayloadJson) ||
-            !ProductionToolDispatcher.TryParseAskUserRequest(request.PayloadJson, out var parsed, out _) ||
-            parsed is null || parsed.Questions.Count == 0)
+        if (string.IsNullOrWhiteSpace(request.PayloadJson)) return null;
+        string? parsedTitle = null;
+        QuestionState[] states = [];
+        if (ProductionToolDispatcher.TryParseAskUserRequest(request.PayloadJson, out var parsed, out _) && parsed is not null)
         {
-            return null;
-        }
-
-        var states = parsed.Questions.Select(q =>
-        {
-            var recIdx = 0;
-            for (var i = 0; i < q.Options.Count; i++)
+            parsedTitle = parsed.Title;
+            states = parsed.Questions.Select(q =>
             {
-                if (q.Options[i].Recommended)
+                var recIdx = 0;
+                for (var i = 0; i < q.Options.Count; i++)
                 {
-                    recIdx = i;
-                    break;
+                    if (q.Options[i].Recommended)
+                    {
+                        recIdx = i;
+                        break;
+                    }
                 }
-            }
-            var st = new QuestionState
-            {
-                Question = q,
-                SelectedIndex = recIdx
-            };
-            if (q.MultiSelect && q.Options.Count > 0 && q.Options[recIdx].Recommended)
-                st.CheckedIndices.Add(recIdx);
-            return st;
-        }).ToArray();
+                var st = new QuestionState { Question = q, SelectedIndex = recIdx };
+                if (q.MultiSelect && q.Options.Count > 0 && q.Options[recIdx].Recommended)
+                    st.CheckedIndices.Add(recIdx);
+                return st;
+            }).ToArray();
+        }
+        var elevations = ParseElevations(request.PayloadJson);
+        var totalPages = states.Length + elevations.Count;
+        if (totalPages == 0) return null;
 
         var activeIndex = 0;
         FuiDialog? dialog = null;
 
+        bool IsElevPage(int idx) => idx >= states.Length && idx < totalPages;
+
         void CaptureCurrentPage()
         {
             if (dialog is null) return;
+            if (IsElevPage(activeIndex))
+            {
+                var elev = elevations[activeIndex - states.Length];
+                var cf = dialog.FindField(ChoiceFieldId);
+                if (cf is not null && cf.SelectedIndex >= 0 && cf.SelectedIndex < elev.AllowedScopes.Count)
+                {
+                    elev.Decision = elev.AllowedScopes[cf.SelectedIndex];
+                    elev.Touched = true;
+                }
+                return;
+            }
             var st = states[activeIndex];
             var choiceField = dialog.FindField(ChoiceFieldId);
             if (choiceField is not null)
@@ -95,29 +182,109 @@ internal static class FuiAskUserDialog
 
         string BuildTitle(int idx)
         {
-            var baseTitle = !string.IsNullOrWhiteSpace(parsed.Title)
-                ? parsed.Title!
-                : "模型提问";
-            return states.Length > 1
-                ? $"{baseTitle} · 问题 {idx + 1}/{states.Length}"
+            var baseTitle = !string.IsNullOrWhiteSpace(parsedTitle)
+                ? parsedTitle!
+                : states.Length == 0 ? "权限提权确认" : "模型提问";
+            return totalPages > 1
+                ? $"{baseTitle} · {idx + 1}/{totalPages}"
                 : baseTitle;
         }
 
+        string SubtitleAt(int idx) => IsElevPage(idx)
+            ? $"权限提权确认 · {elevations[idx - states.Length].Key}"
+            : SubtitleFor(states[idx]);
+
         FuiDialogTab[]? BuildTabs()
         {
-            if (states.Length <= 1) return null;
-            return states.Select((st, idx) =>
+            if (totalPages <= 1) return null;
+            var tabs = new List<FuiDialogTab>(totalPages);
+            for (var idx = 0; idx < states.Length; idx++)
             {
+                var st = states[idx];
                 var tabLabel = !string.IsNullOrWhiteSpace(st.Question.Header)
                     ? st.Question.Header!
                     : TerminalText.Clip(TerminalText.SingleLine(st.Question.Question), 12);
-                var answered = IsAnswered(st);
-                return new FuiDialogTab(st.Question.Id, tabLabel, Completed: answered);
-            }).ToArray();
+                tabs.Add(new FuiDialogTab(st.Question.Id, tabLabel, Completed: IsAnswered(st)));
+            }
+            for (var ei = 0; ei < elevations.Count; ei++)
+            {
+                var elev = elevations[ei];
+                tabs.Add(new FuiDialogTab(elev.Id, TerminalText.Clip("提权:" + elev.Title, 14), Completed: elev.Touched));
+            }
+            return tabs.ToArray();
         }
 
         (List<FuiDialogField> Fields, List<FuiDialogButton> Buttons, string FooterHint) BuildPage(int idx)
         {
+            if (IsElevPage(idx))
+            {
+                var elev = elevations[idx - states.Length];
+                var lockDesc = elev.LockState switch
+                {
+                    "Locked" => $"已锁定（开关锁 · {elev.LockLayer ?? "global"}/{elev.LockSetBy ?? "human"}）",
+                    "Bounded" => $"范围受限 [{elev.CurrentBound}]（范围锁 · {elev.LockLayer ?? "global"}/{elev.LockSetBy ?? "human"}）",
+                    _ => "未锁定",
+                };
+                var actionDesc = elev.Action switch
+                {
+                    "unlock" => "解除开关锁",
+                    "widen" => string.IsNullOrWhiteSpace(elev.RequestedBound) ? "解除范围锁" : $"调整范围锁 → {elev.RequestedBound}",
+                    _ => string.IsNullOrWhiteSpace(elev.RequestedValue) ? "授予权限" : $"授权/设为 → {elev.RequestedValue}",
+                };
+                var noteLines = new List<string>
+                {
+                    $"权限：{elev.Title} ({elev.Key})",
+                    $"当前值：{elev.CurrentValue ?? "（无）"} · 锁态：{lockDesc}",
+                    $"请求：{actionDesc} · 风险：{elev.Advisory}"
+                };
+                if (!string.IsNullOrWhiteSpace(elev.Reason)) noteLines.Add($"原因：{elev.Reason}");
+                if (!elev.Supported && !string.IsNullOrWhiteSpace(elev.UnsupportedReason)) noteLines.Add($"不可提权：{elev.UnsupportedReason}");
+
+                var opts = elev.AllowedScopes.Select((s, i) => new FuiDialogOption(
+                    s,
+                    $"{i + 1}. {ElevationScopeLabel(s, elev.Action)}",
+                    Recommended: elev.Supported && string.Equals(s, elev.SuggestedScope, StringComparison.OrdinalIgnoreCase))).ToArray();
+                var selectedIdx = 0;
+                for (var i = 0; i < elev.AllowedScopes.Count; i++)
+                    if (string.Equals(elev.AllowedScopes[i], elev.Decision, StringComparison.OrdinalIgnoreCase))
+                    { selectedIdx = i; break; }
+
+                var eFields = new List<FuiDialogField>
+                {
+                    FuiDialogField.Note("elevation", string.Join('\n', noteLines)),
+                    FuiDialogField.Radio(ChoiceFieldId, "请选择授权范围（默认为拒绝）：", opts, selectedIdx,
+                        onLiveChange: f =>
+                        {
+                            if (f.SelectedIndex >= 0 && f.SelectedIndex < elev.AllowedScopes.Count)
+                            {
+                                elev.Decision = elev.AllowedScopes[f.SelectedIndex];
+                                elev.Touched = true;
+                            }
+                        })
+                };
+                var eButtons = new List<FuiDialogButton>(4);
+                if (totalPages == 1)
+                {
+                    eButtons.Add(new("submit", "确认并应用", Primary: true));
+                    eButtons.Add(new("cancel", "取消"));
+                }
+                else
+                {
+                    if (idx > 0) eButtons.Add(new("prev", "← 上一项"));
+                    if (idx < totalPages - 1)
+                    {
+                        eButtons.Add(new("next", "下一项 →", Primary: true));
+                        eButtons.Add(new("submit", "提交全部"));
+                    }
+                    else
+                    {
+                        eButtons.Add(new("submit", "确认并应用", Primary: true));
+                    }
+                    eButtons.Add(new("cancel", "取消"));
+                }
+                return (eFields, eButtons, "↑↓ / 数字键选择授权范围（默认拒绝）· Enter 确认 · Esc 取消");
+            }
+
             var st = states[idx];
             var q = st.Question;
             var fields = new List<FuiDialogField>(4)
@@ -187,7 +354,6 @@ internal static class FuiAskUserDialog
                             if (!string.IsNullOrWhiteSpace(f.TextValue))
                             {
                                 st.Touched = true;
-                                // Auto-select the "Other" option when typing custom text on single-select.
                                 if (!q.MultiSelect && dialog?.FindField(ChoiceFieldId) is { } cf && cf.Options.Count > q.Options.Count)
                                 {
                                     cf.SelectedIndex = q.Options.Count;
@@ -213,19 +379,19 @@ internal static class FuiAskUserDialog
             }
 
             var buttons = new List<FuiDialogButton>(4);
-            if (states.Length == 1)
+            if (totalPages == 1)
             {
                 buttons.Add(new("submit", "提交回答", Primary: true));
                 buttons.Add(new("cancel", "取消"));
             }
             else
             {
-                var isLast = idx == states.Length - 1;
+                var isLast = idx == totalPages - 1;
                 if (idx > 0)
-                    buttons.Add(new("prev", "← 上一题"));
+                    buttons.Add(new("prev", "← 上一项"));
                 if (!isLast)
                 {
-                    buttons.Add(new("next", "下一题 →", Primary: true));
+                    buttons.Add(new("next", "下一项 →", Primary: true));
                     buttons.Add(new("submit", "提交全部"));
                 }
                 else
@@ -235,8 +401,8 @@ internal static class FuiAskUserDialog
                 buttons.Add(new("cancel", "取消"));
             }
 
-            var footer = states.Length > 1
-                ? "↑↓ 选择 · 双击选项确认 · ←→/点击页签 切题 · Space 勾选 · Tab 自定义 · Enter 下一题/提交 · Esc 取消"
+            var footer = totalPages > 1
+                ? "↑↓ 选择 · 双击选项确认 · ←→/点击页签 切换 · Space 勾选 · Tab 自定义 · Enter 下一项/提交 · Esc 取消"
                 : q.MultiSelect
                     ? "↑↓ 移动 · Space 勾选 · Tab 切自定义输入 · Enter 提交 · Esc 取消"
                     : "↑↓ / 数字键选择 · 双击选项确认 · Tab 切自定义输入 · Enter 提交 · Esc 取消";
@@ -245,11 +411,11 @@ internal static class FuiAskUserDialog
 
         void SwitchTo(int targetIdx)
         {
-            if (dialog is null || targetIdx < 0 || targetIdx >= states.Length) return;
+            if (dialog is null || targetIdx < 0 || targetIdx >= totalPages) return;
             CaptureCurrentPage();
             activeIndex = targetIdx;
             var (fields, buttons, footer) = BuildPage(activeIndex);
-            dialog.ReplacePage(BuildTitle(activeIndex), SubtitleFor(states[activeIndex]), fields, buttons, BuildTabs(), activeIndex, footer);
+            dialog.ReplacePage(BuildTitle(activeIndex), SubtitleAt(activeIndex), fields, buttons, BuildTabs(), activeIndex, footer);
         }
 
         string BuildAnswersJson()
@@ -283,10 +449,18 @@ internal static class FuiAskUserDialog
                 };
             }).ToArray();
 
+            var elevationDecisions = elevations.Select(e => new
+            {
+                id = e.Id,
+                key = e.Key,
+                decision = e.Decision
+            }).ToArray();
+
             return JsonSerializer.Serialize(new
             {
                 cancelled = false,
-                answers
+                answers,
+                elevationDecisions = elevationDecisions.Length > 0 ? elevationDecisions : null
             }, JsonOptions);
         }
 
@@ -296,7 +470,7 @@ internal static class FuiAskUserDialog
             title: BuildTitle(0),
             fields: initialFields,
             buttons: initialButtons,
-            subtitle: SubtitleFor(states[0]),
+            subtitle: SubtitleAt(0),
             footerHint: initialFooter,
             isExtensionDialog: true,
             tabs: BuildTabs(),
@@ -304,24 +478,25 @@ internal static class FuiAskUserDialog
             onTabSelected: (idx, _) => SwitchTo(idx),
             onBeforeSubmit: (buttonId, dlg) =>
             {
-                // If user selected the "Other (custom)" radio option and hit Enter without typing yet,
-                // focus the custom input box instead of submitting an empty custom answer.
-                var st = states[activeIndex];
-                if (buttonId is "submit" or "next" &&
-                    !st.Question.MultiSelect &&
-                    st.Question.Options.Count > 0 &&
-                    st.Question.AllowCustom &&
-                    dlg.FocusedField?.Id == ChoiceFieldId &&
-                    dlg.FocusedField.SelectedIndex == st.Question.Options.Count &&
-                    string.IsNullOrWhiteSpace(dlg.FindField(CustomFieldId)?.TextValue))
+                if (!IsElevPage(activeIndex))
                 {
-                    var customIdx = -1;
-                    for (var i = 0; i < dlg.Fields.Count; i++)
-                        if (dlg.Fields[i].Id == CustomFieldId) { customIdx = i; break; }
-                    if (customIdx >= 0)
+                    var st = states[activeIndex];
+                    if (buttonId is "submit" or "next" &&
+                        !st.Question.MultiSelect &&
+                        st.Question.Options.Count > 0 &&
+                        st.Question.AllowCustom &&
+                        dlg.FocusedField?.Id == ChoiceFieldId &&
+                        dlg.FocusedField.SelectedIndex == st.Question.Options.Count &&
+                        string.IsNullOrWhiteSpace(dlg.FindField(CustomFieldId)?.TextValue))
                     {
-                        dlg.FocusField(customIdx);
-                        return false;
+                        var customIdx = -1;
+                        for (var i = 0; i < dlg.Fields.Count; i++)
+                            if (dlg.Fields[i].Id == CustomFieldId) { customIdx = i; break; }
+                        if (customIdx >= 0)
+                        {
+                            dlg.FocusField(customIdx);
+                            return false;
+                        }
                     }
                 }
 
@@ -332,7 +507,7 @@ internal static class FuiAskUserDialog
                 }
                 if (buttonId == "next")
                 {
-                    SwitchTo(Math.Min(states.Length - 1, activeIndex + 1));
+                    SwitchTo(Math.Min(totalPages - 1, activeIndex + 1));
                     return false;
                 }
                 return true;
@@ -350,6 +525,14 @@ internal static class FuiAskUserDialog
 
         return dialog;
     }
+
+    private static string ElevationScopeLabel(string scope, string action) => scope.ToLowerInvariant() switch
+    {
+        "session" => "仅本会话允许（不改动全局配置）",
+        "project" => "本项目授权/调整（写入项目层）",
+        "global" => action == "widen" ? "全局永久调整范围锁并生效" : "全局永久解锁并授权",
+        _ => "拒绝（保持现状）",
+    };
 
     private static string SubtitleFor(QuestionState st)
     {

@@ -414,7 +414,7 @@ public static class CliChatRunner
             if (value.ValueKind == JsonValueKind.Object && request.Method == "ask_user")
                 return CliApprovalCommands.Accept(request, value.GetRawText());
         }
-        if (request.Method == "ask_user" && root.TryGetProperty("answers", out _))
+        if (request.Method == "ask_user" && (root.TryGetProperty("answers", out _) || root.TryGetProperty("elevationDecisions", out _)))
             return CliApprovalCommands.Accept(request, line);
         throw new ArgumentException("Reply requires confirmed or value (or cancel: true).");
     }

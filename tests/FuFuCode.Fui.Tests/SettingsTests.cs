@@ -1008,6 +1008,73 @@ internal static class SettingsTests
             Key(ui, ConsoleKey.Escape);
             Key(ui, ConsoleKey.Escape);
 
+            // FUI browser section, atomic browser-settings.json patch, --project locks, honest residual lock message & lock-type metadata
+            var browserPath = Path.Combine(root.FullName, "browser-settings.json");
+            File.WriteAllText(browserPath, """{"version":1,"browserUseEnabled":true,"userAgent":"Preserve/1.0"}""");
+            Type(ui, "/settings browser");
+            Key(ui, ConsoleKey.Enter, ctrl: true);
+            Eq("设置 › 浏览器", ui.View().Overlay?.Title, "FUI /settings browser opens browser section");
+            var browseItem = ui.View().Overlay!.Items.First(i => i.Value == "browser.default-browse");
+            var enabledItem = ui.View().Overlay!.Items.First(i => i.Value == "browser.enabled");
+            Require(browseItem.Detail?.Contains("开关锁 + 范围锁", StringComparison.Ordinal) == true,
+                "enum browser.default-browse advertises switch + range lock");
+            Require(enabledItem.Detail?.Contains("仅开关锁", StringComparison.Ordinal) == true,
+                "bool browser.enabled advertises switch-only lock");
+            Key(ui, ConsoleKey.Escape);
+            Key(ui, ConsoleKey.Escape);
+
+            Type(ui, "/settings set browser.enabled false");
+            Key(ui, ConsoleKey.Enter, ctrl: true);
+            using (var bDoc = JsonDocument.Parse(File.ReadAllText(browserPath)))
+            {
+                Eq(false, bDoc.RootElement.GetProperty("browserUseEnabled").GetBoolean(), "FUI writes browser.enabled");
+                Eq("Preserve/1.0", bDoc.RootElement.GetProperty("userAgent").GetString(), "FUI preserves unrelated browser-settings fields");
+            }
+
+            // Project-layer lock & honest message when clearing only one layer
+            Type(ui, "/settings set fumo.command-timeout.locked true --project");
+            Key(ui, ConsoleKey.Enter, ctrl: true);
+            var projLockStore = new FuFuCode.Core.Backend.PermissionLockStore(root.FullName, @"C:\fixture\fui");
+            Require(projLockStore.Resolve("fumo.command-timeout").Layer == "project", "--project writes project-layer lock");
+            Type(ui, "/settings set fumo.command-timeout.locked true");
+            Key(ui, ConsoleKey.Enter, ctrl: true);
+            Type(ui, "/settings set fumo.command-timeout.locked false --project");
+            Key(ui, ConsoleKey.Enter, ctrl: true);
+            Require(ui.View().Lines.Any(l => l.Text.Contains("仍受", StringComparison.Ordinal)),
+                "clearing project lock while global lock remains reports honestly");
+
+            // FuiAskUserDialog parses elevations with fail-safe deny default
+            const string elevPayload = """
+                {
+                  "elevations": [
+                    {
+                      "id": "e1",
+                      "key": "fumo.model-grant.saveproject",
+                      "title": "模型授权：保存项目配置",
+                      "action": "grant",
+                      "currentValue": "false",
+                      "lockState": "Free",
+                      "advisory": "Risky",
+                      "suggestedScope": "project",
+                      "allowedScopes": ["deny", "session", "project", "global"]
+                    }
+                  ]
+                }
+                """;
+            FuFuCode.Core.PiExtensionUiResponse? capturedResp = null;
+            var askDialog = FuiAskUserDialog.TryCreate(
+                new TuiEvent.DialogRequest("req-e1", "ask_user", "提权请求", PayloadJson: elevPayload),
+                r => capturedResp = r);
+            Require(askDialog is not null, "FuiAskUserDialog parses elevation-only payload");
+            var (_, closedElev, submitBtn, cancelledElev) =
+                askDialog!.HandleKey(new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false));
+            Require(closedElev && !cancelledElev, "FuiAskUserDialog closes on Enter submit");
+            askDialog.OnSubmit?.Invoke(submitBtn ?? askDialog.PrimaryButtonId, askDialog);
+            Require(capturedResp?.Value is { Length: > 0 }, "FuiAskUserDialog submits elevation response");
+            using var respDoc = JsonDocument.Parse(capturedResp!.Value!);
+            Eq("deny", respDoc.RootElement.GetProperty("elevationDecisions")[0].GetProperty("decision").GetString(),
+                "FuiAskUserDialog defaults elevation decision to deny");
+
             // FUI CLI flags
             Eq("off", TuiOptions.Parse(["--no-checkpoints"]).CheckpointsMode, "fui --no-checkpoints parses off");
             Eq("on", TuiOptions.Parse(["--checkpoints", "on"]).CheckpointsMode, "fui --checkpoints on parses on");

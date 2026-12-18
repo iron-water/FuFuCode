@@ -939,7 +939,7 @@ public sealed class SessionLockTracker
 
     private readonly Lock _gate = new();
     private readonly KernelEventLog _log;
-    private readonly Dictionary<string, PermissionLockRecord> _locks = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (PermissionLockRecord Record, long Sequence)> _locks = new(StringComparer.OrdinalIgnoreCase);
     private long _replayedSequence;
 
     public SessionLockTracker(KernelEventLog log)
@@ -948,7 +948,9 @@ public sealed class SessionLockTracker
         Replay();
     }
 
-    public PermissionLockRecord? Get(string key)
+    public PermissionLockRecord? Get(string key) => GetWithSequence(key)?.Record;
+
+    public (PermissionLockRecord Record, long Sequence)? GetWithSequence(string key)
     {
         var canonical = PermissionKeyRegistry.TryCanonicalize(key) ?? key.Trim().ToLowerInvariant();
         lock (_gate)
@@ -963,7 +965,7 @@ public sealed class SessionLockTracker
         lock (_gate)
         {
             ReplayLocked();
-            return new Dictionary<string, PermissionLockRecord>(_locks, StringComparer.OrdinalIgnoreCase);
+            return _locks.ToDictionary(kv => kv.Key, kv => kv.Value.Record, StringComparer.OrdinalIgnoreCase);
         }
     }
 
@@ -992,7 +994,7 @@ public sealed class SessionLockTracker
             var entry = _log.Append(new KernelEvent(EventKind, Detail: detail));
             _replayedSequence = Math.Max(_replayedSequence, entry.Sequence);
             var record = new PermissionLockRecord(state, bound?.Clone(), "session", "model", entry.Timestamp);
-            _locks[canonicalKey] = record;
+            _locks[canonicalKey] = (record, entry.Sequence);
             return record;
         }
     }
@@ -1023,13 +1025,14 @@ public sealed class SessionLockTracker
             if (state == PermissionLockState.Free)
                 throw new InvalidDataException($"会话事件日志包含非法的模型解锁记录（{canonical}）。");
 
-            _locks.TryGetValue(canonical, out var prior);
+            _locks.TryGetValue(canonical, out var priorEntry);
+            var prior = priorEntry.Record;
             if (prior?.State == PermissionLockState.Locked)
                 continue;
 
             if (state == PermissionLockState.Locked)
             {
-                _locks[canonical] = new PermissionLockRecord(PermissionLockState.Locked, null, "session", "model", entry.Timestamp);
+                _locks[canonical] = (new PermissionLockRecord(PermissionLockState.Locked, null, "session", "model", entry.Timestamp), entry.Sequence);
             }
             else if (state == PermissionLockState.Bounded && payload.Bound is { } b)
             {
@@ -1037,9 +1040,134 @@ public sealed class SessionLockTracker
                 try { narrowed = PermissionLockBound.Intersect(prior?.Bound, b); }
                 catch (ArgumentException) { continue; }
                 _locks[canonical] = narrowed is null
-                    ? new PermissionLockRecord(PermissionLockState.Locked, null, "session", "empty-intersection", entry.Timestamp)
-                    : new PermissionLockRecord(PermissionLockState.Bounded, narrowed, "session", "model", entry.Timestamp);
+                    ? (new PermissionLockRecord(PermissionLockState.Locked, null, "session", "empty-intersection", entry.Timestamp), entry.Sequence)
+                    : (new PermissionLockRecord(PermissionLockState.Bounded, narrowed, "session", "model", entry.Timestamp), entry.Sequence);
             }
+        }
+    }
+}
+
+/// <summary>单条经人类确认的会话级提权记录（不写全局 locks.json / security.json，仅在本会话事件日志内生效与回放）。</summary>
+public sealed record SessionElevationRecord(
+    string Key,
+    string Action,
+    JsonElement? Value = null,
+    JsonElement? Bound = null,
+    DateTimeOffset? At = null);
+
+/// <summary>
+/// 会话层人类提权投影（仅在受信宿主收到人类明确 <c>ask_user</c> 确认后写入 <see cref="KernelEventLog"/> 的
+/// <c>human-elevation</c> 事件）。人类权威高于各层静态锁，但绝不允许突破上级团队成员天花板。
+/// </summary>
+public sealed class SessionElevationTracker
+{
+    public const string EventKind = "human-elevation";
+
+    private sealed record ElevationEventPayload(
+        string Key,
+        string Action,
+        JsonElement? Value = null,
+        JsonElement? Bound = null);
+
+    private readonly Lock _gate = new();
+    private readonly KernelEventLog _log;
+    private readonly Dictionary<string, (SessionElevationRecord Record, long Sequence)> _entries = new(StringComparer.OrdinalIgnoreCase);
+    private long _replayedSequence;
+
+    public SessionElevationTracker(KernelEventLog log)
+    {
+        _log = log ?? throw new ArgumentNullException(nameof(log));
+        Replay();
+    }
+
+    public SessionElevationRecord? Get(string key) => GetWithSequence(key)?.Record;
+
+    public (SessionElevationRecord Record, long Sequence)? GetWithSequence(string key)
+    {
+        var canonical = CapabilityRegistry.TryCanonicalize(key) ?? key.Trim().ToLowerInvariant();
+        lock (_gate)
+        {
+            ReplayLocked();
+            return _entries.TryGetValue(canonical, out var rec) ? rec : null;
+        }
+    }
+
+    public ModelGrant GetElevatedModelGrants()
+    {
+        lock (_gate)
+        {
+            ReplayLocked();
+            var grants = ModelGrant.None;
+            foreach (var (key, item) in _entries)
+            {
+                if (!FuFuCode.Core.Security.SecurityPolicyKeys.TryParseModelGrantKey(key, out var flag)) continue;
+                var rec = item.Record;
+                var granted = rec.Action is "unlock" or "widen"
+                    || rec.Value is null
+                    || rec.Value.Value.ValueKind == JsonValueKind.True
+                    || (rec.Value.Value.ValueKind == JsonValueKind.String &&
+                        string.Equals(rec.Value.Value.GetString()?.Trim(), "true", StringComparison.OrdinalIgnoreCase));
+                if (granted) grants |= flag;
+            }
+            return grants;
+        }
+    }
+
+    public void Replay()
+    {
+        lock (_gate) ReplayLocked();
+    }
+
+    public SessionElevationRecord AppendHumanElevation(
+        string canonicalKey, string action, JsonElement? value = null, JsonElement? bound = null)
+    {
+        var normAction = action.Trim().ToLowerInvariant();
+        if (normAction is not ("grant" or "unlock" or "widen"))
+            throw new ArgumentException($"无效的会话提权动作：{action}。");
+        var payload = new ElevationEventPayload(canonicalKey, normAction, value?.Clone(), bound?.Clone());
+        var detail = JsonSerializer.Serialize(payload, new JsonSerializerOptions
+        {
+            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+            DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+        });
+
+        lock (_gate)
+        {
+            ReplayLocked();
+            var entry = _log.Append(new KernelEvent(EventKind, Detail: detail));
+            _replayedSequence = Math.Max(_replayedSequence, entry.Sequence);
+            var record = new SessionElevationRecord(canonicalKey, normAction, value?.Clone(), bound?.Clone(), entry.Timestamp);
+            _entries[canonicalKey] = (record, entry.Sequence);
+            return record;
+        }
+    }
+
+    private void ReplayLocked()
+    {
+        foreach (var entry in _log.ReadFull(_replayedSequence))
+        {
+            _replayedSequence = entry.Sequence;
+            if (!string.Equals(entry.Kind, EventKind, StringComparison.Ordinal)) continue;
+            if (string.IsNullOrWhiteSpace(entry.Detail)) continue;
+            ElevationEventPayload? payload;
+            try
+            {
+                payload = JsonSerializer.Deserialize<ElevationEventPayload>(entry.Detail, new JsonSerializerOptions
+                {
+                    PropertyNameCaseInsensitive = true
+                });
+            }
+            catch (JsonException)
+            {
+                continue;
+            }
+            if (payload is null || string.IsNullOrWhiteSpace(payload.Key)) continue;
+            var canonical = CapabilityRegistry.TryCanonicalize(payload.Key) ?? payload.Key.Trim().ToLowerInvariant();
+            var action = (payload.Action ?? "grant").Trim().ToLowerInvariant();
+            if (action is not ("grant" or "unlock" or "widen")) continue;
+            _entries[canonical] = (
+                new SessionElevationRecord(canonical, action, payload.Value?.Clone(), payload.Bound?.Clone(), entry.Timestamp),
+                entry.Sequence);
         }
     }
 }

@@ -171,8 +171,8 @@ internal static class FuiExtensionsWorkbench
         if (entry.CanEnable) actions.Add(new("action:enable", "▸ 启用", $"启用 {manifest.Name} ({manifest.Id})\n{summary}"));
         if (entry.CanDisable) actions.Add(new("action:disable", "▸ 停用", $"停用 {manifest.Name} ({manifest.Id})\n{summary}"));
         actions.Add(entry.IsLocked
-            ? new("action:unlock", "▸ 解锁启停", $"解锁 {manifest.Name} ({manifest.Id})，允许模型切换其启停状态")
-            : new("action:lock", "▸ 锁定启停", $"锁定 {manifest.Name} ({manifest.Id})，禁止模型通过工具修改启停状态（人类仍可随时解锁）"));
+            ? new("action:unlock", "▸ 解锁启停（仅开关锁）", $"解锁 {manifest.Name} ({manifest.Id})，允许模型切换其启停状态")
+            : new("action:lock", "▸ 锁定启停（仅开关锁）", $"锁定 {manifest.Name} ({manifest.Id})，禁止模型通过工具修改启停状态（人类仍可随时解锁）"));
         if (entry.CanRetry) actions.Add(new("action:retry", "▸ 重试激活", $"重试 {manifest.Name} ({manifest.Id})\n{summary}"));
         if (entry.CanReset) actions.Add(new("action:reset", "▸ 恢复默认", $"撤销显式启停，恢复清单默认 ({(manifest.EnabledByDefault ? "启用" : "停用")})"));
 

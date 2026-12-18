@@ -73,6 +73,51 @@ public sealed record PolicyMutationResult(
     string Message,
     PolicyEntry? Entry = null);
 
+/// <summary>人类对单条提权请求的生效范围决定（Deny 为 fail-safe 默认）。</summary>
+[JsonConverter(typeof(JsonStringEnumConverter<ElevationDecisionScope>))]
+public enum ElevationDecisionScope
+{
+    Deny = 0,
+    Session = 1,
+    Project = 2,
+    Global = 3,
+}
+
+/// <summary>服务端对模型提权请求核实并富化后的描述符（供各端 UI 诚实展示给人类）。</summary>
+public sealed record PreparedElevation(
+    string Id,
+    string Key,
+    string Title,
+    string Action,
+    string? RequestedValue,
+    string? RequestedBound,
+    string? CurrentValue,
+    string LockState,
+    string? CurrentBound,
+    string? LockLayer,
+    string? LockSetBy,
+    string Advisory,
+    string? Reason,
+    string SuggestedScope,
+    IReadOnlyList<string> AllowedScopes,
+    bool Supported,
+    string? UnsupportedReason = null);
+
+/// <summary>人类在交互问答 UI 中对单条提权请求作出的显式决定。</summary>
+public sealed record ElevationDecision(
+    string Id,
+    string Key,
+    ElevationDecisionScope Scope);
+
+/// <summary>宿主执行人类提权决定后的结构化回执。</summary>
+public sealed record ElevationApplyResult(
+    string Id,
+    string Key,
+    ElevationDecisionScope Decision,
+    bool Applied,
+    string Message,
+    PolicyEntry? Entry = null);
+
 /// <summary>
 /// 统一权限自省与按锁变更契约（由 Core/宿主实现并注入内核元工具与上下文提示构建器）。
 /// 所有通过闸门 1 开放给模型的权限均经此接口实现「全可达查询 + 受锁裁决修改」。
@@ -94,4 +139,21 @@ public interface IPermissionGovernance
 
     /// <summary>供预设系统提示词（闸门 2）生成紧凑的一手权限与自省引导摘要。</summary>
     string? BuildPromptSummary() => null;
+
+    /// <summary>校验并富化模型通过 <c>ask_user</c> 发起的单条提权请求（不应用任何变更）。</summary>
+    PreparedElevation PrepareElevation(
+        string id,
+        string key,
+        string action,
+        string? requestedValue,
+        string? requestedBound,
+        string? reason,
+        string? suggestedScope) =>
+        new(id, key, key, action, requestedValue, requestedBound, null, "Free", null, null, null,
+            PolicyAdvisory.AskHuman.ToString(), reason, "session", ["deny"], Supported: false,
+            UnsupportedReason: "当前会话未启用结构化提权服务。");
+
+    /// <summary>仅由受信宿主在收到人类明确 UI 答复后调用，按选定范围直接执行提权/解锁/放宽。</summary>
+    ElevationApplyResult ApplyHumanElevation(PreparedElevation request, ElevationDecisionScope decision) =>
+        new(request.Id, request.Key, decision, Applied: false, "当前会话未启用结构化提权服务。");
 }

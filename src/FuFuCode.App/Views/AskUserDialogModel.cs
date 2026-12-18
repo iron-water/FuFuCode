@@ -20,20 +20,30 @@ public sealed class AskUserDialogModel
     };
 
     private readonly QuestionState[] _states;
+    private readonly ElevationState[] _elevations;
 
-    private AskUserDialogModel(string? title, QuestionState[] states)
+    private AskUserDialogModel(string? title, QuestionState[] states, ElevationState[] elevations)
     {
         BaseTitle = string.IsNullOrWhiteSpace(title) ? "模型提问" : title.Trim();
         _states = states;
+        _elevations = elevations;
     }
 
     public string BaseTitle { get; }
 
     public int QuestionCount => _states.Length;
 
+    public int ElevationCount => _elevations.Length;
+
+    public int TotalCount => _states.Length + _elevations.Length;
+
     public int ActiveIndex { get; private set; }
 
-    public UserQuestionItem CurrentQuestion => _states[ActiveIndex].Question;
+    public bool IsElevationPage(int index) => index >= _states.Length && index < TotalCount;
+
+    public UserQuestionItem CurrentQuestion => _states[Math.Clamp(ActiveIndex, 0, Math.Max(0, _states.Length - 1))].Question;
+
+    public PreparedElevation CurrentElevation => _elevations[ActiveIndex - _states.Length].Item;
 
     public static bool TryCreate(JsonElement payload, out AskUserDialogModel? model)
     {
@@ -43,60 +53,143 @@ public sealed class AskUserDialogModel
             return false;
         }
 
-        if (!ProductionToolDispatcher.TryParseAskUserRequest(payload.GetRawText(), out var parsed, out _) ||
-            parsed is null || parsed.Questions.Count == 0)
+        string? title = payload.TryGetProperty("title", out var tProp) && tProp.ValueKind == JsonValueKind.String
+            ? tProp.GetString()
+            : null;
+
+        var states = Array.Empty<QuestionState>();
+        if (payload.TryGetProperty("questions", out var qArr) && qArr.ValueKind == JsonValueKind.Array && qArr.GetArrayLength() > 0)
+        {
+            if (ProductionToolDispatcher.TryParseAskUserRequest(payload.GetRawText(), out var parsed, out _) &&
+                parsed is not null)
+            {
+                title ??= parsed.Title;
+                states = parsed.Questions.Select(question =>
+                {
+                    var recommendedIndex = 0;
+                    var hasRecommended = false;
+                    for (var i = 0; i < question.Options.Count; i++)
+                    {
+                        if (question.Options[i].Recommended)
+                        {
+                            recommendedIndex = i;
+                            hasRecommended = true;
+                            break;
+                        }
+                    }
+
+                    var state = new QuestionState
+                    {
+                        Question = question,
+                        SelectedIndex = question.Options.Count > 0 ? recommendedIndex : -1,
+                    };
+
+                    if (question.MultiSelect && hasRecommended)
+                    {
+                        for (var i = 0; i < question.Options.Count; i++)
+                        {
+                            if (question.Options[i].Recommended)
+                            {
+                                state.CheckedIndices.Add(i);
+                            }
+                        }
+                    }
+
+                    return state;
+                }).ToArray();
+            }
+        }
+
+        var elevations = ParsePreparedElevations(payload)
+            .Select(item => new ElevationState { Item = item, Decision = "deny" })
+            .ToArray();
+
+        if (states.Length == 0 && elevations.Length == 0)
         {
             return false;
         }
 
-        var states = parsed.Questions.Select(question =>
-        {
-            var recommendedIndex = 0;
-            var hasRecommended = false;
-            for (var i = 0; i < question.Options.Count; i++)
-            {
-                if (question.Options[i].Recommended)
-                {
-                    recommendedIndex = i;
-                    hasRecommended = true;
-                    break;
-                }
-            }
-
-            var state = new QuestionState
-            {
-                Question = question,
-                SelectedIndex = question.Options.Count > 0 ? recommendedIndex : -1,
-            };
-
-            if (question.MultiSelect && hasRecommended)
-            {
-                for (var i = 0; i < question.Options.Count; i++)
-                {
-                    if (question.Options[i].Recommended)
-                    {
-                        state.CheckedIndices.Add(i);
-                    }
-                }
-            }
-
-            return state;
-        }).ToArray();
-
-        model = new AskUserDialogModel(parsed.Title, states);
+        title ??= states.Length == 0 ? "权限提权确认" : null;
+        model = new AskUserDialogModel(title, states, elevations);
         return true;
     }
 
+    public static IReadOnlyList<PreparedElevation> ParsePreparedElevations(JsonElement payload)
+    {
+        if (payload.ValueKind != JsonValueKind.Object ||
+            !payload.TryGetProperty("elevations", out var arr) ||
+            arr.ValueKind != JsonValueKind.Array)
+            return [];
+        var list = new List<PreparedElevation>(arr.GetArrayLength());
+        foreach (var e in arr.EnumerateArray())
+        {
+            if (e.ValueKind != JsonValueKind.Object) continue;
+            string? S(string name) => e.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
+            var id = S("id");
+            var key = S("key");
+            if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(key)) continue;
+            var scopes = new List<string>();
+            if (e.TryGetProperty("allowedScopes", out var sa) && sa.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var sc in sa.EnumerateArray())
+                    if (sc.ValueKind == JsonValueKind.String && sc.GetString() is { Length: > 0 } st)
+                        scopes.Add(st);
+            }
+            if (scopes.Count == 0) scopes.Add("deny");
+            var supported = !e.TryGetProperty("supported", out var sup) || sup.ValueKind != JsonValueKind.False;
+            list.Add(new PreparedElevation(
+                Id: id,
+                Key: key,
+                Title: S("title") ?? key,
+                Action: S("action") ?? "grant",
+                RequestedValue: S("requestedValue"),
+                RequestedBound: S("requestedBound"),
+                CurrentValue: S("currentValue"),
+                LockState: S("lockState") ?? "Free",
+                CurrentBound: S("currentBound"),
+                LockLayer: S("lockLayer"),
+                LockSetBy: S("lockSetBy"),
+                Advisory: S("advisory") ?? "AskHuman",
+                Reason: S("reason"),
+                SuggestedScope: S("suggestedScope") ?? "session",
+                AllowedScopes: scopes,
+                Supported: supported,
+                UnsupportedReason: S("unsupportedReason")));
+        }
+        return list;
+    }
+
+    public static string ScopeLabel(string scope, string? action = null) => scope.ToLowerInvariant() switch
+    {
+        "session" => "仅本会话允许（不改动全局配置）",
+        "project" => "本项目授权/调整（写入项目层）",
+        "global" => action == "widen" ? "全局永久调整范围锁并生效" : "全局永久解锁并授权",
+        _ => "拒绝（保持现状）",
+    };
+
+    public static string AdvisoryLabel(string advisory) => advisory switch
+    {
+        "Safe" => "无风险",
+        "Risky" => "有风险（扩大影响面）",
+        "ExplicitInstructionOnly" => "高敏感（仅明确指示时改）",
+        _ => "建议人类确认",
+    };
+
     public string DialogTitleFor(int index)
     {
-        var idx = Math.Clamp(index, 0, _states.Length - 1);
-        return _states.Length > 1
-            ? $"{BaseTitle}（{idx + 1}/{_states.Length}）"
+        var idx = Math.Clamp(index, 0, Math.Max(0, TotalCount - 1));
+        return TotalCount > 1
+            ? $"{BaseTitle}（{idx + 1}/{TotalCount}）"
             : BaseTitle;
     }
 
     public string TabLabel(int index)
     {
+        if (IsElevationPage(index))
+        {
+            var e = _elevations[index - _states.Length].Item;
+            return $"提权：{e.Title}";
+        }
         var question = _states[index].Question;
         if (!string.IsNullOrWhiteSpace(question.Header))
         {
@@ -108,6 +201,8 @@ public sealed class AskUserDialogModel
 
     public bool IsAnswered(int index)
     {
+        if (IsElevationPage(index))
+            return _elevations[index - _states.Length].Touched;
         var state = _states[index];
         if (!string.IsNullOrWhiteSpace(state.CustomText))
         {
@@ -124,13 +219,22 @@ public sealed class AskUserDialogModel
 
     public bool SelectQuestion(int index)
     {
-        if (index < 0 || index >= _states.Length || index == ActiveIndex)
+        if (index < 0 || index >= TotalCount || index == ActiveIndex)
         {
             return false;
         }
 
         ActiveIndex = index;
         return true;
+    }
+
+    public string GetElevationDecision(int pageIndex) => _elevations[pageIndex - _states.Length].Decision;
+
+    public void SetElevationDecision(int pageIndex, string decision)
+    {
+        var st = _elevations[pageIndex - _states.Length];
+        st.Decision = decision;
+        st.Touched = true;
     }
 
     public bool MovePrevious() => SelectQuestion(ActiveIndex - 1);
@@ -247,10 +351,18 @@ public sealed class AskUserDialogModel
             };
         }).ToArray();
 
+        var elevationDecisions = _elevations.Select(e => new
+        {
+            id = e.Item.Id,
+            key = e.Item.Key,
+            decision = e.Decision,
+        }).ToArray();
+
         return JsonSerializer.Serialize(new
         {
             cancelled = false,
             answers,
+            elevationDecisions = elevationDecisions.Length > 0 ? elevationDecisions : null,
         }, JsonOptions);
     }
 
@@ -260,6 +372,13 @@ public sealed class AskUserDialogModel
         public int SelectedIndex { get; set; }
         public HashSet<int> CheckedIndices { get; } = [];
         public string CustomText { get; set; } = string.Empty;
+        public bool Touched { get; set; }
+    }
+
+    private sealed class ElevationState
+    {
+        public required PreparedElevation Item { get; init; }
+        public string Decision { get; set; } = "deny";
         public bool Touched { get; set; }
     }
 }

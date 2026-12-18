@@ -241,8 +241,8 @@ internal static class Ui1Tests
             var animHost = new StackPanel { Children = { focusBorder, dots } };
             grid.Children.Add(animHost);
             TestUiHost.PumpTicks(4);
-            Check((FuFuCode.App.Views.Motion.Reduced || focusBorder.IsPulseRunning) && dots.IsAnimationRunning,
-                $"GPU：正常窗口态下呼吸边框/活动点动画正常运行（pulse={focusBorder.IsPulseRunning}, dots={dots.IsAnimationRunning}）");
+            Check(!focusBorder.IsPulseRunning && dots.IsAnimationRunning,
+                $"GPU：正常窗口态下呼吸边框已按 motion-system §4.14 停用空闲脉冲、活动点动画正常运行（pulse={focusBorder.IsPulseRunning}, dots={dots.IsAnimationRunning}）");
 
             window.WindowState = WindowState.Minimized;
             TestUiHost.PumpTicks(4);
@@ -251,8 +251,8 @@ internal static class Ui1Tests
 
             window.WindowState = WindowState.Normal;
             TestUiHost.PumpTicks(4);
-            Check((FuFuCode.App.Views.Motion.Reduced || focusBorder.IsPulseRunning) && dots.IsAnimationRunning,
-                $"GPU：窗口恢复后动画计时器自动恢复（pulse={focusBorder.IsPulseRunning}, dots={dots.IsAnimationRunning}）");
+            Check(!focusBorder.IsPulseRunning && dots.IsAnimationRunning,
+                $"GPU：窗口恢复后活动点动画计时器自动恢复、边框保持静态（pulse={focusBorder.IsPulseRunning}, dots={dots.IsAnimationRunning}）");
             grid.Children.Remove(animHost);
         }
         finally

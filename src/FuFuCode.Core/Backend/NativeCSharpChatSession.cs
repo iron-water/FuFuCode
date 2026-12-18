@@ -260,6 +260,14 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
 
     private async Task<UserQuestionResponse> DispatchAskUserAsync(UserQuestionRequest questionRequest, CancellationToken cancellationToken)
     {
+        var preparedElevations = questionRequest.Elevations is { Count: > 0 } rawElevations
+            ? rawElevations.Select(e => Governance is not null
+                ? Governance.PrepareElevation(e.Id, e.Key, e.Action, e.Value, e.Bound, e.Reason, e.Scope)
+                : new PreparedElevation(e.Id, e.Key, e.Key, e.Action, e.Value, e.Bound, null, "Free", null, null, null,
+                    PolicyAdvisory.AskHuman.ToString(), e.Reason, "session", ["deny"], Supported: false,
+                    UnsupportedReason: "当前会话未挂载权限治理服务。")).ToArray()
+            : null;
+
         var payload = JsonSerializer.SerializeToElement(new
         {
             title = questionRequest.Title,
@@ -276,6 +284,26 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
                     description = o.Description,
                     recommended = o.Recommended
                 }).ToArray()
+            }).ToArray(),
+            elevations = preparedElevations?.Select(e => new
+            {
+                id = e.Id,
+                key = e.Key,
+                title = e.Title,
+                action = e.Action,
+                requestedValue = e.RequestedValue,
+                requestedBound = e.RequestedBound,
+                currentValue = e.CurrentValue,
+                lockState = e.LockState,
+                currentBound = e.CurrentBound,
+                lockLayer = e.LockLayer,
+                lockSetBy = e.LockSetBy,
+                advisory = e.Advisory,
+                reason = e.Reason,
+                suggestedScope = e.SuggestedScope,
+                allowedScopes = e.AllowedScopes,
+                supported = e.Supported,
+                unsupportedReason = e.UnsupportedReason
             }).ToArray()
         });
 
@@ -324,13 +352,100 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
                     answers.Add(new UserQuestionAnswer(qId, selected, customText));
                 }
             }
-            return new UserQuestionResponse(cancelled, answers, note);
+
+            IReadOnlyList<ElevationApplyResult>? elevResults = null;
+            if (!cancelled && preparedElevations is { Length: > 0 })
+            {
+                var decisionMap = ParseElevationDecisions(root);
+                var results = new List<ElevationApplyResult>(preparedElevations.Length);
+                foreach (var prep in preparedElevations)
+                {
+                    if (!decisionMap.TryGetValue(prep.Id, out var scope))
+                    {
+                        results.Add(new(prep.Id, prep.Key, ElevationDecisionScope.Deny, Applied: false,
+                            "未收到人类对该提权项的显式决定，按拒绝处理。"));
+                        continue;
+                    }
+                    if (Governance is null)
+                    {
+                        results.Add(new(prep.Id, prep.Key, scope, Applied: false, "当前会话未挂载权限治理服务。"));
+                        continue;
+                    }
+                    results.Add(Governance.ApplyHumanElevation(prep, scope));
+                }
+                elevResults = results;
+            }
+
+            return new UserQuestionResponse(cancelled, answers, note)
+            {
+                ElevationResults = elevResults
+            };
         }
         catch (JsonException)
         {
             var firstId = questionRequest.Questions.FirstOrDefault()?.Id ?? "q1";
             return new UserQuestionResponse(false, [new UserQuestionAnswer(firstId, [], rawJson)]);
         }
+    }
+
+    public IReadOnlyList<ElevationApplyResult>? ApplySuspendedElevationDecisions(JsonElement requestPayload, string responseJson)
+    {
+        if (Governance is null ||
+            requestPayload.ValueKind != JsonValueKind.Object ||
+            !requestPayload.TryGetProperty("elevations", out var elevArr) ||
+            elevArr.ValueKind != JsonValueKind.Array || elevArr.GetArrayLength() == 0)
+            return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(responseJson);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object ||
+                (root.TryGetProperty("cancelled", out var c) && c.ValueKind == JsonValueKind.True))
+                return null;
+            var decisions = ParseElevationDecisions(root);
+            var results = new List<ElevationApplyResult>(elevArr.GetArrayLength());
+            foreach (var item in elevArr.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object) continue;
+                var id = item.TryGetProperty("id", out var idP) && idP.ValueKind == JsonValueKind.String ? idP.GetString() : null;
+                var key = item.TryGetProperty("key", out var kP) && kP.ValueKind == JsonValueKind.String ? kP.GetString() : null;
+                if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(key)) continue;
+                var action = item.TryGetProperty("action", out var aP) && aP.ValueKind == JsonValueKind.String ? aP.GetString() ?? "grant" : "grant";
+                var reqVal = item.TryGetProperty("requestedValue", out var rvP) && rvP.ValueKind == JsonValueKind.String ? rvP.GetString() : null;
+                var reqBound = item.TryGetProperty("requestedBound", out var rbP) && rbP.ValueKind == JsonValueKind.String ? rbP.GetString() : null;
+                var reason = item.TryGetProperty("reason", out var reP) && reP.ValueKind == JsonValueKind.String ? reP.GetString() : null;
+                var sugScope = item.TryGetProperty("suggestedScope", out var ssP) && ssP.ValueKind == JsonValueKind.String ? ssP.GetString() : "session";
+                var prep = Governance.PrepareElevation(id, key, action, reqVal, reqBound, reason, sugScope);
+                var scope = decisions.TryGetValue(id, out var d) ? d : ElevationDecisionScope.Deny;
+                results.Add(Governance.ApplyHumanElevation(prep, scope));
+            }
+            return results;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static Dictionary<string, ElevationDecisionScope> ParseElevationDecisions(JsonElement root)
+    {
+        var map = new Dictionary<string, ElevationDecisionScope>(StringComparer.OrdinalIgnoreCase);
+        if (!root.TryGetProperty("elevationDecisions", out var arr) || arr.ValueKind != JsonValueKind.Array)
+            return map;
+        foreach (var item in arr.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object) continue;
+            var id = item.TryGetProperty("id", out var idP) && idP.ValueKind == JsonValueKind.String ? idP.GetString() : null;
+            var raw = item.TryGetProperty("decision", out var dP) && dP.ValueKind == JsonValueKind.String
+                ? dP.GetString()
+                : item.TryGetProperty("scope", out var sP) && sP.ValueKind == JsonValueKind.String
+                    ? sP.GetString()
+                    : null;
+            if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(raw)) continue;
+            if (Enum.TryParse<ElevationDecisionScope>(raw.Trim(), ignoreCase: true, out var parsed) && Enum.IsDefined(parsed))
+                map[id.Trim()] = parsed;
+        }
+        return map;
     }
 
     /// <summary>首行是实际目录（链接解析后），其后是 shell、可选意图/提权信息与原始命令（已脱敏）。</summary>

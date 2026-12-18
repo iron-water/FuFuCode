@@ -175,6 +175,110 @@ internal static class SettingsEntryRenderer
                 editorControl = box;
                 break;
             }
+            case "number" when IsNullableSchema(entry.Schema):
+            {
+                var (min, max, _, isInt) = ReadNumberBounds(entry.Schema);
+                var box = new TextBox
+                {
+                    Width = 140,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    PlaceholderText = "不限（留空=null）",
+                };
+                if (!string.IsNullOrWhiteSpace(binding.ControlAutomationId))
+                    AutomationProperties.SetAutomationId(box, binding.ControlAutomationId);
+                void CommitNullable()
+                {
+                    if (refreshing) return;
+                    refreshing = true;
+                    try
+                    {
+                        var text = (box.Text ?? "").Trim();
+                        if (text.Length == 0 || text.Equals("null", StringComparison.OrdinalIgnoreCase))
+                        {
+                            binding.WriteValue(null);
+                            binding.AfterChange?.Invoke();
+                            return;
+                        }
+                        if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed))
+                        {
+                            var clamped = Math.Clamp(parsed, min, max);
+                            binding.WriteValue(isInt ? (int)Math.Round(clamped) : clamped);
+                            binding.AfterChange?.Invoke();
+                        }
+                        else
+                        {
+                            binding.OnError?.Invoke($"{entry.Title} 需要输入有效数字或留空表示不限。");
+                        }
+                    }
+                    finally { refreshing = false; }
+                }
+                box.LostFocus += (_, _) => CommitNullable();
+                box.KeyDown += (_, e) => { if (e.Key == Key.Enter) { CommitNullable(); e.Handled = true; } };
+                syncEditor = () =>
+                {
+                    refreshing = true;
+                    try
+                    {
+                        box.IsEnabled = binding.IsEnabled?.Invoke() ?? true;
+                        if (!box.IsFocused)
+                        {
+                            var raw = binding.ReadValue();
+                            var text = raw is null ? "" : FormatScalar(raw);
+                            if (!string.Equals(box.Text, text, StringComparison.Ordinal)) box.Text = text;
+                        }
+                    }
+                    finally { refreshing = false; }
+                };
+                editorControl = box;
+                break;
+            }
+            case "list":
+            {
+                var box = new TextBox
+                {
+                    Width = 240,
+                    MaxWidth = 320,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    PlaceholderText = entry.AllowedText ?? "逗号或分号分隔",
+                };
+                if (!string.IsNullOrWhiteSpace(binding.ControlAutomationId))
+                    AutomationProperties.SetAutomationId(box, binding.ControlAutomationId);
+                void CommitList()
+                {
+                    if (refreshing) return;
+                    refreshing = true;
+                    try
+                    {
+                        var raw = (box.Text ?? "").Trim();
+                        var items = raw.Length == 0 || raw.Equals("null", StringComparison.OrdinalIgnoreCase)
+                            ? Array.Empty<string>()
+                            : raw.Split([',', ';', '，', '；'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                                .Distinct(StringComparer.OrdinalIgnoreCase)
+                                .ToArray();
+                        binding.WriteValue(items);
+                        binding.AfterChange?.Invoke();
+                    }
+                    finally { refreshing = false; }
+                }
+                box.LostFocus += (_, _) => CommitList();
+                box.KeyDown += (_, e) => { if (e.Key == Key.Enter) { CommitList(); e.Handled = true; } };
+                syncEditor = () =>
+                {
+                    refreshing = true;
+                    try
+                    {
+                        box.IsEnabled = binding.IsEnabled?.Invoke() ?? true;
+                        if (!box.IsFocused)
+                        {
+                            var text = FormatScalar(binding.ReadValue());
+                            if (!string.Equals(box.Text, text, StringComparison.Ordinal)) box.Text = text;
+                        }
+                    }
+                    finally { refreshing = false; }
+                };
+                editorControl = box;
+                break;
+            }
             case "readonly":
             {
                 var tb = new TextBlock { VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
@@ -298,7 +402,9 @@ internal static class SettingsEntryRenderer
                 ApplyMode.Restart => "重启生效",
                 _ => "立即生效",
             };
-            parts.Add($"{(entry.ModelExposed ? "对模型开放" : "仅人类")} · {adv} · {applyText}");
+            var supportsRange = SupportsRangeLock(entry.Schema);
+            var lockKind = entry.Lockable ? (supportsRange ? "开关锁+范围锁" : "仅开关锁") : "不可锁";
+            parts.Add($"{(entry.ModelExposed ? "对模型开放" : "仅人类")} · {lockKind} · {adv} · {applyText}");
         }
         else if (entry.Apply != ApplyMode.Live)
         {
@@ -323,6 +429,21 @@ internal static class SettingsEntryRenderer
         if (entry.Ui?.ChoiceItems is { } choices)
             foreach (var c in choices) tokens.Add(c.Label);
         return string.Join(' ', tokens);
+    }
+
+    internal static bool SupportsRangeLock(JsonElement? schema)
+    {
+        if (schema is not { ValueKind: JsonValueKind.Object } obj) return false;
+        if (obj.TryGetProperty("enum", out var arr) && arr.ValueKind == JsonValueKind.Array && arr.GetArrayLength() >= 2)
+            return true;
+        if (obj.TryGetProperty("type", out var t))
+        {
+            var kind = t.ValueKind == JsonValueKind.Array
+                ? t.EnumerateArray().FirstOrDefault(e => e.ValueKind == JsonValueKind.String && e.GetString() != "null").GetString()
+                : t.GetString();
+            return kind is "integer" or "number";
+        }
+        return false;
     }
 
     private static bool IsNullableSchema(JsonElement? schema)

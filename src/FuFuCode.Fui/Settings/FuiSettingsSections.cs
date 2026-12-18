@@ -15,6 +15,8 @@ internal enum FuiSectionItemKind
     Team,
     /// <summary>security.json（安全中心、写入隔离、模型授权、团队派发边界）。</summary>
     Security,
+    /// <summary>browser-settings.json 中的 5 项可锁浏览器权限。</summary>
+    Browser,
     /// <summary>统一锁存储 locks.json 中的独立权限锁（例如 session.approval）。</summary>
     Lock,
     /// <summary>unified surfaces.json 中的模型界面总控设置（ui.sidebar.* / ui.island.* / ui.surface.*）。</summary>
@@ -83,6 +85,8 @@ internal static class FuiSettingsSections
                     .ToArray()),
             Section(SettingsSections.Extensions,
                 G("扩展"), B(BlockExtensionsLink)),
+            Section(SettingsSections.Browser,
+                BrowserItems().ToArray()),
             Section(SettingsSections.Terminal,
                 G("终端交互"), U("mouse-wheel", "wheel-lines", "keyboard-protocol", "terminal-progress"),
                 G("状态栏"), U("status-segments", "status-tools")),
@@ -145,6 +149,20 @@ internal static class FuiSettingsSections
         }
     }
 
+    private static IEnumerable<FuiSectionItem> BrowserItems()
+    {
+        string? last = null;
+        foreach (var def in FuiBrowserSettingsCatalog.Definitions)
+        {
+            if (!string.Equals(last, def.Section, StringComparison.Ordinal))
+            {
+                yield return G(def.Section);
+                last = def.Section;
+            }
+            yield return new(FuiSectionItemKind.Browser, def.Key);
+        }
+    }
+
     internal static FuiSettingsSection? Find(string? idOrAlias)
     {
         if (string.IsNullOrWhiteSpace(idOrAlias)) return null;
@@ -159,6 +177,7 @@ internal static class FuiSettingsSections
             "advanced" or "高级" or "fumo" or "kernel" or "fumo 内核" or "内核" or "checkpoints" or "shadow-git"
                 or "检查点" or "影子" or "team" or "团队" or "dispatch" or "派发" => SettingsSections.Advanced,
             "marketplace" or "extensions" or "extension" or "扩展" or "插件" => SettingsSections.Extensions,
+            "browser" or "浏览器" or "cdp" or "browser-use" => SettingsSections.Browser,
             "terminal" or "终端" or "终端与状态栏" or "状态栏" or "status" => SettingsSections.Terminal,
             "notifications" or "notify" or "sound" or "audio" or "通知" or "提示音" or "通知与提示音" or "声音" => SettingsSections.Notifications,
             "background" or "后台" or "退出" or "后台与托盘" => SettingsSections.Background,

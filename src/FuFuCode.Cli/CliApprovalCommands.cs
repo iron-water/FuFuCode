@@ -218,6 +218,41 @@ public static class CliApprovalCommands
     internal sealed record AskUserOptionSpec(string Label, string? Description, bool Recommended);
     internal sealed record AskUserQuestionSpec(string Id, string? Header, string Question, bool MultiSelect, bool AllowCustom,
         IReadOnlyList<AskUserOptionSpec> Options);
+    internal sealed record AskUserElevationSpec(string Id, string Key, string Title, string Action, string? RequestedValue,
+        string? RequestedBound, string? CurrentValue, string LockState, string? CurrentBound, string Advisory,
+        string? Reason, string SuggestedScope, IReadOnlyList<string> AllowedScopes, bool Supported, string? UnsupportedReason);
+
+    internal static IReadOnlyList<AskUserElevationSpec> ParseAskUserElevations(ExtensionUiRequest token)
+    {
+        if (token.Payload.ValueKind != JsonValueKind.Object ||
+            !token.Payload.TryGetProperty("elevations", out var elevProp) ||
+            elevProp.ValueKind != JsonValueKind.Array)
+            return [];
+        var list = new List<AskUserElevationSpec>();
+        foreach (var e in elevProp.EnumerateArray())
+        {
+            if (e.ValueKind != JsonValueKind.Object) continue;
+            string? S(string name) => e.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
+            var id = S("id");
+            var key = S("key");
+            if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(key)) continue;
+            var scopes = new List<string>();
+            if (e.TryGetProperty("allowedScopes", out var sa) && sa.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var sc in sa.EnumerateArray())
+                    if (sc.ValueKind == JsonValueKind.String && sc.GetString() is { Length: > 0 } st)
+                        scopes.Add(st);
+            }
+            if (scopes.Count == 0) scopes.Add("deny");
+            list.Add(new AskUserElevationSpec(
+                id, key, S("title") ?? key, S("action") ?? "grant", S("requestedValue"), S("requestedBound"),
+                S("currentValue"), S("lockState") ?? "Free", S("currentBound"), S("advisory") ?? "AskHuman",
+                S("reason"), S("suggestedScope") ?? "session", scopes,
+                !e.TryGetProperty("supported", out var sup) || sup.ValueKind != JsonValueKind.False,
+                S("unsupportedReason")));
+        }
+        return list;
+    }
 
     internal static IReadOnlyList<AskUserQuestionSpec> ParseAskUserQuestions(ExtensionUiRequest token)
     {
@@ -259,7 +294,9 @@ public static class CliApprovalCommands
     internal static string FormatAskUserPrompt(ExtensionUiRequest token)
     {
         var questions = ParseAskUserQuestions(token);
-        if (questions.Count == 0) return "ask_user: enter response JSON or text (empty/cancel to cancel).";
+        var elevations = ParseAskUserElevations(token);
+        if (questions.Count == 0 && elevations.Count == 0)
+            return "ask_user: enter response JSON or text (empty/cancel to cancel).";
         var sb = new StringBuilder();
         var title = token.Payload.ValueKind == JsonValueKind.Object &&
             token.Payload.TryGetProperty("title", out var tProp) && tProp.ValueKind == JsonValueKind.String
@@ -279,9 +316,25 @@ public static class CliApprovalCommands
             }
             if (q.AllowCustom) sb.AppendLine("  (or enter custom text)");
         }
-        sb.Append(questions.Count == 1
+        for (var eIndex = 0; eIndex < elevations.Count; eIndex++)
+        {
+            var e = elevations[eIndex];
+            var boundInfo = string.IsNullOrWhiteSpace(e.CurrentBound) ? "" : $" [{e.CurrentBound}]";
+            sb.AppendLine($"E{eIndex + 1} [Elevation] {e.Title} ({e.Key}) | current={e.CurrentValue ?? "null"} lock={e.LockState}{boundInfo} | action={e.Action} value={e.RequestedValue ?? "-"} bound={e.RequestedBound ?? "-"} | risk={e.Advisory}");
+            if (!string.IsNullOrWhiteSpace(e.Reason)) sb.AppendLine($"   reason: {e.Reason}");
+            if (!e.Supported && !string.IsNullOrWhiteSpace(e.UnsupportedReason)) sb.AppendLine($"   unsupported: {e.UnsupportedReason}");
+            sb.AppendLine($"   allowed decisions: {string.Join(" / ", e.AllowedScopes)} (default: deny)");
+        }
+        if (elevations.Count > 0 && questions.Count == 0)
+        {
+            sb.Append(elevations.Count == 1
+                ? "Reply with decision (deny / session / project / global), JSON object, or 'cancel':"
+                : "Reply with decisions separated by ';' (e.g. session;deny), JSON object, or 'cancel':");
+            return sb.ToString();
+        }
+        sb.Append(questions.Count == 1 && elevations.Count == 0
             ? "Reply with option number/label, custom text, or 'cancel':"
-            : "Reply with answers separated by ';' or JSON object, or 'cancel':");
+            : "Reply with JSON object (answers + elevationDecisions), answers separated by ';', or 'cancel':");
         return sb.ToString();
     }
 
@@ -346,24 +399,62 @@ public static class CliApprovalCommands
                 throw new ArgumentException("ask_user JSON response must be an object.");
             if (root.TryGetProperty("cancelled", out var c) && c.ValueKind == JsonValueKind.True)
                 return PiExtensionUiResponse.Cancel();
-            if (!root.TryGetProperty("answers", out var answers) || answers.ValueKind != JsonValueKind.Array)
-                throw new ArgumentException("ask_user JSON response requires an 'answers' array or 'cancelled: true'.");
+            var hasAnswers = root.TryGetProperty("answers", out var answers) && answers.ValueKind == JsonValueKind.Array;
+            var hasElevations = root.TryGetProperty("elevationDecisions", out var elevDecs) && elevDecs.ValueKind == JsonValueKind.Array;
+            if (!hasAnswers && !hasElevations)
+                throw new ArgumentException("ask_user JSON response requires 'answers', 'elevationDecisions', or 'cancelled: true'.");
             return PiExtensionUiResponse.WithValue(trimmed);
         }
         var questions = ParseAskUserQuestions(token);
+        var elevations = ParseAskUserElevations(token);
+        if (questions.Count == 0 && elevations.Count > 0)
+        {
+            var segments = rawValue.Split(';', StringSplitOptions.TrimEntries);
+            if (segments.Length != elevations.Count)
+                throw new ArgumentException($"ask_user has {elevations.Count} elevation(s); pass deny/session/project/global separated by ';' or JSON.");
+            var decisions = elevations.Select((e, i) =>
+            {
+                var norm = NormalizeElevationDecision(segments[i]);
+                if (!e.AllowedScopes.Contains(norm, StringComparer.OrdinalIgnoreCase))
+                    throw new ArgumentException($"Decision '{norm}' is not allowed for '{e.Key}' (allowed: {string.Join(", ", e.AllowedScopes)}).");
+                return new { id = e.Id, key = e.Key, decision = norm };
+            }).ToArray();
+            return PiExtensionUiResponse.WithValue(JsonSerializer.Serialize(new { cancelled = false, answers = Array.Empty<object>(), elevationDecisions = decisions }));
+        }
         if (questions.Count == 0)
             return string.IsNullOrWhiteSpace(rawValue) ? PiExtensionUiResponse.Cancel() : PiExtensionUiResponse.WithValue(rawValue);
-        if (questions.Count == 1)
+        if (questions.Count == 1 && elevations.Count == 0)
         {
             var ans = ResolveAskUserSingleAnswer(questions[0], rawValue);
             return PiExtensionUiResponse.WithValue(JsonSerializer.Serialize(new { cancelled = false, answers = new[] { ans } }));
         }
-        var segments = rawValue.Split(';', StringSplitOptions.TrimEntries);
-        if (segments.Length != questions.Count)
-            throw new ArgumentException($"ask_user has {questions.Count} questions; pass JSON or {questions.Count} answers separated by ';'.");
-        var resolved = questions.Select((q, i) => ResolveAskUserSingleAnswer(q, segments[i])).ToArray();
-        return PiExtensionUiResponse.WithValue(JsonSerializer.Serialize(new { cancelled = false, answers = resolved }));
+        var qSegments = rawValue.Split(';', StringSplitOptions.TrimEntries);
+        if (qSegments.Length != questions.Count + elevations.Count)
+            throw new ArgumentException($"ask_user has {questions.Count} question(s) and {elevations.Count} elevation(s); pass JSON or values separated by ';'.");
+        var resolved = questions.Select((q, i) => ResolveAskUserSingleAnswer(q, qSegments[i])).ToArray();
+        var elevDecisions = elevations.Select((e, i) =>
+        {
+            var norm = NormalizeElevationDecision(qSegments[questions.Count + i]);
+            if (!e.AllowedScopes.Contains(norm, StringComparer.OrdinalIgnoreCase))
+                throw new ArgumentException($"Decision '{norm}' is not allowed for '{e.Key}' (allowed: {string.Join(", ", e.AllowedScopes)}).");
+            return new { id = e.Id, key = e.Key, decision = norm };
+        }).ToArray();
+        return PiExtensionUiResponse.WithValue(JsonSerializer.Serialize(new
+        {
+            cancelled = false,
+            answers = resolved,
+            elevationDecisions = elevDecisions.Length > 0 ? elevDecisions : null
+        }));
     }
+
+    private static string NormalizeElevationDecision(string raw) => raw.Trim().ToLowerInvariant() switch
+    {
+        "d" or "n" or "no" or "0" or "deny" or "拒绝" => "deny",
+        "s" or "1" or "session" or "会话" => "session",
+        "p" or "2" or "project" or "项目" => "project",
+        "g" or "y" or "yes" or "3" or "global" or "全局" => "global",
+        var other => throw new ArgumentException($"Invalid elevation decision '{other}'. Use deny, session, project, or global.")
+    };
 
     internal static string[] Options(ExtensionUiRequest token) => token.Payload.ValueKind == JsonValueKind.Object &&
         token.Payload.TryGetProperty("options", out var values) && values.ValueKind == JsonValueKind.Array

@@ -577,6 +577,35 @@ public sealed partial class SettingsPageViewModel
         }
     }
 
+    internal PermissionLockStore? ResolveExtensionLockStore()
+    {
+        var host = ResolveExtensionHost();
+        if (host is not null)
+            return host.CreateSurfaceLockStore();
+        if (_context?.DataRoot is { Length: > 0 } root)
+            return new PermissionLockStore(new AppDataLayout(root).Root);
+        if (_extensionState is not null)
+        {
+            var stateDir = Path.GetDirectoryName(_extensionState.FilePath);
+            if (!string.IsNullOrEmpty(stateDir))
+                return new PermissionLockStore(stateDir);
+        }
+        return null;
+    }
+
+    internal void SyncExtensionLockFromStore(PluginItemViewModel item, PermissionLockStore store)
+    {
+        var res = store.Resolve("ext." + item.Id);
+        item.IsLocked = res.IsLocked;
+        item.StatusMessage = res.State switch
+        {
+            PermissionLockState.Locked => $"已锁定（{res.Layer ?? "global"}/{res.SetBy ?? "human"}）",
+            PermissionLockState.Bounded => "已设范围锁",
+            _ => "已解锁",
+        };
+        ProjectMarketplace();
+    }
+
     [RelayCommand]
     public async Task TogglePluginLockAsync(PluginItemViewModel? item)
     {

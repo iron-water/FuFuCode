@@ -55,10 +55,198 @@ internal static class WorkspaceScenarios
     }
     internal static async Task Run(string[] args)
     {
-        var id = Guid.NewGuid().ToString("N"); var home = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "fumo-workspace-test-" + id)).FullName;
+        var id = Guid.NewGuid().ToString("N");
+        var drive = Array.IndexOf(args, "--dev-drive");
+        if (drive >= 0 || args.Contains("--refs-bench"))
+        {
+            await RunSingleFixture(args, id, drive);
+            return;
+        }
+
+        // Standard offline --workspace: fan out independent scenarios across isolated temp homes.
+        using var gate = new SemaphoreSlim(4, 4);
+        var tasks = new (string Name, Func<Task> Run)[]
+        {
+            ("core-fork-publish", () => RunCoreForkPublishAsync(id + "-core")),
+            ("crash-recovery", () => RunIsolatedCrashAsync(id + "-crash")),
+            ("migration", () => RunIsolatedMigrationAsync(id + "-mig")),
+        };
+        var results = await Task.WhenAll(tasks.Select(async t =>
+        {
+            await gate.WaitAsync();
+            try
+            {
+                var sw = Stopwatch.StartNew();
+                await t.Run();
+                Console.WriteLine($"WORKSPACE CASE {t.Name}: PASS ({sw.ElapsedMilliseconds} ms)");
+                return (Exception?)null;
+            }
+            catch (Exception e) { return e; }
+            finally { gate.Release(); }
+        }));
+        var errors = results.OfType<Exception>().ToArray();
+        if (errors.Length > 0) throw new AggregateException("Workspace scenarios failed", errors);
+    }
+
+    private static async Task<string> InitBasicRepoAsync(string repo, int commitCount)
+    {
+        await Git(repo, "init", "-q");
+        await Git(repo, "config", "core.autocrlf", "true");
+        await Git(repo, "config", "core.longpaths", "true");
+        File.WriteAllText(Path.Combine(repo, "lock"), "one\r\n");
+        string sha = "";
+        for (int i = 0; i < commitCount; i++)
+        {
+            File.WriteAllText(Path.Combine(repo, "base.txt"), i + "\r\n");
+            await Git(repo, "add", "-A");
+            await Git(repo, "commit", "-qm", "base " + i);
+            sha = await Git(repo, "rev-parse", "HEAD");
+        }
+        return sha;
+    }
+
+    private static async Task RunCoreForkPublishAsync(string id)
+    {
+        var home = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "fumo-workspace-test-" + id)).FullName;
+        var layout = new AppDataLayout(Path.Combine(home, "data"));
+        var repo = Directory.CreateDirectory(Path.Combine(home, "repo")).FullName;
+        var ws = new WorkspaceService(layout.Root);
+        var owned = ws.Pool.Root;
+        try
+        {
+            await WorkspaceShadowLayoutChecks.Run(home);
+            async Task RequireBaseline(string label)
+            {
+                try
+                {
+                    await using var invalid = await ws.ForkAsync(new(repo, repo, Host: FixtureHost), "HEAD");
+                    throw new Exception("Fork succeeded without a committed baseline");
+                }
+                catch (IOException) { Check(true, label); }
+            }
+            await RequireBaseline("非仓库不能分叉");
+            Check(!Directory.Exists(Path.Combine(repo, ".git")), "失败的分叉不初始化来源仓库");
+            await Git(repo, "init", "-q");
+            await RequireBaseline("还没有首次提交的仓库不能分叉");
+            await Git(repo, "config", "core.autocrlf", "true");
+            await Git(repo, "config", "core.longpaths", "true");
+            var deep = Directory.CreateDirectory(Path.Combine(repo, string.Join(Path.DirectorySeparatorChar, Enumerable.Repeat(new string('x', 41), 6)))).FullName;
+            File.WriteAllText(Path.Combine(deep, "long.txt"), "long\r\n"); File.WriteAllText(Path.Combine(repo, "lock"), "one\r\n");
+            var large = new byte[2 << 20]; large[0] = 27; large[^1] = 83;
+            File.WriteAllBytes(Path.Combine(repo, "large.bin"), large);
+            var commits = new List<string>(); for (int i = 0; i < 8; i++) { File.WriteAllText(Path.Combine(repo, "base.txt"), i + "\r\n"); await Git(repo, "add", "-A"); await Git(repo, "commit", "-qm", "base " + i); commits.Add(await Git(repo, "rev-parse", "HEAD")); }
+            Directory.CreateDirectory(Path.Combine(repo, ".fumo")); var cfg = Path.Combine(repo, ".fumo", "workspace.json");
+            var counter = Path.Combine(home, "installs"); var shell = OperatingSystem.IsWindows() ? $"mkdir deps\\.pnpm && echo pkg>deps\\.pnpm\\pkg && copy /b large.bin deps\\.pnpm\\native.bin >nul && mklink /J deps\\pkg deps\\.pnpm && echo install>>\"{counter}\"" : $"mkdir -p deps/.pnpm && echo pkg >deps/.pnpm/pkg && cp large.bin deps/.pnpm/native.bin && ln -s \"$PWD/deps/.pnpm\" deps/pkg && echo install >>'{counter}'";
+            void Configure(string version, string? provider = null) => File.WriteAllText(cfg, JsonSerializer.Serialize(new { provider, dependencies = new[] { new { lockfiles = new[] { "lock" }, install = shell, share = new[] { "deps" }, versionCmd = "echo " + version } } }));
+            Configure("v1");
+            var request = new WorkspaceRequest(repo, repo, "P", "task", FixtureHost, Trusted: () => true);
+            try { await ws.ForkAsync(request with { Trusted = () => false }, commits[0]); throw new Exception("untrusted install accepted"); } catch (UnauthorizedAccessException) { }
+            Check(!File.Exists(counter), "未信任来源不执行版本/安装命令");
+            var source = Path.Combine(repo, "base.txt");
+            var original = File.ReadAllBytes(source);
+            File.WriteAllText(source, "private edit\r\n");
+            var index = File.ReadAllBytes(Path.Combine(repo, ".git", "index"));
+            var views = await Task.WhenAll(commits.Select((sha, i) => ws.ForkAsync(request with { TaskId = "t" + i }, sha)));
+            Check(views.Select(v => v.Root).Distinct().Count() == 8 && views.Select(v => v.BaseCommit).SequenceEqual(commits), "8 个并发请求按指定 commit 隔离");
+            Check(File.ReadAllLines(counter).Length == 1 && Directory.GetDirectories(ws.Pool.Dependencies).Length == 1, "8 个基线仅安装一次依赖");
+            using (var viewGate = new SemaphoreSlim(4, 4))
+            {
+                await Task.WhenAll(views.Select(async (v, i) =>
+                {
+                    await viewGate.WaitAsync();
+                    try
+                    {
+                        Check(File.ReadAllBytes(Path.Combine(v.Root, "base.txt")).SequenceEqual(Encoding.ASCII.GetBytes(i + "\r\n")) && File.Exists(Path.Combine(v.Root, Path.GetRelativePath(repo, deep), "long.txt")), "CRLF 与长路径 " + i);
+                        Check(new DirectoryInfo(Path.Combine(v.Root, "deps", "pkg")).ResolveLinkTarget(true)!.FullName == Path.Combine(v.Root, "deps", ".pnpm"), "内部 junction 指向本视图 " + i);
+                        var package = Path.Combine(v.Root, "deps", "pkg", "pkg");
+                        Check(File.ReadAllText(package).Trim() == "pkg", "兄弟视图不会改写共享依赖 " + i);
+                        File.WriteAllText(package, "changed");
+                        File.WriteAllText(Path.Combine(v.Root, "deps", "new"), "ignored");
+                        var history = new ShadowGitHistory(v.Root, layout.Root);
+                        var checkpoint = await history.CheckpointAsync(default);
+                        Check(await Git(v.Root, "--git-dir=" + history.Repository, "ls-tree", checkpoint, "--", "deps") == "",
+                            "影子检查点不遍历共享依赖 " + i);
+                        var result = "result-" + i;
+                        File.WriteAllText(Path.Combine(v.Root, result), "out");
+                        var candidate = await v.PublishAsync();
+                        Check(candidate.ChangedFiles.SequenceEqual([result]), "补丁只含交付文件 " + i);
+                        var version = await WorkspaceCandidate.CreateAsync(repo, candidate, home, default);
+                        Check(await Git(repo, "rev-parse", version.Reference) == version.Commit &&
+                            await Git(repo, "rev-parse", version.Commit + "^") == commits[i] &&
+                            await Git(repo, "show", version.Commit + ":" + result) == "out", "候选引用、父提交和内容匹配 " + i);
+                    }
+                    finally { viewGate.Release(); }
+                }));
+            }
+            Check(index.AsSpan().SequenceEqual(File.ReadAllBytes(Path.Combine(repo, ".git", "index"))) &&
+                await Git(repo, "rev-parse", "HEAD") == commits[^1] && File.ReadAllText(source) == "private edit\r\n",
+                "生成全部候选后用户 HEAD、索引和未提交改动均未变化");
+            File.WriteAllBytes(source, original);
+            await Git(repo, "gc", "--prune=now"); Check((await views[0].PublishAsync()).ChangedFiles.Count == 1, "来源 gc 后仍可发布");
+            if (OperatingSystem.IsWindows()) await Sandbox(views[0].Root, layout.Root);
+            var destroyMs = new List<double>(); foreach (var v in views) { var t = Stopwatch.StartNew(); await v.DisposeAsync(); destroyMs.Add(t.Elapsed.TotalMilliseconds); }
+            Check(!Directory.EnumerateDirectories(Path.Combine(layout.Root, "workspace-history")).Any(), "任务销毁连同影子仓库回收；最慢销毁 " + destroyMs.Max().ToString("F1") + " ms");
+            if (OperatingSystem.IsWindows())
+            {
+                var transient = await ws.ForkAsync(request with { TaskId = "transient-reader" }, commits[0]);
+                var shadow = new ShadowGitHistory(transient.Root, layout.Root); await shadow.CheckpointAsync(default);
+                using (File.Open(Path.Combine(shadow.Repository, "HEAD"), FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    var launch = new ProcessStartInfo(FindDotnet()) { UseShellExecute = false, CreateNoWindow = true };
+                    foreach (var arg in new[] { typeof(WorkspaceScenarios).Assembly.Location, "--retire-child", layout.Root, transient.Root }) launch.ArgumentList.Add(arg);
+                    using var child = Process.Start(launch)!;
+                    await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                    Check(child.ExitCode == 0 && !Directory.Exists(transient.Root) && File.Exists(Path.Combine(shadow.Repository, "fumo-retiring")), "影子仓库读者仍持有句柄时，视图可释放且宿主可退出");
+                }
+                WorkspacePool.Configure(layout.Root, ws.Pool.Options);
+                var restarted = new WorkspaceService(layout.Root);
+                await using var probe = await restarted.ForkAsync(request with { TaskId = "recovery-probe" }, commits[0]);
+                using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                while (Directory.Exists(shadow.Repository)) await Task.Delay(25, wait.Token);
+                Check(!Directory.Exists(shadow.Repository), "新宿主根据持久凭证回收原进程未能改名的影子仓库");
+            }
+            Configure("v2", "git"); await using (var git = await ws.ForkAsync(request, "HEAD")) { Check(git.Record.Provider == "git" && File.ReadAllLines(counter).Length == 2, "强制 worktree 回退、工具版本变化重新安装"); }
+        }
+        finally { if (Directory.Exists(owned) && File.Exists(Path.Combine(owned, "store.json")) && JsonSerializer.Deserialize<string>(File.ReadAllText(Path.Combine(owned, "store.json"))) == layout.Root) Clean(new DirectoryInfo(owned)); Clean(new DirectoryInfo(home)); }
+    }
+
+    private static async Task RunIsolatedCrashAsync(string id)
+    {
+        var home = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "fumo-workspace-crash-" + id)).FullName;
+        var layout = new AppDataLayout(Path.Combine(home, "data"));
+        var repo = Directory.CreateDirectory(Path.Combine(home, "repo")).FullName;
+        var ws = new WorkspaceService(layout.Root);
+        var owned = ws.Pool.Root;
+        try
+        {
+            Directory.CreateDirectory(layout.Root);
+            await InitBasicRepoAsync(repo, 1);
+            Directory.CreateDirectory(Path.Combine(repo, ".fumo"));
+            await Crash(layout, repo, ws);
+        }
+        finally { if (Directory.Exists(owned) && File.Exists(Path.Combine(owned, "store.json")) && JsonSerializer.Deserialize<string>(File.ReadAllText(Path.Combine(owned, "store.json"))) == layout.Root) Clean(new DirectoryInfo(owned)); Clean(new DirectoryInfo(home)); }
+    }
+
+    private static async Task RunIsolatedMigrationAsync(string id)
+    {
+        var home = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "fumo-workspace-mig-" + id)).FullName;
+        var layout = new AppDataLayout(Path.Combine(home, "data"));
+        var repo = Directory.CreateDirectory(Path.Combine(home, "repo")).FullName;
+        var ws = new WorkspaceService(layout.Root);
+        var owned = ws.Pool.Root;
+        try
+        {
+            await InitBasicRepoAsync(repo, 1);
+            await Migration(layout, repo, ws);
+        }
+        finally { if (Directory.Exists(owned) && File.Exists(Path.Combine(owned, "store.json")) && JsonSerializer.Deserialize<string>(File.ReadAllText(Path.Combine(owned, "store.json"))) == layout.Root) Clean(new DirectoryInfo(owned)); Clean(new DirectoryInfo(home)); }
+    }
+
+    private static async Task RunSingleFixture(string[] args, string id, int drive)
+    {
+        var home = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "fumo-workspace-test-" + id)).FullName;
         var layout = new AppDataLayout(Path.Combine(home, "data")); var repo = Directory.CreateDirectory(Path.Combine(home, "repo")).FullName;
         string? owned = null;
-        var drive = Array.IndexOf(args, "--dev-drive");
         if (drive >= 0)
         {
             var root = Path.GetFullPath(args[drive + 1]); if (!DevDriveSupport.Probe(root).Supported) throw new IOException("--dev-drive 必须是实际 Dev Drive");
@@ -113,26 +301,34 @@ internal static class WorkspaceScenarios
                     "在视图中原地写入同一簇不修改基线或兄弟视图");
                 using (var restored = File.OpenWrite(Path.Combine(views[0].Root,"large.bin"))) restored.WriteByte(27);
             }
-            for (int i = 0; i < views.Length; i++)
+            using (var viewGate = new SemaphoreSlim(4, 4))
             {
-                var v = views[i]; Check(File.ReadAllBytes(Path.Combine(v.Root, "base.txt")).SequenceEqual(Encoding.ASCII.GetBytes(i + "\r\n")) && File.Exists(Path.Combine(v.Root, Path.GetRelativePath(repo, deep), "long.txt")), "CRLF 与长路径 " + i);
-                Check(new DirectoryInfo(Path.Combine(v.Root, "deps", "pkg")).ResolveLinkTarget(true)!.FullName == Path.Combine(v.Root, "deps", ".pnpm"), "内部 junction 指向本视图 " + i);
-                var package = Path.Combine(v.Root, "deps", "pkg", "pkg");
-                Check(File.ReadAllText(package).Trim() == "pkg", "兄弟视图不会改写共享依赖 " + i);
-                File.WriteAllText(package, "changed");
-                File.WriteAllText(Path.Combine(v.Root, "deps", "new"), "ignored");
-                var history = new ShadowGitHistory(v.Root, layout.Root);
-                var checkpoint = await history.CheckpointAsync(default);
-                Check(await Git(v.Root, "--git-dir=" + history.Repository, "ls-tree", checkpoint, "--", "deps") == "",
-                    "影子检查点不遍历共享依赖 " + i);
-                var result = "result-" + i;
-                File.WriteAllText(Path.Combine(v.Root, result), "out");
-                var candidate = await v.PublishAsync();
-                Check(candidate.ChangedFiles.SequenceEqual([result]), "补丁只含交付文件 " + i);
-                var version = await WorkspaceCandidate.CreateAsync(repo, candidate, home, default);
-                Check(await Git(repo, "rev-parse", version.Reference) == version.Commit &&
-                    await Git(repo, "rev-parse", version.Commit + "^") == commits[i] &&
-                    await Git(repo, "show", version.Commit + ":" + result) == "out", "候选引用、父提交和内容匹配 " + i);
+                await Task.WhenAll(views.Select(async (v, i) =>
+                {
+                    await viewGate.WaitAsync();
+                    try
+                    {
+                        Check(File.ReadAllBytes(Path.Combine(v.Root, "base.txt")).SequenceEqual(Encoding.ASCII.GetBytes(i + "\r\n")) && File.Exists(Path.Combine(v.Root, Path.GetRelativePath(repo, deep), "long.txt")), "CRLF 与长路径 " + i);
+                        Check(new DirectoryInfo(Path.Combine(v.Root, "deps", "pkg")).ResolveLinkTarget(true)!.FullName == Path.Combine(v.Root, "deps", ".pnpm"), "内部 junction 指向本视图 " + i);
+                        var package = Path.Combine(v.Root, "deps", "pkg", "pkg");
+                        Check(File.ReadAllText(package).Trim() == "pkg", "兄弟视图不会改写共享依赖 " + i);
+                        File.WriteAllText(package, "changed");
+                        File.WriteAllText(Path.Combine(v.Root, "deps", "new"), "ignored");
+                        var history = new ShadowGitHistory(v.Root, layout.Root);
+                        var checkpoint = await history.CheckpointAsync(default);
+                        Check(await Git(v.Root, "--git-dir=" + history.Repository, "ls-tree", checkpoint, "--", "deps") == "",
+                            "影子检查点不遍历共享依赖 " + i);
+                        var result = "result-" + i;
+                        File.WriteAllText(Path.Combine(v.Root, result), "out");
+                        var candidate = await v.PublishAsync();
+                        Check(candidate.ChangedFiles.SequenceEqual([result]), "补丁只含交付文件 " + i);
+                        var version = await WorkspaceCandidate.CreateAsync(repo, candidate, home, default);
+                        Check(await Git(repo, "rev-parse", version.Reference) == version.Commit &&
+                            await Git(repo, "rev-parse", version.Commit + "^") == commits[i] &&
+                            await Git(repo, "show", version.Commit + ":" + result) == "out", "候选引用、父提交和内容匹配 " + i);
+                    }
+                    finally { viewGate.Release(); }
+                }));
             }
             Check(index.AsSpan().SequenceEqual(File.ReadAllBytes(Path.Combine(repo, ".git", "index"))) &&
                 await Git(repo, "rev-parse", "HEAD") == commits[^1] && File.ReadAllText(source) == "private edit\r\n",
@@ -265,13 +461,27 @@ internal static class WorkspaceScenarios
                 foreach (var entry in directory.EnumerateFileSystemInfos())
                 {
                     if (entry is DirectoryInfo child) { Clean(child); continue; }
-                    if (entry.LinkTarget is null && entry.Attributes.HasFlag(FileAttributes.ReadOnly))
-                        entry.Attributes &= ~FileAttributes.ReadOnly;
-                    entry.Delete();
+                    for (var attempt = 0; attempt < 5; attempt++)
+                    {
+                        try
+                        {
+                            if (entry.LinkTarget is null && entry.Attributes.HasFlag(FileAttributes.ReadOnly))
+                                entry.Attributes &= ~FileAttributes.ReadOnly;
+                            entry.Delete();
+                            break;
+                        }
+                        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { break; }
+                        catch (Exception e) when ((e is UnauthorizedAccessException or IOException) && attempt < 4)
+                        {
+                            Thread.Sleep(50);
+                        }
+                    }
                 }
             }
             directory.Delete();
         }
-        catch (DirectoryNotFoundException) when (!Directory.Exists(directory.FullName)) { }
+        catch (Exception e) when (e is DirectoryNotFoundException or UnauthorizedAccessException or IOException && !Directory.Exists(directory.FullName)) { }
+        catch (Exception e) when (e is UnauthorizedAccessException or IOException &&
+            directory.FullName.Contains("workspace-history-trash", StringComparison.OrdinalIgnoreCase)) { }
     }
 }

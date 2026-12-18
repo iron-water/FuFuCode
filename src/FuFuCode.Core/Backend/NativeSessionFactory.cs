@@ -102,15 +102,17 @@ public static class NativeSessionFactory
         };
         log.RulesStamp = () => $"1:{host.Allowed}:{host.Permissions.Level}:{evaluator.Store.Revision}";
         var audit = new Security.SecurityAuditStore(settings.DataRoot);
+        var sessionLocks = new SessionLockTracker(log);
+        var sessionElevations = new SessionElevationTracker(log);
         var authority = new ModelAuthority(() => evaluator.Store.Current.GrantsFor(projectRoot), host.GrantCeiling,
-            () => host.ResolveAgent is null ? host.Agent : host.ResolveAgent());
+            () => host.ResolveAgent is null ? host.Agent : host.ResolveAgent(),
+            sessionElevations.GetElevatedModelGrants);
         var scripts = new ScriptCatalog(projectRoot, settings.DataRoot, authority, log, () => host.Permissions,
             projectTrusted: projectTrusted) { AgentGrantsProvider = CurrentGrants, TeamIdProvider = SharedScriptTeam };
         PureCSharpAgentEngine? activeEngine = null;
         NativeCSharpChatSession? activeChat = null;
         var effectiveSessionId = string.IsNullOrWhiteSpace(sessionId) ? agent.MemberId : sessionId!;
         var lockStore = new PermissionLockStore(settings.DataRoot, projectRoot);
-        var sessionLocks = new SessionLockTracker(log);
         var effectiveSurfaceStore = (surfaces as Surfaces.LocalSurfaceController)?.Store ?? new Surfaces.SurfaceStore(settings.DataRoot);
         var ownsLocalSurfaces = surfaces is null;
         var dynamicSources = new List<IEntrySource>
@@ -140,7 +142,8 @@ public static class NativeSessionFactory
             locks: lockStore,
             sessionLocks: sessionLocks,
             isPlanMode: () => activeEngine?.Mode == PermissionMode.Plan,
-            dynamicSources: dynamicSources);
+            dynamicSources: dynamicSources,
+            sessionElevations: sessionElevations);
         var surfaceTool = SurfaceCapability.For(effectiveSurfaces, () =>
         {
             var controls = effectiveSurfaceStore.LoadControls();

@@ -9,6 +9,7 @@ using Avalonia.Input.Platform;
 using Avalonia.Layout;
 using Avalonia.Media;
 using FuFuCode.App.Features.Plugins;
+using FuFuCode.App.Infrastructure;
 using FuFuCode.App.ViewModels;
 using FuFuCode.Core.Backend;
 
@@ -25,6 +26,30 @@ public sealed partial class WorkbenchSectionsView
             Group(rows, "浏览器", SettingsLayout.Row("浏览器设置尚未就绪", null, null));
             return;
         }
+
+        var permControls = new System.Collections.Generic.List<Control>();
+        AddBrowserEntry(permControls, browser, CapabilityRegistry.BrowserEnabled,
+            () => browser.BrowserUseEnabled,
+            v => browser.BrowserUseEnabled = v is true);
+        AddBrowserEntry(permControls, browser, CapabilityRegistry.BrowserSiteTools,
+            () => browser.EnableSiteTools,
+            v => browser.EnableSiteTools = v is true);
+        AddBrowserEntry(permControls, browser, CapabilityRegistry.BrowserDefaultBrowse,
+            () => BrowserSettings.PermissionModes[Math.Clamp(browser.DefaultBrowsePermissionIndex, 0, BrowserSettings.PermissionModes.Length - 1)],
+            v =>
+            {
+                var idx = Array.IndexOf(BrowserSettings.PermissionModes, v?.ToString() ?? "approval");
+                if (idx >= 0) browser.DefaultBrowsePermissionIndex = idx;
+            });
+        AddBrowserEntry(permControls, browser, CapabilityRegistry.BrowserDefaultDownload,
+            () => BrowserSettings.PermissionModes[Math.Clamp(browser.DefaultDownloadPermissionIndex, 0, BrowserSettings.PermissionModes.Length - 1)],
+            v =>
+            {
+                var idx = Array.IndexOf(BrowserSettings.PermissionModes, v?.ToString() ?? "approval");
+                if (idx >= 0) browser.DefaultDownloadPermissionIndex = idx;
+            });
+        if (permControls.Count > 0)
+            Group(rows, "权限与智能体控制", permControls.ToArray());
 
         Group(rows, "开发者模式", BuildCdpRow(vm));
 
@@ -84,10 +109,34 @@ public sealed partial class WorkbenchSectionsView
         host.Children.Add(state);
         host.Children.Add(toggle);
         if (browser is not null) host.Children.Add(BrowserLockButton(browser, "browser.full-cdp"));
+        var cdpDef = CapabilityRegistry.TryResolve(CapabilityRegistry.BrowserFullCdp, out var resolvedCdp) ? resolvedCdp : null;
+        var cdpDesc = cdpDef is null
+            ? "仅开关锁"
+            : $"{cdpDef.Description}（仅开关锁）";
         var layout = new StackPanel();
-        layout.Children.Add(SettingsLayout.Row("启用完整 CDP 访问权限 (Chrome DevTools Protocol)", null, host));
+        layout.Children.Add(SettingsLayout.Row(cdpDef?.Title ?? "启用完整 CDP 访问权限 (Chrome DevTools Protocol)", cdpDesc, host, cdpDef?.Ui?.Icon ?? "Code"));
         layout.Children.Add(note);
         return layout;
+    }
+
+    private void AddBrowserEntry(
+        System.Collections.Generic.List<Control> target,
+        BrowserSettingsViewModel browser,
+        string key,
+        Func<object?> readValue,
+        Action<object?> writeValue)
+    {
+        if (!CapabilityRegistry.TryResolve(key, out var def)) return;
+        var rendered = SettingsEntryRenderer.Render(new SettingEntryBinding(
+            def,
+            ReadValue: readValue,
+            WriteValue: writeValue,
+            Locks: browser.PermissionLocks,
+            ControlAutomationId: "settings-browser-" + key,
+            LockAutomationId: "browser-lock-" + key,
+            AfterChange: () => { browser.RefreshLocks(); }));
+        target.Add(rendered.Row);
+        _bindings.Add(_ => rendered.Refresh());
     }
 
     private Control WithBrowserLock(Control control, BrowserSettingsViewModel browser, string key)

@@ -472,7 +472,7 @@ if ($isWindowsTarget -and -not $FrameworkDependent -and (Test-Path -LiteralPath 
     $updateManifest = [ordered]@{
         version = $AppVersion
         releaseDate = (Get-Date).ToUniversalTime().ToString("o")
-        releaseNotes = "FuFuCode v$AppVersion。升级前请备份数据目录；2.x 不读取旧 FUMO 会话快照。变更与平台限制详见此版本的 GitHub Release。"
+        releaseNotes = "FuFuCode v$AppVersion。升级前请备份数据目录；2.x/3.x 不读取旧 1.x FUMO 会话快照。Linux 3.0 交付 CLI + FUI + FumoHost（不含桌面端/FuFuReFS/WriteIsolation）。变更详见 GitHub Release。"
         packageUrl = "$OutName.exe"
         sha256 = $setupSha256
         packageSizeBytes = $setupBytes

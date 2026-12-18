@@ -144,7 +144,7 @@ public static class EntrySchema
 /// 合并原 <c>PermissionKeyRegistry</c>（静态锁键）与 <c>PermissionCatalogService</c>（标签/描述/建议/默认值/UI 元数据），
 /// 所有端与内核投影均只从此读取，投影不再重复声明事实。
 /// </summary>
-public static class CapabilityRegistry
+public static partial class CapabilityRegistry
 {
     public const string SessionApproval = "session.approval";
     public const string BrowserEnabled = "browser.enabled";
@@ -1145,6 +1145,8 @@ public static class CapabilityRegistry
             [C("model", "模型取名"), C("mechanical", "截取首条消息")]);
         AddHumanSetting("functions.use-names-in-prompt", "functions", "把名称偏好发送给模型", "在系统提示中告知模型你设定的用户称呼与助手名称",
             EntrySchema.Bool(), true, StoreUi, ApplyMode.Generation, "functions.names", "名称", 4, "toggle");
+
+        AppendExtraHumanSettings(list);
 
         // ── 11. 设置导航一级页与子页（EntryKind.Page，唯一真源）──
         var pageOrder = 1;

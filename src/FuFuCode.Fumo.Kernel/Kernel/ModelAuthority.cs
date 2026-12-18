@@ -15,9 +15,14 @@ public sealed class ModelAuthority(Func<ModelGrant> grantedByUser, ModelGrant ho
 {
     // 两参数构造供直接签发权限的独立 SDK 宿主使用。绑定会话后，解析失败必须撤回全部权限。
     private readonly Func<AgentIdentity?>? _resolveAgent;
+    private readonly Func<ModelGrant>? _sessionHumanGrants;
 
     public ModelAuthority(Func<ModelGrant> grantedByUser, ModelGrant hostCeiling, Func<AgentIdentity?> resolveAgent)
         : this(grantedByUser, hostCeiling) => _resolveAgent = resolveAgent ?? throw new ArgumentNullException(nameof(resolveAgent));
+
+    public ModelAuthority(Func<ModelGrant> grantedByUser, ModelGrant hostCeiling, Func<AgentIdentity?> resolveAgent,
+        Func<ModelGrant>? sessionHumanGrants)
+        : this(grantedByUser, hostCeiling, resolveAgent) => _sessionHumanGrants = sessionHumanGrants;
 
     public ModelGrant Effective
     {
@@ -33,14 +38,24 @@ public sealed class ModelAuthority(Func<ModelGrant> grantedByUser, ModelGrant ho
                 if (!p.Dispatch.AllowScripts || !p.Grants.HasFlag(AgentGrants.DynamicTools))
                     allowed &= ~(ModelGrant.SessionScripts | ModelGrant.SessionCSharp);
             }
-            return grantedByUser() & allowed;
+            var granted = grantedByUser() | (_sessionHumanGrants?.Invoke() ?? ModelGrant.None);
+            return granted & allowed;
         }
     }
 
     public void Demand(ModelGrant right)
     {
         if (right == ModelGrant.None || (Effective & right) != right)
-            throw new UnauthorizedAccessException("该操作需要用户授权：" + right);
+        {
+            var missing = Labels.Keys
+                .Where(flag => right.HasFlag(flag) && !Effective.HasFlag(flag))
+                .Select(flag => "fumo.model-grant." + flag.ToString().ToLowerInvariant())
+                .ToArray();
+            var hint = missing.Length > 0
+                ? $"（权限键：{string.Join(", ", missing)}）。请调用 ask_user 并携带 elevations 向人类申请提权（例如 {{\"key\":\"{missing[0]}\",\"action\":\"grant\",\"value\":true,\"suggestedScope\":\"session\",\"reason\":\"说明用途\"}}）；人类批准后直接生效，随后重试本操作。"
+                : "";
+            throw new UnauthorizedAccessException("该操作需要用户授权：" + right + hint);
+        }
     }
     public static readonly IReadOnlyDictionary<ModelGrant, string> Labels = new Dictionary<ModelGrant, string>
     {

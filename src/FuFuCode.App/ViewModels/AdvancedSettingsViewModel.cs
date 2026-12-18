@@ -333,6 +333,8 @@ public sealed partial class AdvancedSettingsViewModel : ObservableObject
         ProjectModelGrants = new Dictionary<string, ModelGrant>(),
     });
 
+    public void ReportError(string message) => SetError(message);
+
     private void SetError(string message)
     {
         HasError = true;

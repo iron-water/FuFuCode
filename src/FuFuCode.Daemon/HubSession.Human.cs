@@ -81,16 +81,35 @@ internal sealed partial class HubSession
     private static string QuestionBody(JsonElement payload)
     {
         var lines = new List<string>();
-        if (payload.GetProperty("title").GetString() is { Length: > 0 } title) lines.Add(title);
-        foreach (var q in payload.GetProperty("questions").EnumerateArray())
+        if (payload.TryGetProperty("title", out var titleProp) && titleProp.ValueKind == JsonValueKind.String &&
+            titleProp.GetString() is { Length: > 0 } title) lines.Add(title);
+        if (payload.TryGetProperty("questions", out var qArr) && qArr.ValueKind == JsonValueKind.Array)
         {
-            var multiple = q.GetProperty("multiSelect").GetBoolean() ? "（可多选）" : "";
-            lines.Add($"{q.GetProperty("id").GetString()}{multiple}：{q.GetProperty("question").GetString()}");
-            foreach (var option in q.GetProperty("options").EnumerateArray())
+            foreach (var q in qArr.EnumerateArray())
             {
-                var note = option.GetProperty("description").GetString();
-                var suffix = option.GetProperty("recommended").GetBoolean() ? "（推荐）" : "";
-                lines.Add($"- {option.GetProperty("label").GetString()}{suffix}{(note is null ? "" : "：" + note)}");
+                var multiple = q.TryGetProperty("multiSelect", out var ms) && ms.ValueKind == JsonValueKind.True ? "（可多选）" : "";
+                lines.Add($"{q.GetProperty("id").GetString()}{multiple}：{q.GetProperty("question").GetString()}");
+                if (q.TryGetProperty("options", out var opts) && opts.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var option in opts.EnumerateArray())
+                    {
+                        var note = option.TryGetProperty("description", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString() : null;
+                        var suffix = option.TryGetProperty("recommended", out var r) && r.ValueKind == JsonValueKind.True ? "（推荐）" : "";
+                        lines.Add($"- {option.GetProperty("label").GetString()}{suffix}{(note is null ? "" : "：" + note)}");
+                    }
+                }
+            }
+        }
+        if (payload.TryGetProperty("elevations", out var eArr) && eArr.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var e in eArr.EnumerateArray())
+            {
+                var key = e.TryGetProperty("key", out var kP) && kP.ValueKind == JsonValueKind.String ? kP.GetString() : "";
+                var eTitle = e.TryGetProperty("title", out var etP) && etP.ValueKind == JsonValueKind.String ? etP.GetString() : key;
+                var reason = e.TryGetProperty("reason", out var reP) && reP.ValueKind == JsonValueKind.String ? reP.GetString() : null;
+                var reqVal = e.TryGetProperty("requestedValue", out var rvP) && rvP.ValueKind == JsonValueKind.String ? rvP.GetString() : null;
+                var reqBound = e.TryGetProperty("requestedBound", out var rbP) && rbP.ValueKind == JsonValueKind.String ? rbP.GetString() : null;
+                lines.Add($"[提权请求] {eTitle} ({key}){(reqVal is null ? "" : $" → {reqVal}")}{(reqBound is null ? "" : $" [{reqBound}]")}{(reason is null ? "" : $"：{reason}")}");
             }
         }
         return string.Join('\n', lines);
@@ -251,6 +270,25 @@ internal sealed partial class HubSession
             var cancelled = args.Kind == PiExtensionUiResponseKind.Cancelled;
             var body = cancelled ? "{\"status\":\"cancelled\"}" : args.ToResponse().Value;
             if (string.IsNullOrWhiteSpace(body)) throw new ArgumentException("需要明确答复或取消。");
+            // Apply any human-approved elevation decisions right before resuming the suspended wait.
+            if (!cancelled && Session.Chat is NativeCSharpChatSession native &&
+                native.ApplySuspendedElevationDecisions(wait.Ticket.Request.Payload, body) is { Count: > 0 } elevResults)
+            {
+                try
+                {
+                    var node = System.Text.Json.Nodes.JsonNode.Parse(body)?.AsObject() ?? new System.Text.Json.Nodes.JsonObject();
+                    node["elevationResults"] = JsonSerializer.SerializeToNode(elevResults.Select(r => new
+                    {
+                        id = r.Id,
+                        key = r.Key,
+                        decision = r.Decision.ToString().ToLowerInvariant(),
+                        applied = r.Applied,
+                        message = r.Message
+                    }));
+                    body = node.ToJsonString();
+                }
+                catch (JsonException) { }
+            }
             // Inbox and modal share the same first-answer-wins journal transition and durable delivery.
             await _services.Teams!.ExecuteAsync(new("reply", wait.Ticket.TeamId, Info.Id, Body: body,
                 InReplyTo: wait.CallId), null, token).ConfigureAwait(false);

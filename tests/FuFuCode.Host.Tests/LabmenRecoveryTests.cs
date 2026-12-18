@@ -192,7 +192,7 @@ internal static class LabmenRecoveryTests
             hold2.TrySetResult();
             while (Current(root).State != "failed")
                 await Task.Delay(20, token);
-            while (log.IsBlocked)
+            while (log.IsBlocked || rootLive.State.BlockedWaitingFor != null)
                 await Task.Delay(20, token);
             check.Check(!log.IsBlocked && rootLive.State.BlockedWaitingFor == null,
                 "failed reply delivery clears kernel PendingSuspensions instead of bricking the session");

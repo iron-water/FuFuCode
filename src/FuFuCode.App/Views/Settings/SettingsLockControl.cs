@@ -156,8 +156,24 @@ internal static class SettingsLockControl
         var freeBtn = new Button { Content = "未锁 (Free)", HorizontalAlignment = HorizontalAlignment.Stretch };
         freeBtn.Click += (_, _) =>
         {
-            var r = useProject() ? locks.ClearProject(entry.Key) : locks.ClearHuman(entry.Key);
-            if (r.Success && useProject()) locks.ClearHuman(entry.Key);
+            var targetProject = useProject();
+            var r = targetProject ? locks.ClearProject(entry.Key) : locks.ClearHuman(entry.Key);
+            if (!r.Success)
+            {
+                ApplyResult(r);
+                return;
+            }
+            var after = locks.Resolve(entry.Key);
+            if (!after.IsFree)
+            {
+                refreshAll();
+                detail.Text = $"当前：{FormatStateText(after)}（已清除{(targetProject ? "项目" : "全局")}层锁，但上/下层锁仍生效）";
+                errorText.Text = targetProject
+                    ? "全局层锁仍生效；如需完全解锁，请取消勾选项目锁后再点「未锁」。"
+                    : "项目或会话层锁仍生效。";
+                errorText.IsVisible = true;
+                return;
+            }
             ApplyResult(r);
         };
 
@@ -192,7 +208,13 @@ internal static class SettingsLockControl
         Action<PermissionLockResult> applyResult,
         TextBlock errorText)
     {
-        if (entry.Schema is not { ValueKind: JsonValueKind.Object } schema) return;
+        if (entry.Schema is not { ValueKind: JsonValueKind.Object } schema)
+        {
+            var noBound = new TextBlock { Text = "锁类型：仅开关锁（Free / Locked）", TextWrapping = TextWrapping.Wrap };
+            noBound.Classes.Add("caption");
+            panel.Children.Add(noBound);
+            return;
+        }
 
         // 1. 枚举型（enum）白名单勾选
         if (schema.TryGetProperty("enum", out var enumEl) && enumEl.ValueKind == JsonValueKind.Array)
@@ -233,7 +255,8 @@ internal static class SettingsLockControl
                     return;
                 }
                 var bound = JsonSerializer.SerializeToElement(new { @enum = selected });
-                var spec = new LockSpec(PermissionLockState.Bounded, bound, CurrentValue: currentVal);
+                var safeCur = currentVal is { ValueKind: JsonValueKind.Null or JsonValueKind.Undefined } ? null : currentVal;
+                var spec = new LockSpec(PermissionLockState.Bounded, bound, CurrentValue: safeCur);
                 applyResult(useProject() ? locks.SetProject(entry.Key, spec) : locks.SetHuman(entry.Key, spec));
             };
             panel.Children.Add(applyBtn);
@@ -290,11 +313,23 @@ internal static class SettingsLockControl
                 var bound = kind == "integer"
                     ? JsonSerializer.SerializeToElement(new { minimum = (long)Math.Round(lo), maximum = (long)Math.Round(hi) })
                     : JsonSerializer.SerializeToElement(new { minimum = lo, maximum = hi });
-                var spec = new LockSpec(PermissionLockState.Bounded, bound, CurrentValue: currentVal);
+                var safeCur = currentVal is { ValueKind: JsonValueKind.Null or JsonValueKind.Undefined } ? null : currentVal;
+                var spec = new LockSpec(PermissionLockState.Bounded, bound, CurrentValue: safeCur);
                 applyResult(useProject() ? locks.SetProject(entry.Key, spec) : locks.SetHuman(entry.Key, spec));
             };
             panel.Children.Add(applyBtn);
+            return;
         }
+
+        var onlyToggle = new TextBlock
+        {
+            Text = kind == "boolean"
+                ? "锁类型：仅开关锁（布尔项无范围概念）"
+                : "锁类型：仅开关锁（文本/列表项不支持数值或枚举范围锁）",
+            TextWrapping = TextWrapping.Wrap,
+        };
+        onlyToggle.Classes.Add("caption");
+        panel.Children.Add(onlyToggle);
     }
 
     private static HashSet<string>? ReadEnumBoundSet(JsonElement? bound)

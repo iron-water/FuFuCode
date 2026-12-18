@@ -222,7 +222,7 @@ internal sealed class WorkbenchSurfaceCoordinator : ISurfaceController, IDisposa
     private ModelGrant ResolveEffectiveGrants(string? projectRoot, string? sessionId)
     {
         var projectGrants = string.IsNullOrWhiteSpace(projectRoot)
-            ? ModelGrant.Defaults
+            ? _securityStore.Current.ModelGrants
             : _securityStore.Current.GrantsFor(projectRoot);
         var member = !string.IsNullOrWhiteSpace(sessionId) ? _teamsAccessor()?.Binding(sessionId) : null;
         if (member?.Identity is { } identity)

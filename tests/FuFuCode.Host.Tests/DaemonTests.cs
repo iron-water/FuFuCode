@@ -20,28 +20,37 @@ namespace FuFuCode.Host.Tests;
 
 internal static class DaemonTests
 {
-    public static async Task<int> RunAsync(string? filter = null)
+    private readonly record struct DaemonCase(string Name, Func<Task> Body, bool Heavy, bool ParallelSafe);
+
+    public static async Task<int> RunAsync(string? filter = null, string[]? caseFilters = null, string? tag = null,
+        int? parallel = null, bool listOnly = false)
     {
-        var passed = 0;
-        var failed = 0;
+        var cases = new List<DaemonCase>();
         var timeout = TimeSpan.FromSeconds(60);
 
-        async Task Case(string name, Func<Task> body)
+        static bool IsFastCase(string name) => name is
+            "protocol: every SessionEvent and MessageBlock round-trips" or
+            "labmen: store and tools" or
+            "labmen: shared topology, model selection and usage" or
+            "labmen: team frame wire and hook migration" or
+            "labmen: conversation hooks and five-minute lifetime" or
+            "labmen: deterministic simulation" or
+            "surface: ui.* surface controls and Bounded locks round-trip across stores";
+
+        static bool IsSerialCase(string name) => name is
+            "labmen: logical workspace" or
+            "labmen: deferred workspace" or
+            "closure-cli: CLI chat, --detach, H6 resource pool & cross-process fufucode approve via FumoHost" or
+            "process: client starts FumoHost on demand and stops it" or
+            "elevation: HostWelcome, HostStatus and RemoteSession report host elevation accurately";
+
+        Task Case(string name, Func<Task> body)
         {
-            if (filter is not null && !name.Contains(filter, StringComparison.OrdinalIgnoreCase)) return;
-            var clock = Stopwatch.StartNew();
-            try
-            {
-                await body().WaitAsync(timeout);
-                passed++;
-                Console.WriteLine($"[PASS] {name} ({clock.ElapsedMilliseconds} ms)");
-            }
-            catch (Exception e)
-            {
-                failed++;
-                Console.Error.WriteLine($"[FAIL] {name}: {e}");
-            }
+            cases.Add(new DaemonCase(name, body, Heavy: !IsFastCase(name), ParallelSafe: !IsSerialCase(name)));
+            return Task.CompletedTask;
         }
+
+        await Case("labmen: deterministic simulation", LabmenSimTests.RunAsync);
 
 
 
@@ -2204,7 +2213,77 @@ internal static class DaemonTests
             return Task.CompletedTask;
         });
 
-        Console.WriteLine($"Daemon tests: {passed} passed, {failed} failed");
+        if (listOnly)
+        {
+            foreach (var c in cases)
+                Console.WriteLine($"daemon:{c.Name} [{(c.Heavy ? "heavy" : "fast")}] [{(c.ParallelSafe ? "parallel" : "serial")}]");
+            return 0;
+        }
+
+        bool MatchesFilter(DaemonCase c)
+        {
+            if (filter is not null && !c.Name.Contains(filter, StringComparison.OrdinalIgnoreCase)) return false;
+            if (caseFilters is { Length: > 0 } && !caseFilters.Any(f => c.Name.Contains(f, StringComparison.OrdinalIgnoreCase))) return false;
+            if (tag == "fast" && c.Heavy) return false;
+            if (tag == "heavy" && !c.Heavy) return false;
+            return true;
+        }
+
+        var selected = cases.Where(MatchesFilter).ToArray();
+        if (selected.Length == 0 && (caseFilters is { Length: > 0 } || tag is not null))
+        {
+            Console.Error.WriteLine("No daemon cases matched the requested filter.");
+            return 2;
+        }
+
+        var passed = 0;
+        var failed = 0;
+        var consoleLock = new Lock();
+        var maxParallel = parallel is >= 1
+            ? parallel.Value
+            : int.TryParse(Environment.GetEnvironmentVariable("FUFUCODE_TEST_PARALLEL"), out var envPar) && envPar >= 1
+                ? envPar
+                : Math.Clamp(Environment.ProcessorCount / 3, 2, 6);
+
+        async Task ExecuteCaseAsync(DaemonCase c)
+        {
+            var clock = Stopwatch.StartNew();
+            try
+            {
+                await c.Body().WaitAsync(timeout);
+                Interlocked.Increment(ref passed);
+                lock (consoleLock) Console.WriteLine($"[PASS] {c.Name} ({clock.ElapsedMilliseconds} ms)");
+            }
+            catch (Exception e)
+            {
+                Interlocked.Increment(ref failed);
+                lock (consoleLock) Console.Error.WriteLine($"[FAIL] {c.Name}: {e}");
+            }
+        }
+
+        var parallelCases = selected.Where(c => c.ParallelSafe).ToArray();
+        var serialCases = selected.Where(c => !c.ParallelSafe).ToArray();
+
+        if (maxParallel <= 1 || parallelCases.Length <= 1)
+        {
+            foreach (var c in parallelCases) await ExecuteCaseAsync(c);
+        }
+        else
+        {
+            using var gate = new SemaphoreSlim(maxParallel, maxParallel);
+            await Task.WhenAll(parallelCases
+                .OrderByDescending(c => c.Heavy)
+                .Select(async c =>
+                {
+                    await gate.WaitAsync();
+                    try { await ExecuteCaseAsync(c); }
+                    finally { gate.Release(); }
+                }));
+        }
+
+        foreach (var c in serialCases) await ExecuteCaseAsync(c);
+
+        Console.WriteLine($"Daemon tests: {passed} passed, {failed} failed (parallel={maxParallel})");
         return failed == 0 ? 0 : 1;
     }
 
