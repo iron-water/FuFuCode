@@ -84,6 +84,9 @@ jobs:
         with:
           dotnet-version: '11.0.x'
 
+      - name: Install fontconfig runtime for FUI rendering tests
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfontconfig1 fonts-dejavu-core
+
       - name: Configure Git identity
         run: |
           git config --global user.name 'fufucode-ci'
@@ -91,6 +94,8 @@ jobs:
 
       - name: Run Linux offline regression suites
         shell: pwsh
+        env:
+          FUFUCODE_TEST_PARALLEL: '1'
         run: pwsh -NoProfile -File scripts/test-offline.ps1 -OutputDirectory "$env:RUNNER_TEMP/offline-tests"
 
       - name: Upload Linux test evidence

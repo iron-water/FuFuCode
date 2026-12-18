@@ -588,7 +588,7 @@ internal static class MouseTests
         modelSession.LastModelEffort = null;
         Type(modelUi, "/model");
         modelUi.Key(new('\r', ConsoleKey.Enter, false, false, true), 20, 0);
-        for (var i = 0; i < 40 && modelUi.View().Overlay is null; i++) { Thread.Sleep(5); modelUi.Update(); }
+        for (var i = 0; i < 200 && !(modelUi.View().Overlay is { Items: var items, Selected: var sel } && sel >= 0 && sel < items.Count && items[sel].Efforts is { Count: > 0 }); i++) { Thread.Sleep(10); modelUi.Update(); }
         modelUi.Key(new('\0', ConsoleKey.RightArrow, false, false, false), 20, 0);
         Eq("max", modelUi.View().Overlay?.DetailSelectedOption, "RightArrow cycles previewed effort in right pane");
         modelUi.Key(new('\r', ConsoleKey.Enter, false, false, false), 20, 0);
