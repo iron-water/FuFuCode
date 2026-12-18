@@ -377,8 +377,6 @@ public sealed partial class SettingsPageViewModel
         OnPropertyChanged(nameof(BrowserUseAdvancedEnabled));
         OnPropertyChanged(nameof(BrowserUseUnavailableMessage));
         OnPropertyChanged(nameof(BrowserUseStatusText));
-        OnPropertyChanged(nameof(IsComputerUseInstalled));
-        OnPropertyChanged(nameof(ComputerUseStatusText));
         OnPropertyChanged(nameof(IsCdpActive));
         OnPropertyChanged(nameof(CdpStatusText));
     }
@@ -481,13 +479,6 @@ public sealed partial class SettingsPageViewModel
     /// <summary>浏览器控制的真实状态文本。</summary>
     public string BrowserUseStatusText =>
         DescribeExtension(PluginAccess.BrowserUsePluginId, "Browser Use 扩展");
-
-    /// <summary>Computer Use 扩展是否已启用。</summary>
-    public bool IsComputerUseInstalled => IsExtensionAvailable(PluginAccess.ComputerUsePluginId);
-
-    /// <summary>电脑操控的真实状态文本。</summary>
-    public string ComputerUseStatusText =>
-        DescribeExtension(PluginAccess.ComputerUsePluginId, "Computer Use 扩展");
 
     /// <summary>CDP 访问真实状态文本。</summary>
     public string CdpStatusText => BrowserUseStatusText;

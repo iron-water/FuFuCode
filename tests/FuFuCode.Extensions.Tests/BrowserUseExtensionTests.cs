@@ -40,16 +40,22 @@ internal static class BrowserUseExtensionTests
             });
             await runtime.StartAsync(root);
 
-            // 1) 默认停用：不暴露任何浏览器工具
-            checks.Check(!runtime.IsActive("agent.browser-use"), "agent.browser-use 默认停用");
+            // 1) 默认随包启用，但宿主尚未提供 ExternalBrowserBridge：激活且声明 0 个工具（不伪造能力）
+            checks.Check(runtime.IsActive("agent.browser-use"), "agent.browser-use 默认启用");
+            checks.Check(!runtime.Tools.Capabilities.Any(c => c.Descriptor.Name.StartsWith("external_browser_", StringComparison.Ordinal)),
+                "宿主尚未提供 ExternalBrowserBridge 时不声明外部浏览器工具");
+
+            // 2) 显式停用后不暴露任何浏览器工具
+            await runtime.SetEnabledAsync("agent.browser-use", false);
+            checks.Check(!runtime.IsActive("agent.browser-use"), "停用 agent.browser-use 后不再激活");
             checks.Check(!runtime.Tools.Capabilities.Any(c => c.Descriptor.Name.StartsWith("external_browser_", StringComparison.Ordinal)),
                 "停用时不向扩展工具表注册 external_browser_* 工具");
 
-            // 2) 启用但尚未提供 ExternalBrowserBridge：激活且声明 0 个工具（不伪造能力）
+            // 2b) 重新启用（无桥接仍不声明工具）
             await runtime.SetEnabledAsync("agent.browser-use", true);
             checks.Check(runtime.IsActive("agent.browser-use"), "启用 agent.browser-use 后进入 Active");
             checks.Check(!runtime.Tools.Capabilities.Any(c => c.Descriptor.Name.StartsWith("external_browser_", StringComparison.Ordinal)),
-                "宿主尚未提供 ExternalBrowserBridge 时不声明外部浏览器工具");
+                "启用但尚未提供 ExternalBrowserBridge 时仍不声明外部浏览器工具");
 
             // 3) 宿主发布 ExternalBrowserBridge：KernelServices 自动重新激活扩展并挂出 3 个工具
             var bridgeLease = await runtime.ProvideAsync<ExternalBrowserBridge>(bridge);
@@ -134,8 +140,9 @@ internal static class BrowserUseExtensionTests
 
     private static string FindRepoRoot()
     {
-        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
-            if (File.Exists(Path.Combine(dir.FullName, "FuFuCode.sln"))) return dir.FullName;
+        foreach (var start in new[] { AppContext.BaseDirectory, Environment.CurrentDirectory })
+            for (var dir = new DirectoryInfo(start); dir is not null; dir = dir.Parent)
+                if (File.Exists(Path.Combine(dir.FullName, "FuFuCode.sln"))) return dir.FullName;
         throw new DirectoryNotFoundException("未找到 FuFuCode.sln 仓库根目录。");
     }
 

@@ -13,4 +13,10 @@ public sealed record ChatKernelBinding(KernelHost Host, Func<IEnumerable<Capabil
 
     /// <summary>宿主或组合根注入的扩展运行时，供统一权限治理读写启停与锁状态。</summary>
     public Extensions.ExtensionRuntime? Extensions { get; init; }
+
+    /// <summary>宿主注入的扩展侧栏面板注册表。</summary>
+    public Extensions.ISidebarPanelRegistry? SidebarPanels { get; init; }
+
+    /// <summary>宿主或会话注入的元界面控制器（meta-sidebar / dynamic island / native compile）。</summary>
+    public Surfaces.ISurfaceController? Surfaces { get; init; }
 }

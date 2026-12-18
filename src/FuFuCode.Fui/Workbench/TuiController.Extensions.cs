@@ -83,6 +83,7 @@ internal sealed partial class TuiController
     private abstract record InteractionUiPendingEvent
     {
         public sealed record Sidebar(ITuiSession Owner, string ActionId) : InteractionUiPendingEvent;
+        public sealed record SessionHostCommand(ITuiSession Owner, string ActionId, string? Argument) : InteractionUiPendingEvent;
         public sealed record Dialog(IPendingInteractionDialog Request) : InteractionUiPendingEvent;
         public sealed record DismissDialog(string Id) : InteractionUiPendingEvent;
         public sealed record Notice(string Message, NoticeLevel Level) : InteractionUiPendingEvent;
@@ -96,6 +97,7 @@ internal sealed partial class TuiController
     private readonly object _interactionDialogGate = new();
     private ExtensionInteractionSink? _extensionInteractionSink;
     private IDisposable? _sidebarStateLease;
+    private IDisposable? _sessionHostLease;
     private ISidebarPanelRegistry? _subscribedSidebarRegistry;
     private bool _extensionInteractionDisposed;
 
@@ -116,6 +118,8 @@ internal sealed partial class TuiController
 
         _sidebarStateLease?.Dispose();
         _sidebarStateLease = extSession.AttachSidebarStateProvider(new TuiSidebarStateProvider(this));
+        _sessionHostLease?.Dispose();
+        _sessionHostLease = extSession.AttachSessionHostService(new TuiSessionHostService(this));
 
         var registry = extSession.Extensions.SidebarPanels;
         if (!ReferenceEquals(_subscribedSidebarRegistry, registry))
@@ -134,6 +138,8 @@ internal sealed partial class TuiController
             extSession.DetachExtensionInteraction(sink);
         _sidebarStateLease?.Dispose();
         _sidebarStateLease = null;
+        _sessionHostLease?.Dispose();
+        _sessionHostLease = null;
         if (_subscribedSidebarRegistry is not null)
         {
             _subscribedSidebarRegistry.Changed -= OnSidebarRegistryChanged;
@@ -279,6 +285,15 @@ internal sealed partial class TuiController
                 case InteractionUiPendingEvent.Sidebar sidebar:
                     if (ReferenceEquals(_active, sidebar.Owner) && _approvals.Count == 0 && _dialog is null && _inlineEdit is null)
                         ActivateSidebarBodyAction(sidebar.ActionId);
+                    break;
+                case InteractionUiPendingEvent.SessionHostCommand sessionCmd:
+                    if (ReferenceEquals(_active, sessionCmd.Owner) && _approvals.Count == 0 && _dialog is null && _inlineEdit is null &&
+                        FuiCommands.Get(sessionCmd.ActionId) is { } cmd && CanRun(cmd, sessionCmd.Argument ?? ""))
+                    {
+                        _sidePanelFocused = false;
+                        _rightPanelFocused = false;
+                        Run(cmd, sessionCmd.Argument ?? "");
+                    }
                     break;
                 case InteractionUiPendingEvent.Notice notice:
                     var noticeKind = notice.Level == NoticeLevel.Error ? "error" : "info";

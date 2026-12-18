@@ -4,13 +4,14 @@
 
 ## 活动目录（在 `ext/`，不在本目录）
 
-- **1 级 · 立即维护**：`diagram-drawio`、`diagram-plantuml`、`sidebar-info`、`sidebar-context`、`sidebar-plan`、`sidebar-jobs`（只读后台命令）、`notifications`（收件箱与通知共用 `workspace.notifications`）。这七个公开 SDK 扩展默认随包启用，可显式停用。`fufu-magpie` 是由 Magpie 发现的独立适配器，`enhanced-preview.local` 仅供本机；两者不进入公开 SDK 插件包。
-- **2 级 · 后续分批接回**：`browser-extension-mv3` / `browser-extension-src` 保留浏览器端产物与源码的原有分工；`browser-use`（`agent.browser-use`）、`cron`、`headless-ui`、`memory`、`sidechat` 保留独立可选分发，不默认启用。侧聊的目标是继承当前上下文、无 `team`、用完即弃的临时镜像。
+- **随安装包默认启用（9 项公开 SDK 2）**：`agent.browser-use`、`diagram.drawio`、`diagram.plantuml`、`tool.antifufu`、`sidebar.sessions`（跨端 `Core` + 桌面 `Avalonia` 覆写）、`sidebar.info`（限 `fui`）、`sidebar.context`（限 `fui`）、`sidebar.plan`（限 `fui`）、`island.token-meter`（限 `app`）。均在 `scripts/packaging/plugins-catalog.psd1` 标为 `BundledInNativeSetup = $true` 与 `enabledByDefault: true`，用户仍可显式停用。
+- **可选扩展与独立伴随件**：`tool.headless-ui`（`headless-ui`，独立可选分发 ZIP）；`browser-extension-mv3` / `browser-extension-src`（Chrome/Edge MV3 伴随扩展）；`fufu-magpie`（Magpie JS 适配器）；`enhanced-preview.local`（仅本机商业包，不进公开仓）。
 
 ## 封存目录（在 `ext/future/`）
 
 | 级别 | 含义 | 目录与材料 |
 | --- | --- | --- |
+| **暂缓 / 待重设计** | 自活动目录迁出的早期扩展或拆分卡槽 | `cron`、`memory`、`notifications`、`sidechat`、`sidebar-jobs`、`island-session-cards` |
 | **3 级** | 与 Labmen 有关联，远期再接 | `desktop-browser`、`interactive-ui`、`layerfs`、`local-review`、`performance-monitor`、`reverse-lab`、`workspace-changes`、`workspace-files`、`backend-claude`、`backend-codex`、`backend-dsh`、`backend-omp`、`backend-pi`；独立盲审与仓库拓扑的参考材料在 `legacy-graph/` |
 | **4 级** | 相对独立，远期再接 | `computer-use`、`sketch`、`speech`、`terminal`、`legacy-skins`、`library`、`sandbox-nvx` |
 | **5 级** | 需重新设计，可能不再恢复 | `graph-panels`、`sidebar-agents`、`backend-core`、旧会话管理 `legacy-sessions/`。不保留旧第三方后端对接测试。 |

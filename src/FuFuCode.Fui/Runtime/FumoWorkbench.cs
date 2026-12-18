@@ -360,9 +360,8 @@ internal sealed partial class FumoTuiSession
             // 默认不占用 /resume 列表，以免淹没用户自己的对话；仍可通过 /resume all（Tab）或 /team 拓扑打开。
             var isUntouchedTeamMember = !summary.HasHumanMessage &&
                 (isTeamChild || (item.Exists && summary.Readable && summary.HasNonHumanInbound));
-            if (!includeMissing && record.Id != Id && (!item.Exists || !summary.Readable ||
-                (summary.Count == 0 && string.IsNullOrWhiteSpace(record.Name)) ||
-                isUntouchedTeamMember)) continue;
+            // 共享注意力谓词（Core SessionAttention）：ghost / 无人类输入的团队子成员 / 未继续的 fork 副本都不进默认列表。
+            if (!includeMissing && record.Id != Id && !SessionAttention.IsResumable(record, summary, item.Exists)) continue;
 
             var shortId = record.Id[..Math.Min(8, record.Id.Length)];
             var name = string.IsNullOrWhiteSpace(record.Name)

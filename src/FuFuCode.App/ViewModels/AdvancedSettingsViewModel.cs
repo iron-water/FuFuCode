@@ -3,11 +3,13 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using CommunityToolkit.Mvvm.ComponentModel;
 using FuFuCode.Core;
 using FuFuCode.Core.Backend;
 using FuFuCode.Core.Security;
 using FuFuCode.Core.Shell;
+using FuFuCode.Core.Surfaces;
 
 namespace FuFuCode.App.ViewModels;
 
@@ -61,6 +63,10 @@ public sealed partial class AdvancedSettingsViewModel : ObservableObject
         new(TeamReportSettings.IdleRootWake, "自动唤醒")
     ];
 
+    public IPermissionLocks? PermissionLocks => _locks;
+    public SurfaceControlConfig SurfaceControls =>
+        _store is null ? SurfaceControlConfig.Default : SurfaceControlsFile.Load(_store.DataRoot);
+
     public void Attach(AppSettingsStore store, SecurityCenterViewModel? security = null)
     {
         if (_security is not null) _security.PropertyChanged -= OnSecurityChanged;
@@ -98,6 +104,7 @@ public sealed partial class AdvancedSettingsViewModel : ObservableObject
         OnPropertyChanged(nameof(Policy));
         OnPropertyChanged(nameof(IsPolicyAvailable));
         OnPropertyChanged(nameof(EffectiveShellText));
+        OnPropertyChanged(nameof(SurfaceControls));
     }
 
     public FumoSettings Current => _store?.Current.Fumo ?? new FumoSettings();
@@ -221,6 +228,33 @@ public sealed partial class AdvancedSettingsViewModel : ObservableObject
         }
         OnPropertyChanged(nameof(TeamReports));
     }
+
+    public void SetSurfaceControl(string canonicalKey, object? raw)
+    {
+        if (_store is null) return;
+        try
+        {
+            var json = raw switch
+            {
+                null => JsonSerializer.SerializeToElement<string?>(null),
+                JsonElement je => je,
+                string[] arr => JsonSerializer.SerializeToElement(arr),
+                IEnumerable<string> seq => JsonSerializer.SerializeToElement(seq.ToArray()),
+                _ => JsonSerializer.SerializeToElement(raw),
+            };
+            SurfaceControlsFile.Update(_store.DataRoot, current => current.Apply(canonicalKey, json));
+            HasError = false;
+            Status = null;
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            SetError("保存界面总控失败：" + error.GetBaseException().Message);
+        }
+        OnPropertyChanged(nameof(SurfaceControls));
+    }
+
+    public bool SetDispatchFromRegistry(string canonicalKey, string rawText) =>
+        SavePolicy(s => SecurityPolicyKeys.Apply(s, canonicalKey, rawText));
 
     public void Reset() => Save(_ => new FumoSettings(), clear: true);
 

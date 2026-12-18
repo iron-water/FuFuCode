@@ -30,11 +30,20 @@ internal static class FuiSecuritySettingsCatalog
 
     private static readonly IReadOnlyDictionary<string, string> Aliases = BuildAliases();
 
+    private static string RegLabel(string key, string fallback) =>
+        CapabilityRegistry.TryResolve(key, out var e) ? e.Title : fallback;
+
+    private static IReadOnlyList<FuiSettingOption> RegOptions(string key, IReadOnlyList<FuiSettingOption> fallback) =>
+        CapabilityRegistry.TryResolve(key, out var e) && e.Ui?.ChoiceItems is { Count: > 0 } items
+            ? items.Select(c => new FuiSettingOption(c.Value, c.Label)).ToArray()
+            : fallback;
+
     internal static FuiSecuritySettingDefinition? Find(string? key)
     {
         if (string.IsNullOrWhiteSpace(key)) return null;
         var trimmed = key.Trim();
-        var canonical = Aliases.TryGetValue(trimmed, out var mapped) ? mapped : trimmed;
+        var canonical = CapabilityRegistry.TryCanonicalize(trimmed)
+                        ?? (Aliases.TryGetValue(trimmed, out var mapped) ? mapped : trimmed);
         return AllDefinitions.FirstOrDefault(d => string.Equals(d.Key, canonical, StringComparison.OrdinalIgnoreCase));
     }
 
@@ -103,7 +112,7 @@ internal static class FuiSecuritySettingsCatalog
         var list = new List<FuiSecuritySettingDefinition>
         {
             new(SecurityPolicyKeys.WriteIsolation, "写入隔离",
-                SecurityPolicyKeys.IsWriteIsolationSupported ? "Windows 写入隔离" : "写入隔离（仅 Windows，Linux 暂不支持）",
+                RegLabel(SecurityPolicyKeys.WriteIsolation, SecurityPolicyKeys.IsWriteIsolationSupported ? "Windows 写入隔离" : "写入隔离（仅 Windows，Linux 暂不支持）"),
                 FuiSettingKind.Toggle,
                 [new("false", "关"), new("true", "开")],
                 s => s.WriteIsolation ? "true" : "false",
@@ -111,9 +120,9 @@ internal static class FuiSecuritySettingsCatalog
                 s => !SecurityPolicyKeys.IsWriteIsolationSupported
                     ? (s.WriteIsolation ? "不支持（请关闭）" : "不支持")
                     : (s.WriteIsolation ? "开" : "关")),
-            Toggle(SecurityPolicyKeys.DisableIsolationInFull, "写入隔离", "完全权限时关闭隔离",
+            Toggle(SecurityPolicyKeys.DisableIsolationInFull, "写入隔离", RegLabel(SecurityPolicyKeys.DisableIsolationInFull, "完全权限时关闭隔离"),
                 s => s.DisableIsolationInFullMode, (s, v) => s with { DisableIsolationInFullMode = v }),
-            new(SecurityPolicyKeys.WritableRoots, "写入隔离", "额外可写目录", FuiSettingKind.Text, [],
+            new(SecurityPolicyKeys.WritableRoots, "写入隔离", RegLabel(SecurityPolicyKeys.WritableRoots, "额外可写目录"), FuiSettingKind.Text, [],
                 s => string.Join("; ", s.WritableRoots),
                 (s, raw) => s with { WritableRoots = SecurityPolicyKeys.ParseWritableRoots(raw) },
                 s => s.WritableRoots.Count == 0 ? "仅工作区" : $"{s.WritableRoots.Count} 项",
@@ -134,40 +143,28 @@ internal static class FuiSecuritySettingsCatalog
 
     internal const string DispatchSection = "团队派发边界";
 
-    // 与 PermissionCatalogService 对模型开放的 fumo.dispatch.* 一一对应：模型能看到、能改的，人类这里都能改、能锁。
+    // 与 CapabilityRegistry 对模型开放的 fumo.dispatch.* 一一对应（标签取自单表真源）。
     private static IReadOnlyList<FuiSecuritySettingDefinition> BuildDispatch()
     {
-        (string Key, string Label, bool Bool, string? Hint)[] rows =
-        [
-            (SecurityPolicyKeys.DispatchEnabled, "允许调集团队成员", true, null),
-            (SecurityPolicyKeys.DispatchWorkspaces, "成员工作区形态", false, "all / none / shared_ro / shared_rw / worktree，逗号分隔"),
-            (SecurityPolicyKeys.DispatchEffects, "成员工具效应上限", false, "all / none / read / write / execute / network / device / session / unknown，逗号分隔"),
-            (SecurityPolicyKeys.DispatchMaxConcurrency, "成员最大并发数", false, "正整数；输入 null 不限"),
-            (SecurityPolicyKeys.DispatchMaxDepth, "成员最大嵌套深度", false, "非负整数；输入 null 不限"),
-            (SecurityPolicyKeys.DispatchMaxBatchSize, "单批最大任务数", false, "正整数；输入 null 不限"),
-            (SecurityPolicyKeys.DispatchMaxTurns, "成员轮次上限", false, "正整数；输入 null 不限"),
-            (SecurityPolicyKeys.DispatchAllowAttach, "允许接入已有会话", true, null),
-            (SecurityPolicyKeys.DispatchAllowFork, "允许 fork 工作树", true, null),
-            (SecurityPolicyKeys.DispatchAllowModelOverride, "允许覆写成员模型", true, null),
-            (SecurityPolicyKeys.DispatchDefaultModel, "默认成员模型", false, "模型 ID；输入 null 跟随上级"),
-            (SecurityPolicyKeys.DispatchDefaultEffort, "默认成员推理强度", false, "off / low / medium / high / xhigh / max；输入 null 跟随上级"),
-            (SecurityPolicyKeys.DispatchAllowedModels, "成员允许模型白名单", false, "通配模型，逗号分隔；输入 null 不限"),
-            (SecurityPolicyKeys.DispatchAllowSkills, "成员可使用技能", true, null),
-            (SecurityPolicyKeys.DispatchAllowMcp, "成员可使用 MCP", true, null),
-            (SecurityPolicyKeys.DispatchAllowScripts, "成员可使用动态脚本", true, null),
-            (SecurityPolicyKeys.DispatchAllowExtensions, "成员可使用扩展工具", true, null),
-        ];
-        return rows.Select(row => row.Bool
-            ? new FuiSecuritySettingDefinition(row.Key, DispatchSection, row.Label, FuiSettingKind.Toggle,
-                [new("false", "关"), new("true", "开")],
-                s => SecurityPolicyKeys.Read(s, row.Key) is true ? "true" : "false",
-                (s, raw) => SecurityPolicyKeys.Apply(s, row.Key, raw),
-                s => SecurityPolicyKeys.Read(s, row.Key) is true ? "开" : "关")
-            : new FuiSecuritySettingDefinition(row.Key, DispatchSection, row.Label, FuiSettingKind.Text, [],
-                s => FormatDispatchValue(SecurityPolicyKeys.Read(s, row.Key), raw: true),
-                (s, raw) => SecurityPolicyKeys.Apply(s, row.Key, raw),
-                s => FormatDispatchValue(SecurityPolicyKeys.Read(s, row.Key), raw: false),
-                InputHint: row.Hint)).ToArray();
+        return CapabilityRegistry.StaticEntries
+            .Where(e => e.Ui?.Group == "团队派发边界" && e.ModelExposed)
+            .OrderBy(e => e.Ui?.Order ?? int.MaxValue)
+            .Select(entry =>
+            {
+                var isBool = CapabilityRegistry.InferEditor(entry) == "toggle";
+                return isBool
+                    ? new FuiSecuritySettingDefinition(entry.Key, DispatchSection, entry.Title, FuiSettingKind.Toggle,
+                        [new("false", "关"), new("true", "开")],
+                        s => SecurityPolicyKeys.Read(s, entry.Key) is true ? "true" : "false",
+                        (s, raw) => SecurityPolicyKeys.Apply(s, entry.Key, raw),
+                        s => SecurityPolicyKeys.Read(s, entry.Key) is true ? "开" : "关")
+                    : new FuiSecuritySettingDefinition(entry.Key, DispatchSection, entry.Title, FuiSettingKind.Text, [],
+                        s => FormatDispatchValue(SecurityPolicyKeys.Read(s, entry.Key), raw: true),
+                        (s, raw) => SecurityPolicyKeys.Apply(s, entry.Key, raw),
+                        s => FormatDispatchValue(SecurityPolicyKeys.Read(s, entry.Key), raw: false),
+                        InputHint: entry.AllowedText);
+            })
+            .ToArray();
     }
 
     private static string FormatDispatchValue(object? value, bool raw) => value switch
@@ -190,23 +187,25 @@ internal static class FuiSecuritySettingsCatalog
         ];
         return
         [
-            Toggle(SecurityPolicyKeys.SecurityEnabled, "总控", "启用安全策略",
+            Toggle(SecurityPolicyKeys.SecurityEnabled, "总控", RegLabel(SecurityPolicyKeys.SecurityEnabled, "启用安全策略"),
                 s => s.Enabled, (s, v) => s with { Enabled = v }),
-            Toggle(SecurityPolicyKeys.SecurityHighRiskCommand, "访问拦截", "高危命令风险检测",
+            Toggle(SecurityPolicyKeys.SecurityHighRiskCommand, "访问拦截", RegLabel(SecurityPolicyKeys.SecurityHighRiskCommand, "高危命令风险检测"),
                 s => s.BehaviorReviewEnabled, (s, v) => s with { BehaviorReviewEnabled = v }),
-            new(SecurityPolicyKeys.SecurityRemoteHttp, "访问拦截", "明文 HTTP 远程连接", FuiSettingKind.Choice, actionOptions,
+            new(SecurityPolicyKeys.SecurityRemoteHttp, "访问拦截", RegLabel(SecurityPolicyKeys.SecurityRemoteHttp, "明文 HTTP 远程连接"),
+                FuiSettingKind.Choice, RegOptions(SecurityPolicyKeys.SecurityRemoteHttp, actionOptions),
                 s => s.RemoteHttpAction.ToString().ToLowerInvariant(),
                 (s, raw) => s with { RemoteHttpAction = SecurityPolicyKeys.ParseAction(raw, SecurityPolicyKeys.SecurityRemoteHttp) },
                 s => FormatAction(s.RemoteHttpAction)),
-            new(SecurityPolicyKeys.SecurityLocalHttp, "访问拦截", "明文 HTTP 本地连接", FuiSettingKind.Choice, actionOptions,
+            new(SecurityPolicyKeys.SecurityLocalHttp, "访问拦截", RegLabel(SecurityPolicyKeys.SecurityLocalHttp, "明文 HTTP 本地连接"),
+                FuiSettingKind.Choice, RegOptions(SecurityPolicyKeys.SecurityLocalHttp, actionOptions),
                 s => s.LocalHttpAction.ToString().ToLowerInvariant(),
                 (s, raw) => s with { LocalHttpAction = SecurityPolicyKeys.ParseAction(raw, SecurityPolicyKeys.SecurityLocalHttp) },
                 s => FormatAction(s.LocalHttpAction)),
-            Toggle(SecurityPolicyKeys.SecuritySensitiveData, "内容防护", "敏感信息保护",
+            Toggle(SecurityPolicyKeys.SecuritySensitiveData, "内容防护", RegLabel(SecurityPolicyKeys.SecuritySensitiveData, "敏感信息保护"),
                 s => s.SensitiveDataProtectionEnabled, (s, v) => s with { SensitiveDataProtectionEnabled = v }),
-            Toggle(SecurityPolicyKeys.SecurityInjectionProtection, "内容防护", "注入特征拦截",
+            Toggle(SecurityPolicyKeys.SecurityInjectionProtection, "内容防护", RegLabel(SecurityPolicyKeys.SecurityInjectionProtection, "注入特征拦截"),
                 s => s.InjectionProtectionEnabled, (s, v) => s with { InjectionProtectionEnabled = v }),
-            Toggle(SecurityPolicyKeys.SecurityAudit, "审计", "记录安全事件",
+            Toggle(SecurityPolicyKeys.SecurityAudit, "审计", RegLabel(SecurityPolicyKeys.SecurityAudit, "记录安全事件"),
                 s => s.AuditEnabled, (s, v) => s with { AuditEnabled = v })
         ];
     }

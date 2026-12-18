@@ -27,6 +27,73 @@ internal sealed partial class TuiController
         }
     }
 
+    private sealed class TuiSessionHostService(TuiController controller) : ISessionHostService
+    {
+        public event Action? Changed
+        {
+            add { }
+            remove { }
+        }
+
+        public SessionHostSnapshot ReadSnapshot() =>
+            (controller._active as IFuiExtensionSession)?.ReadOwnProjectSessions() ?? SessionHostSnapshot.Empty;
+
+        public Task<string?> NewSessionAsync(string? name = null, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            controller._pendingInteractionUi.Enqueue(new InteractionUiPendingEvent.SessionHostCommand(controller._active, "new", ""));
+            controller._wake?.Invoke();
+            return Task.FromResult<string?>(null);
+        }
+
+        public Task SwitchSessionAsync(string sessionId, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+            controller._pendingInteractionUi.Enqueue(new InteractionUiPendingEvent.SessionHostCommand(controller._active, "resume", sessionId));
+            controller._wake?.Invoke();
+            return Task.CompletedTask;
+        }
+
+        public Task RenameSessionAsync(string sessionId, string newTitle, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+            var trimmed = newTitle?.Trim() ?? string.Empty;
+            if (trimmed.Length == 0) throw new ArgumentException("会话名称不能为空。", nameof(newTitle));
+            if (string.Equals(controller._active.Id, sessionId, StringComparison.Ordinal))
+            {
+                controller._pendingInteractionUi.Enqueue(new InteractionUiPendingEvent.SessionHostCommand(controller._active, "rename", trimmed));
+                controller._wake?.Invoke();
+            }
+            else if ((controller._active as IFuiExtensionSession)?.HostClient is { } host)
+            {
+                return host.RenameSessionAsync(sessionId, trimmed, userSet: true, cancellationToken);
+            }
+            return Task.CompletedTask;
+        }
+
+        public Task ForkCurrentAsync(CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            controller._pendingInteractionUi.Enqueue(new InteractionUiPendingEvent.SessionHostCommand(controller._active, "fork", ""));
+            controller._wake?.Invoke();
+            return Task.CompletedTask;
+        }
+
+        public Task DeleteSessionAsync(string sessionId, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+            if (controller._active is not IFuiExtensionSession extSession)
+                throw new InvalidOperationException("当前会话不支持删除历史会话。");
+            extSession.DeleteOwnProjectSession(sessionId);
+            controller.Dirty = true;
+            controller._wake?.Invoke();
+            return Task.CompletedTask;
+        }
+    }
+
     private IReadOnlyList<FuiSidePanelTab> BuildSidePanelTabs(string? activeId = null)
     {
         var visible = FuiSidePanelCatalog.ResolveVisible(SidebarRegistry, _settings.HiddenSidePanelTabs, activeId);
@@ -48,6 +115,9 @@ internal sealed partial class TuiController
             try { return local.Panel.BuildSnapshot().Badge; }
             catch { return null; }
         }
+        if (descriptor.Source == SidebarPanelSource.HostExtension &&
+            descriptor.ExtensionId?.StartsWith("surface:", StringComparison.OrdinalIgnoreCase) == true)
+            return ResolveDynamicSurfaceBadge(descriptor.ExtensionId);
         if (descriptor.Source == SidebarPanelSource.HostExtension &&
             _hostPanelSnapshots.TryGetValue(HostPanelCacheKey(descriptor.ExtensionId, descriptor.Id), out var cached))
             return cached.Badge;
@@ -100,6 +170,10 @@ internal sealed partial class TuiController
             }
         }
 
+        if (desc.Source == SidebarPanelSource.HostExtension &&
+            desc.ExtensionId?.StartsWith("surface:", StringComparison.OrdinalIgnoreCase) == true)
+            return BuildDynamicSurfaceLines(desc);
+
         if (desc.Source == SidebarPanelSource.HostExtension && !string.IsNullOrWhiteSpace(desc.ExtensionId))
         {
             var key = HostPanelCacheKey(desc.ExtensionId, desc.Id);
@@ -132,10 +206,10 @@ internal sealed partial class TuiController
             foreach (var line in richLines)
             {
                 var action = line.ActionId;
-                if (string.Equals(action, "refresh", StringComparison.OrdinalIgnoreCase) &&
-                    panelActions.Any(a => string.Equals(a.Id, "refresh", StringComparison.OrdinalIgnoreCase)))
+                if (!string.IsNullOrEmpty(action) &&
+                    panelActions.Any(a => string.Equals(a.Id, action, StringComparison.OrdinalIgnoreCase)))
                 {
-                    action = $"{ExtensionPanelActionPrefix}{extensionId}|{panelId}|refresh";
+                    action = $"{ExtensionPanelActionPrefix}{extensionId}|{panelId}|{action}";
                 }
                 Add(new(line.Text, MapTone(line.Tone)), action);
             }
@@ -390,6 +464,8 @@ internal sealed partial class TuiController
             FailedExtensionCount = failedExt,
             SettingsLoadIssue = _settingsStore.LoadIssue,
             CanInspectContext = _active is IFuiSessionInspector,
+            WaitingForApproval = _approvals.Count > 0,
+            Failed = _status.Contains("失败", StringComparison.Ordinal),
         };
     }
 

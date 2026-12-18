@@ -40,6 +40,13 @@ public sealed record ExtensionComposerContext(
     Func<object, Task<bool>> ShowDialogAsync,
     Action<string>? Notify = null);
 
+/// <summary>扩展贡献的灵动岛展开面板模块卡片；宿主灵动岛卡槽按 <see cref="Order"/> 自动渲染并支持单卡开关。</summary>
+public sealed record ExtensionIslandWidget(
+    string WidgetId,
+    string Title,
+    Func<object> Create,
+    int Order = 100);
+
 /// <summary>App 端挂载点：宿主启动扩展运行时前登记这些实例，扩展经作用域贡献。</summary>
 public static class AppExtensionScopeExtensions
 {
@@ -48,6 +55,8 @@ public static class AppExtensionScopeExtensions
     public static void AddContent(this IExtensionScope scope, ExtensionContent content) => scope.Contribute(content);
 
     public static void AddComposer(this IExtensionScope scope, ExtensionComposer composer) => scope.Contribute(composer);
+
+    public static void AddIslandWidget(this IExtensionScope scope, ExtensionIslandWidget widget) => scope.Contribute(widget);
 
     /// <summary>文件预览、会话导出格式、交互组件类型。</summary>
     public static UiExtensionRegistry Ui(this IExtensionScope scope) => scope.Require<UiExtensionRegistry>();

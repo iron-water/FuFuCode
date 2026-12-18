@@ -43,7 +43,6 @@ public partial class MainWindow
         FuFuCode.Core.Diagnostics.StartupProbe.Mark("workspace.project.begin", key);
         _pluginPageHost?.SetProject(key, _options.Mode == AppSessionMode.Mock);
         PluginPages.WindowBridges?.NotifyContextChanged();
-        PluginPages.SyncTerminalPageReference();
         FuFuCode.Core.Diagnostics.StartupProbe.Mark("workspace.project.pages", "plugin pages project switched");
         if (_layoutContext != key)
         {

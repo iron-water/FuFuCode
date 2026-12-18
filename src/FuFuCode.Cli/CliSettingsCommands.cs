@@ -4,6 +4,7 @@ using FuFuCode.Core.Backend;
 using FuFuCode.Core.Hosting;
 using FuFuCode.Core.Security;
 using FuFuCode.Core.Shell;
+using FuFuCode.Core.Surfaces;
 
 namespace FuFuCode.Cli;
 
@@ -29,7 +30,8 @@ public static class CliSettingsCommands
         "fumo.write-isolation, fumo.disable-isolation-in-full, fumo.writable-roots, fumo.model-grants, fumo.model-grant.<flag>, " +
         "security.enabled, security.high-risk-command, security.injection-protection, " +
         "security.sensitive-data, security.audit, security.remote-http, security.local-http, " +
-        "<lockableKey>.locked (session.approval, security.*, fumo.*, team.*, browser.*, ext.<id>); " +
+        "ui.sidebar.control, ui.sidebar.scripts, ui.sidebar.protected-tabs, ui.island.control, ui.island.chip, ui.surface.native-compile, " +
+        "<lockableKey>.locked, <lockableKey>.bound (session.approval, security.*, fumo.*, team.*, browser.*, ui.*, ext.<id>); " +
         "endpointCredentialConfigured is read-only";
 
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
@@ -88,6 +90,49 @@ public static class CliSettingsCommands
                 await output.WriteLineAsync(json ? JsonSerializer.Serialize(new { key, updated = true }) : $"{key}=true");
                 return;
             }
+            if (TryParseBoundKey(key, out var boundBaseKey))
+            {
+                var def = CapabilityRegistry.RequireLockable(boundBaseKey);
+                if (!PermissionLockBound.TryParseHumanSpec(value, def.Schema, out var state, out var parsedBound, out var parseErr))
+                    throw new ArgumentException(parseErr);
+                var locks = new PermissionLockStore(settings.DataRoot, effectiveProjectRoot);
+                PermissionLockResult result;
+                if (state == PermissionLockState.Free)
+                {
+                    result = effectiveProjectRoot is not null
+                        ? locks.ClearProject(boundBaseKey)
+                        : locks.ClearHuman(boundBaseKey);
+                }
+                else
+                {
+                    var spec = new LockSpec(state, parsedBound, SetBy: "human");
+                    result = effectiveProjectRoot is not null
+                        ? locks.SetProject(boundBaseKey, spec)
+                        : locks.SetHuman(boundBaseKey, spec);
+                }
+                if (!result.Success)
+                    throw new ArgumentException(result.Message);
+                var resolution = result.Resolution ?? locks.Resolve(boundBaseKey);
+                var boundText = resolution.IsBounded && resolution.Bound is { } b ? PermissionLockBound.Format(b) : null;
+                if (json)
+                {
+                    await output.WriteLineAsync(JsonSerializer.Serialize(new
+                    {
+                        key = boundBaseKey + ".bound",
+                        updated = true,
+                        state = resolution.State.ToString().ToLowerInvariant(),
+                        bound = resolution.Bound,
+                        boundText,
+                        layer = resolution.Layer ?? (effectiveProjectRoot is not null ? "project" : "global"),
+                        setBy = resolution.SetBy,
+                    }));
+                }
+                else
+                {
+                    await output.WriteLineAsync($"{boundBaseKey}.bound={(boundText ?? resolution.State.ToString().ToLowerInvariant())}");
+                }
+                return;
+            }
             if (TryParseLockKey(key, out var lockBaseKey))
             {
                 var locked = SecurityPolicyKeys.ParseBool(value, key);
@@ -114,6 +159,17 @@ public static class CliSettingsCommands
                 {
                     await output.WriteLineAsync($"{lockBaseKey}.locked={Format(resolution.IsLocked)}");
                 }
+                return;
+            }
+            if (CapabilityRegistry.TryResolve(key, out var surfaceEntry) && surfaceEntry.Kind == EntryKind.SurfaceControl)
+            {
+                var jsonVal = value.StartsWith('[') || value.StartsWith('{')
+                    ? JsonDocument.Parse(value).RootElement.Clone()
+                    : JsonSerializer.SerializeToElement(value);
+                var updatedControls = SurfaceControlsFile.Update(settings.DataRoot, c => c.Apply(surfaceEntry.Key, jsonVal));
+                var readVal = updatedControls.Read(surfaceEntry.Key);
+                if (json) await output.WriteLineAsync(JsonSerializer.Serialize(new { key = surfaceEntry.Key, updated = true, value = readVal }));
+                else await output.WriteLineAsync($"{surfaceEntry.Key}={Format(readVal)}");
                 return;
             }
             if (SecurityPolicyKeys.IsKnown(key))
@@ -227,10 +283,27 @@ public static class CliSettingsCommands
         ICredentialResolver credentials, CancellationToken cancellationToken, string? projectRoot = null)
     {
         var settings = store.Current;
+        if (key is not null && TryParseBoundKey(key, out var boundBaseKey))
+        {
+            var locks = new PermissionLockStore(store.DataRoot, projectRoot);
+            var res = locks.Resolve(boundBaseKey);
+            return new Dictionary<string, object?>
+            {
+                [boundBaseKey + ".bound"] = res.IsBounded && res.Bound is { } b ? PermissionLockBound.Format(b) : res.State.ToString().ToLowerInvariant(),
+                ["state"] = res.State.ToString().ToLowerInvariant(),
+                ["layer"] = res.Layer,
+                ["setBy"] = res.SetBy,
+            };
+        }
         if (key is not null && TryParseLockKey(key, out var lockBaseKey))
         {
             var locks = new PermissionLockStore(store.DataRoot, projectRoot);
             return new Dictionary<string, object?> { [lockBaseKey + ".locked"] = locks.IsLocked(lockBaseKey) };
+        }
+        if (key is not null && CapabilityRegistry.TryResolve(key, out var surfaceEntry) && surfaceEntry.Kind == EntryKind.SurfaceControl)
+        {
+            var controls = SurfaceControlsFile.Load(store.DataRoot);
+            return new Dictionary<string, object?> { [surfaceEntry.Key] = controls.Read(surfaceEntry.Key) };
         }
         if (key is not null && key is not (CredentialStatusKey or CredentialKey) && !SecurityPolicyKeys.IsKnown(key))
             ValidateWritableKey(key);
@@ -339,6 +412,19 @@ public static class CliSettingsCommands
         return false;
     }
 
+    private static bool TryParseBoundKey(string key, out string baseKey)
+    {
+        if (key.EndsWith(".bound", StringComparison.OrdinalIgnoreCase) && key.Length > ".bound".Length)
+        {
+            var rawBase = key[..^".bound".Length];
+            var def = PermissionKeyRegistry.RequireLockable(rawBase);
+            baseKey = def.Key;
+            return true;
+        }
+        baseKey = "";
+        return false;
+    }
+
     private static AppSettings UpdateTeamReports(AppSettings current, Func<TeamReportSettings, TeamReportSettings> change)
     {
         var next = change(current.EffectiveTeamReports);
@@ -386,6 +472,11 @@ public static class CliSettingsCommands
     private static string CanonicalKey(string raw)
     {
         var trimmed = raw.Trim();
+        if (trimmed.EndsWith(".bound", StringComparison.OrdinalIgnoreCase) && trimmed.Length > ".bound".Length)
+        {
+            var basePart = CanonicalBaseKey(trimmed[..^".bound".Length]);
+            return basePart + ".bound";
+        }
         if (trimmed.EndsWith(".locked", StringComparison.OrdinalIgnoreCase) && trimmed.Length > ".locked".Length)
         {
             var basePart = CanonicalBaseKey(trimmed[..^".locked".Length]);

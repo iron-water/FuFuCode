@@ -141,7 +141,7 @@ internal static class GrepUpgradeTests
             var page = await grep(new { pattern = @"BEGIN \d\nEND", path = mlPaged, multiline = true, max_matches = 2, cursor });
             checks.Check(page.Success, "multiline page succeeds");
             begins.AddRange(page.Content.Split('\n').Where(line => line.Contains(": BEGIN ", StringComparison.Ordinal)));
-            cursor = Case17GrepEvidenceTests.ReadCursor(page.Content);
+            cursor = GrepScopeTests.ReadCursor(page.Content);
             if (cursor is null) break;
         }
         checks.Check(begins.Count == 5 && begins.Distinct().Count() == 5, "multiline cursor pages visit every match exactly once");
@@ -181,7 +181,7 @@ internal static class GrepUpgradeTests
             checks.Check(page.Success, "aggregate cursor page succeeds");
             pages.Add(page.Content);
             listed.AddRange(Listed(page.Content));
-            cursor = Case17GrepEvidenceTests.ReadCursor(page.Content);
+            cursor = GrepScopeTests.ReadCursor(page.Content);
             if (cursor is null) break;
         }
         checks.Check(listed.SequenceEqual(Enumerable.Range(0, 5).Select(i => $"modes5/agg/g{i}.txt: 2")),

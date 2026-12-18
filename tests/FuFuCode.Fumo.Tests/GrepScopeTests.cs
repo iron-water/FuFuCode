@@ -111,7 +111,7 @@ internal static class GrepScopeTests
             {
                 path = external, pattern = "EXT_HIT", output_mode = "files_with_matches", max_matches = 1
             });
-            var cursor = Case17GrepEvidenceTests.ReadCursor(first.Content);
+            var cursor = ReadCursor(first.Content);
             var next = await Grep(new
             {
                 path = external, pattern = "EXT_HIT", output_mode = "files_with_matches", max_matches = 1, cursor
@@ -229,7 +229,7 @@ internal static class GrepScopeTests
 
         var page = await grep(new { path = deep + "/hits.txt", pattern = "BUDGETLINE", max_matches = 100 });
         var hitRows = page.Content.Split('\n').Count(line => line.Contains(": BUDGETLINE", StringComparison.Ordinal));
-        var budgetCursor = Case17GrepEvidenceTests.ReadCursor(page.Content);
+        var budgetCursor = ReadCursor(page.Content);
         var beyond = budgetCursor is null
             ? null
             : await grep(new { path = deep + "/hits.txt", pattern = "BUDGETLINE", max_matches = 100, cursor = budgetCursor });
@@ -445,5 +445,14 @@ internal static class GrepScopeTests
             .OrderBy(x => x, StringComparer.Ordinal).ToArray();
         checks.Check(giFiles.SequenceEqual(["gi/pure/keep.js", "gi/pure/neg/keep.log"]),
             "GitIgnore 无取反 FrozenSet 层与带 ! 取反层叠加结果完全正确（got " + string.Join(",", giFiles) + "）");
+    }
+
+    internal static string? ReadCursor(string page)
+    {
+        const string prefix = "next_cursor: ";
+        var line = page[(page.LastIndexOf('\n') + 1)..];
+        return line.StartsWith(prefix, StringComparison.Ordinal)
+            ? System.Text.Json.JsonSerializer.Deserialize<string>(line[prefix.Length..])
+            : null;
     }
 }

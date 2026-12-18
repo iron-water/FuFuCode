@@ -59,6 +59,7 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
     /// <summary>由本会话独占、需要随会话释放的资源（原生模型客户端及其 HttpClient）。</summary>
     private IDisposable? _ownedResource;
     private readonly List<IDisposable> _retiredResources = [];
+    private Action? _onDispose;
 
     public bool SupportsExecutionModes => true;
     public string ExecutionMode { get; private set; } = "full";

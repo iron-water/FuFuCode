@@ -24,6 +24,7 @@ public sealed class SecurityCenterViewModel : ObservableObject
     public string Status { get => _status; private set => SetProperty(ref _status, value); }
     public bool HasError { get => _hasError; private set => SetProperty(ref _hasError, value); }
     public bool IsAvailable => _store is not null;
+    public IPermissionLocks? PermissionLocks => _locks;
     public string? DataRoot => _dataRoot;
     public Action<string>? Navigate { get; set; }
     public Action<string>? OpenFolder { get; set; }

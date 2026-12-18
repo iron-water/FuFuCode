@@ -1,11 +1,10 @@
 using Avalonia.Controls;
-using Avalonia.Input;
 using FuFuCode.App.Features.Extensions;
 using FuFuCode.Core.Extensions;
 
 namespace FuFuCode.Extensions.Tests;
 
-/// <summary>用真实清单和程序集验证默认启用、跨端动作、同一收件箱与通知页，以及显式停用。</summary>
+/// <summary>用真实清单和程序集验证随包默认扩展在 FUI 与 App 端的多面可见性、会谈列表与灵动岛微件接入。</summary>
 internal static class SidebarPluginsTests
 {
     public static async Task RunAsync(Checks checks)
@@ -18,74 +17,67 @@ internal static class SidebarPluginsTests
             foreach (var (slug, id) in new[]
             {
                 ("diagram-drawio", "diagram.drawio"), ("diagram-plantuml", "diagram.plantuml"),
+                ("antifufu", "tool.antifufu"), ("sidebar-sessions", "sidebar.sessions"),
                 ("sidebar-info", "sidebar.info"), ("sidebar-context", "sidebar.context"),
-                ("sidebar-plan", "sidebar.plan"), ("sidebar-jobs", "sidebar.jobs"),
-                ("notifications", "workspace.notifications"), ("sidechat", "workspace.sidechat"),
+                ("sidebar-plan", "sidebar.plan"), ("island-token-meter", "island.token-meter"),
             })
             {
                 var source = Path.Combine(sources, slug, "manifest.json");
                 var manifest = ExtensionManifest.Load(source);
                 checks.Equal(id, manifest.Id, $"{slug}: 真实清单标识");
-                checks.Equal(slug != "sidechat", manifest.EnabledByDefault, $"{id}: 首次启用策略");
+                checks.Check(manifest.EnabledByDefault, $"{id}: 随包扩展默认启用");
                 var target = Directory.CreateDirectory(Path.Combine(extRoot, id)).FullName;
                 File.Copy(source, Path.Combine(target, "manifest.json"));
                 foreach (var dll in manifest.Faces.Values.Append(manifest.Fumo).OfType<string>().Distinct())
                     File.Copy(Path.Combine(AppContext.BaseDirectory, dll), Path.Combine(target, dll));
             }
 
-            await VerifyPanelsAsync(checks, root, extRoot);
-            await VerifyDockAsync(checks, root, extRoot);
+            await VerifyFuiPanelsAsync(checks, root, extRoot);
+            await VerifyAppFaceAsync(checks, root, extRoot);
             VerifySidebarPanelPriorityOverride(checks);
         }
         finally { Directory.Delete(root, recursive: true); }
     }
 
-    private static async Task VerifyPanelsAsync(Checks checks, string root, string extRoot)
+    private static async Task VerifyFuiPanelsAsync(Checks checks, string root, string extRoot)
     {
         await using var runtime = new ExtensionRuntime(new()
         {
             DataRoot = Path.Combine(root, "fui"), Face = ExtensionFaces.Fui, Roots = [extRoot], WatchState = false,
         });
         var state = new SidebarState();
+        var sessionsHost = new StubSessionHost();
         await using var registration = await runtime.ProvideAsync<ISidebarSessionStateProvider>(state);
+        await using var sessionsReg = await runtime.ProvideAsync<ISessionHostService>(sessionsHost);
         await runtime.StartAsync(root);
         foreach (var id in new[] { "diagram.drawio", "diagram.plantuml" })
-            checks.Check(runtime.IsActive(id) && runtime.Diagrams.For(id).Count > 0 && runtime.Panels.For(id).Count > 0,
-                $"{id}: 开箱注册图表渲染器与扩展详情状态面板");
-        checks.Check(runtime.SidebarPanels.Find("drawio-status") is null && runtime.SidebarPanels.Find("plantuml-status") is null,
-            "图表渲染器状态面板未声明 ShowInSidebar，不挂载到侧边栏");
+            checks.Check(runtime.IsActive(id) && runtime.Diagrams.For(id).Count > 0,
+                $"{id}: 开箱注册图表渲染器");
+        checks.Check(!runtime.IsActive("island.token-meter") && runtime.Status("island.token-meter")?.Phase == ExtensionPhase.Unavailable,
+            "仅声明 App 面的 island.token-meter 在 FUI 端不可用");
         checks.Check(runtime.SidebarPanels.All.Select(p => p.Id).OrderBy(x => x, StringComparer.Ordinal)
-                .SequenceEqual(["context", "info", "jobs", "plan"]),
-            "侧边栏仅包含显式 opt-in 的四个面板");
+                .SequenceEqual(["context", "info", "plan", "sessions"]),
+            "FUI 侧边栏包含显式 opt-in 的四个面板（sessions/info/context/plan）");
+
+        var sessionsPanel = runtime.Panels.For("sidebar.sessions").Single(p => p.PanelId == "sessions");
+        var sessionsSnap = sessionsPanel.BuildSnapshot();
+        checks.Check(sessionsSnap.Rows.Any(r => r.Contains("主线开发", StringComparison.Ordinal)),
+            "sidebar.sessions FUI 面板渲染活跃会话");
+        checks.Equal("已切换到会话：历史分支", await sessionsSnap.Actions.Single(a => a.Id == "switch:s-other").ExecuteAsync(default),
+            "sidebar.sessions 动作正确路由给 ISessionHostService");
 
         foreach (var (panelId, actionIds) in new (string, string[])[]
         {
             ("info", ["doctor", "update-check"]), ("context", ["context-refresh", "compact"]),
-            ("plan", ["plan"]), ("jobs", ["jobs"]),
+            ("plan", ["plan"]),
         })
         {
             var id = "sidebar." + panelId;
-            checks.Equal(id, runtime.SidebarPanels.Find(panelId)?.ExtensionId, $"{id}: 注册表面板");
             var panel = runtime.Panels.For(id).Single(p => p.PanelId == panelId);
             var snap = panel.BuildSnapshot();
-            checks.Check(snap.Lines is { Count: > 0 }, $"{id}: 非空声明式内容");
             checks.Check(snap.Actions.Select(a => a.Id).SequenceEqual(actionIds), $"{id}: 公开动作 ID");
             foreach (var action in snap.Actions)
                 checks.Equal("ran:" + action.Id, await action.ExecuteAsync(default), $"{id}: {action.Id} 路由给宿主");
-            if (panelId == "info")
-                checks.Check(snap.Lines!.Any(l => l.ActionId == "jobs") && !snap.Lines!.Any(l => l.ActionId == "move"),
-                    "信息页仅链接当前后台命令，不再调用旧会话迁移");
-            if (panelId == "plan")
-                checks.Check(snap.Badge == "1/2" && snap.Rows.Any(r => r.Contains("部署")), "计划进度和内容来自实时快照");
-            if (panelId == "jobs")
-            {
-                checks.Check(snap.Badge == "1" && snap.Metrics.Single().Value == "1" && snap.Rows.Any(r => r.Contains("dotnet test"))
-                             && snap.Lines!.All(l => l.ActionId == "jobs"), "后台命令面板只展示命令和运行中数量");
-                state.Snapshot = state.Snapshot with { BackgroundCommands = [] };
-                var empty = panel.BuildSnapshot();
-                checks.Check(empty.Badge is null && empty.Metrics.Single().Value == "0" && empty.Rows.Single().Contains("暂无"),
-                    "后台命令结束后立即清空徽标，不残留作业");
-            }
         }
         await runtime.SetEnabledAsync("sidebar.info", false);
         await runtime.RescanAsync();
@@ -94,8 +86,9 @@ internal static class SidebarPluginsTests
         checks.Check(runtime.SidebarPanels.Find("info") is not null, "重置后按默认值恢复");
     }
 
-    private static async Task VerifyDockAsync(Checks checks, string root, string extRoot)
+    private static async Task VerifyAppFaceAsync(Checks checks, string root, string extRoot)
     {
+        TestUiHost.EnsureInitialized();
         await using var runtime = new ExtensionRuntime(new()
         {
             DataRoot = Path.Combine(root, "app"), Face = ExtensionFaces.App, LoadFumoParts = false,
@@ -103,30 +96,22 @@ internal static class SidebarPluginsTests
             Roots = [extRoot], WatchState = false,
         });
         var pages = runtime.Register(new Contributions<ExtensionPage>());
-        var host = new DockHost();
-        await using var sideChat = await runtime.ProvideAsync<ISideChatHostService>(host);
-        await using var notifications = await runtime.ProvideAsync<INotificationHostService>(host);
-        await using var actions = await runtime.ProvideAsync<IAppActionHostService>(host);
-        await using var dock = await runtime.ProvideAsync<IWorkspaceDockService>(host);
+        var widgets = runtime.Register(new Contributions<ExtensionIslandWidget>());
+        var state = new SidebarState();
+        var sessionsHost = new StubSessionHost();
+        await using var stateReg = await runtime.ProvideAsync<ISidebarSessionStateProvider>(state);
+        await using var sessionsReg = await runtime.ProvideAsync<ISessionHostService>(sessionsHost);
         await runtime.StartAsync(root);
-        const string id = "workspace.notifications";
-        checks.Check(pages.For(id).Single().PageId == "notifications" && host.Badge == "2", "收件箱与通知共用一页和未读计数");
-        checks.Check(!runtime.IsActive("workspace.sidechat") && !host.Actions.ContainsKey("session.side"), "二级侧聊未默认接入");
-        await host.Actions["inbox"]();
-        await host.Actions["inbox"]();
-        checks.Check(host.Open == "notifications" && host.IsVisible?.Invoke() == true && host.Badge is null,
-            "收件箱动作定位同一通知页、标记已读，多次打开不反向关闭");
-        await host.Actions["notifications"]();
-        checks.Check(host.Open is null && host.IsVisible?.Invoke() == false, "通知开关关闭同一页");
-        host.SetUnread(120);
-        checks.Equal("99+", host.Badge, "通知更新同步徽标");
-        await runtime.SetEnabledAsync(id, false);
-        host.SetUnread(4);
-        checks.Check(pages.For(id).Count == 0 && host.Actions.Count == 0 && host.IsVisible is null && host.Badge is null,
-            "停用同时撤销两条动作、页面、徽标与事件监听");
-        await runtime.SetEnabledAsync("workspace.sidechat", true);
-        checks.Check(pages.For("workspace.sidechat").Single().PageId == "sidechat" && host.Actions.ContainsKey("session.side"),
-            "侧聊保留独立可选页与启动入口");
+
+        checks.Check(runtime.IsActive("sidebar.sessions") && pages.For("sidebar.sessions").Single().PageId == "sessions",
+            "sidebar.sessions 在 App 端通过 Avalonia 程序集注册会话列表页");
+        checks.Check(runtime.IsActive("island.token-meter") && widgets.For("island.token-meter").Single().WidgetId == "token-meter",
+            "island.token-meter 在 App 端注册动态岛速率微件");
+        foreach (var fuiOnly in new[] { "sidebar.info", "sidebar.context", "sidebar.plan" })
+        {
+            checks.Check(!runtime.IsActive(fuiOnly) && runtime.Status(fuiOnly)?.Phase == ExtensionPhase.Unavailable,
+                $"{fuiOnly} 仅面向 FUI，在 App 端保持 Unavailable");
+        }
     }
 
     private static void VerifySidebarPanelPriorityOverride(Checks checks)
@@ -156,47 +141,27 @@ internal static class SidebarPluginsTests
     private sealed class SidebarState : ISidebarSessionStateProvider
     {
         public event Action? Changed { add { } remove { } }
-        public SidebarSessionSnapshot Snapshot { get; set; } = new()
+        public SidebarSessionSnapshot ReadSnapshot() => new()
         {
-            SessionId = "s1", SessionTitle = "测试会话", Model = "test-model", ContextTokens = 1024, ContextWindow = 4096,
+            SessionId = "s1", SessionTitle = "主线开发", Model = "test-model", ContextTokens = 1024, ContextWindow = 4096,
             CanInspectContext = true, BackgroundCommands = [new SidebarBackgroundCommand("dotnet test")],
             PlanItems = [new(1, "构建", SidebarPlanItemState.Completed), new(2, "部署", SidebarPlanItemState.InProgress)],
         };
-        public SidebarSessionSnapshot ReadSnapshot() => Snapshot;
         public ValueTask<string> ExecuteActionAsync(string actionId, CancellationToken cancellationToken = default) =>
             ValueTask.FromResult("ran:" + actionId);
     }
 
-    private sealed class DockHost : ISideChatHostService, INotificationHostService, IWorkspaceDockService, IAppActionHostService
+    private sealed class StubSessionHost : ISessionHostService
     {
-        public Dictionary<string, Func<Task>> Actions { get; } = [];
-        public string? Open { get; private set; }
-        public string? Badge { get; private set; }
-        public Func<bool>? IsVisible { get; private set; }
-        public Control CreateSideChatHost() => new Border();
-        public Task StartSideChatAsync() => Task.CompletedTask;
-        public event Action? Changed;
-        public Control CreateView() => new Border();
-        public int UnreadCount { get; private set; } = 2;
-        public bool DeliversToPage => true;
-        public void SetUnread(int count) { UnreadCount = count; Changed?.Invoke(); }
-        public void MarkOpened() => SetUnread(0);
-        public void SetVisibilityObserver(Func<bool>? isVisible) => IsVisible = isVisible;
-        public void OpenPage(string pageId, SidebarZone? zone = null) => Open = pageId;
-        public void ClosePage(string pageId) { if (Open == pageId) Open = null; }
-        public bool IsPageOpen(string pageId) => Open == pageId;
-        public void SetFullView(string pageId, bool full) { }
-        public void SetBadge(string pageId, string? badge) { if (pageId == "notifications") Badge = badge; }
-        public void NotifyPagesChanged() { }
-        public IDisposable RegisterAction(string id, string title, string group, string shortcut, string description,
-            Func<Task> execute, Func<string?>? disabledReason = null, bool hideWhenUnavailable = false)
-        {
-            Actions.Add(id, execute);
-            return new Registration(() => Actions.Remove(id));
-        }
-        public void RefreshCapabilities() { }
-        public bool TryRouteScopedNativeShortcut(string scope, uint virtualKey, KeyModifiers modifiers,
-            IReadOnlyCollection<string> knownActionIds, Action<string> dispatch) => false;
-        private sealed class Registration(Action remove) : IDisposable { public void Dispose() => remove(); }
+        public event Action? Changed { add { } remove { } }
+        public SessionHostSnapshot ReadSnapshot() => new("/proj", "s1", [
+            new("s1", "主线开发", "/proj", DateTimeOffset.UtcNow, true, true),
+            new("s-other", "历史分支", "/proj", DateTimeOffset.UtcNow.AddMinutes(-5), false, true),
+        ]);
+        public Task<string?> NewSessionAsync(string? name = null, CancellationToken cancellationToken = default) => Task.FromResult<string?>("new");
+        public Task SwitchSessionAsync(string sessionId, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task RenameSessionAsync(string sessionId, string newTitle, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task ForkCurrentAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task DeleteSessionAsync(string sessionId, CancellationToken cancellationToken = default) => Task.CompletedTask;
     }
 }

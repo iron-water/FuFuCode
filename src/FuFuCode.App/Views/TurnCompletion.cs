@@ -15,7 +15,7 @@ internal sealed class TurnCompletion(IMainWindowShell shell)
     private readonly IMainWindowShell _shell = shell;
 
     internal string? ActiveScheduledId { get; set; }
-    internal async void OnCustomizedTurnSettled(MainViewModel vm)
+    internal void OnCustomizedTurnSettled(MainViewModel vm)
     {
         if (_shell.IsClosed || !ReferenceEquals(_shell.ViewModel, vm)) return;
         if (ActiveScheduledId is { } id)
@@ -24,11 +24,6 @@ internal sealed class TurnCompletion(IMainWindowShell shell)
             try { _shell.Schedules.ActiveScheduleStore?.Update(id, t => t with { State = vm.Session.LastOutcome?.ToString().ToLowerInvariant() ?? "unknown" }); }
             catch (Exception error) { vm.Timeline.AddNotification("计划任务终态保存失败：" + error.Message); }
         }
-        if (_shell.Customization is null || !_shell.Customization.Current.AutoReadReplies || vm.Session.LastOutcome != SessionOutcome.Completed) return;
-        // 门禁：服务只由已启用的语音朗读扩展提供，未启用时静默跳过。
-        if (_shell.ActiveSpeech is not { } speech) return;
-        try { await speech.SpeakAsync(Views.MessageActionsView.MessageText(vm.Timeline.Entries.OfType<AssistantMessageViewModel>().LastOrDefault())); }
-        catch (Exception error) { vm.Timeline.AddNotification("朗读失败：" + error.Message); }
     }
 
     /// <summary>

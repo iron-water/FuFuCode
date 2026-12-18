@@ -13,6 +13,7 @@ using FuFuCode.Core.Diagnostics;
 using FuFuCode.Core.Diagnostics.Perf;
 using FuFuCode.Core.Extensions;
 using FuFuCode.Core.Hosting;
+using FuFuCode.Core.Surfaces;
 
 namespace FuFuCode.App.Integration;
 
@@ -35,23 +36,23 @@ public sealed partial class AppExtensionHost : IAsyncDisposable
     private readonly SemaphoreSlim _syncGate = new(1, 1);
     private readonly List<IAsyncDisposable> _provided = [];
     private readonly SwitchableBrowserUseBridge _browserBridge = new();
-    private readonly SwitchableExternalBrowserBridge _externalBrowserBridge = new();
-    private readonly SwitchablePerfContextSource _perfContextSource = new();
     private readonly SwitchableSidebarSessionStateProvider _sidebarState = new();
     private readonly SwitchableWorkspaceDockService _dockService = new();
     private readonly SwitchableWorkspaceSessionBridge _sessionBridge = new();
     private readonly SwitchableAppActionHostService _actionHost = new();
     private readonly SwitchableSideChatHostService _sideChatHost = new();
     private readonly SwitchableNotificationHostService _notificationHost = new();
+    private readonly SwitchableSessionHostService _sessionHost = new();
     private readonly BrowserBridgeAttachmentAdapter _browserBridgeAttach;
     private readonly RemoteHostClient _hostClient;
     private readonly RemoteScheduleStore _remoteSchedules;
-    private readonly RemoteSpeechService _remoteSpeech;
     private readonly object _hostStateGate = new();
     private HostExtensionsSnapshot? _hostExtensions;
     private bool _hostSchedulesAvailable;
-    private bool _hostSpeechAvailable;
     private IReadOnlyList<HostDiagramRendererInfo> _hostDiagrams = [];
+    private HostSurfaceStateSnapshot? _surfaceSnapshot;
+    private Func<HostSurfaceActionArgs, CancellationToken, Task<SurfaceMutationResult>>? _runSurfaceAction;
+    private Func<SurfaceCommand, CancellationToken, Task<SurfaceMutationResult>>? _executeSurfaceCommand;
     private int _references;
     private bool _started;
     private bool _disposed;
@@ -60,8 +61,8 @@ public sealed partial class AppExtensionHost : IAsyncDisposable
     public Contributions<ExtensionPage> Pages { get; } = new();
     public Contributions<ExtensionContent> Contents { get; } = new();
     public Contributions<ExtensionComposer> Composers { get; } = new();
+    public Contributions<ExtensionIslandWidget> IslandWidgets { get; } = new();
     public UiExtensionRegistry Ui { get; } = new();
-    public ComputerUseVirtualCursorRegistry ComputerCursors { get; } = new();
     public BrowserSettingsHost BrowserSettings { get; }
     public ISidebarPanelRegistry SidebarPanels => Runtime.SidebarPanels;
 
@@ -72,22 +73,16 @@ public sealed partial class AppExtensionHost : IAsyncDisposable
     /// <summary>当前窗口侧栏状态变化（供声明式侧栏面板自动刷新）。</summary>
     public event Action? SidebarStateChanged;
 
-    /// <summary>本地界面部件或宿主扩展状态变化时触发（可能在后台线程）。</summary>
-    public event Action? StateChanged;
+    /// <summary>跨端元界面状态（元侧边栏 / 灵动岛动态表面）变化时触发。</summary>
+    public event Action? SurfaceSnapshotChanged;
 
-    /// <summary>自测接缝：在无外部语音进程时注入受控替身。</summary>
-    internal static ISpeechService? SpeechOverrideForTesting { get; set; }
-
-    public ISpeechService? ActiveSpeechService
+    public HostSurfaceStateSnapshot? SurfaceSnapshot
     {
-        get
-        {
-            if (SpeechOverrideForTesting is { } testOverride) return testOverride;
-            lock (_hostStateGate) return _hostSpeechAvailable ? _remoteSpeech : null;
-        }
+        get { lock (_hostStateGate) return _surfaceSnapshot; }
     }
 
-    public IPerfMonitor? PerfMonitor => Runtime.Services.Get<IPerfMonitor>();
+    /// <summary>本地界面部件或宿主扩展状态变化时触发（可能在后台线程）。</summary>
+    public event Action? StateChanged;
 
     public IScheduleStore? ScheduleStore
     {
@@ -126,7 +121,6 @@ public sealed partial class AppExtensionHost : IAsyncDisposable
             StartHost = false,
         });
         _remoteSchedules = new RemoteScheduleStore(_hostClient);
-        _remoteSpeech = new RemoteSpeechService(_hostClient);
         BrowserSettings = new BrowserSettingsHost(_dataRoot);
         _browserBridgeAttach = new BrowserBridgeAttachmentAdapter(this);
         _sidebarState.Changed += () => SidebarStateChanged?.Invoke();
@@ -141,9 +135,11 @@ public sealed partial class AppExtensionHost : IAsyncDisposable
         Runtime.Register(Pages);
         Runtime.Register(Contents);
         Runtime.Register(Composers);
+        Runtime.Register(IslandWidgets);
         Runtime.Register(Ui);
         Pages.Changed += SyncAppLocalSidebarPanels;
         Runtime.Panels.Changed += SyncAppLocalSidebarPanels;
+        IslandWidgets.Changed += () => StateChanged?.Invoke();
         Runtime.Changed += () => StateChanged?.Invoke();
         FilePreviewHostBridge.HostDiagramsAccessor = () => Current?.HostDiagrams ?? [];
         FilePreviewHostBridge.DiagramRenderer = async (args, ct) =>
@@ -193,10 +189,7 @@ public sealed partial class AppExtensionHost : IAsyncDisposable
                     await Runtime.SetProjectAsync(projectPath).ConfigureAwait(false);
                 return;
             }
-            _provided.Add(await Runtime.ProvideAsync<IComputerUseCursorRegistry>(ComputerCursors, cancellationToken).ConfigureAwait(false));
             _provided.Add(await Runtime.ProvideAsync<BrowserUseBridge>(_browserBridge, cancellationToken).ConfigureAwait(false));
-            _provided.Add(await Runtime.ProvideAsync<ExternalBrowserBridge>(_externalBrowserBridge, cancellationToken).ConfigureAwait(false));
-            _provided.Add(await Runtime.ProvideAsync<IPerfContextSource>(_perfContextSource, cancellationToken).ConfigureAwait(false));
             _provided.Add(await Runtime.ProvideAsync<IExtensionHostEnvironment>(ExtensionHostEnvironment.Current, cancellationToken).ConfigureAwait(false));
             _provided.Add(await Runtime.ProvideAsync<ISidebarSessionStateProvider>(_sidebarState, cancellationToken).ConfigureAwait(false));
             _provided.Add(await Runtime.ProvideAsync<IWorkspaceDockService>(_dockService, cancellationToken).ConfigureAwait(false));
@@ -206,6 +199,7 @@ public sealed partial class AppExtensionHost : IAsyncDisposable
             _provided.Add(await Runtime.ProvideAsync<BrowserSettingsHost>(BrowserSettings, cancellationToken).ConfigureAwait(false));
             _provided.Add(await Runtime.ProvideAsync<ISideChatHostService>(_sideChatHost, cancellationToken).ConfigureAwait(false));
             _provided.Add(await Runtime.ProvideAsync<INotificationHostService>(_notificationHost, cancellationToken).ConfigureAwait(false));
+            _provided.Add(await Runtime.ProvideAsync<ISessionHostService>(_sessionHost, cancellationToken).ConfigureAwait(false));
             _started = true;
             await Runtime.StartAsync(projectPath, cancellationToken).ConfigureAwait(false);
         }
@@ -256,30 +250,88 @@ public sealed partial class AppExtensionHost : IAsyncDisposable
             try { hostSidebarPanels = await client.SidebarPanelsAsync(cancellationToken).ConfigureAwait(false); }
             catch { }
 
-            bool speechAvailable = false;
-            try
-            {
-                var speech = await client.SpeechStatusAsync(cancellationToken).ConfigureAwait(false);
-                speechAvailable = speech.Available;
-                if (speechAvailable) _remoteSpeech.ApplyStatus(speech);
-            }
-            catch { }
-
             lock (_hostStateGate)
             {
                 _hostExtensions = extensions;
                 _hostSchedulesAvailable = schedulesAvailable;
-                _hostSpeechAvailable = speechAvailable;
                 _hostDiagrams = diagrams;
             }
 
-            Runtime.SidebarPanels.ReplaceHostPanels(hostSidebarPanels.Select(ToSidebarDescriptor));
+            var mergedPanels = hostSidebarPanels.Select(ToSidebarDescriptor).ToList();
+            lock (_hostStateGate)
+            {
+                if (_surfaceSnapshot is { } currentSurface)
+                {
+                    foreach (var dyn in currentSurface.Panels)
+                    {
+                        if (dyn.Source == SidebarPanelSource.HostExtension &&
+                            !mergedPanels.Any(p => string.Equals(p.Id, dyn.Id, StringComparison.OrdinalIgnoreCase)))
+                            mergedPanels.Add(dyn);
+                    }
+                }
+            }
+            Runtime.SidebarPanels.ReplaceHostPanels(mergedPanels);
             await Runtime.ReloadStateAsync(cancellationToken).ConfigureAwait(false);
             StateChanged?.Invoke();
             return true;
         }
         finally { _syncGate.Release(); }
     }
+
+    internal void BindSurfaceCallbacks(
+        Func<HostSurfaceActionArgs, CancellationToken, Task<SurfaceMutationResult>>? runAction,
+        Func<SurfaceCommand, CancellationToken, Task<SurfaceMutationResult>>? executeCommand)
+    {
+        lock (_hostStateGate)
+        {
+            _runSurfaceAction = runAction;
+            _executeSurfaceCommand = executeCommand;
+        }
+    }
+
+    internal void AcceptSurfaceSnapshot(HostSurfaceStateSnapshot snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        lock (_hostStateGate) _surfaceSnapshot = snapshot;
+        var hostPanels = snapshot.Panels
+            .Where(p => p.Source == SidebarPanelSource.HostExtension)
+            .ToArray();
+        Runtime.SidebarPanels.ReplaceHostPanels(hostPanels);
+        SurfaceSnapshotChanged?.Invoke();
+        SidebarStateChanged?.Invoke();
+    }
+
+    internal (MetaSurfaceSpec? Spec, MetaSurfaceSnapshot? Snapshot, SurfaceControlConfig? Controls) ResolveSurface(string surfaceId)
+    {
+        HostSurfaceStateSnapshot? snap;
+        lock (_hostStateGate) snap = _surfaceSnapshot;
+        if (snap is null) return (null, null, null);
+        var spec = snap.Surfaces.FirstOrDefault(s => string.Equals(s.Id, surfaceId, StringComparison.OrdinalIgnoreCase));
+        snap.Snapshots.TryGetValue(spec?.Id ?? surfaceId, out var evaluated);
+        return (spec, evaluated, snap.Controls);
+    }
+
+    internal Task<SurfaceMutationResult> RunSurfaceActionAsync(string surfaceId, string actionId,
+        string? value = null, string[]? values = null, CancellationToken ct = default)
+    {
+        Func<HostSurfaceActionArgs, CancellationToken, Task<SurfaceMutationResult>>? runner;
+        lock (_hostStateGate) runner = _runSurfaceAction;
+        if (runner is null)
+            return Task.FromResult(new SurfaceMutationResult(false, "当前会话未连接宿主元界面服务。"));
+        return runner(new HostSurfaceActionArgs(surfaceId, actionId, value, values), ct);
+    }
+
+    internal Task<SurfaceMutationResult> ExecuteSurfaceCommandAsync(SurfaceCommand command, CancellationToken ct = default)
+    {
+        Func<SurfaceCommand, CancellationToken, Task<SurfaceMutationResult>>? exec;
+        lock (_hostStateGate) exec = _executeSurfaceCommand;
+        if (exec is null)
+            return Task.FromResult(new SurfaceMutationResult(false, "当前会话未连接宿主元界面服务。"));
+        return exec(command, ct);
+    }
+
+    internal PermissionLockStore CreateSurfaceLockStore(string? projectRoot = null) =>
+        new(_dataRoot, projectRoot);
 
     /// <summary>
     /// 合并 <c>FumoHost</c> 无头状态与本地 <c>faces.app</c> 状态后的统一扩展快照。
@@ -424,10 +476,6 @@ public sealed partial class AppExtensionHost : IAsyncDisposable
 
     public IDisposable AttachBrowserBridge(BrowserUseBridge bridge) => _browserBridge.Attach(bridge);
 
-    public IDisposable AttachExternalBrowserBridge(ExternalBrowserBridge bridge) => _externalBrowserBridge.Attach(bridge);
-
-    public IDisposable AttachPerfContextSource(IPerfContextSource source) => _perfContextSource.Attach(source);
-
     public async ValueTask ReleaseAsync()
     {
         bool shouldDispose;
@@ -537,50 +585,6 @@ public sealed partial class AppExtensionHost : IAsyncDisposable
 
         public override Task<string> GetDomAsync(string? selector, int maxText, int maxHtml, CancellationToken cancellationToken = default) =>
             Active()?.GetDomAsync(selector, maxText, maxHtml, cancellationToken) ?? Task.FromResult("{\"error\":\"内置浏览器桥尚未就绪。\"}");
-    }
-
-    private sealed class SwitchableExternalBrowserBridge : ExternalBrowserBridge
-    {
-        private readonly object _gate = new();
-        private readonly List<ExternalBrowserBridge> _stack = [];
-
-        public IDisposable Attach(ExternalBrowserBridge bridge)
-        {
-            lock (_gate) _stack.Add(bridge);
-            return new DetachHandle(() => { lock (_gate) _stack.Remove(bridge); });
-        }
-
-        private ExternalBrowserBridge? Active()
-        {
-            lock (_gate) return _stack.Count > 0 ? _stack[^1] : null;
-        }
-
-        public override bool IsConnected => Active()?.IsConnected == true;
-
-        public override string? LastPageHost => Active()?.LastPageHost;
-
-        public override Task<string> ExecuteAsync(string action, string argumentsJson, CancellationToken cancellationToken = default) =>
-            Active()?.ExecuteAsync(action, argumentsJson, cancellationToken)
-            ?? Task.FromResult("{\"error\":\"外部浏览器控制桥尚未启动。\"}");
-    }
-
-    private sealed class SwitchablePerfContextSource : IPerfContextSource
-    {
-        private readonly object _gate = new();
-        private readonly List<IPerfContextSource> _stack = [];
-
-        public IDisposable Attach(IPerfContextSource source)
-        {
-            lock (_gate) _stack.Add(source);
-            return new DetachHandle(() => { lock (_gate) _stack.Remove(source); });
-        }
-
-        public PerfSessionContext ReadSessionContext()
-        {
-            IPerfContextSource? active;
-            lock (_gate) active = _stack.Count > 0 ? _stack[^1] : null;
-            return active?.ReadSessionContext() ?? new PerfSessionContext(null, null, null, null, ContextSnapshot.Empty);
-        }
     }
 
     private sealed class DetachHandle(Action detach) : IDisposable

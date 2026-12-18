@@ -127,7 +127,9 @@ public static class Program
             case "ui":
                 // 无头预览始终使用 mock 会话；REPL 里也可以直接调用。
                 return await CliUiCommands.RunAsync(args, Console.Out, Console.Error, cancellationToken);
-            case "sessions" when args.Count == 1 && sub == "list": return ListSessions(options);
+            case "sessions" when sub == "list" && (args.Count == 1 ||
+                (args.Count == 2 && string.Equals(args[1], "--all", StringComparison.OrdinalIgnoreCase))):
+                return ListSessions(options, includeAll: args.Count == 2);
             case "sessions" when (args.Count is 2 or 3) && sub == "show":
                 var showMode = args.Count == 3 ? args[2].ToLowerInvariant() : null;
                 if (showMode is not null and not ("--live" or "--offline"))
@@ -258,7 +260,7 @@ public static class Program
     private static ICredentialResolver Credentials(AppDataLayout layout) =>
         new LocalMagpieCredentialResolver(layout);
 
-    private static int ListSessions(CliOptions options)
+    private static int ListSessions(CliOptions options, bool includeAll)
     {
         var layout = new AppDataLayout(options.AppDataRoot);
         var metadata = new DesktopMetadataStore(layout);
@@ -266,7 +268,16 @@ public static class Program
         // registering the project, so an unopened directory stays out of the metadata store.
         var canonical = AppDataLayout.NormalizeProjectPath(options.ProjectPath);
         var project = metadata.TryGetProject(canonical);
-        var sessions = project is null ? [] : metadata.ListSessions(project.Id);
+        // 注意力模型：默认只列本项目自身「已经交流过的人类对话串」；--all 保留旧的完整列表（含空会话/子工作区/非 FUMO）。
+        IReadOnlyList<SessionRecord> sessions;
+        if (project is null) sessions = [];
+        else if (includeAll) sessions = metadata.ListSessions(project.Id);
+        else
+            sessions = SessionAttentionCatalog.OrderForAttention(
+                    SessionAttentionCatalog.Load(layout, metadata, project.Id, null, project.Id)
+                        .Where(card => card.Resumable && SessionAttention.IsOwnProject(card.Record, project)), null)
+                .Select(card => card.Record)
+                .ToArray();
         if (options.Json)
         {
             Console.Out.WriteLine(JsonSerializer.Serialize(sessions.Select(session => new
@@ -889,7 +900,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
           fufucode status [--json]
           fufucode commands [--json]
           fufucode open [path] [--session ID] [--json]
-          fufucode sessions list | show <id> [--live|--offline] | fork <id> <entryId> | export <id> [--format md|json] [-o <path>] | rename <id> <name> | delete <id> [options]
+          fufucode sessions list [--all] | show <id> [--live|--offline] | fork <id> <entryId> | export <id> [--format md|json] [-o <path>] | rename <id> <name> | delete <id> [options]
           fufucode sessions import-claude [--from <dir>]... [--all] [--dry-run] [--include-nested] [--force] [options]
           fufucode approve [--session <id>] list | accept <id> [value] | reject <id> [--json]
           fufucode models list | set <model> [thinking] | thinking [level] [options]    Team members keep session-local settings

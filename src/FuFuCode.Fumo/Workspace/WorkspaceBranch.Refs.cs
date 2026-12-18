@@ -178,7 +178,32 @@ public abstract partial class WorkspaceBranch
             }
             finally { store.DeleteBranch(name, store.Head(name)); }
         }
-        public override void Destroy() => Workspace.Destroy();
+        public override void Destroy()
+        {
+            var destroyed = false;
+            try
+            {
+                for (var attempt = 0; ; attempt++)
+                {
+                    try
+                    {
+                        Workspace.Destroy();
+                        destroyed = true;
+                        return;
+                    }
+                    catch (Exception ex) when (attempt < 5 &&
+                        (ex is UnauthorizedAccessException || (ex is IOException and not DirectoryNotFoundException and not FileNotFoundException)) &&
+                        Directory.Exists(Root))
+                    {
+                        Thread.Sleep(25 * (attempt + 1));
+                    }
+                }
+            }
+            finally
+            {
+                if (!destroyed) Dispose();
+            }
+        }
         public override void Dispose() => Workspace.Dispose();
 #if FUFUREFS_DEFERRED
         public override Task EnsureMaterializedAsync(string path, CancellationToken ct = default) => Workspace.EnsureMaterializedAsync(path, ct);

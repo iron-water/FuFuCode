@@ -1,0 +1,89 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="using:FuFuCode.Extensions.SidebarSessions.Avalonia"
+             x:Class="FuFuCode.Extensions.SidebarSessions.Avalonia.SidebarSessionsView"
+             x:DataType="local:SidebarSessionsView"
+             AutomationProperties.Name="会话"
+             AutomationProperties.AutomationId="sidebar-sessions-view">
+  <Grid Background="{DynamicResource AppMicaPageBackground}" RowDefinitions="Auto,*">
+    <Grid.Styles>
+      <Style Selector="Button.sessionRow">
+        <Setter Property="Background" Value="{DynamicResource AppCardBackground}"/>
+        <Setter Property="Margin" Value="0,0,0,4"/>
+        <Setter Property="BorderThickness" Value="0"/>
+        <Setter Property="Padding" Value="0"/>
+        <Setter Property="HorizontalAlignment" Value="Stretch"/>
+        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="Template">
+          <ControlTemplate>
+            <Border x:Name="SessionRowSurface"
+                    Background="{TemplateBinding Background}"
+                    BorderThickness="0"
+                    CornerRadius="{DynamicResource ControlCornerRadius}"
+                    Padding="8,7">
+              <ContentPresenter Content="{TemplateBinding Content}"
+                                ContentTemplate="{TemplateBinding ContentTemplate}"
+                                HorizontalContentAlignment="Stretch"
+                                VerticalContentAlignment="Center"/>
+            </Border>
+          </ControlTemplate>
+        </Setter>
+      </Style>
+      <Style Selector="Button.sessionRow:pointerover">
+        <Setter Property="Background" Value="{DynamicResource AppHover}"/>
+      </Style>
+      <Style Selector="Button.sessionRow.active">
+        <Setter Property="Background" Value="{DynamicResource AppHover}"/>
+      </Style>
+      <Style Selector="Button.sessionRow.active /template/ Border#SessionRowSurface,
+                       Button.sessionRow:focus-visible /template/ Border#SessionRowSurface">
+        <Setter Property="BorderBrush" Value="{DynamicResource AppAccent}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+      </Style>
+    </Grid.Styles>
+
+    <!-- 顶栏操作区：标题 + 新建 / 分叉 / 刷新 + 搜索过滤 -->
+    <StackPanel Grid.Row="0" Spacing="6" Margin="12,8,12,8">
+      <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="4">
+        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+          <TextBlock Classes="bodyStrong" Text="会话" VerticalAlignment="Center"/>
+          <TextBlock x:Name="CountBadge" Classes="caption" Text="" Foreground="{DynamicResource AppTextDim}" VerticalAlignment="Center"/>
+        </StackPanel>
+        <Button Grid.Column="1" x:Name="NewButton" Classes="iconButton" Click="OnNewClick"
+                ToolTip.Tip="新建空白会话" AutomationProperties.Name="新建会话" AutomationProperties.AutomationId="sessions-new">
+          <PathIcon Data="{DynamicResource Icon.Add}" Width="14" Height="14"/>
+        </Button>
+        <Button Grid.Column="2" x:Name="ForkButton" Classes="iconButton" Click="OnForkClick"
+                ToolTip.Tip="从当前会话分叉" AutomationProperties.Name="分叉会话" AutomationProperties.AutomationId="sessions-fork">
+          <PathIcon Data="{DynamicResource Icon.Branch}" Width="14" Height="14"/>
+        </Button>
+        <Button Grid.Column="3" x:Name="RefreshButton" Classes="iconButton" Click="OnRefreshClick"
+                ToolTip.Tip="刷新会话列表" AutomationProperties.Name="刷新会话" AutomationProperties.AutomationId="sessions-refresh">
+          <PathIcon Data="{DynamicResource Icon.ArrowClockwise}" Width="14" Height="14"/>
+        </Button>
+      </Grid>
+
+      <TextBox x:Name="SearchBox"
+               Classes="searchInput"
+               PlaceholderText="搜索当前项目会话"
+               TextChanged="OnSearchChanged"
+               AutomationProperties.Name="搜索会话"
+               AutomationProperties.AutomationId="sessions-search"/>
+
+      <TextBlock x:Name="NoticeText"
+                 Classes="caption"
+                 IsVisible="False"
+                 TextWrapping="Wrap"
+                 Foreground="{DynamicResource AppTextSecondary}"/>
+    </StackPanel>
+
+    <!-- 列表主体（带平滑裁切揭露动效） -->
+    <ScrollViewer Grid.Row="1"
+                  HorizontalScrollBarVisibility="Disabled"
+                  VerticalScrollBarVisibility="Auto"
+                  Margin="8,0,8,6">
+      <StackPanel x:Name="ListHost" Spacing="2" Margin="0,0,0,8"/>
+    </ScrollViewer>
+  </Grid>
+</UserControl>

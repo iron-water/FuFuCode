@@ -362,13 +362,13 @@ test("pushSyncToRunningChrixEnvs targets only running networked VMs and tolerate
 
 test("findChrixExecutable prefers CHRIX_EXE and falls back to LOCALAPPDATA runtime", () => {
   const hit = findChrixExecutable({
-    env: { CHRIX_EXE: "C:\\custom\\chrix.exe", LOCALAPPDATA: "C:\\Users\\x\\AppData\\Local" },
+    env: { CHRIX_EXE: "C:\\custom\\chrix.exe", LOCALAPPDATA: "C:\\Users\\user\\AppData\\Local" },
     existsSync: (p) => p === "C:\\custom\\chrix.exe"
   })
   assert.equal(hit, "C:\\custom\\chrix.exe")
 
   const fallback = findChrixExecutable({
-    env: { LOCALAPPDATA: "C:\\Users\\x\\AppData\\Local", PATH: "" },
+    env: { LOCALAPPDATA: "C:\\Users\\user\\AppData\\Local", PATH: "" },
     existsSync: (p) => p.endsWith("Chrix\\runtime\\chrix.exe") || p.endsWith("Chrix/runtime/chrix.exe")
   })
   assert.ok(fallback && fallback.includes("runtime"))

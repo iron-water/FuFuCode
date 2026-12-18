@@ -1,9 +1,11 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using FuFuCode.Core.Extensions;
 using FuFuCode.Core.Hosting;
 using FuFuCode.Core.Security;
 using FuFuCode.Core.Shell;
+using FuFuCode.Core.Surfaces;
 
 namespace FuFuCode.Core.Backend;
 
@@ -24,6 +26,7 @@ public sealed class PermissionCatalogService : IPermissionGovernance
     private readonly IPermissionLocks _locks;
     private readonly SessionLockTracker? _sessionLocks;
     private readonly Func<bool>? _isPlanMode;
+    private readonly IReadOnlyList<IEntrySource>? _dynamicSources;
 
     public PermissionCatalogService(
         AppSettingsStore settings,
@@ -35,7 +38,8 @@ public sealed class PermissionCatalogService : IPermissionGovernance
         Func<ApprovalLevel, string?>? syncSessionApproval = null,
         IPermissionLocks? locks = null,
         SessionLockTracker? sessionLocks = null,
-        Func<bool>? isPlanMode = null)
+        Func<bool>? isPlanMode = null,
+        IReadOnlyList<IEntrySource>? dynamicSources = null)
     {
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _security = security ?? throw new ArgumentNullException(nameof(security));
@@ -47,6 +51,7 @@ public sealed class PermissionCatalogService : IPermissionGovernance
         _locks = locks ?? new PermissionLockStore(settings.DataRoot, _projectRoot);
         _sessionLocks = sessionLocks;
         _isPlanMode = isPlanMode;
+        _dynamicSources = dynamicSources;
     }
 
     public IPermissionLocks Locks => _locks;
@@ -105,273 +110,315 @@ public sealed class PermissionCatalogService : IPermissionGovernance
         _settings.ReloadIfChanged();
         var app = _settings.Current;
         var fumo = app.Fumo ?? new FumoSettings();
-        var fumoDefaults = new FumoSettings();
         var reports = app.EffectiveTeamReports;
-        var reportDefaults = new TeamReportSettings();
         var sec = _security.Current;
-        var secDefaults = new SecuritySettings();
+        var browserDoc = ReadBrowserJson();
+        var surfaceControls = SurfaceControlsFile.Load(_settings.DataRoot);
         var agent = CurrentAgent();
         var subordinate = IsSubordinate(agent);
         var agentLocks = agent?.Permissions.EffectiveLocks ?? default;
         var grantCeiling = (_host?.GrantCeiling ?? ModelGrant.All) & (agent?.Permissions.ModelGrants ?? ModelGrant.All);
-        var entries = new List<PolicyEntry>(64);
-
-        // ── 1. 会话层（闸门 2 = Prompt 对关键项直入首轮提示词） ──
-        if (_host is not null)
-        {
-            var approvalRes = ResolveLock(PermissionKeyRegistry.SessionApproval);
-            var (approvalLocked, approvalBound, approvalLayer, approvalSetBy) =
-                EvaluateApprovalLock(_host.Permissions, agentLocks, approvalRes);
-            var allowedText = approvalBound is { } ab ? PermissionLockBound.Format(ab) : "Full, Automatic, Rules, Human";
-            entries.Add(new(
-                PermissionKeyRegistry.SessionApproval, "session", "会话审批档位",
-                _host.Permissions.Level.ToString(), ApprovalLevel.Full.ToString(),
-                ModelExposed: true, PromptVisible: true, Locked: approvalLocked,
-                Advisory: PolicyAdvisory.AskHuman,
-                Description: "工具执行前的人工审批档位（Full=全自动 / Automatic / Rules / Human）；未锁时可在边界内双向切换",
-                Allowed: allowedText,
-                Bound: approvalBound,
-                LockLayer: approvalLayer,
-                LockSetBy: approvalSetBy));
-        }
-
-        // ── 2. 安全中心（security.enabled 与 fumo.write-isolation 为 Prompt，其余 Pull） ──
-        entries.Add(MakeEntry(SecurityPolicyKeys.SecurityEnabled, "security", "启用安全策略",
-            sec.Enabled, secDefaults.Enabled, promptVisible: true, PolicyAdvisory.ExplicitInstructionOnly,
-            "安全策略总闸（文件/命令/网络/敏感/注入/审计规则）；关闭后仅保留不可关系统底线", "true / false", subordinate));
-
-        entries.Add(MakeEntry(SecurityPolicyKeys.WriteIsolation, "security", "Windows 写入隔离",
-            sec.WriteIsolation, secDefaults.WriteIsolation, promptVisible: true, PolicyAdvisory.ExplicitInstructionOnly,
-            SecurityPolicyKeys.IsWriteIsolationSupported
-                ? "开启后写入落在影子副本，显式部署后入工作区"
-                : "仅支持 Windows，Linux 3.0 不可开启",
-            "true / false", subordinate, extraLocked: !SecurityPolicyKeys.IsWriteIsolationSupported, extraSetBy: "platform"));
-
-        entries.Add(MakeEntry(SecurityPolicyKeys.DisableIsolationInFull, "security", "完全权限时关闭隔离",
-            sec.DisableIsolationInFullMode, secDefaults.DisableIsolationInFullMode, false, PolicyAdvisory.AskHuman,
-            "Full 审批档位下自动免除写入隔离", "true / false", subordinate));
-
-        entries.Add(MakeEntry(SecurityPolicyKeys.WritableRoots, "security", "写入隔离额外可写目录",
-            sec.WritableRoots, secDefaults.WritableRoots, false, PolicyAdvisory.AskHuman,
-            "工作区外允许隔离沙箱写入的目录清单（完整路径，最多 32 项）",
-            "string[] 或分号分隔完整路径", subordinate));
-
-        entries.Add(MakeEntry(SecurityPolicyKeys.SecurityHighRiskCommand, "security", "高危命令风险检测",
-            sec.BehaviorReviewEnabled, secDefaults.BehaviorReviewEnabled, false, PolicyAdvisory.ExplicitInstructionOnly,
-            "开启安全策略后对 rm/提权/强推等命令要求人工确认", "true / false", subordinate));
-        entries.Add(MakeEntry(SecurityPolicyKeys.SecurityInjectionProtection, "security", "注入特征拦截",
-            sec.InjectionProtectionEnabled, secDefaults.InjectionProtectionEnabled, false, PolicyAdvisory.ExplicitInstructionOnly,
-            "工具输出命中本地提示注入特征时拦截回填", "true / false", subordinate));
-        entries.Add(MakeEntry(SecurityPolicyKeys.SecuritySensitiveData, "security", "敏感信息保护",
-            sec.SensitiveDataProtectionEnabled, secDefaults.SensitiveDataProtectionEnabled, false, PolicyAdvisory.ExplicitInstructionOnly,
-            "对工具输出与外部调用中的凭据进行脱敏或拦截", "true / false", subordinate));
-        entries.Add(MakeEntry(SecurityPolicyKeys.SecurityAudit, "security", "记录安全事件",
-            sec.AuditEnabled, secDefaults.AuditEnabled, false, PolicyAdvisory.ExplicitInstructionOnly,
-            "写入 security-audit.jsonl 安全审计日志", "true / false", subordinate));
-        entries.Add(MakeEntry(SecurityPolicyKeys.SecurityRemoteHttp, "security", "明文 HTTP 远程连接",
-            sec.RemoteHttpAction.ToString().ToLowerInvariant(), secDefaults.RemoteHttpAction.ToString().ToLowerInvariant(),
-            false, PolicyAdvisory.ExplicitInstructionOnly,
-            "未命中域名白名单的远程明文 http:// 动作（https 默认 Allow）",
-            "allow, ask, deny", subordinate));
-        entries.Add(MakeEntry(SecurityPolicyKeys.SecurityLocalHttp, "security", "明文 HTTP 本地连接",
-            sec.LocalHttpAction.ToString().ToLowerInvariant(), secDefaults.LocalHttpAction.ToString().ToLowerInvariant(),
-            false, PolicyAdvisory.ExplicitInstructionOnly,
-            "localhost / 回环地址的明文 http:// 动作",
-            "allow, ask, deny", subordinate));
-
-        // 规则集只读自省摘要（避免模型踩中拦截才猜）
-        entries.Add(new(
-            "security.rules.summary", "security", "规则表摘要",
-            new
-            {
-                fileRules = sec.FileRules.Count,
-                commandRules = sec.CommandRules.Count,
-                networkRules = sec.NetworkRules.Count,
-                blockedPrograms = sec.BlockedPrograms,
-            },
-            new { fileRules = 0, commandRules = 0, networkRules = 0, blockedPrograms = Array.Empty<string>() },
-            ModelExposed: true, PromptVisible: false, Locked: true,
-            Advisory: PolicyAdvisory.ExplicitInstructionOnly,
-            Description: "安全中心规则清单与禁用程序摘要（细则由人类在安全中心配置）",
-            LockLayer: "readonly", LockSetBy: "system"));
-
-        if (_projectTrusted is not null)
-        {
-            entries.Add(new(
-                "project.trusted", "security", "项目信任状态",
-                _projectTrusted(), false,
-                ModelExposed: true, PromptVisible: false, Locked: true,
-                Advisory: PolicyAdvisory.ExplicitInstructionOnly,
-                Description: "项目是否已获人类信任（决定能否加载 .fumo/tools、skills、mcp.json、依赖命令）",
-                LockLayer: "readonly", LockSetBy: "system"));
-        }
-
-        // ── 3. 模型内核能力授权（9 位 ModelGrant：逐键锁，无父锁继承） ──
         var projectGrants = sec.GrantsFor(_projectRoot);
-        foreach (var pair in ModelAuthority.Labels)
-        {
-            var flag = pair.Key;
-            var key = "fumo.model-grant." + flag.ToString().ToLowerInvariant();
-            var effectiveValue = projectGrants.HasFlag(flag) && grantCeiling.HasFlag(flag);
-            var agentOrCeilingLocked = (agentLocks.ModelGrants & flag) != 0 || !grantCeiling.HasFlag(flag);
-            var advisory = flag is ModelGrant.SaveProject or ModelGrant.SaveGlobal
-                ? PolicyAdvisory.Risky
-                : PolicyAdvisory.Safe;
-            entries.Add(MakeEntry(key, "fumo", $"模型授权：{pair.Value}",
-                effectiveValue, true, false, advisory,
-                $"是否允许模型执行「{pair.Value}」", "true / false",
-                subordinate, extraLocked: agentOrCeilingLocked,
-                extraLayer: (agentLocks.ModelGrants & flag) != 0 ? "agent" : "host",
-                extraSetBy: (agentLocks.ModelGrants & flag) != 0 ? "agent" : "ceiling"));
-        }
-
-        // ── 4. FUMO 内核高级运行配置（FumoSettings） ──
-        entries.Add(MakeEntry("fumo.shell", "fumo", "命令解释器",
-            fumo.Shell ?? "auto", "auto", false, PolicyAdvisory.Safe,
-            "run_command 默认解释器（auto 按系统顺序自动选）",
-            "auto, " + string.Join(", ", CommandShells.All.Select(k => k.Id)), subordinate));
-        entries.Add(MakeEntry("fumo.shell-profile", "fumo", "加载 shell 配置文件",
-            fumo.LoadShellProfile, fumoDefaults.LoadShellProfile, false, PolicyAdvisory.Safe,
-            "执行命令时是否加载用户配置文件（$PROFILE / AutoRun / --login）", "true / false", subordinate));
-        entries.Add(MakeEntry("fumo.command-timeout", "fumo", "命令默认超时（秒）",
-            fumo.CommandTimeoutSeconds, fumoDefaults.CommandTimeoutSeconds, false, PolicyAdvisory.Safe,
-            "run_command 省略 timeout_seconds 时的默认超时秒数",
-            $"1..{FumoSettings.MaxCommandTimeoutSeconds}", subordinate));
-        entries.Add(MakeEntry("fumo.allow-command-timeout-override", "fumo", "允许模型覆写命令超时",
-            fumo.AllowCommandTimeoutOverride, fumoDefaults.AllowCommandTimeoutOverride, false, PolicyAdvisory.Safe,
-            "是否允许 run_command 显式传入 timeout_seconds 参数", "true / false", subordinate));
-        entries.Add(MakeEntry("fumo.native-web-search", "fumo", "模型原生联网搜索",
-            fumo.NativeWebSearch, fumoDefaults.NativeWebSearch, false, PolicyAdvisory.Risky,
-            "是否允许通过线协议挂载模型服务端原生联网搜索", "true / false", subordinate));
-        entries.Add(MakeEntry(SettingKeys.FumoCheckpoints, "fumo", "工作区检查点模式",
-            fumo.EffectiveCheckpoints, fumoDefaults.EffectiveCheckpoints, false, PolicyAdvisory.Risky,
-            "工作区检查点护栏模式（auto / on / off）", "auto, on, off", subordinate));
-        entries.Add(MakeEntry("fumo.project-doc-max-chars", "fumo", "项目约定字符预算",
-            fumo.ProjectDocMaxChars, fumoDefaults.ProjectDocMaxChars, false, PolicyAdvisory.Safe,
-            "AGENTS.md / CLAUDE.md / GEMINI.md 注入系统提示词的总字符预算",
-            $"1..{FumoSettings.MaxProjectDocMaxChars}", subordinate));
-        entries.Add(MakeEntry("fumo.rules-max-chars", "fumo", "RULES.md 字符预算",
-            fumo.RulesMaxChars, fumoDefaults.RulesMaxChars, false, PolicyAdvisory.Safe,
-            "RULES.md 恒定生效规则注入系统提示词的字符预算",
-            $"1..{FumoSettings.MaxRulesMaxChars}", subordinate));
-
-        // ── 5. 团队汇报策略 + 宿主机团队派发边界 ──
-        entries.Add(MakeEntry(SettingKeys.TeamCompletionDelivery, "team", "子成员完成汇报",
-            reports.EffectiveCompletionDelivery, reportDefaults.EffectiveCompletionDelivery, false, PolicyAdvisory.Safe,
-            "子成员结算后如何通知操作者（pull / passive / followup）", "pull, passive, followup", subordinate));
-        entries.Add(MakeEntry(SettingKeys.TeamBusyOperatorSend, "team", "忙碌上级收成员消息",
-            reports.EffectiveBusyOperatorSend, reportDefaults.EffectiveBusyOperatorSend, false, PolicyAdvisory.Safe,
-            "子成员给忙碌上级发 msg(send) 时的投递时机（in_turn / followup）", "in_turn, followup", subordinate));
-        entries.Add(MakeEntry(SettingKeys.TeamIdleRootSend, "team", "空闲主会话收成员消息",
-            reports.EffectiveIdleRootSend, reportDefaults.EffectiveIdleRootSend, false, PolicyAdvisory.Safe,
-            "子成员给空闲根会话发 msg(send) 是否唤醒（passive / wake）", "passive, wake", subordinate));
-
         var effectiveDispatch = _host is null ? sec.Dispatch : sec.Dispatch.Intersect(_host.Dispatch);
-        AddDispatchEntries(entries, effectiveDispatch, agentLocks, subordinate);
 
-        if (agent is not null)
+        var entries = new List<PolicyEntry>(96);
+        foreach (var def in CapabilityRegistry.StaticEntries)
         {
-            entries.Add(new(
-                "agent.grants", "agent", "当前成员协作授权",
-                agent.Permissions.Grants.ToString(), AgentGrants.All.ToString(),
-                ModelExposed: true, PromptVisible: false, Locked: true,
-                Advisory: PolicyAdvisory.AskHuman,
-                Description: "当前身份持有的成员级能力授权位（经 team(policy) 对下属调整）",
-                LockLayer: "readonly", LockSetBy: "system"));
-            entries.Add(new(
-                "agent.edges", "agent", "当前成员通讯边授权",
-                agent.Permissions.Edges.ToString(), AgentEdges.All.ToString(),
-                ModelExposed: true, PromptVisible: false, Locked: true,
-                Advisory: PolicyAdvisory.Risky,
-                Description: "当前身份允许的通讯边类型（Operator / Peer / Introduction / Host）",
-                LockLayer: "readonly", LockSetBy: "system"));
+            if (def.Kind is EntryKind.Page or EntryKind.Tool or EntryKind.Skill or EntryKind.Panel or EntryKind.Action or EntryKind.Surface)
+                continue;
+            if (def.Kind == EntryKind.Setting && !def.ModelExposed && !def.Lockable)
+                continue;
+            if (ProjectStaticEntry(def, fumo, reports, sec, browserDoc, surfaceControls, agent, subordinate, agentLocks, grantCeiling, projectGrants, effectiveDispatch) is { } projected)
+                entries.Add(projected);
         }
 
-        // ── 6. 活跃扩展开关（若宿主装配了 ExtensionRuntime） ──
+        // 活跃扩展开关（若宿主装配了 ExtensionRuntime）
         if (_extensions is not null)
         {
             foreach (var status in _extensions.List())
             {
                 if (!status.Offered) continue;
-                var advisory = status.Manifest.Category is "tool" or "workspace" or "agent"
-                    ? PolicyAdvisory.Risky
-                    : PolicyAdvisory.Safe;
-                entries.Add(MakeEntry("ext." + status.Id, "ext", $"扩展：{status.Manifest.Name}",
-                    status.Enabled, status.Manifest.EnabledByDefault, false, advisory,
-                    $"{status.Manifest.Description}（当前阶段：{status.Phase}）", "true / false", subordinate));
+                var extDef = CapabilityRegistry.CreateExtensionEntry(
+                    status.Id, status.Manifest.Name, status.Manifest.Description,
+                    status.Manifest.EnabledByDefault, status.Manifest.Category, status.Phase.ToString());
+                entries.Add(ProjectFromDef(extDef, status.Enabled, status.Manifest.EnabledByDefault, subordinate));
+            }
+        }
+
+        // 动态 Entry 源（ui.surface.* 等）
+        if (_dynamicSources is { Count: > 0 })
+        {
+            foreach (var source in _dynamicSources)
+            {
+                foreach (var dyn in source.List())
+                {
+                    if (dyn.Kind is EntryKind.Extension or EntryKind.Page or EntryKind.Tool or EntryKind.Skill or EntryKind.Panel or EntryKind.Action)
+                        continue;
+                    entries.Add(ProjectFromDef(dyn, ResolveDynamicValue(dyn), CapabilityRegistry.UnwrapJsonDefault(dyn.Default), subordinate));
+                }
             }
         }
 
         return entries;
     }
 
-    private PolicyEntry MakeEntry(string key, string category, string label, object? val, object? prefill,
-        bool promptVisible, PolicyAdvisory advisory, string description, string? allowed,
-        bool subordinate, bool extraLocked = false, string? extraLayer = null, string? extraSetBy = null)
+    private PolicyEntry? ProjectStaticEntry(
+        RegistryEntry def,
+        FumoSettings fumo,
+        TeamReportSettings reports,
+        SecuritySettings sec,
+        JsonObject? browserDoc,
+        SurfaceControlConfig surfaceControls,
+        AgentIdentity? agent,
+        bool subordinate,
+        AgentPolicyLocks agentLocks,
+        ModelGrant grantCeiling,
+        ModelGrant projectGrants,
+        DispatchPolicy effectiveDispatch)
     {
-        var res = ResolveLock(key);
-        var locked = subordinate || res.IsLocked || extraLocked;
-        var layer = res.Layer ?? (extraLocked ? (extraLayer ?? "host") : subordinate ? "agent" : null);
-        var setBy = res.SetBy ?? (extraLocked ? (extraSetBy ?? "host") : subordinate ? "subordinate" : null);
-        var bound = res.IsBounded ? res.Bound : null;
-        return new PolicyEntry(key, category, label, val, prefill,
-            ModelExposed: true, PromptVisible: promptVisible, Locked: locked,
-            Advisory: advisory, Description: description, Allowed: allowed,
-            Bound: bound, LockLayer: layer, LockSetBy: setBy);
-    }
-
-    private void AddDispatchEntries(List<PolicyEntry> entries, DispatchPolicy eff,
-        AgentPolicyLocks locks, bool subordinate)
-    {
-        var def = DispatchPolicy.Default;
-        void Add(string key, string label, object? val, object? prefill, AgentPolicyField lockField,
-            PolicyAdvisory advisory, string desc, string? allowed = null)
+        if (string.Equals(def.Key, CapabilityRegistry.SessionApproval, StringComparison.OrdinalIgnoreCase))
         {
-            var agentLocked = locks.Has(lockField);
-            entries.Add(MakeEntry(key, "team", label, val, prefill, false, advisory, desc, allowed,
-                subordinate, extraLocked: agentLocked, extraLayer: "agent", extraSetBy: "agent"));
+            if (_host is null) return null;
+            var approvalRes = ResolveLock(CapabilityRegistry.SessionApproval);
+            var (approvalLocked, approvalBound, approvalLayer, approvalSetBy) =
+                EvaluateApprovalLock(_host.Permissions, agentLocks, approvalRes);
+            var allowedText = approvalBound is { } ab ? PermissionLockBound.Format(ab) : def.AllowedText;
+            return ProjectFromDef(def, _host.Permissions.Level.ToString(), CapabilityRegistry.UnwrapJsonDefault(def.Default),
+                subordinate: false, extraLocked: approvalLocked, extraBound: approvalBound,
+                extraLayer: approvalLayer, extraSetBy: approvalSetBy, overrideAllowed: allowedText, useDirectLockOverride: true);
         }
 
-        Add(SecurityPolicyKeys.DispatchEnabled, "允许调集团队成员", eff.Enabled, def.Enabled,
-            AgentPolicyField.Enabled, PolicyAdvisory.Risky, "是否允许创建或调集团队成员", "true / false");
-        Add(SecurityPolicyKeys.DispatchWorkspaces, "成员允许的工作区形态", SecurityPolicyKeys.FormatWorkspaces(eff.AllowedWorkspaces),
-            "all", AgentPolicyField.None, PolicyAdvisory.Risky, "团队成员可用工作区形态掩码", "all, none, shared_ro, shared_rw, worktree");
-        Add(SecurityPolicyKeys.DispatchEffects, "成员工具效应上限", SecurityPolicyKeys.FormatEffects(eff.AllowedEffects),
-            "all", AgentPolicyField.None, PolicyAdvisory.Risky, "团队成员允许使用的工具效应掩码", "all, none, read, write, execute, network, device, session, unknown");
-        Add(SecurityPolicyKeys.DispatchMaxConcurrency, "成员最大并发数", eff.MaxConcurrency, def.MaxConcurrency,
-            AgentPolicyField.MaxConcurrency, PolicyAdvisory.Risky, "同一操作者同时活跃子成员上限（null 表示无限制）", "正整数或 null");
-        Add(SecurityPolicyKeys.DispatchMaxDepth, "成员最大嵌套深度", eff.MaxDepth, def.MaxDepth,
-            AgentPolicyField.MaxDepth, PolicyAdvisory.Risky, "团队最大递归派发深度（null 表示无限制）", "非负整数或 null");
-        Add(SecurityPolicyKeys.DispatchMaxBatchSize, "单批最大任务数", eff.MaxBatchSize, def.MaxBatchSize,
-            AgentPolicyField.MaxBatchSize, PolicyAdvisory.Safe, "单次 summon tasks[] 最大任务数（null 表示无限制）", "正整数或 null");
-        Add(SecurityPolicyKeys.DispatchMaxTurns, "成员轮次上限", eff.MaxTurnsCeiling, def.MaxTurnsCeiling,
-            AgentPolicyField.MaxTurnsCeiling, PolicyAdvisory.Safe, "单个成员回合数上限（null 表示无限制）", "正整数或 null");
-        Add(SecurityPolicyKeys.DispatchAllowAttach, "允许接入已有会话", eff.AllowAttach, def.AllowAttach,
-            AgentPolicyField.AllowAttach, PolicyAdvisory.AskHuman, "是否允许将同项目普通会话接入团队", "true / false");
-        Add(SecurityPolicyKeys.DispatchAllowFork, "允许 fork 工作树", eff.AllowFork, def.AllowFork,
-            AgentPolicyField.AllowFork, PolicyAdvisory.Risky, "是否允许创建隔离 fork 工作树成员", "true / false");
-        Add(SecurityPolicyKeys.DispatchAllowModelOverride, "允许覆写成员模型", eff.AllowModelOverride, def.AllowModelOverride,
-            AgentPolicyField.AllowModelOverride, PolicyAdvisory.Safe, "是否允许 summon 指定与上级不同的模型/档位", "true / false");
-        Add(SecurityPolicyKeys.DispatchDefaultModel, "默认成员模型", eff.DefaultModel, def.DefaultModel,
-            AgentPolicyField.DefaultModel, PolicyAdvisory.Safe, "未显式指定时成员使用的默认模型 ID", "模型 ID 或 null");
-        Add(SecurityPolicyKeys.DispatchDefaultEffort, "默认成员推理强度", eff.DefaultEffort, def.DefaultEffort,
-            AgentPolicyField.DefaultEffort, PolicyAdvisory.Safe, "未显式指定时成员使用的默认推理档位", "off, low, medium, high, xhigh, max 或 null");
-        Add(SecurityPolicyKeys.DispatchAllowedModels, "成员允许模型白名单", eff.AllowedModels, def.AllowedModels,
-            AgentPolicyField.AllowedModels, PolicyAdvisory.Risky, "非空时仅允许匹配清单的通配模型", "string[]（空表示不限）");
-        Add(SecurityPolicyKeys.DispatchAllowSkills, "成员可使用技能", eff.AllowSkills, def.AllowSkills,
-            AgentPolicyField.AllowSkills, PolicyAdvisory.Risky, "是否允许团队成员调用 skill", "true / false");
-        Add(SecurityPolicyKeys.DispatchAllowMcp, "成员可使用 MCP", eff.AllowMcp, def.AllowMcp,
-            AgentPolicyField.AllowMcp, PolicyAdvisory.Risky, "是否允许团队成员调用 mcp", "true / false");
-        Add(SecurityPolicyKeys.DispatchAllowScripts, "成员可使用动态脚本", eff.AllowScripts, def.AllowScripts,
-            AgentPolicyField.AllowScripts, PolicyAdvisory.Risky, "是否允许团队成员调用或挂载 script", "true / false");
-        Add(SecurityPolicyKeys.DispatchAllowExtensions, "成员可使用扩展工具", eff.AllowExtensions, def.AllowExtensions,
-            AgentPolicyField.AllowExtensions, PolicyAdvisory.Risky, "是否允许团队成员使用已激活扩展工具", "true / false");
+        if (string.Equals(def.Key, "project.trusted", StringComparison.OrdinalIgnoreCase))
+        {
+            if (_projectTrusted is null) return null;
+            return ProjectFromDef(def, _projectTrusted(), CapabilityRegistry.UnwrapJsonDefault(def.Default),
+                subordinate: false, extraLocked: true, extraLayer: "readonly", extraSetBy: "system");
+        }
+
+        if (string.Equals(def.Key, "security.rules.summary", StringComparison.OrdinalIgnoreCase))
+        {
+            var val = new
+            {
+                fileRules = sec.FileRules.Count,
+                commandRules = sec.CommandRules.Count,
+                networkRules = sec.NetworkRules.Count,
+                blockedPrograms = sec.BlockedPrograms,
+            };
+            var prefill = new { fileRules = 0, commandRules = 0, networkRules = 0, blockedPrograms = Array.Empty<string>() };
+            return ProjectFromDef(def, val, prefill, subordinate: false, extraLocked: true, extraLayer: "readonly", extraSetBy: "system");
+        }
+
+        if (string.Equals(def.Key, "agent.grants", StringComparison.OrdinalIgnoreCase))
+        {
+            if (agent is null) return null;
+            return ProjectFromDef(def, agent.Permissions.Grants.ToString(), AgentGrants.All.ToString(),
+                subordinate: false, extraLocked: true, extraLayer: "readonly", extraSetBy: "system");
+        }
+
+        if (string.Equals(def.Key, "agent.edges", StringComparison.OrdinalIgnoreCase))
+        {
+            if (agent is null) return null;
+            return ProjectFromDef(def, agent.Permissions.Edges.ToString(), AgentEdges.All.ToString(),
+                subordinate: false, extraLocked: true, extraLayer: "readonly", extraSetBy: "system");
+        }
+
+        if (string.Equals(def.Key, SecurityPolicyKeys.WriteIsolation, StringComparison.OrdinalIgnoreCase))
+        {
+            return ProjectFromDef(def, sec.WriteIsolation, CapabilityRegistry.UnwrapJsonDefault(def.Default), subordinate,
+                extraLocked: !SecurityPolicyKeys.IsWriteIsolationSupported, extraLayer: "platform", extraSetBy: "platform");
+        }
+
+        if (def.Kind == EntryKind.Grant && def.DelegatedFields.ModelGrants != ModelGrant.None)
+        {
+            var flag = def.DelegatedFields.ModelGrants;
+            var effectiveValue = projectGrants.HasFlag(flag) && grantCeiling.HasFlag(flag);
+            var agentOrCeilingLocked = (agentLocks.ModelGrants & flag) != 0 || !grantCeiling.HasFlag(flag);
+            return ProjectFromDef(def, effectiveValue, true, subordinate,
+                extraLocked: agentOrCeilingLocked,
+                extraLayer: (agentLocks.ModelGrants & flag) != 0 ? "agent" : "host",
+                extraSetBy: (agentLocks.ModelGrants & flag) != 0 ? "agent" : "ceiling");
+        }
+
+        if (def.Category == "team" && def.Store == CapabilityRegistry.StoreSecurity)
+        {
+            var val = ReadDispatchValue(def.Key, effectiveDispatch);
+            var agentLocked = def.DelegatedFields.Fields != AgentPolicyField.None &&
+                              agentLocks.Has(def.DelegatedFields.Fields);
+            return ProjectFromDef(def, val, ReadDispatchDefaultValue(def), subordinate,
+                extraLocked: agentLocked, extraLayer: "agent", extraSetBy: "agent");
+        }
+
+        if (def.Store == CapabilityRegistry.StoreSecurity)
+        {
+            var rawVal = SecurityPolicyKeys.Read(sec, def.Key);
+            if (rawVal is Enum enumVal) rawVal = enumVal.ToString().ToLowerInvariant();
+            return ProjectFromDef(def, rawVal, CapabilityRegistry.UnwrapJsonDefault(def.Default), subordinate);
+        }
+
+        if (def.Store == CapabilityRegistry.StoreFumo)
+        {
+            return ProjectFromDef(def, ReadFumoValue(def.Key, fumo), CapabilityRegistry.UnwrapJsonDefault(def.Default), subordinate);
+        }
+
+        if (def.Store == CapabilityRegistry.StoreTeam)
+        {
+            return ProjectFromDef(def, ReadTeamReportValue(def.Key, reports), CapabilityRegistry.UnwrapJsonDefault(def.Default), subordinate);
+        }
+
+        if (def.Store == CapabilityRegistry.StoreBrowser)
+        {
+            return ProjectFromDef(def, ReadBrowserValue(def.Key, browserDoc, CapabilityRegistry.UnwrapJsonDefault(def.Default)),
+                CapabilityRegistry.UnwrapJsonDefault(def.Default), subordinate);
+        }
+
+        if (def.Kind == EntryKind.SurfaceControl || def.Store == CapabilityRegistry.StoreSurface)
+        {
+            return ProjectFromDef(def, surfaceControls.Read(def.Key), CapabilityRegistry.UnwrapJsonDefault(def.Default), subordinate);
+        }
+
+        return ProjectFromDef(def, ResolveDynamicValue(def), CapabilityRegistry.UnwrapJsonDefault(def.Default), subordinate);
     }
+
+    private PolicyEntry ProjectFromDef(
+        RegistryEntry def,
+        object? val,
+        object? prefill,
+        bool subordinate,
+        bool extraLocked = false,
+        JsonElement? extraBound = null,
+        string? extraLayer = null,
+        string? extraSetBy = null,
+        string? overrideAllowed = null,
+        bool useDirectLockOverride = false)
+    {
+        bool locked;
+        JsonElement? bound;
+        string? layer;
+        string? setBy;
+        if (useDirectLockOverride)
+        {
+            locked = extraLocked;
+            bound = extraBound;
+            layer = extraLayer;
+            setBy = extraSetBy;
+        }
+        else
+        {
+            var res = def.Lockable ? ResolveLock(def.Key) : new PermissionLockResolution(def.Key, PermissionLockState.Free, null, null, null);
+            locked = subordinate || res.IsLocked || extraLocked || !def.Lockable;
+            layer = res.Layer ?? (extraLocked ? (extraLayer ?? "host") : subordinate ? "agent" : !def.Lockable ? "readonly" : null);
+            setBy = res.SetBy ?? (extraLocked ? (extraSetBy ?? "host") : subordinate ? "subordinate" : !def.Lockable ? "system" : null);
+            bound = extraBound ?? (res.IsBounded ? res.Bound : null);
+        }
+
+        return new PolicyEntry(
+            Key: def.Key,
+            Category: def.Category,
+            Label: def.Title,
+            Value: val,
+            Prefill: prefill,
+            ModelExposed: def.ModelExposed,
+            PromptVisible: def.PromptVisible,
+            Locked: locked,
+            Advisory: def.Advisory,
+            Description: def.Description,
+            Allowed: overrideAllowed ?? def.AllowedText,
+            Bound: bound,
+            LockLayer: layer,
+            LockSetBy: setBy,
+            Apply: def.Apply,
+            Schema: def.Schema,
+            Kind: def.Kind.ToString());
+    }
+
+    private static object? ReadFumoValue(string key, FumoSettings fumo) => key.ToLowerInvariant() switch
+    {
+        "fumo.shell" => fumo.Shell ?? "auto",
+        "fumo.shell-profile" => fumo.LoadShellProfile,
+        "fumo.command-timeout" => fumo.CommandTimeoutSeconds,
+        "fumo.allow-command-timeout-override" => fumo.AllowCommandTimeoutOverride,
+        "fumo.native-web-search" => fumo.NativeWebSearch,
+        SettingKeys.FumoCheckpoints => fumo.EffectiveCheckpoints,
+        "fumo.project-doc-max-chars" => fumo.ProjectDocMaxChars,
+        "fumo.rules-max-chars" => fumo.RulesMaxChars,
+        _ => null,
+    };
+
+    private static object? ReadTeamReportValue(string key, TeamReportSettings reports) => key switch
+    {
+        SettingKeys.TeamCompletionDelivery => reports.EffectiveCompletionDelivery,
+        SettingKeys.TeamBusyOperatorSend => reports.EffectiveBusyOperatorSend,
+        SettingKeys.TeamIdleRootSend => reports.EffectiveIdleRootSend,
+        _ => null,
+    };
+
+    private static object? ReadDispatchValue(string key, DispatchPolicy eff) => key switch
+    {
+        SecurityPolicyKeys.DispatchEnabled => eff.Enabled,
+        SecurityPolicyKeys.DispatchWorkspaces => SecurityPolicyKeys.FormatWorkspaces(eff.AllowedWorkspaces),
+        SecurityPolicyKeys.DispatchEffects => SecurityPolicyKeys.FormatEffects(eff.AllowedEffects),
+        SecurityPolicyKeys.DispatchMaxConcurrency => eff.MaxConcurrency,
+        SecurityPolicyKeys.DispatchMaxDepth => eff.MaxDepth,
+        SecurityPolicyKeys.DispatchMaxBatchSize => eff.MaxBatchSize,
+        SecurityPolicyKeys.DispatchMaxTurns => eff.MaxTurnsCeiling,
+        SecurityPolicyKeys.DispatchAllowAttach => eff.AllowAttach,
+        SecurityPolicyKeys.DispatchAllowFork => eff.AllowFork,
+        SecurityPolicyKeys.DispatchAllowModelOverride => eff.AllowModelOverride,
+        SecurityPolicyKeys.DispatchDefaultModel => eff.DefaultModel,
+        SecurityPolicyKeys.DispatchDefaultEffort => eff.DefaultEffort,
+        SecurityPolicyKeys.DispatchAllowedModels => eff.AllowedModels,
+        SecurityPolicyKeys.DispatchAllowSkills => eff.AllowSkills,
+        SecurityPolicyKeys.DispatchAllowMcp => eff.AllowMcp,
+        SecurityPolicyKeys.DispatchAllowScripts => eff.AllowScripts,
+        SecurityPolicyKeys.DispatchAllowExtensions => eff.AllowExtensions,
+        SecurityPolicyKeys.DispatchAllowMaxDepthOverride => eff.AllowMaxDepthOverride,
+        SecurityPolicyKeys.DispatchAllowApprovalOverride => eff.AllowApprovalOverride,
+        _ => null,
+    };
+
+    private static object? ReadDispatchDefaultValue(RegistryEntry def)
+    {
+        if (def.Key == SecurityPolicyKeys.DispatchAllowedModels)
+            return DispatchPolicy.Default.AllowedModels;
+        return CapabilityRegistry.UnwrapJsonDefault(def.Default);
+    }
+
+    private JsonObject? ReadBrowserJson()
+    {
+        try
+        {
+            var path = Path.Combine(_settings.DataRoot, "browser-settings.json");
+            if (!File.Exists(path)) return null;
+            return JsonNode.Parse(File.ReadAllText(path)) as JsonObject;
+        }
+        catch { return null; }
+    }
+
+    private static object? ReadBrowserValue(string key, JsonObject? doc, object? fallback)
+    {
+        if (doc is null) return fallback;
+        var field = key switch
+        {
+            CapabilityRegistry.BrowserEnabled => "browserUseEnabled",
+            CapabilityRegistry.BrowserSiteTools => "enableSiteTools",
+            CapabilityRegistry.BrowserDefaultBrowse => "defaultBrowsePermission",
+            CapabilityRegistry.BrowserDefaultDownload => "defaultDownloadPermission",
+            CapabilityRegistry.BrowserFullCdp => "enableFullCdpAccess",
+            _ => null,
+        };
+        if (field is null || doc[field] is not JsonValue val) return fallback;
+        if (val.TryGetValue<bool>(out var b)) return b;
+        if (val.TryGetValue<string>(out var s)) return s;
+        return fallback;
+    }
+
+    private static object? ResolveDynamicValue(RegistryEntry def) =>
+        CapabilityRegistry.UnwrapJsonDefault(def.Default);
 
     public PolicyEntry? FindEntry(string key)
     {
         if (string.IsNullOrWhiteSpace(key)) return null;
-        var canonical = PermissionKeyRegistry.TryCanonicalize(key, IsKnownExtension)
+        var canonical = CapabilityRegistry.TryCanonicalize(key, IsKnownExtension, _dynamicSources)
                         ?? SecurityPolicyKeys.CanonicalKey(key);
         return ListEntries().FirstOrDefault(e =>
             string.Equals(e.Key, key.Trim(), StringComparison.OrdinalIgnoreCase) ||
@@ -382,7 +429,7 @@ public sealed class PermissionCatalogService : IPermissionGovernance
     {
         if (string.IsNullOrWhiteSpace(key))
             return new(false, "权限键不能为空。");
-        if (!PermissionKeyRegistry.TryResolve(key, out var keyDef, IsKnownExtension))
+        if (!CapabilityRegistry.TryResolve(key, out var keyDef, IsKnownExtension, _dynamicSources))
             return new(false, $"未知或未对模型开放的权限键：'{key}'。");
 
         if (human && string.Equals(keyDef.Key, SecurityPolicyKeys.ModelGrants, StringComparison.OrdinalIgnoreCase))
@@ -395,6 +442,8 @@ public sealed class PermissionCatalogService : IPermissionGovernance
         var entry = FindEntry(keyDef.Key);
         if (entry is null || (!human && !entry.ModelExposed))
             return new(false, $"未知或未对模型开放的权限键：'{key}'。");
+        if (string.Equals(keyDef.Store, CapabilityRegistry.StoreReadOnly, StringComparison.OrdinalIgnoreCase))
+            return new(false, $"权限 '{entry.Key}' 为只读项，不支持修改。");
 
         var agent = CurrentAgent();
         if (!human)
@@ -433,6 +482,12 @@ public sealed class PermissionCatalogService : IPermissionGovernance
             if (entry.Key is SettingKeys.TeamCompletionDelivery or SettingKeys.TeamBusyOperatorSend or SettingKeys.TeamIdleRootSend)
                 return SetTeamReportKey(entry.Key, value);
 
+            if (keyDef.Kind == EntryKind.Surface)
+                return new(false, $"动态表面 '{entry.Key}' 请使用 surface 工具（mount/update/unmount）修改，kernel 仅支持对其进行查询与上锁。");
+
+            if (keyDef.Kind == EntryKind.SurfaceControl || keyDef.Store == CapabilityRegistry.StoreSurface)
+                return SetSurfaceControlKey(entry.Key, value);
+
             return SetFumoKey(entry.Key, value);
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or UnauthorizedAccessException or FormatException)
@@ -447,7 +502,7 @@ public sealed class PermissionCatalogService : IPermissionGovernance
             return new(false, "当前会话未配置事件日志，无法写入会话自锁。");
         if (string.IsNullOrWhiteSpace(key))
             return new(false, "锁定的权限键不能为空。");
-        if (!PermissionKeyRegistry.TryResolve(key, out var def, IsKnownExtension) || !def.ModelExposed)
+        if (!CapabilityRegistry.TryResolve(key, out var def, IsKnownExtension, _dynamicSources) || !def.ModelExposed)
             return new(false, $"未知或未对模型开放的权限键：'{key}'。");
         if (!def.Lockable)
             return new(false, $"权限 '{def.Key}' 为只读项，不支持上锁。");
@@ -676,6 +731,12 @@ public sealed class PermissionCatalogService : IPermissionGovernance
             return before with { TeamReports = next == new TeamReportSettings() ? null : next };
         });
         return new(true, $"团队策略 '{key}' 已更新。", FindEntry(key));
+    }
+
+    private PolicyMutationResult SetSurfaceControlKey(string key, JsonElement value)
+    {
+        SurfaceControlsFile.Update(_settings.DataRoot, current => current.Apply(key, value));
+        return new(true, $"界面控制项 '{key}' 已更新。", FindEntry(key));
     }
 
     private PolicyMutationResult SetFumoKey(string key, JsonElement value)

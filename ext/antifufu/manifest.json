@@ -1,0 +1,17 @@
+{
+  "sdk": 2,
+  "id": "tool.antifufu",
+  "version": "1.0.0",
+  "name": "AntifuFu 逆向工作台",
+  "description": "接入 AntifuFu 逆向调度工作台（61 个 af_* 工具）：IDA 三后端（idalib/idat/ida-mcp）、Ghidra 常驻 daemon、radare2、Frida、mitmproxy、ILSpy、angr、PUSHAN（VMP 去混淆），带证据信封 / 义务账本 / 备份回滚。启用后启动本地 Python MCP 子进程并按 tools/list 动态登记工具；停用即终止子进程、撤回工具。",
+  "category": "tool",
+  "author": "AntifuFu",
+  "enabledByDefault": true,
+  "permissions": [
+    "本地 Python 运行时",
+    "启动本地 MCP 子进程（antifufu_mcp_server.py）",
+    "调用本机逆向引擎（IDA / Ghidra / radare2 / Frida / mitmproxy / ilspycmd / angr / WSL PUSHAN）",
+    "读写 ANTIFUFU_HOME（C:\\Tool\\Reverse\\Antifufu\\data）"
+  ],
+  "fumo": "FuFuCode.Extensions.AntiFuFu.dll"
+}

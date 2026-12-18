@@ -27,11 +27,11 @@ internal static class Program
         string[] allCases =
         [
             "01", "02", "03", "04", "05", "06", "07", "08", "09", "10",
-            "11", "12", "13", "14", "15", "16", "17", "18", "19", "20",
+            "11", "12", "13", "14", "16", "grep", "18", "19", "20",
             "shared", "kernel", "services", "scheduler", "scripts", "csharp",
             "sandbox", "read", "output", "sources", "microkernel", "kernel-events", "core-session-index", "kernel-locks", "permission-governance", "permission-locks", "team-grants", "checkpoint-backend",
             "security", "gitsnapshot", "contracts", "protocols", "sse",
-            "loop", "shell", "longhorizon", "context", "catalog", "streaming", "concurrency", "inbound-wake", "kernel-inbound", "overnight",
+            "loop", "shell", "longhorizon", "context", "catalog", "streaming", "concurrency", "inbound-wake", "kernel-inbound",
             "workspace-batch", "logical-workspace",
         ];
 
@@ -91,9 +91,8 @@ internal static class Program
         "12" => SseBoundaryTests.RunAsync(checks),
         "13" => Case13LedgerTests.RunAsync(checks),
         "14" => Case14RoundRecorderTests.RunAsync(checks),
-        "15" => Case15BatchEditTests.RunAsync(checks),
         "16" => Case16ReasoningTests.RunAsync(checks),
-        "17" => Case17GrepEvidenceTests.RunAsync(checks),
+        "grep" => RunGrepAsync(checks),
         "18" => Case18MemberEvidenceTests.RunAsync(checks),
         "19" => Case19CommandDirectoryTests.RunAsync(checks),
         "20" => Case20CacheRecordTests.RunAsync(checks),
@@ -129,11 +128,17 @@ internal static class Program
         "concurrency" => ConcurrencyRegressionTests.RunAsync(checks),
         "kernel-inbound" => KernelInboundTests.RunAsync(checks),
         "inbound-wake" => InboundWakeTests.RunAsync(checks),
-        "overnight" => OvernightToolAlignmentTests.RunAsync(checks),
         "workspace-batch" => WorkspacePowerShellBatchTests.RunAsync(checks),
         "logical-workspace" => LogicalWorkspaceToolTests.RunAsync(checks),
         _ => throw new InvalidOperationException("unknown case " + name),
     };
+
+    private static async Task RunGrepAsync(Checks checks)
+    {
+        await GrepUpgradeTests.RunAsync(checks);
+        await GrepAlignmentTests.RunAsync(checks);
+        await GrepScopeTests.RunAsync(checks);
+    }
 
     private static async Task RunSseAsync(Checks checks)
     {

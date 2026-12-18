@@ -62,30 +62,6 @@ public sealed class FloatingWindowPreferencesStore
         }
     }
 
-    public void Save(FloatingWindowPreferences preferences)
-    {
-        lock (_gate)
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-            var temporary = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            try
-            {
-                using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write,
-                           FileShare.None, 4096, FileOptions.WriteThrough))
-                {
-                    JsonSerializer.Serialize(stream, new Document(1, preferences.Pinned, preferences.IsOpen,
-                        (int)preferences.Delivery,
-                        double.IsFinite(preferences.Left) ? preferences.Left : null,
-                        double.IsFinite(preferences.Top) ? preferences.Top : null,
-                        preferences.Width, preferences.Height));
-                    stream.Flush(true);
-                }
-                File.Move(temporary, _path, true);
-            }
-            finally { if (File.Exists(temporary)) File.Delete(temporary); }
-        }
-    }
-
     private static double Clamp(double value, double min, double max, double fallback) =>
         double.IsFinite(value) ? Math.Clamp(value, min, max) : fallback;
 }

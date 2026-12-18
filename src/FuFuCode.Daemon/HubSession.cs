@@ -264,6 +264,9 @@ internal sealed partial class HubSession : IAsyncDisposable
                 case SessionEvent.MessageFinished { FinalMessage.Role: MessageRole.User } user:
                     TrackTurnOwnerLocked(user.FinalMessage);
                     break;
+                case SessionEvent.ToolCallStatusChanged { Status: ToolCallStatus.Completed or ToolCallStatus.Failed or ToolCallStatus.Cancelled }:
+                    _services.Surfaces?.ScheduleReactiveRefresh(Info.Id, Info.ProjectPath, "tool_result");
+                    break;
                 case SessionEvent.TurnSettled settled:
                     _lastOutcome = settled.Outcome;
                     _timeline.Flush();
@@ -302,6 +305,7 @@ internal sealed partial class HubSession : IAsyncDisposable
         {
             ReleaseTurnSlot();
             if (_services.Teams is { } teams) await teams.SettledAsync(this).ConfigureAwait(false);
+            if (_services.Surfaces is { } surfaces) await surfaces.OnTurnSettledAsync(Info.Id, Info.ProjectPath).ConfigureAwait(false);
             _maybeIdle(this);
         }
     }
@@ -506,6 +510,7 @@ internal sealed partial class HubSession : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         _services.Bridges.Detach(Info.Id, this);
+        _services.Surfaces?.OnSessionClosed(Info.Id);
         foreach (var (callId, tcs) in _pendingDelegatedTools)
         {
             if (_pendingDelegatedTools.TryRemove(callId, out _))

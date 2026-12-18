@@ -116,7 +116,7 @@ internal sealed record FuiSettings
     public double SidePanelRatio { get; init; } = FuiSidePanelCatalog.DefaultRatio;
     public bool SidePanelTimeline { get; init; } = true;
     public bool RightPanelOpen { get; init; }
-    public string RightPanelId { get; init; } = FuiSidePanelCatalog.DefaultId;
+    public string RightPanelId { get; init; } = FuiSidePanelCatalog.DefaultRightId;
     public double RightPanelRatio { get; init; } = FuiSidePanelCatalog.DefaultRightRatio;
     public bool RightPanelTimeline { get; init; } = true;
     public IReadOnlyList<string> HiddenSidePanelTabs { get; init; } = [];
@@ -484,7 +484,7 @@ internal sealed class FuiSettingsStore
             SidePanelRatio = ReadDouble(root, "sidePanelRatio", FuiSidePanelCatalog.DefaultRatio),
             SidePanelTimeline = ReadBool(root, "sidePanelTimeline", true),
             RightPanelOpen = ReadBool(root, "rightPanelOpen", false),
-            RightPanelId = FuiSidePanelCatalog.NormalizeStoredId(ReadString(root, "rightPanelId", FuiSidePanelCatalog.DefaultId)),
+            RightPanelId = FuiSidePanelCatalog.NormalizeStoredId(ReadString(root, "rightPanelId", FuiSidePanelCatalog.DefaultRightId), FuiSidePanelCatalog.DefaultRightId),
             RightPanelRatio = ReadDouble(root, "rightPanelRatio", FuiSidePanelCatalog.DefaultRightRatio),
             RightPanelTimeline = ReadBool(root, "rightPanelTimeline", true),
             HiddenSidePanelTabs = hiddenSidePanelTabs,
@@ -609,7 +609,7 @@ internal sealed class FuiSettingsStore
             SidePanelId = FuiSidePanelCatalog.NormalizeStoredId(settings.SidePanelId),
             SidePanelRatio = Math.Clamp(double.IsFinite(settings.SidePanelRatio) ? settings.SidePanelRatio : FuiSidePanelCatalog.DefaultRatio,
                 FuiSidePanelCatalog.MinRatio, FuiSidePanelCatalog.MaxRatio),
-            RightPanelId = FuiSidePanelCatalog.NormalizeStoredId(settings.RightPanelId),
+            RightPanelId = FuiSidePanelCatalog.NormalizeStoredId(settings.RightPanelId, FuiSidePanelCatalog.DefaultRightId),
             RightPanelRatio = Math.Clamp(double.IsFinite(settings.RightPanelRatio) ? settings.RightPanelRatio : FuiSidePanelCatalog.DefaultRightRatio,
                 FuiSidePanelCatalog.MinRatio, FuiSidePanelCatalog.MaxRatio),
             HiddenSidePanelTabs = hiddenTabs,

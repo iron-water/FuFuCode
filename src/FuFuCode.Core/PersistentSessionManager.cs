@@ -262,7 +262,9 @@ public sealed partial class PersistentSessionManager
                 extensionPrompt: binding.Prompt, extensionTools: binding.Tools, host: binding.Host,
                 projectTrusted: () => _metadata.GetPreference(projectTrustKey) == "trust",
                 logicalLeaseFactory: binding.LogicalLeaseFactory,
-                extensions: binding.Extensions);
+                extensions: binding.Extensions,
+                sidebarPanels: binding.SidebarPanels,
+                surfaces: binding.Surfaces);
             if (AllowSharedNativeSessions)
                 chat.ConfigureSharedTurnLock(sessionDirectory, ClientName);
             if (endpoint is not null && !string.IsNullOrWhiteSpace(resolvedModel))

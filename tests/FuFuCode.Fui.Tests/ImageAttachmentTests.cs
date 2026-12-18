@@ -229,7 +229,7 @@ internal static class ImageAttachmentTests
             "PrepareAsync preserves non-PNG clipboard JPEG image end-to-end");
 
         // File protocol parsing: CopyQ text/uri-list, GNOME copied-files, PixPin UniformResourceLocatorW, 2-slash & backslash file://
-        Check(SmartPasteRouter.TryParseFileUri("file:///C:/Users/mio/my%20pic.png?v=1#top", out var uri1) &&
+        Check(SmartPasteRouter.TryParseFileUri("file:///C:/Users/user/my%20pic.png?v=1#top", out var uri1) &&
               uri1.EndsWith("my pic.png", StringComparison.OrdinalIgnoreCase),
             "standard percent-encoded file:/// URI parses cleanly");
         if (OperatingSystem.IsWindows())
@@ -440,7 +440,10 @@ internal static class ImageAttachmentTests
               Convert.FromBase64String(trailingPngPrompt.Images[0].Data).SequenceEqual(png),
             "PrepareAsync strips trailing metadata past PNG IEND before sending to model");
         await Reject<UnauthorizedAccessException>(() => files.ReadAttachmentAsync("../outside.png", ct));
-        await Reject<ArgumentException>(() => files.ReadAttachmentAsync(path, ct));
+        var projectAbs = await files.ReadAttachmentAsync(path, ct);
+        Check(projectAbs.Path == "images/screen.PNG", "project-interior absolute path normalizes to relative attachment");
+        await Reject<ArgumentException>(() => files.ReadAttachmentAsync(Path.Combine(Path.GetTempPath(), "outside.png"), ct));
+        await Reject<ArgumentException>(() => files.ReadAsync(path, ct));
         await Reject<InvalidOperationException>(() => files.PrepareAsync("", [screen, screen, screen, screen, screen], ct));
         await Reject<OperationCanceledException>(() => files.PrepareAsync("", [screen], new CancellationToken(true)));
 

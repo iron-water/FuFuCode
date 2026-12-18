@@ -61,38 +61,6 @@ public sealed partial class WorkbenchSectionsView
         if (delivery.SaveError is { } error) rows.Children.Add(SettingsLayout.Note("提醒设置未保存：" + error, warning: true));
     }
 
-    private void RenderFeatureStatus(WorkbenchCustomizationViewModel vm, StackPanel rows)
-    {
-        var status = vm.StatusOf(Page);
-        var badge = new Border { VerticalAlignment = VerticalAlignment.Center };
-        badge.Classes.Add("badge");
-        badge.Child = new TextBlock { Text = status.State, Classes = { "caption" } };
-
-        Group(rows, "运行状态",
-            SettingsLayout.Row("当前状态", status.Detail, badge, IconForFeature(Page)));
-
-        if (!string.IsNullOrWhiteSpace(status.ActionLabel))
-        {
-            Group(rows, "打开功能",
-                SettingsLayout.ChevronRow(status.ActionLabel!, null, () =>
-                {
-                    if (status.ActionId is { Length: > 0 } action) ActionRequested?.Invoke(action);
-                    else if (status.PageId is { Length: > 0 } page) PageRequested?.Invoke(page);
-                }, IconForFeature(Page)));
-        }
-
-        Group(rows, "配置位置",
-            SettingsLayout.ChevronRow("扩展管理", null, () => PageRequested?.Invoke("marketplace"), "PuzzlePiece"),
-            SettingsLayout.ChevronRow("工作台模块", null, () => PageRequested?.Invoke("modules"), "AppsList"));
-    }
-
-    private static string IconForFeature(string pageId) => pageId switch
-    {
-        "terminal" => "Terminal",
-        "files" => "Folder",
-        _ => "Info",
-    };
-
     private void RenderConfig(WorkbenchCustomizationViewModel vm, StackPanel rows)
     {
         Group(rows, "",

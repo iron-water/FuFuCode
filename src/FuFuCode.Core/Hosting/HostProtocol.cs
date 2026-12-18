@@ -7,6 +7,7 @@ using System.Text.Json.Serialization.Metadata;
 using FuFuCode.App.Abstractions;
 using FuFuCode.App.Streaming;
 using FuFuCode.Core.Backend;
+using FuFuCode.Core.Surfaces;
 
 namespace FuFuCode.Core.Hosting;
 
@@ -104,12 +105,19 @@ public static class HostProtocol
         public const string RunSummary = "session.runSummary";
         public const string KernelTimeline = "session.kernelTimeline";
         public const string RestoreCheckpoint = "session.restoreCheckpoint";
+        public const string SurfaceSubscribe = "surface.subscribe";
+        public const string SurfaceUnsubscribe = "surface.unsubscribe";
+        public const string SurfaceInspect = "surface.inspect";
+        public const string SurfaceMutate = "surface.mutate";
+        public const string SurfaceRunAction = "surface.runAction";
     }
 
     public static class Frames
     {
         /// <summary>完整的可见 <see cref="TeamResult"/>。不占会话帧序号，也不挂钩对话。</summary>
         public const string Team = "team";
+        /// <summary>完整的可见 <see cref="HostSurfaceStateSnapshot"/>（元侧栏/灵动岛跨端同步）。</summary>
+        public const string Surface = "surface";
         /// <summary>载荷是 <see cref="SessionEvent"/>。</summary>
         public const string Event = "event";
         /// <summary>载荷是 <see cref="HostSessionState"/>，任一状态项变化后整份发出。</summary>
@@ -197,6 +205,17 @@ public static class HostProtocol
     {
         using var stream = new ChunkedWriteStream(initialCapacity: 4096);
         var message = new TeamFrameMessage(HostMessage.FrameKind, new(string.Empty, epoch, seq, Frames.Team, payload));
+        JsonSerializer.Serialize(stream, message, Json);
+        return stream.ToChunks();
+    }
+
+    private sealed record SurfaceFrameMessage(string T, SurfaceFrame Frame);
+    private sealed record SurfaceFrame(string Session, string Epoch, long Seq, string Type, HostSurfaceStateSnapshot Payload);
+
+    public static ReadOnlyMemory<byte>[] SerializeSurfaceFrameChunks(string epoch, long seq, HostSurfaceStateSnapshot payload)
+    {
+        using var stream = new ChunkedWriteStream(initialCapacity: 4096);
+        var message = new SurfaceFrameMessage(HostMessage.FrameKind, new(string.Empty, epoch, seq, Frames.Surface, payload));
         JsonSerializer.Serialize(stream, message, Json);
         return stream.ToChunks();
     }
@@ -614,3 +633,18 @@ public sealed record HostForkArgs(string SessionId, string EntryId);
 public sealed record HostForkResult(HostSessionInfo Session, string ParentSessionId, string ForkEntryId);
 
 public sealed record HostListArgs(string? ProjectPath = null);
+
+public sealed record HostSurfaceSubscribeArgs(string? SessionId = null, string? ProjectRoot = null);
+
+public sealed record HostSurfaceSubscription(string Epoch, long Seq, HostSurfaceStateSnapshot Snapshot);
+
+public sealed record HostSurfaceCommandArgs(SurfaceCommand Command, string? SessionId = null, string? ProjectRoot = null);
+
+public sealed record HostSurfaceActionArgs(
+    string SurfaceId,
+    string ActionId,
+    string? Value = null,
+    string[]? Values = null,
+    JsonElement? Payload = null,
+    string? SessionId = null,
+    string? ProjectRoot = null);

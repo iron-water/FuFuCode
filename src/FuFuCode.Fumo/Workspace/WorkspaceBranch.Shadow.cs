@@ -224,10 +224,32 @@ public abstract partial class WorkspaceBranch
             }
             public override void Destroy()
             {
-                CheckOpen();
-                WorkspaceFiles.DeleteTree(Root);
-                owner.Git(["update-ref", "--stdin"], input: $"delete {reference}/current {current}\ndelete {reference}/base {basis}\n");
-                Dispose();
+                var destroyed = false;
+                try
+                {
+                    CheckOpen();
+                    for (var attempt = 0; ; attempt++)
+                    {
+                        try
+                        {
+                            WorkspaceFiles.DeleteTree(Root);
+                            break;
+                        }
+                        catch (Exception ex) when (attempt < 5 &&
+                            (ex is UnauthorizedAccessException || (ex is IOException and not DirectoryNotFoundException and not FileNotFoundException)) &&
+                            Directory.Exists(Root))
+                        {
+                            Thread.Sleep(25 * (attempt + 1));
+                        }
+                    }
+                    owner.Git(["update-ref", "--stdin"], input: $"delete {reference}/current {current}\ndelete {reference}/base {basis}\n");
+                    Dispose();
+                    destroyed = true;
+                }
+                finally
+                {
+                    if (!destroyed) Dispose();
+                }
             }
             public override void Dispose() => lease.Dispose();
             public override Task EnsureMaterializedAsync(string path, CancellationToken ct = default)

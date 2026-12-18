@@ -29,7 +29,6 @@ internal static class PluginGatingTests
             var dataRoot = Directory.CreateDirectory(Path.Combine(root, "appdata")).FullName;
             var extRoot = Directory.CreateDirectory(Path.Combine(root, "ext")).FullName;
             SeedExtension(extRoot, "browser-use", PluginAccess.BrowserUsePluginId, "Browser Use", ExtensionCategories.Agent);
-            SeedExtension(extRoot, "computer-use", PluginAccess.ComputerUsePluginId, "Computer Use", ExtensionCategories.Agent);
             SeedExtension(extRoot, "reverse-lab", "tool.seep-reverse-lab", "Seep 逆向工程工作台", ExtensionCategories.Tool);
             Environment.SetEnvironmentVariable(ExtensionCatalog.RootVariable, extRoot);
 
@@ -41,7 +40,6 @@ internal static class PluginGatingTests
                 "默认停用时状态文案如实说明已停用");
             Check(PluginAccess.Status(customization).Contains("扩展管理", StringComparison.Ordinal),
                 "停用文案给出扩展管理入口指向");
-            Check(!PluginAccess.ComputerControlEnabled(customization), "默认停用时电脑操控不可用");
 
             // ── 启用后解锁 ──
             using var state = new ExtensionStateStore(dataRoot, watch: false);
@@ -49,18 +47,12 @@ internal static class PluginGatingTests
             Check(PluginAccess.AdvancedControlEnabled(customization), "启用后浏览器高级控制解锁");
             Check(PluginAccess.Status(customization).StartsWith("已启用", StringComparison.Ordinal),
                 "解锁后显示已启用状态");
-            Check(!PluginAccess.ComputerControlEnabled(customization), "仅启用浏览器控制不影响电脑操控门禁");
 
             // ── 停用后重新锁定 ──
             state.SetEnabled(PluginAccess.BrowserUsePluginId, false);
             Check(!PluginAccess.AdvancedControlEnabled(customization), "停用后浏览器高级控制重新不可用");
             Check(PluginAccess.Status(customization).Contains("停用", StringComparison.Ordinal),
                 "停用文案如实说明已停用");
-
-            // ── 电脑操控独立解锁 ──
-            state.SetEnabled(PluginAccess.ComputerUsePluginId, true);
-            Check(PluginAccess.ComputerControlEnabled(customization), "启用电脑操控扩展后该能力解锁");
-            Check(!PluginAccess.AdvancedControlEnabled(customization), "电脑操控解锁不影响 Browser Use 门禁");
 
             // ── 设置页 VM：未接线数据根时不假装解锁 ──
             var settings = new SettingsPageViewModel();

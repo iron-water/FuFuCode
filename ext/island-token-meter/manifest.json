@@ -1,0 +1,14 @@
+{
+  "sdk": 2,
+  "id": "island.token-meter",
+  "version": "1.0.0",
+  "name": "输出 Token 实时看板",
+  "description": "灵动岛实时输出速率波形与状态看板：展示当前解码速率、峰值速率及会话活动态。",
+  "category": "workspace",
+  "author": "FuFuCode Team",
+  "permissions": [],
+  "enabledByDefault": true,
+  "faces": {
+    "app": "FuFuCode.Extensions.IslandTokenMeter.dll"
+  }
+}

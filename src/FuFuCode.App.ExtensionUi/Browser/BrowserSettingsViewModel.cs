@@ -33,6 +33,7 @@ public sealed partial class BrowserSettingsViewModel : ViewModelBase
 
     public string SettingsPath => _store?.Path ?? "（未连接数据根，改动仅保留在内存）";
     public bool IsConnected => _store is not null;
+    public IPermissionLocks? PermissionLocks => _locks;
 
     /// <summary>未打包 WebView2 扩展目录；不存在时由 Attach 创建。</summary>
     private string _extensionsDirectory = "";
@@ -269,6 +270,8 @@ public sealed partial class BrowserSettingsViewModel : ViewModelBase
             return IsLocked(key);
         }
     }
+
+    public void RefreshLocks() => NotifyAll();
 
     /// <summary>网站白名单/权限例外的可编辑文本：每行 "主机名=权限"，写入前逐行解析并过滤非法项。</summary>
     public string AllowedSitesText

@@ -93,7 +93,11 @@ public sealed class RealSessionHost : IAsyncDisposable
         }
         else
         {
-            var existing = manager.Metadata.ListSessions(project.Id).FirstOrDefault();
+            var existing = SessionAttentionCatalog.OrderForAttention(
+                    SessionAttentionCatalog.Load(appDataLayout, manager.Metadata, project.Id, null, project.Id)
+                        .Where(card => card.Resumable && SessionAttention.IsOwnProject(card.Record, project)), null)
+                .Select(card => card.Record)
+                .FirstOrDefault();
             if (existing is null)
             {
                 session = await CreateRemoteAsync(manager, remoteOptions, projectPath, null, cancellationToken)
@@ -227,7 +231,12 @@ public sealed class RealSessionHost : IAsyncDisposable
     public IChatSession Chat => _current.Chat;
     public string ProjectPath => _project.Path;
     public string? Diagnostic { get; private set; }
-    public IReadOnlyList<SessionRecord> Sessions => _manager.Metadata.ListSessions(_project.Id);
+    public IReadOnlyList<SessionRecord> Sessions =>
+        SessionAttentionCatalog.OrderForAttention(
+                SessionAttentionCatalog.Load(_manager.Layout, _manager.Metadata, _project.Id, null, _project.Id)
+                    .Where(card => card.Resumable && SessionAttention.IsOwnProject(card.Record, _project)), null)
+            .Select(card => card.Record)
+            .ToArray();
     public ProjectTrustStatus TrustStatus => _manager.GetProjectTrustStatus(_project.Path);
     public string AgentDirectory => _manager.Layout.AgentDirectory;
     public PersistentSessionManager Manager => _manager;
@@ -333,6 +342,15 @@ public sealed class RealSessionHost : IAsyncDisposable
     {
         _retained.Remove(_current.Session.Id);
         await LiveSessionPool.ReleaseAsync(_manager, _current).ConfigureAwait(false);
+    }
+
+    /// <summary>删除历史保留的非当前会话前释放本窗口对它的订阅与文件租约。</summary>
+    internal async Task ReleaseRetainedAsync(string sessionId)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId) || string.Equals(sessionId, _current.Session.Id, StringComparison.Ordinal))
+            return;
+        if (_retained.Remove(sessionId, out var session))
+            await LiveSessionPool.ReleaseAsync(_manager, session).ConfigureAwait(false);
     }
 
     public async ValueTask DisposeAsync()

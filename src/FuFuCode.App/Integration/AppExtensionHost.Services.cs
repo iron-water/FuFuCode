@@ -17,7 +17,8 @@ public sealed partial class AppExtensionHost
     // 扩展运行时按数据根共享，但面板、通知和动作属于创建它们的窗口。
     // Scope 随构建快照的 Task.Run 传播，不能用“最后打开的窗口”代替动作来源。
     internal sealed record WindowBindings(ISidebarSessionStateProvider Sidebar, IWorkspaceDockService Dock,
-        IWorkspaceSessionBridge Session, INotificationHostService Notifications, ISideChatHostService SideChat)
+        IWorkspaceSessionBridge Session, INotificationHostService Notifications, ISideChatHostService SideChat,
+        ISessionHostService SessionHost)
     {
         private static readonly AsyncLocal<WindowBindings?> Scope = new();
         internal static WindowBindings? Current => Scope.Value;
@@ -35,6 +36,7 @@ public sealed partial class AppExtensionHost
     public IDisposable AttachAppActionHostService(IAppActionHostService service) => _actionHost.Attach(service);
     public IDisposable AttachSideChatHostService(ISideChatHostService service) => _sideChatHost.Attach(service);
     public IDisposable AttachNotificationHostService(INotificationHostService service) => _notificationHost.Attach(service);
+    public IDisposable AttachSessionHostService(ISessionHostService service) => _sessionHost.Attach(service);
 
     public ValueTask<string> ExecuteSidebarActionAsync(string actionId, CancellationToken ct = default) =>
         _sidebarState.ExecuteActionAsync(actionId, ct);
@@ -359,5 +361,53 @@ public sealed partial class AppExtensionHost
                 foreach (var s in _stack) s.SetVisibilityObserver(isVisible);
             }
         }
+    }
+
+    private sealed class SwitchableSessionHostService : ISessionHostService
+    {
+        private readonly Lock _gate = new();
+        private readonly List<ISessionHostService> _stack = [];
+
+        public event Action? Changed;
+
+        public IDisposable Attach(ISessionHostService service)
+        {
+            void Forward() => Changed?.Invoke();
+            service.Changed += Forward;
+            lock (_gate) _stack.Add(service);
+            Changed?.Invoke();
+            return new DetachHandle(() =>
+            {
+                service.Changed -= Forward;
+                lock (_gate) _stack.Remove(service);
+                Changed?.Invoke();
+            });
+        }
+
+        private ISessionHostService? Active()
+        {
+            lock (_gate)
+            {
+                if (WindowBindings.Current?.SessionHost is { } owner) return _stack.Contains(owner) ? owner : null;
+                return _stack.Count > 0 ? _stack[^1] : null;
+            }
+        }
+
+        public SessionHostSnapshot ReadSnapshot() => Active()?.ReadSnapshot() ?? SessionHostSnapshot.Empty;
+
+        public Task<string?> NewSessionAsync(string? name = null, CancellationToken cancellationToken = default) =>
+            Active()?.NewSessionAsync(name, cancellationToken) ?? Task.FromResult<string?>(null);
+
+        public Task SwitchSessionAsync(string sessionId, CancellationToken cancellationToken = default) =>
+            Active()?.SwitchSessionAsync(sessionId, cancellationToken) ?? Task.CompletedTask;
+
+        public Task RenameSessionAsync(string sessionId, string newTitle, CancellationToken cancellationToken = default) =>
+            Active()?.RenameSessionAsync(sessionId, newTitle, cancellationToken) ?? Task.CompletedTask;
+
+        public Task ForkCurrentAsync(CancellationToken cancellationToken = default) =>
+            Active()?.ForkCurrentAsync(cancellationToken) ?? Task.CompletedTask;
+
+        public Task DeleteSessionAsync(string sessionId, CancellationToken cancellationToken = default) =>
+            Active()?.DeleteSessionAsync(sessionId, cancellationToken) ?? Task.CompletedTask;
     }
 }

@@ -34,6 +34,16 @@ public enum PolicyAdvisory
     ExplicitInstructionOnly = 4,
 }
 
+/// <summary>配置项生效时机：即时生效 / 下轮生效 / 下代重建 / 重启生效。</summary>
+[JsonConverter(typeof(JsonStringEnumConverter<ApplyMode>))]
+public enum ApplyMode
+{
+    Live = 0,
+    NextTurn = 1,
+    Generation = 2,
+    Restart = 3,
+}
+
 /// <summary>
 /// 单个权限或功能开关的标准化投影（对齐「前哨 + 三闸门 + 后哨」与两锁模型）：
 /// 闸门 1（<see cref="ModelExposed"/>）、闸门 2（<see cref="PromptVisible"/>）、闸门 3（<see cref="Locked"/> / <see cref="Bound"/>）。
@@ -52,7 +62,10 @@ public sealed record PolicyEntry(
     string? Allowed = null,
     JsonElement? Bound = null,
     string? LockLayer = null,
-    string? LockSetBy = null);
+    string? LockSetBy = null,
+    ApplyMode Apply = ApplyMode.Live,
+    JsonElement? Schema = null,
+    string? Kind = null);
 
 /// <summary>模型或宿主经统一权限治理口修改某项权限后的结果回执。</summary>
 public sealed record PolicyMutationResult(

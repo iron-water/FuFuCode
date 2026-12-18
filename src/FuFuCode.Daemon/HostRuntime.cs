@@ -55,6 +55,7 @@ internal sealed class HostRuntime : IAsyncDisposable
     private readonly ExtensionRuntime _extensions;
     private readonly HostResourcePool _resources;
     private readonly HostExtensionService _extensionService;
+    private readonly WorkbenchSurfaceCoordinator _surfaces;
     private HostScheduleRunner? _scheduler;
     private HostBrowserRelayService? _browserRelay;
     private readonly bool _isElevated = HostElevation.IsCurrentProcessElevated();
@@ -63,7 +64,8 @@ internal sealed class HostRuntime : IAsyncDisposable
     private int _disposed;
 
     private HostRuntime(HostRuntimeOptions options, HostInstanceLock instanceLock, HostLog log, SessionHub hub,
-        ExtensionRuntime extensions, HostResourcePool resources, HostExtensionService extensionService)
+        ExtensionRuntime extensions, HostResourcePool resources, HostExtensionService extensionService,
+        WorkbenchSurfaceCoordinator surfaces)
     {
         Options = options;
         _lock = instanceLock;
@@ -72,6 +74,7 @@ internal sealed class HostRuntime : IAsyncDisposable
         _extensions = extensions;
         _resources = resources;
         _extensionService = extensionService;
+        _surfaces = surfaces;
         Welcome = new(HostProtocol.Version, Epoch, Environment.ProcessId, options.Layout.Root, _isElevated);
     }
 
@@ -84,6 +87,8 @@ internal sealed class HostRuntime : IAsyncDisposable
     public ExtensionRuntime Extensions => _extensions;
 
     public HostExtensionService ExtensionService => _extensionService;
+
+    public WorkbenchSurfaceCoordinator Surfaces => _surfaces;
 
     public HostResourcePool Resources => _resources;
 
@@ -110,6 +115,7 @@ internal sealed class HostRuntime : IAsyncDisposable
         var log = new HostLog(layout);
         ExtensionRuntime? extensions = null;
         HostResourcePool? resources = null;
+        WorkbenchSurfaceCoordinator? surfaces = null;
         HostRuntime? runtime = null;
         try
         {
@@ -119,13 +125,15 @@ internal sealed class HostRuntime : IAsyncDisposable
             extensions = new ExtensionRuntime(new()
             {
                 DataRoot = layout.Root,
-                Roots = options.ExtensionRoots,
+                Roots = options.ExtensionRoots ?? [.. ExtensionCatalog.DefaultRoots(AppContext.BaseDirectory), Path.Combine(layout.Root, "extensions")],
                 Factories = options.ExtensionFactories,
                 Interaction = () => extServiceRef?.CreateInteraction(),
             });
             resources = new HostResourcePool(layout.Root, extensions.Services, options.MaxConcurrentTurns, options.TokenBudget);
             var services = new HostServices(manager, extensions, resources, log);
             extServiceRef = new HostExtensionService(extensions, () => hubRef, log);
+            surfaces = new WorkbenchSurfaceCoordinator(layout.Root, extensions, extServiceRef, manager, () => hubRef, () => services.Teams, log);
+            services.Surfaces = surfaces;
             manager.ResolveWorkingDirectory = (_, session) =>
                 services.Teams?.WorkingDirectory(services.Teams.Binding(session.Id)) ??
                 services.Launches.Bind(session.Id)?.Execution?.Workspace?.WorkingDirectory;
@@ -196,14 +204,27 @@ internal sealed class HostRuntime : IAsyncDisposable
                     // 只有持久绑定为逻辑视图的成员才有取租约工厂（每次调用重新 Resume）；
                     // 会话本身不持有租约，物理/影子 Git 成员为 null。
                     LogicalLeaseFactory = memberWorkspace.LogicalLease,
+                    Surfaces = surfaces,
                 };
             };
             await extensions.StartAsync(null, cancellationToken).ConfigureAwait(false);
 
             var hub = new SessionHub(services, options.IdleGrace);
             hubRef = hub;
+            // 启动期 ghost 清理（在 Recover 打开任何会话前）：排除所有团队绑定成员与近期活跃会话，只收割长期遗留空会话。
+            try
+            {
+                var pruned = SessionGhostPruner.Prune(layout, manager.Metadata,
+                    protectedSessionIds: hub.Teams.BoundSessionIds(),
+                    minimumAge: TimeSpan.FromMinutes(15));
+                if (pruned > 0) log.Write($"pruned {pruned} empty session(s)");
+            }
+            catch (Exception error)
+            {
+                log.Write("prune empty sessions failed: " + error.Message);
+            }
             hub.Teams.Recover();
-            runtime = new HostRuntime(options, instanceLock, log, hub, extensions, resources, extServiceRef);
+            runtime = new HostRuntime(options, instanceLock, log, hub, extensions, resources, extServiceRef, surfaces);
             var scheduleInterval = options.SchedulePollInterval ?? TimeSpan.FromSeconds(2);
             if (scheduleInterval > TimeSpan.Zero)
                 runtime._scheduler = new HostScheduleRunner(extensions, hub, log, scheduleInterval);
@@ -226,6 +247,7 @@ internal sealed class HostRuntime : IAsyncDisposable
             if (runtime is not null) await runtime.DisposeAsync().ConfigureAwait(false);
             else
             {
+                surfaces?.Dispose();
                 if (resources is not null) await resources.DisposeAsync().ConfigureAwait(false);
                 if (extensions is not null) await extensions.DisposeAsync().ConfigureAwait(false);
                 instanceLock.Dispose();
@@ -254,6 +276,7 @@ internal sealed class HostRuntime : IAsyncDisposable
         if (_browserRelay is not null) await _browserRelay.DisposeAsync().ConfigureAwait(false);
         if (_scheduler is not null) await _scheduler.DisposeAsync().ConfigureAwait(false);
         await Hub.DisposeAsync().ConfigureAwait(false);
+        _surfaces.Dispose();
         await _resources.DisposeAsync().ConfigureAwait(false);
         await _extensions.DisposeAsync().ConfigureAwait(false);
         Log.Write("stopped epoch=" + Epoch);

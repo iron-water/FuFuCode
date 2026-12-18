@@ -10,6 +10,7 @@ using Avalonia.Layout;
 using Avalonia.Platform.Storage;
 using Avalonia.VisualTree;
 using FuFuCode.App.ViewModels;
+using FuFuCode.Core.Backend;
 using FuFuCode.Core.Security;
 
 namespace FuFuCode.App.Views;
@@ -77,8 +78,7 @@ public sealed class SecurityCenterView : UserControl
             case "security.commands": Commands(); break;
             case "security.network": Network(); break;
             case "security.sensitive": Sensitive(); break;
-            case "security.prompts":
-            case "security.review": Prompts(); break;
+            case "security.prompts": Prompts(); break;
             case "security.allowlist": Allowlist(); break;
             case "security.audit": Audit(); break;
             default: Overview(); break;
@@ -174,8 +174,17 @@ public sealed class SecurityCenterView : UserControl
         return row;
     }
 
-    private Button PolicyLockButton(string lockKey, string id)
+    private Control PolicyLockButton(string lockKey, string id)
     {
+        if (CapabilityRegistry.TryResolve(lockKey, out var entry) && _model?.PermissionLocks is { } locks)
+        {
+            return SettingsLockControl.Create(
+                entry,
+                locks,
+                onError: msg => _model.Fail(msg),
+                onChanged: Render,
+                automationId: id);
+        }
         var button = new Button { Padding = new Thickness(8, 3), VerticalAlignment = VerticalAlignment.Center };
         button.Classes.Add("subtle");
         AutomationProperties.SetAutomationId(button, id);

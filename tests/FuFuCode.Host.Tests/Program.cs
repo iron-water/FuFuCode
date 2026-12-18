@@ -16,6 +16,7 @@ internal static class Program
         if (args.Contains("--cli-only")) { await CliTests.RunAsync(root, dotnet); await CliUpdateTests.RunAsync(); return 0; }
         if (args.Contains("--a13-only")) { await A13ContractTests.RunAsync(root); return 0; }
         if (args.Contains("--adoption-only")) { SessionAdoptionTests.Run(root); ReviewRegressionTests.Run(root); return 0; }
+        if (args.Contains("--attention-only")) { SessionAttentionTests.Run(root); return 0; }
         if (args.Contains("--import-only")) { ClaudeImportTests.Run(root); return 0; }
         if (args.Contains("--review-fixes-only")) { ReviewRegressionTests.Run(root); return 0; }
         if (args.Contains("--settings-only")) { await SettingsAndDiagnosticsTests.RunSettingsAsync(root); return 0; }
@@ -33,6 +34,7 @@ internal static class Program
         HistoryMappingTests.Run();
         ClaudeImportTests.Run(root);
         SessionAdoptionTests.Run(root);
+        SessionAttentionTests.Run(root);
         ReviewRegressionTests.Run(root);
         await CliTests.RunAsync(root, dotnet);
         await CliUpdateTests.RunAsync();

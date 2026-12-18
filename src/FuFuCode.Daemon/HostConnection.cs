@@ -80,6 +80,7 @@ internal sealed partial class HostConnection(HostRuntime runtime, WebSocket sock
                 foreach (var session in _subscriptions.Values) session.Unsubscribe(this);
                 _subscriptions.Clear();
                 await StopTeamWatchAsync().ConfigureAwait(false);
+                await StopSurfaceWatchAsync().ConfigureAwait(false);
                 if (_window is { } window)
                     await runtime.Hub.Teams.Hooks.DisconnectAsync(_hookOwner, window, _serverClosing || serverStopping.IsCancellationRequested)
                         .ConfigureAwait(false);
@@ -222,6 +223,26 @@ internal sealed partial class HostConnection(HostRuntime runtime, WebSocket sock
             case HostProtocol.Ops.TeamUnsubscribe:
             case HostProtocol.Ops.TeamHook:
                 return await TeamSubscriptionAsync(request, token).ConfigureAwait(false);
+            case HostProtocol.Ops.SurfaceSubscribe:
+            case HostProtocol.Ops.SurfaceUnsubscribe:
+                return await SurfaceSubscriptionAsync(request, token).ConfigureAwait(false);
+            case HostProtocol.Ops.SurfaceInspect:
+            {
+                var args = request.Args is { ValueKind: System.Text.Json.JsonValueKind.Object }
+                    ? Args<HostSurfaceSubscribeArgs>(request)
+                    : new HostSurfaceSubscribeArgs();
+                return runtime.Surfaces.InspectSnapshot(args.ProjectRoot, args.SessionId);
+            }
+            case HostProtocol.Ops.SurfaceMutate:
+            {
+                var args = Args<HostSurfaceCommandArgs>(request);
+                return await runtime.Surfaces.ExecuteHumanCommandAsync(args, token).ConfigureAwait(false);
+            }
+            case HostProtocol.Ops.SurfaceRunAction:
+            {
+                var args = Args<HostSurfaceActionArgs>(request);
+                return await runtime.Surfaces.RunHumanActionAsync(args, token).ConfigureAwait(false);
+            }
             case HostProtocol.Ops.Shutdown:
                 return runtime.RequestShutdown(Args<HostShutdownArgs>(request).Force)
                     ? new { accepted = true }

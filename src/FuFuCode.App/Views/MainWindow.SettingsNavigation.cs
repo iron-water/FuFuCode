@@ -105,4 +105,11 @@ public partial class MainWindow
     {
         vm.Settings.ReturnRequested += async (_, _) => await NavigateWorkspaceAsync(_settingsReturnPage);
     }
+
+    private async Task OpenExtensionMarketAsync()
+    {
+        if (_vm is null) return;
+        await NavigateWorkspaceAsync(AppPage.Settings);
+        if (_vm.IsSettingsPage) _vm.Settings.SelectCategory("marketplace");
+    }
 }

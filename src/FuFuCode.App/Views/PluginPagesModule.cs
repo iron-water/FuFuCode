@@ -44,21 +44,13 @@ internal sealed class PluginPagesModule(IMainWindowShell shell)
         _shell.ExtensionHostState.StateChanged += OnExtensionRuntimeChanged;
         _shell.PluginPageHost.PagesChanged += OnPluginPagesChanged;
 
-        _shell.InitializePerformance(root);
-        _shell.PerfWiring?.Attach(_shell.ExtensionHostState);
-        _shell.AttachComputerCursorOverlay();
-
         _shell.PluginPageHost.Start(_shell.Host?.ProjectPath ?? _shell.Options.ProjectPath ?? Environment.CurrentDirectory);
         _shell.Browser.OnBrowserPluginStateChanged();
-        _shell.SyncSpeechService();
-        SyncTerminalPageReference();
-        _shell.SyncPerformanceSettings();
         PruneDockLayout();
         _shell.RenderDockPages();
         SyncPluginPageActions();
         _shell.Customization.SetActions(_shell.Actions.Actions);
         _shell.Customization.NotifyPagesChanged();
-        _shell.PerfWiring?.OnExtensionsSynced();
     }
 
     internal void DisposeBridges()
@@ -115,9 +107,6 @@ internal sealed class PluginPagesModule(IMainWindowShell shell)
         {
             if (_shell.IsClosed) return;
             _shell.Browser.OnBrowserPluginStateChanged();
-            _shell.SyncSpeechService();
-            _shell.SyncPerformanceSettings();
-            _shell.PerfWiring?.OnExtensionsSynced();
             _shell.SettingsPage.RefreshBrowserHostAvailability();
         });
     }
@@ -125,8 +114,6 @@ internal sealed class PluginPagesModule(IMainWindowShell shell)
     private void OnPluginPagesChanged()
     {
         if (!Dispatcher.UIThread.CheckAccess()) { Dispatcher.UIThread.Post(OnPluginPagesChanged); return; }
-        SyncTerminalPageReference();
-        _shell.SyncPerformanceSettings();
         PruneDockLayout();
         _shell.RenderDockPages();
         SyncPluginPageActions();
@@ -134,41 +121,7 @@ internal sealed class PluginPagesModule(IMainWindowShell shell)
         _shell.ChatPage.RefreshComposerPluginMenu();
         _shell.Customization.SetActions(_shell.Actions.Actions);
         _shell.Customization.NotifyPagesChanged();
-        _shell.PerfWiring?.OnExtensionsSynced();
         _shell.SettingsPage.RefreshBrowserHostAvailability();
-    }
-
-    /// <summary>按能力接口（ITerminalWorkspacePage）发现终端工作页并接线快捷键，不按固定页面 ID 硬编码。</summary>
-    internal void SyncTerminalPageReference()
-    {
-        var next = _shell.PluginPageHost?.FindCapability<ITerminalWorkspacePage>();
-        var gained = _shell.TerminalPage is null && next is not null;
-        if (!ReferenceEquals(next, _shell.TerminalPage))
-        {
-            if (_shell.TerminalPage is not null) _shell.TerminalPage.StateChanged -= _shell.OnPluginPageStateChanged;
-            _shell.TerminalPage = next;
-            _shell.TerminalPageVisible = next?.IsVisible == true;
-            if (_shell.TerminalPage is not null)
-            {
-                _shell.TerminalPage.StateChanged += _shell.OnPluginPageStateChanged;
-                _shell.TerminalPage.ShortcutMatches = (id, e) => _shell.ShortcutActions.FirstOrDefault(action => action.Id == id) is { } action &&
-                    _shell.Shortcuts.Manager.EffectiveGestures(action).Any(gesture => gesture.Key == e.Key && gesture.Modifiers == e.KeyModifiers);
-            }
-        }
-        if (gained && next is not null &&
-            _shell.DockLayout.Find(next.PageId) is null &&
-            _shell.DockLayout.FindFloating(next.PageId) is null)
-        {
-            var zone = _shell.WorkbenchPages.TryGetDefaultZone(next.PageId) switch
-            {
-                SidebarZone.Left => DockZone.Left,
-                SidebarZone.Right => DockZone.Right,
-                _ => DockZone.Bottom,
-            };
-            _shell.OpenDockPage(next.PageId, zone);
-        }
-        if (_shell.Shortcuts is not null) _shell.UpdateShortcutLabels();
-        _shell.Actions.RefreshCapabilities();
     }
 
     internal void PruneDockLayout()

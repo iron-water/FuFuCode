@@ -215,7 +215,8 @@ public sealed class ExtensionRuntime : IAsyncDisposable
     public ChatKernelBinding Bind(KernelHost host) =>
         new(host with { ApplicationServices = Services }, () => Tools.Capabilities, ComposePrompt)
         {
-            Extensions = this
+            Extensions = this,
+            SidebarPanels = SidebarPanels,
         };
 
     public ExtensionStatus? Status(string id) => List().FirstOrDefault(s => string.Equals(s.Id, id, StringComparison.OrdinalIgnoreCase));

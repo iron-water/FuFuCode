@@ -38,7 +38,6 @@ internal sealed class CustomizationModule(IMainWindowShell shell)
         _shell.Customization.LayoutSnapshot = () => _shell.DockLayout;
         _shell.Customization.PageCatalog = () => _shell.WorkbenchPages.Values
             .Select(page => new WorkbenchPageChoice(page.Id, page.Title)).ToArray();
-        _shell.Customization.FeatureStatus = FeatureStatusFor;
         _shell.RegisterWorkbenchActions();
         _shell.Customization.SetActions(_shell.Actions.Actions);
         _shell.Customization.Applied += ApplyCustomization;
@@ -469,19 +468,9 @@ internal sealed class CustomizationModule(IMainWindowShell shell)
         foreach (var key in FluentHighlightKeys) Set(key, highlight);
     }
 
-    private WorkbenchFeatureStatus FeatureStatusFor(string id) => id switch
-    {
-        "terminal" => _shell.TerminalPage is null
-            ? new("未启用", "交互终端由 workspace.terminal 扩展提供；安装并启用后可在底部停靠区使用。", "marketplace", null, "前往扩展")
-            : new("已启用", "终端扩展已就绪，可在底部停靠区打开项目终端。", null, "terminal", "打开终端"),
-        "files" => new("内建", "文件与变更页由工作台内建提供，可在右栏打开并预览。", null, "files", "打开文件与变更"),
-        _ => new("未知", "宿主尚未提供该功能的运行状态。"),
-    };
-
     internal string StatusText(string id) => id switch
     {
         "status.connection" => _shell.ViewModel?.StatusBar.ConnectionText ?? "未连接",
-        "status.shell" => _shell.TerminalPage is null ? "Shell 扩展未启用" : _shell.TerminalPage.HasRunningTab ? "Shell 已连接" : "Shell 未连接",
         "status.activity" => _shell.ViewModel?.StatusBar.ActivityText ?? "空闲",
         "status.tokens" => _shell.Host is null ? "Token：Mock" : "Token：" + (_shell.Host.Current.Coordinator.GetUsage().Session.TotalTokens.Value?.ToString() ?? "未知"),
         "status.duration" => "用时 " + (DateTimeOffset.UtcNow - TurnStarted).ToString(@"hh\:mm\:ss"),

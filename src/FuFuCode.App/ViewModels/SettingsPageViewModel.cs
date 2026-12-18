@@ -218,12 +218,11 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
     public bool ShowConfigSection => SelectedCategory?.Id == "config";
 
     public bool ShowWorkbenchSection => SelectedCategory?.Id is
-        "appearance" or "functions" or "config" or "browser" or "terminal" or "files";
+        "appearance" or "functions" or "config" or "browser";
 
     public string WorkbenchSectionId => SelectedCategory?.Id switch
     {
         "functions" => "functions", "config" => "config", "browser" => "browser",
-        "terminal" or "files" => SelectedCategory.Id,
         _ => "appearance",
     };
 
@@ -237,6 +236,8 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
 
     public bool ShowSecurity => SelectedCategory?.Id == "security";
     public SecurityCenterViewModel Security { get; } = new();
+    public bool ShowAdvanced => SelectedCategory?.Id == "advanced";
+    public AdvancedSettingsViewModel Advanced { get; } = new();
     public bool ShowNetwork => SelectedCategory?.Id == "network";
     public bool ShowNotifications => SelectedCategory?.Id == "notifications";
     public bool ShowBackground => SelectedCategory?.Id == "background";
@@ -255,14 +256,6 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
     public bool ShowStorage => SelectedCategory?.Id == "storage" && CurrentPageId.Length == 0;
     public bool ShowPerformanceMemory => SelectedCategory?.Id == "performance";
     [ObservableProperty] private Avalonia.Controls.Control? _storageContent;
-    public bool ShowPerformance => SelectedCategory?.Id == "perf-monitor";
-    public bool ShowPerformanceHint => ShowPerformance && (!PerformancePluginAvailable || PerformanceContent is null);
-    public string PerformanceHintText => PerformanceDiagnostic ?? "性能监控扩展未安装或未启用。";
-    [ObservableProperty] private Avalonia.Controls.Control? _performanceContent;
-    [ObservableProperty] private bool _performancePluginAvailable;
-    [ObservableProperty] private string? _performanceDiagnostic;
-    partial void OnPerformancePluginAvailableChanged(bool value) => OnPropertyChanged(nameof(ShowPerformanceHint));
-    partial void OnPerformanceDiagnosticChanged(string? value) => OnPropertyChanged(nameof(PerformanceHintText));
 
     public bool ShowOtherHub => SelectedCategory?.Id == OtherHubId;
     public bool ShowModelRow => ShowModels && MatchesOption("模型与思考 模型 默认 model");
@@ -329,7 +322,6 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
                      nameof(IsProviderPageOpen), nameof(ProviderSummary), nameof(ShowSecurity), nameof(ShowAdvanced),
                      nameof(ShowAgentMemory), nameof(ShowNetwork), nameof(ShowNotifications), nameof(ShowBackground),
                      nameof(ShowAbout), nameof(ShowStorage), nameof(ShowPerformanceMemory),
-                     nameof(ShowPerformance), nameof(ShowPerformanceHint),
                      nameof(ShowShortcuts), nameof(ShowOtherHub), nameof(OtherHubItems), nameof(ShowModelRow),
                      nameof(ShowThinkingRow), nameof(ShowProxyRow), nameof(ShowEndpointRow), nameof(ShowEndpointForm),
                      nameof(ShowMarketplace), nameof(ShowMarketplaceGroup), nameof(ShowExtensionDetail),
@@ -496,4 +488,14 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
         element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
             ? value.GetString()
             : null;
+
+    /// <summary>其他窗口改变共享会话模型后更新事实显示，不重新提交模型选择命令。</summary>
+    internal void RefreshSharedSessionModel()
+    {
+        var model = _context?.CurrentModel();
+        if (model == ConfirmedModel) return;
+        ConfirmedModel = model;
+        CurrentModelText = model ?? "未知";
+        _context?.ModelApplied?.Invoke(model ?? string.Empty);
+    }
 }

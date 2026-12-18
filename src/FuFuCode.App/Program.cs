@@ -3,7 +3,6 @@ using System.Linq;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
-using FuFuCode.App.Features.Performance;
 using FuFuCode.App.Integration;
 using FuFuCode.App.Infrastructure;
 
@@ -32,9 +31,6 @@ public static class Program
             Integration.ActivationInbox.Configure(dataRoot);
         }
     }
-
-    /// <summary>当前进程的启动追踪；为 null 表示数据根不可写或未启动。</summary>
-    internal static StartupTrace? Startup { get; private set; }
 
     /// <summary>本进程持有的单实例守卫；自测/探针或命名对象不可用时为 null。</summary>
     internal static SingleInstanceGuard? SingleInstance { get; private set; }
@@ -109,14 +105,6 @@ public static class Program
             if (singleInstance == SingleInstanceAcquireResult.Acquired) SingleInstance = guard;
         }
 
-        if (!isolatedRun)
-        {
-            Startup = StartupTrace.Start(startupOptions.CreateAppDataLayout());
-            if (Startup is { } startupTrace)
-                FuFuCode.Core.Diagnostics.StartupProbe.Handler = startupTrace.Mark;
-            Startup?.Mark("process.main", "Program.Main entered");
-        }
-
         // 用户按需安装到 FuFuCode 的工具链（node/bun/python/git-bash 等）对子进程可见；
         // 系统已有工具链时排在最前，不改变现有行为。
         try
@@ -131,7 +119,6 @@ public static class Program
         // 否则会一直读到旧程序集、且 restart-pending.json 永远残留。
         try
         {
-            Startup?.Mark("deploy.pending", "pending update apply");
             new FuFuCode.Core.Updates.BuildDeploymentService(
                 new FuFuCode.Core.AppDataLayout()).ApplyPendingOnStartup();
         }
@@ -146,9 +133,8 @@ public static class Program
         {
             try
             {
-                var pruned = FuFuCode.Core.Updates.SelfUpdateInstaller.PruneStaleVersions(
+                FuFuCode.Core.Updates.SelfUpdateInstaller.PruneStaleVersions(
                     FuFuCode.Core.Updates.SelfUpdateInstaller.ResolveInstallRoot());
-                foreach (var removed in pruned.Removed) Startup?.Mark("versions.pruned", removed);
             }
             catch (Exception)
             {
@@ -156,7 +142,6 @@ public static class Program
             }
         });
 
-        Startup?.Mark("avalonia.setup", "Avalonia app builder configured");
         // 默认后端为 FUMO 原生内核；--mock 回到脚本化演示会话
         try
         {
@@ -168,7 +153,6 @@ public static class Program
             Console.WriteLine("读取内存优化设置失败：" + error.Message);
         }
         BuildAvaloniaApp(startupOptions).StartWithClassicDesktopLifetime(args);
-        Startup?.Mark("avalonia.exited", "desktop lifetime returned");
     }
 
     // Avalonia configuration, don't remove; also used by visual designer.

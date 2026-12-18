@@ -25,7 +25,6 @@ public sealed class SettingsExtensionsView : UserControl
     private readonly StackPanel _marketplace = new() { Spacing = 0 };
     private readonly StackPanel _group = new() { Spacing = 0 };
     private readonly TextBlock _browserStatus = new() { TextWrapping = TextWrapping.Wrap };
-    private readonly TextBlock _computerStatus = new() { TextWrapping = TextWrapping.Wrap };
     private readonly Border _statusCard;
     private readonly ExtensionDetailView _detail = new();
 
@@ -33,15 +32,12 @@ public sealed class SettingsExtensionsView : UserControl
     {
         _browserStatus.Classes.Add("caption");
         AutomationProperties.SetAutomationId(_browserStatus, "marketplace-browser-use-status");
-        _computerStatus.Classes.Add("caption");
-        AutomationProperties.SetAutomationId(_computerStatus, "marketplace-computer-use-status");
 
         var statusTitle = new TextBlock { Text = "能力解锁状态" };
         statusTitle.Classes.Add("bodyStrong");
         var statusBody = new StackPanel { Spacing = 6 };
         statusBody.Children.Add(statusTitle);
         statusBody.Children.Add(_browserStatus);
-        statusBody.Children.Add(_computerStatus);
         _statusCard = new Border { Child = statusBody, Margin = new Thickness(0, 0, 0, 8) };
         _statusCard.Classes.Add("settingsPanel");
 
@@ -69,7 +65,6 @@ public sealed class SettingsExtensionsView : UserControl
         try
         {
             _browserStatus.Text = vm.BrowserUseStatusText;
-            _computerStatus.Text = vm.ComputerUseStatusText;
 
             _marketplace.IsVisible = vm.ShowMarketplace;
             _group.IsVisible = vm.ShowMarketplaceGroup;

@@ -10,8 +10,10 @@ using Avalonia.Media;
 using Avalonia.Threading;
 using FuFuCode.App.Features.Extensions;
 using FuFuCode.App.Integration;
+using FuFuCode.Core.Backend;
 using FuFuCode.Core.Extensions;
 using FuFuCode.Core.Hosting;
+using FuFuCode.Core.Surfaces;
 
 namespace FuFuCode.App.Views;
 
@@ -31,8 +33,14 @@ internal sealed class DeclarativeSidebarPanelView : UserControl, IWorkspacePage
     private readonly WrapPanel _metricsPanel;
     private readonly StackPanel _linesPanel;
     private readonly WrapPanel _actionsPanel;
+    private readonly StackPanel _astPanel;
+    private readonly Border _scopePill;
+    private readonly TextBlock _scopeBlock;
+    private readonly Button _lockBtn;
+    private readonly Button _unmountBtn;
     private readonly TextBlock _feedbackBlock;
     private readonly CancellationTokenSource _lifetime = new();
+    private string? _projectPath;
     private bool _refreshing;
     private bool _refreshRequested;
     private bool _disposed;
@@ -63,6 +71,40 @@ internal sealed class DeclarativeSidebarPanelView : UserControl, IWorkspacePage
         };
         _badgePill.Classes.Add("badge");
 
+        _scopeBlock = new TextBlock { FontSize = 10.5, VerticalAlignment = VerticalAlignment.Center };
+        _scopeBlock.Classes.Add("caption");
+        _scopePill = new Border
+        {
+            IsVisible = false,
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(6, 1),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = _scopeBlock,
+        };
+        _scopePill.Classes.Add("badge");
+
+        _lockBtn = new Button
+        {
+            IsVisible = false,
+            Content = "未锁",
+            Padding = new Thickness(6, 2),
+            FontSize = 11,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        _lockBtn.Classes.Add("subtle");
+        _lockBtn.Click += (_, _) => ToggleSurfaceLock();
+
+        _unmountBtn = new Button
+        {
+            IsVisible = false,
+            Content = "卸载",
+            Padding = new Thickness(6, 2),
+            FontSize = 11,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        _unmountBtn.Classes.Add("subtle");
+        _unmountBtn.Click += (_, _) => _ = UnmountDynamicSurfaceAsync();
+
         var refreshBtn = new Button
         {
             Content = "刷新",
@@ -77,7 +119,14 @@ internal sealed class DeclarativeSidebarPanelView : UserControl, IWorkspacePage
             Orientation = Orientation.Horizontal,
             Spacing = 6,
             VerticalAlignment = VerticalAlignment.Center,
-            Children = { _titleBlock, _badgePill },
+            Children = { _titleBlock, _badgePill, _scopePill },
+        };
+        var headerRight = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 4,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { _lockBtn, _unmountBtn, refreshBtn },
         };
         var header = new Grid
         {
@@ -85,11 +134,12 @@ internal sealed class DeclarativeSidebarPanelView : UserControl, IWorkspacePage
             Margin = new Thickness(12, 10, 10, 6),
         };
         Grid.SetColumn(headerLeft, 0);
-        Grid.SetColumn(refreshBtn, 1);
+        Grid.SetColumn(headerRight, 1);
         header.Children.Add(headerLeft);
-        header.Children.Add(refreshBtn);
+        header.Children.Add(headerRight);
 
         _metricsPanel = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 6, LineSpacing = 6, Margin = new Thickness(12, 0, 12, 8) };
+        _astPanel = new StackPanel { Spacing = 8, Margin = new Thickness(12, 0, 12, 8), IsVisible = false };
         _linesPanel = new StackPanel { Spacing = 3, Margin = new Thickness(12, 0, 12, 8) };
         _actionsPanel = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 6, LineSpacing = 6, Margin = new Thickness(12, 0, 12, 8) };
         _feedbackBlock = new TextBlock
@@ -102,7 +152,7 @@ internal sealed class DeclarativeSidebarPanelView : UserControl, IWorkspacePage
 
         var bodyStack = new StackPanel
         {
-            Children = { _metricsPanel, _linesPanel, _actionsPanel, _feedbackBlock },
+            Children = { _astPanel, _metricsPanel, _linesPanel, _actionsPanel, _feedbackBlock },
         };
         var scroll = new ScrollViewer
         {
@@ -123,6 +173,7 @@ internal sealed class DeclarativeSidebarPanelView : UserControl, IWorkspacePage
 
         if (_bindings is not null) _bindings.Sidebar.Changed += OnHostStateChanged;
         else _host.SidebarStateChanged += OnHostStateChanged;
+        _host.SurfaceSnapshotChanged += OnHostStateChanged;
         AttachedToVisualTree += (_, _) => _ = RefreshAsync();
         _ = RefreshAsync();
     }
@@ -140,7 +191,11 @@ internal sealed class DeclarativeSidebarPanelView : UserControl, IWorkspacePage
 
     public void Hide() => IsVisible = false;
 
-    public void SetProject(string? projectPath, bool useMock) => _ = RefreshAsync();
+    public void SetProject(string? projectPath, bool useMock)
+    {
+        _projectPath = projectPath;
+        _ = RefreshAsync();
+    }
 
     private void OnHostStateChanged()
     {
@@ -176,6 +231,30 @@ internal sealed class DeclarativeSidebarPanelView : UserControl, IWorkspacePage
                 Dispatcher.UIThread.Post(() =>
                 {
                     if (!_disposed) RenderLocalSnapshot(panel, snap);
+                });
+                return;
+            }
+
+            if (_descriptor.Source == SidebarPanelSource.HostExtension &&
+                !string.IsNullOrWhiteSpace(_descriptor.ExtensionId) &&
+                _descriptor.ExtensionId.StartsWith("surface:", StringComparison.OrdinalIgnoreCase))
+            {
+                var surfaceId = _descriptor.ExtensionId["surface:".Length..];
+                var (spec, surfSnap, _) = _host.ResolveSurface(surfaceId);
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (_disposed) return;
+                    if (spec is null)
+                    {
+                        _scopePill.IsVisible = false;
+                        _lockBtn.IsVisible = false;
+                        _unmountBtn.IsVisible = false;
+                        RenderEmpty("动态表面已卸载或不在当前作用域");
+                    }
+                    else
+                    {
+                        RenderDynamicSurface(spec, surfSnap);
+                    }
                 });
                 return;
             }
@@ -224,6 +303,8 @@ internal sealed class DeclarativeSidebarPanelView : UserControl, IWorkspacePage
 
     private void RenderEmpty(string message)
     {
+        _astPanel.IsVisible = false;
+        _astPanel.Children.Clear();
         _metricsPanel.Children.Clear();
         _linesPanel.Children.Clear();
         _actionsPanel.Children.Clear();
@@ -233,8 +314,107 @@ internal sealed class DeclarativeSidebarPanelView : UserControl, IWorkspacePage
         _linesPanel.Children.Add(text);
     }
 
+    private void RenderDynamicSurface(MetaSurfaceSpec spec, MetaSurfaceSnapshot? snap)
+    {
+        _titleBlock.Text = string.IsNullOrWhiteSpace(spec.Title) ? _descriptor.Title : spec.Title;
+        ApplyBadge(snap?.Badge);
+        _scopeBlock.Text = MetaSurfaceAstRenderer.FormatScopeLabel(spec.Scope);
+        _scopePill.IsVisible = true;
+        UpdateSurfaceLockVisual(spec.Id);
+        _unmountBtn.IsVisible = true;
+
+        _metricsPanel.IsVisible = false;
+        _metricsPanel.Children.Clear();
+        _linesPanel.Children.Clear();
+        _actionsPanel.IsVisible = false;
+        _actionsPanel.Children.Clear();
+
+        if (snap is null)
+        {
+            _astPanel.IsVisible = false;
+            RenderEmpty("正在渲染动态表面…");
+            return;
+        }
+
+        _astPanel.IsVisible = true;
+        MetaSurfaceAstRenderer.Render(
+            this,
+            _astPanel,
+            snap.Nodes,
+            snap.Metrics,
+            snap.Lines,
+            snap.Actions,
+            (actionId, value, values) => ExecuteDynamicSurfaceActionAsync(spec.Id, actionId, value, values));
+
+        if (!string.IsNullOrWhiteSpace(snap.Feedback))
+            ShowFeedback(snap.Feedback);
+    }
+
+    private void UpdateSurfaceLockVisual(string surfaceId)
+    {
+        var lockStore = _host.CreateSurfaceLockStore(_projectPath);
+        var res = lockStore.Resolve("ui.surface." + surfaceId.ToLowerInvariant());
+        _lockBtn.IsVisible = true;
+        _lockBtn.Content = res.IsLocked ? "已锁" : res.IsBounded ? "受限" : "未锁";
+        ToolTip.SetTip(_lockBtn, res.IsLocked
+            ? $"ui.surface.{surfaceId} 已由人类锁定（点击解锁）"
+            : $"点击锁定 ui.surface.{surfaceId}（锁定后模型不可修改）");
+    }
+
+    private void ToggleSurfaceLock()
+    {
+        if (_descriptor.ExtensionId?.StartsWith("surface:", StringComparison.OrdinalIgnoreCase) != true) return;
+        var surfaceId = _descriptor.ExtensionId["surface:".Length..];
+        var lockStore = _host.CreateSurfaceLockStore(_projectPath);
+        var key = "ui.surface." + surfaceId.ToLowerInvariant();
+        var current = lockStore.Resolve(key);
+        lockStore.SetHumanLocked(key, !current.IsLocked);
+        UpdateSurfaceLockVisual(surfaceId);
+        ShowFeedback(!current.IsLocked ? $"已锁定 ui.surface.{surfaceId}" : $"已解锁 ui.surface.{surfaceId}");
+    }
+
+    private async Task UnmountDynamicSurfaceAsync()
+    {
+        if (_descriptor.ExtensionId?.StartsWith("surface:", StringComparison.OrdinalIgnoreCase) != true) return;
+        var surfaceId = _descriptor.ExtensionId["surface:".Length..];
+        var res = await _host.ExecuteSurfaceCommandAsync(new SurfaceCommand
+        {
+            Action = "unmount",
+            Id = surfaceId,
+        }, _lifetime.Token).ConfigureAwait(false);
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!_disposed) ShowFeedback(res.Message);
+        });
+    }
+
+    private async Task ExecuteDynamicSurfaceActionAsync(string surfaceId, string actionId, string? value, string[]? values)
+    {
+        try
+        {
+            var res = await _host.RunSurfaceActionAsync(surfaceId, actionId, value, values, _lifetime.Token).ConfigureAwait(false);
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_disposed) return;
+                ShowFeedback(res.Message);
+                _ = RefreshAsync();
+            });
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (!_disposed) ShowFeedback("执行失败：" + ex.GetBaseException().Message);
+            });
+        }
+    }
+
     private void RenderLocalSnapshot(ExtensionPanel panel, ExtensionPanelSnapshot snap)
     {
+        _astPanel.IsVisible = false;
+        _scopePill.IsVisible = false;
+        _lockBtn.IsVisible = false;
+        _unmountBtn.IsVisible = false;
         _titleBlock.Text = string.IsNullOrWhiteSpace(snap.Title) ? _descriptor.Title : snap.Title;
         ApplyBadge(snap.Badge);
         RenderMetrics(snap.Metrics.Select(m => (m.Label, m.Value)));
@@ -244,6 +424,10 @@ internal sealed class DeclarativeSidebarPanelView : UserControl, IWorkspacePage
 
     private void RenderHostSnapshot(string extensionId, HostExtensionPanelSnapshot snap)
     {
+        _astPanel.IsVisible = false;
+        _scopePill.IsVisible = false;
+        _lockBtn.IsVisible = false;
+        _unmountBtn.IsVisible = false;
         _titleBlock.Text = string.IsNullOrWhiteSpace(snap.Title) ? _descriptor.Title : snap.Title;
         ApplyBadge(snap.Badge);
         RenderMetrics(snap.Metrics.Select(m => (m.Label, m.Value)));
@@ -434,6 +618,7 @@ internal sealed class DeclarativeSidebarPanelView : UserControl, IWorkspacePage
         _disposed = true;
         if (_bindings is not null) _bindings.Sidebar.Changed -= OnHostStateChanged;
         else _host.SidebarStateChanged -= OnHostStateChanged;
+        _host.SurfaceSnapshotChanged -= OnHostStateChanged;
         _lifetime.Cancel();
         _lifetime.Dispose();
     }

@@ -5,6 +5,7 @@
         'FuFuCode.AutoDev.*'
         'FuFuCode.Store.*'
         'FuFuCode.Fumo.*'
+        'FuFuCode.Imaging.*'
         'FuFuReFS.*'
         'Jint.*'
         'Acornima.*'
@@ -27,25 +28,7 @@
             Project = 'ext/browser-use/FuFuCode.Extensions.BrowserUse.csproj'
             Dll = 'FuFuCode.Extensions.BrowserUse.dll'
             StageSubdir = 'ext/agent.browser-use'
-            BundledInNativeSetup = $false
-            AlsoDistZip = $true
-            Keep = @()
-        }
-        @{
-            Id = 'automation.cron'
-            Project = 'ext/cron/FuFuCode.Extensions.CronSchedules.csproj'
-            Dll = 'FuFuCode.Extensions.CronSchedules.dll'
-            StageSubdir = 'ext/automation.cron'
-            BundledInNativeSetup = $false
-            AlsoDistZip = $true
-            Keep = @()
-        }
-        @{
-            Id = 'tool.memory'
-            Project = 'ext/memory/FuFuCode.Extensions.Memory.csproj'
-            Dll = 'FuFuCode.Extensions.Memory.dll'
-            StageSubdir = 'ext/tool.memory'
-            BundledInNativeSetup = $false
+            BundledInNativeSetup = $true
             AlsoDistZip = $true
             Keep = @()
         }
@@ -68,6 +51,15 @@
             Keep = @()
         }
         @{
+            Id = 'tool.antifufu'
+            Project = 'ext/antifufu/FuFuCode.Extensions.AntiFuFu.csproj'
+            Dll = 'FuFuCode.Extensions.AntiFuFu.dll'
+            StageSubdir = 'ext/tool.antifufu'
+            BundledInNativeSetup = $true
+            AlsoDistZip = $true
+            Keep = @()
+        }
+        @{
             Id = 'tool.headless-ui'
             Project = 'ext/headless-ui/FuFuCode.HeadlessUi.csproj'
             Dll = 'FuFuCode.HeadlessUi.dll'
@@ -81,6 +73,17 @@
                 'FuFuCode.HeadlessUi.runtimeconfig.json'
                 'Avalonia.Headless.dll'
             )
+        }
+        @{
+            Id = 'sidebar.sessions'
+            Project = 'ext/sidebar-sessions/Core/FuFuCode.Extensions.SidebarSessions.csproj'
+            Dll = 'FuFuCode.Extensions.SidebarSessions.dll'
+            ExtraProjects = @('ext/sidebar-sessions/Avalonia/FuFuCode.Extensions.SidebarSessions.Avalonia.csproj')
+            ExtraDlls = @('FuFuCode.Extensions.SidebarSessions.Avalonia.dll')
+            StageSubdir = 'ext/sidebar.sessions'
+            BundledInNativeSetup = $true
+            AlsoDistZip = $true
+            Keep = @()
         }
         @{
             Id = 'sidebar.info'
@@ -110,28 +113,10 @@
             Keep = @()
         }
         @{
-            Id = 'sidebar.jobs'
-            Project = 'ext/sidebar-jobs/FuFuCode.Extensions.SidebarJobs.csproj'
-            Dll = 'FuFuCode.Extensions.SidebarJobs.dll'
-            StageSubdir = 'ext/sidebar.jobs'
-            BundledInNativeSetup = $true
-            AlsoDistZip = $true
-            Keep = @()
-        }
-        @{
-            Id = 'workspace.sidechat'
-            Project = 'ext/sidechat/FuFuCode.Extensions.SideChat.csproj'
-            Dll = 'FuFuCode.Extensions.SideChat.dll'
-            StageSubdir = 'ext/workspace.sidechat'
-            BundledInNativeSetup = $false
-            AlsoDistZip = $true
-            Keep = @()
-        }
-        @{
-            Id = 'workspace.notifications'
-            Project = 'ext/notifications/FuFuCode.Extensions.Notifications.csproj'
-            Dll = 'FuFuCode.Extensions.Notifications.dll'
-            StageSubdir = 'ext/workspace.notifications'
+            Id = 'island.token-meter'
+            Project = 'ext/island-token-meter/FuFuCode.Extensions.IslandTokenMeter.csproj'
+            Dll = 'FuFuCode.Extensions.IslandTokenMeter.dll'
+            StageSubdir = 'ext/island.token-meter'
             BundledInNativeSetup = $true
             AlsoDistZip = $true
             Keep = @()

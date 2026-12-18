@@ -17,6 +17,8 @@ internal enum FuiSectionItemKind
     Security,
     /// <summary>统一锁存储 locks.json 中的独立权限锁（例如 session.approval）。</summary>
     Lock,
+    /// <summary>unified surfaces.json 中的模型界面总控设置（ui.sidebar.* / ui.island.* / ui.surface.*）。</summary>
+    SurfaceControl,
     /// <summary>需要专门渲染的动作块（渲染预设、图表扩展、安全动作、配置管理、跳转扩展管理）。</summary>
     Block,
 }
@@ -71,6 +73,11 @@ internal static class FuiSettingsSections
                     .Append(G(FuiTeamSettingsCatalog.SectionTitle))
                     .Concat(FuiTeamSettingsCatalog.Definitions.Select(d => new FuiSectionItem(FuiSectionItemKind.Team, d.Key)))
                     .Concat(Securities(FuiSecuritySettingsCatalog.DispatchDefinitions))
+                    .Append(G("元侧边栏与灵动岛权限"))
+                    .Concat(FuFuCode.Core.Backend.CapabilityRegistry.StaticEntries
+                        .Where(e => e.Kind == FuFuCode.Core.Backend.EntryKind.SurfaceControl)
+                        .OrderBy(e => e.Ui?.Order ?? int.MaxValue)
+                        .Select(e => new FuiSectionItem(FuiSectionItemKind.SurfaceControl, e.Key)))
                     .Append(G("会话权限锁"))
                     .Append(new FuiSectionItem(FuiSectionItemKind.Lock, FuFuCode.Core.Backend.PermissionKeyRegistry.SessionApproval))
                     .ToArray()),

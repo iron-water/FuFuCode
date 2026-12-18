@@ -25,8 +25,6 @@ public partial class MainWindow
     private WorkbenchLayoutState _dockLayout = new();
     private readonly WorkbenchPageRegistry _workbenchPages = new();
     private Features.Plugins.PluginWorkspacePageHost? _pluginPageHost;
-    private ITerminalWorkspacePage? _terminalPage;
-    private bool _terminalPageVisible;
     private readonly Grid _parkedPages = new() { IsVisible = false };
     private IChatSession? _workspaceSession;
     private string? _layoutContext;
@@ -49,8 +47,6 @@ public partial class MainWindow
     private bool _drawerWasVisible;
     private Control? _drawerReturnFocus;
     internal bool IsRightDrawerForTesting { get; private set; }
-    internal ITerminalWorkspacePage? TerminalPageForTesting => _terminalPage;
-    internal bool TerminalPluginAvailableForTesting => _terminalPage is not null;
     internal double RightPreferenceForTesting => _dockLayout.RightWidth;
     internal WorkbenchLayoutState DockLayoutForTesting => _dockLayout;
     internal Control PageForTesting(string id) => _workbenchPages[id].Content;
@@ -158,18 +154,6 @@ public partial class MainWindow
     {
         foreach (var page in _workbenchPages.Values)
             page.WorkspacePage?.SetOccluded(value);
-    }
-
-    private void OnPluginPageStateChanged(object? sender, EventArgs e)
-    {
-        _actions.RefreshCapabilities();
-        if (_terminalPage is null || _terminalPageVisible == _terminalPage.IsVisible) return;
-        _terminalPageVisible = _terminalPage.IsVisible;
-        if (_syncingDockState || FloatingDock.RenderingDockPages) return;
-        var pageId = _terminalPage.PageId;
-        var placed = _dockLayout.Find(pageId) is not null || _dockLayout.FindFloating(pageId) is not null;
-        if (_terminalPageVisible && !placed) Dock.OpenDockPage(pageId, DockZone.Bottom);
-        else if (!_terminalPageVisible && placed) Dock.CloseDockPage(pageId);
     }
 
     private int _dockContentFreezeGeneration;

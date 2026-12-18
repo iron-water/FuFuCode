@@ -4,22 +4,22 @@ internal static class Program
 {
     private static int Main()
     {
-        // 在后台线程跑无头扩展；主线程留给 Avalonia 的 Dispatcher。
+        // 主线程先初始化 Avalonia Dispatcher，再在后台跑无头扩展测试，UI 相关用例回到主线程泵运行。
+        TestUiHost.EnsureInitialized();
         var checks = new Checks();
         var backendResult = Task.Run(async () =>
         {
-            await SidebarPluginsTests.RunAsync(checks);
             await PluginCapabilityTests.RunAsync(checks);
             await PluginDistributionInstallTests.RunAsync(checks);
             await BrowserUseExtensionTests.RunAsync(checks);
-            if (await MemoryTests.RunAsync() != 0) return 1;
             return await ExtensionRuntimeTests.RunAsync();
         }).GetAwaiter().GetResult();
         if (backendResult != 0) return backendResult;
 
-        TestUiHost.EnsureInitialized();
+        TestUiHost.RestoreUiSync();
+        TestUiHost.PumpTask(SidebarPluginsTests.RunAsync(checks));
         HostExtensionDetailTests.Run(checks.Check);
-        Console.WriteLine($"PASS FuFuCode.Extensions.Tests completed ({checks.Passed} capability/sidebar/host checks + memory/runtime suites).");
+        Console.WriteLine($"PASS FuFuCode.Extensions.Tests completed ({checks.Passed} capability/sidebar/host checks + runtime suite).");
         return 0;
     }
 }

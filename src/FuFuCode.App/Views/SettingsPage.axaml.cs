@@ -148,14 +148,14 @@ public partial class SettingsPage : UserControl
 
         object? content = categoryId switch
         {
-            "appearance" or "functions" or "config" or "browser" or "terminal" or "files" => GetOrCreateWorkbenchSections(vm),
+            "appearance" or "functions" or "config" or "browser" => GetOrCreateWorkbenchSections(vm),
             "models" => GetOrCreateSection("models", () => new SettingsModelsView()),
             "network" => GetOrCreateSection("network", () => new SettingsNetworkView()),
             "marketplace" => GetOrCreateSection("extensions", () => new SettingsExtensionsView()),
             "security" => GetOrCreateSecurityCenter(vm),
             "advanced" => GetOrCreateAdvancedSettings(vm),
             "memory" => GetOrCreateMemorySettings(vm),
-            "storage" or "performance" or "perf-monitor" or "notifications" or "background" =>
+            "storage" or "performance" or "notifications" or "background" =>
                 GetOrCreateSection("system", () => new SettingsSystemView()),
             "about" => GetOrCreateAboutView(),
             "shortcuts" => vm.ShortcutsContent,
@@ -185,10 +185,6 @@ public partial class SettingsPage : UserControl
         if (_workbenchSections is null)
         {
             var view = new WorkbenchSectionsView();
-            view.ActionRequested += id =>
-            {
-                if (TopLevel.GetTopLevel(this) is MainWindow window) _ = window.ExecuteWorkbenchActionAsync(id);
-            };
             view.PageRequested += id => _viewModel?.NavigateTo(id);
             if (_notificationDelivery is not null) view.AttachNotificationDelivery(_notificationDelivery);
             if (_browserSettings is not null) view.AttachBrowserSettings(_browserSettings);

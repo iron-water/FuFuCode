@@ -171,7 +171,7 @@ internal sealed partial class HubSession
     }
 
     private void FinishHumanWait(HumanWait wait, bool stopped = false, HostApprovalClosed? decision = null,
-        bool cancelled = false)
+        bool cancelled = false, string? toolOutput = null)
     {
         lock (_gate)
         {
@@ -187,9 +187,58 @@ internal sealed partial class HubSession
             if (_dialogs.Remove(wait.Id) && !_closed)
                 Emit(HostProtocol.Frames.DialogClosed, HostProtocol.ToElement(new HostDialogClosed(wait.Id,
                     Answered: !stopped, Cancelled: cancelled || stopped)));
+            if (!_closed)
+            {
+                var finalStatus = stopped || cancelled
+                    ? FuFuCode.App.Abstractions.ToolCallStatus.Cancelled
+                    : decision?.Approved == true
+                        ? FuFuCode.App.Abstractions.ToolCallStatus.Completed
+                        : FuFuCode.App.Abstractions.ToolCallStatus.Failed;
+                FinalizeSuspendedTimelineLocked(wait.CallId, finalStatus, toolOutput ?? decision?.Message);
+            }
         }
         _services.Teams!.CloseHumanWait(wait.Ticket.TeamId, Info.Id, wait.Approval ? wait.Id : wait.CallId, wait.Approval, stopped);
         _maybeIdle(this);
+    }
+
+    private void FinalizeSuspendedTimelineLocked(string callId, FuFuCode.App.Abstractions.ToolCallStatus status, string? output)
+    {
+        foreach (var entry in _timeline.Timeline)
+        {
+            if (entry.Message is not { IsComplete: false, Role: FuFuCode.App.Abstractions.MessageRole.Assistant } msg)
+                continue;
+            var blocks = msg.Blocks.ToArray();
+            var idx = -1;
+            FuFuCode.App.Abstractions.ToolCallBlock? target = null;
+            for (var i = 0; i < blocks.Length; i++)
+            {
+                if (blocks[i] is FuFuCode.App.Abstractions.ToolCallBlock tc &&
+                    string.Equals(tc.ToolCallId, callId, StringComparison.Ordinal))
+                {
+                    idx = i;
+                    target = tc;
+                    break;
+                }
+            }
+            if (idx < 0 || target is null) continue;
+            var finalOutput = output ?? target.Output;
+            var statusEv = new FuFuCode.App.Abstractions.SessionEvent.ToolCallStatusChanged(
+                msg.Id, idx, callId, status, finalOutput, target.DurationMs);
+            _timeline.Apply(statusEv);
+            Emit(HostProtocol.Frames.Event, HostProtocol.ToElement<FuFuCode.App.Abstractions.SessionEvent>(statusEv));
+            blocks[idx] = target with
+            {
+                Status = status,
+                Output = finalOutput,
+                IsErrorOutput = status == FuFuCode.App.Abstractions.ToolCallStatus.Failed,
+            };
+            var finishedEv = new FuFuCode.App.Abstractions.SessionEvent.MessageFinished(
+                msg.Id, msg with { Blocks = blocks, IsComplete = true }, msg.CumulativeUsage);
+            _timeline.Apply(finishedEv);
+            Emit(HostProtocol.Frames.Event, HostProtocol.ToElement<FuFuCode.App.Abstractions.SessionEvent>(finishedEv));
+            _timeline.Flush();
+            break;
+        }
     }
 
     private async Task RespondHumanDialogAsync(HumanWait wait, HostDialogArgs args, CancellationToken token)

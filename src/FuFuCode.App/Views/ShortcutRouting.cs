@@ -66,9 +66,6 @@ internal sealed class ShortcutRouting(IMainWindowShell shell)
     internal bool RouteConfiguredShortcut(KeyEventArgs e, Control? focused)
     {
         if (Manager is null) return false;
-        if (_shell.TerminalPage is { } terminalPage &&
-            (ReferenceEquals(focused, terminalPage.View) || focused?.GetVisualAncestors().Any(x => ReferenceEquals(x, terminalPage.View)) == true))
-            return TryScope(ShortcutScope.Terminal);
         if (focused is TextBox && TryScope(ShortcutScope.Editor)) return true;
         if (_shell.WorkbenchPages.ContainsKey("browser"))
         {
@@ -85,8 +82,6 @@ internal sealed class ShortcutRouting(IMainWindowShell shell)
             var candidates = Actions.Where(action => action.Scope == scope &&
                 Manager.EffectiveGestures(action).Any(gesture => gesture.Key == e.Key && gesture.Modifiers == e.KeyModifiers)).ToArray();
             if (candidates.Length == 0) return false;
-            if (candidates.Length == 1 && candidates[0].Id == "terminal.copy-or-interrupt" && focused is TextBox text &&
-                (!ReferenceEquals(text, _shell.TerminalPage?.CommandInput) || !string.IsNullOrEmpty(text.SelectedText))) return false;
             if (candidates.Length > 1)
             {
                 _shell.ViewModel?.Timeline.AddNotification("快捷键冲突，请在设置中修改：" + string.Join("、", candidates.Select(action => action.Title)));

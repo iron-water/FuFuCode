@@ -29,7 +29,9 @@ public static class NativeSessionFactory
         string? persistFilePath = null, string? apiKey = null,
         bool supportsImages = true, SkillRegistry? skills = null, McpManager? mcp = null,
         KernelHost? host = null, Func<bool>? projectTrusted = null,
-        Extensions.ExtensionRuntime? extensions = null)
+        Extensions.ExtensionRuntime? extensions = null,
+        Extensions.ISidebarPanelRegistry? sidebarPanels = null,
+        Surfaces.ISurfaceController? surfaces = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
         // run_command 的默认 shell、超时等高级设置按存储实时读取。
@@ -106,8 +108,23 @@ public static class NativeSessionFactory
             projectTrusted: projectTrusted) { AgentGrantsProvider = CurrentGrants, TeamIdProvider = SharedScriptTeam };
         PureCSharpAgentEngine? activeEngine = null;
         NativeCSharpChatSession? activeChat = null;
+        var effectiveSessionId = string.IsNullOrWhiteSpace(sessionId) ? agent.MemberId : sessionId!;
         var lockStore = new PermissionLockStore(settings.DataRoot, projectRoot);
         var sessionLocks = new SessionLockTracker(log);
+        var effectiveSurfaceStore = (surfaces as Surfaces.LocalSurfaceController)?.Store ?? new Surfaces.SurfaceStore(settings.DataRoot);
+        var ownsLocalSurfaces = surfaces is null;
+        var dynamicSources = new List<IEntrySource>
+        {
+            effectiveSurfaceStore.AsEntrySource(() => projectRoot, () => activeChat?.SessionId ?? effectiveSessionId),
+        };
+        if (extensions is not null) dynamicSources.Add(new ExtensionEntrySource(extensions));
+        if (sidebarPanels is not null) dynamicSources.Add(new SidebarPanelEntrySource(sidebarPanels));
+        var effectiveSurfaces = surfaces ?? new Surfaces.LocalSurfaceController(
+            effectiveSurfaceStore,
+            lockStore,
+            projectTrusted,
+            () => authority.Effective,
+            sidebarPanels is null ? null : () => sidebarPanels.All);
         var governance = new PermissionCatalogService(
             settings,
             evaluator.Store,
@@ -122,7 +139,30 @@ public static class NativeSessionFactory
             },
             locks: lockStore,
             sessionLocks: sessionLocks,
-            isPlanMode: () => activeEngine?.Mode == PermissionMode.Plan);
+            isPlanMode: () => activeEngine?.Mode == PermissionMode.Plan,
+            dynamicSources: dynamicSources);
+        var surfaceTool = SurfaceCapability.For(effectiveSurfaces, () =>
+        {
+            var controls = effectiveSurfaceStore.LoadControls();
+            return new Surfaces.SurfaceEvalContext(
+                activeChat?.SessionId ?? effectiveSessionId,
+                projectRoot,
+                key => key switch
+                {
+                    "session.id" => activeChat?.SessionId ?? effectiveSessionId,
+                    "model.current" => activeChat?.CurrentModel ?? modelId,
+                    "thinking.level" => activeChat?.ThinkingLevel ?? settings.Current.ThinkingLevel,
+                    "approval.level" => host.Permissions.Level.ToString(),
+                    "execution.mode" => activeChat?.ExecutionMode,
+                    "workspace.root" => workspaceRoot,
+                    "project.root" => projectRoot,
+                    "project.trusted" => projectTrusted?.Invoke().ToString().ToLowerInvariant() ?? "false",
+                    _ => null,
+                },
+                AllowNativeCSharp: controls.NativeCompile &&
+                                    (projectTrusted?.Invoke() ?? true) &&
+                                    authority.Effective.HasFlag(ModelGrant.SessionCSharp));
+        });
         var kernelTool = KernelCapability.For(
             log,
             permissions: host.Permissions,
@@ -227,6 +267,7 @@ public static class NativeSessionFactory
         IEnumerable<Capability> BaseRoutes()
         {
             yield return kernelTool;
+            yield return Materialized(surfaceTool, SurfaceCapability.IsReadOnlyCall);
             yield return Materialized(scripts.Tool(), ScriptCatalog.IsReadOnlyCall);
             foreach (var script in scripts.Capabilities) yield return Materialized(script);
             foreach (var c in builtin.Capabilities) yield return c;
@@ -339,6 +380,9 @@ public static class NativeSessionFactory
 
         if (!string.IsNullOrWhiteSpace(current.ThinkingLevel) && current.ThinkingLevel != "off")
             chat.SetThinkingLevel(current.ThinkingLevel);
+
+        if (ownsLocalSurfaces)
+            chat.RegisterDisposeAction(() => effectiveSurfaceStore.ClearSession(chat.SessionId));
 
         return chat;
     }

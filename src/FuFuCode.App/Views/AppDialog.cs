@@ -89,37 +89,7 @@ internal static class AppDialog
     public static Control Body(Control content) =>
         new Border { Margin = new Thickness(24, 4, 24, 16), Child = content };
 
-    /// <summary>字段标题 + 控件 + 说明。</summary>
-    public static Control Field(string label, Control control, string? description = null)
-    {
-        // 对话框输入框统一使用设置行的内嵌底色，避免深色主题下默认黑底与卡片脱节。
-        if (control is TextBox textBox && !textBox.Classes.Contains("dialogInput"))
-            textBox.Classes.Add("dialogInput");
-        var stack = new StackPanel { Spacing = 6 };
-        stack.Children.Add(new TextBlock { Text = label, Classes = { "settingsRowTitle" } });
-        stack.Children.Add(control);
-        if (description is not null)
-        {
-            stack.Children.Add(new TextBlock
-            {
-                Text = description, Classes = { "caption" }, TextWrapping = TextWrapping.Wrap,
-            });
-        }
-        return stack;
-    }
-
     /// <summary>设置卡片容器。</summary>
     public static Control Card(Control content) =>
         new Border { Classes = { "settingsPanel" }, Child = content };
-
-    /// <summary>错误提示行（默认隐藏）。</summary>
-    public static TextBlock ErrorText()
-    {
-        var error = new TextBlock
-        {
-            TextWrapping = TextWrapping.Wrap, IsVisible = false, Classes = { "caption" },
-        };
-        error.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("AppCriticalForeground"));
-        return error;
-    }
 }

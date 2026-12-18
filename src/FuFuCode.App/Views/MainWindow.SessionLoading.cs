@@ -16,9 +16,6 @@ public partial class MainWindow
             var vm = _vm!;
             var snapshot = await Task.Run(host.CurrentTranscriptSnapshot, _bootstrapCts.Token);
             await vm.Timeline.LoadLiveHistoryAsync(snapshot, _bootstrapCts.Token);
-            // 用量/上下文面板也必须读同一完整历史，不能因为异步加载而显示空快照。
-            await Task.Run(() => Performance.Wiring?.AttachSession(host.Chat, host.Current.Session.Name ?? host.Current.Session.Id,
-                host.Chat.CurrentModel, snapshot.Messages, host.Current.Session.Id));
             await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
         }
         finally { NavigationProgress.IsVisible = _navigationPending || _switching; }

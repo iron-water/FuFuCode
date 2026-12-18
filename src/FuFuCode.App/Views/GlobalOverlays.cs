@@ -72,25 +72,10 @@ internal sealed class GlobalOverlays(IMainWindowShell shell)
         _shell.Actions.ExecutionFailed += message => _shell.ViewModel?.Timeline.AddNotification("动作失败：" + message);
 
         string? SessionUnavailable() => _shell.ViewModel is null ? "会话尚未就绪" : null;
-        string? WorkAreaUnavailable() => _shell.ViewModel is null ? "会话尚未就绪" : _shell.ViewModel.IsSettingsPage ? "返回工作区后可使用" : null;
         _shell.Register("commands", "命令面板", "全局", "Ctrl+K / Ctrl+Shift+P", "搜索动作、会话与设置；输入框斜杠命令仍归 composer", () => { if (_overlayKind == "commands") CloseGlobalOverlay("commands"); else { OpenGlobalOverlay("commands"); Palette.Open(); } return Task.CompletedTask; });
         _shell.Register("settings", "设置", "全局", "", "切换设置与工作区", () => _shell.NavigateWorkspaceAsync(_shell.ViewModel?.IsSettingsPage == true ? _shell.SettingsReturnPage : AppPage.Settings), SessionUnavailable);
         _shell.Register("chat", "返回对话", "导航", "", "返回当前会话", () => _shell.NavigateWorkspaceAsync(AppPage.Chat), SessionUnavailable);
         _shell.Register("extensions", "扩展", "导航", "", "管理已安装的扩展", _shell.OpenExtensionMarketAsync, SessionUnavailable);
-        _shell.Register("terminal", "交互终端", "工作区", "Ctrl+J", "独立于 Agent RPC 的项目终端（终端扩展提供）",
-            () => { if (_shell.TerminalPage is { } page) _shell.OpenDockPage(page.PageId, DockZone.Bottom); return Task.CompletedTask; },
-            () => _shell.TerminalPage is null ? "未安装或未启用交互终端扩展" : WorkAreaUnavailable(), hideWhenUnavailable: true);
-        string? TerminalMissing() => _shell.TerminalPage is null ? "未安装或未启用交互终端扩展" : _shell.TerminalPage.HasTabs ? null : "请先打开终端";
-        _shell.Register("terminal.copy", "复制终端选区", "终端", "", "复制固定输出快照中的选择，退出后仍可用", () => _shell.TerminalPage?.CopySelectionAsync() ?? Task.CompletedTask,
-            () => _shell.TerminalPage?.HasOutputSelection == true ? null : "请先选择终端输出");
-        _shell.Register("terminal.paste", "粘贴到终端草稿", "终端", "", "保留草稿并追加剪贴板；需显式运行，绝不自动发送", () => _shell.TerminalPage?.PasteToDraftAsync() ?? Task.CompletedTask, TerminalMissing);
-        _shell.Register("terminal.find", "查找终端输出", "终端", "", "在当前终端有界输出中查找", () => { _shell.TerminalPage?.FindOutput(); return Task.CompletedTask; }, TerminalMissing);
-        _shell.Register("terminal.bottom", "终端返回底部", "终端", "", "恢复跟随当前终端输出", () => { _shell.TerminalPage?.ReturnToBottom(); return Task.CompletedTask; }, TerminalMissing);
-        _shell.Register("terminal.copy-or-interrupt", "终端复制或中断", "终端", "", "输出有选区时复制，否则中断；命令框文字选择由编辑器复制", () => _shell.TerminalPage?.CopyOrInterruptAsync() ?? Task.CompletedTask, TerminalMissing);
-        _shell.Register("terminal.interrupt", "中断终端命令", "终端", "", "中断当前终端的 shell 命令", () => { _shell.TerminalPage?.Interrupt(); return Task.CompletedTask; },
-            () => _shell.TerminalPage?.HasRunningTab == true ? null : "没有运行中的终端");
-        _shell.Register("terminal.new", "新建终端", "终端", "", "在当前项目新增独立终端", () => { if (_shell.TerminalPage is { } page) { page.CreateTerminal(); _shell.OpenDockPage(page.PageId, DockZone.Bottom); } return Task.CompletedTask; },
-            () => _shell.TerminalPage is null ? "未安装或未启用交互终端扩展" : null);
         _shell.Register("workspace.mode", "切换对话 / 协作拓扑", "Labmen", "F6", "在对话与协作拓扑间切换",
             () => _shell.NavigateWorkspaceAsync(_shell.ViewModel?.CurrentPage == AppPage.Topology ? AppPage.Chat : AppPage.Topology),
             SessionUnavailable, hideWhenUnavailable: true);
@@ -104,18 +89,22 @@ internal sealed class GlobalOverlays(IMainWindowShell shell)
 
 
     /// <summary>搜索与恢复直接按持久索引定位，不依赖当前页或会话树。只在打开面板时取一次快照。</summary>
+    /// <remarks>注意力模型：默认只列「已经交流过的人类对话串」（空会话 / 无人类输入的团队成员 / 未继续的 fork 不占位）。</remarks>
     private IReadOnlyList<CommandPaletteItemViewModel> PaletteSessions()
     {
         if (_shell.Host is not { HasLiveSession: true } host) return [];
-        var metadata = host.Manager.Metadata;
-        var projects = metadata.ListProjects().ToDictionary(p => p.Id, p => p.Path);
-        return metadata.ListAllSessions()
-            .Select(item => new CommandPaletteItemViewModel(
-                item.Id, FuFuCode.Core.SessionTitles.Display(item), "对话",
-                $"{projects.GetValueOrDefault(item.ProjectId)} · {item.LastOpened.LocalDateTime:MM-dd HH:mm}", string.Empty,
+        var currentProjectId = host.Current.Session.ProjectId;
+        var currentSessionId = host.Current.Session.Id;
+        var cards = FuFuCode.Core.SessionAttentionCatalog.Load(
+            host.Manager.Layout, host.Manager.Metadata, currentProjectId, currentSessionId);
+        return FuFuCode.Core.SessionAttentionCatalog
+            .OrderForAttention(cards.Where(card => card.Resumable), currentSessionId)
+            .Select(card => new CommandPaletteItemViewModel(
+                card.Record.Id, FuFuCode.Core.SessionTitles.Display(card.Record), "对话",
+                $"{card.Project.Path} · {card.Record.LastOpened.LocalDateTime:MM-dd HH:mm}", string.Empty,
                 null, false, false, CommandPaletteItemKind.Session)
             {
-                SearchText = "--resume " + item.Id + " 恢复会话",
+                SearchText = "--resume " + card.Record.Id + " 恢复会话",
             })
             .ToArray();
     }

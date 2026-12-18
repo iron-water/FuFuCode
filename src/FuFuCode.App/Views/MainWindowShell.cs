@@ -20,7 +20,6 @@ using Avalonia;
 using FuFuCode.App.Abstractions;
 using FuFuCode.App.Features.Extensions;
 using FuFuCode.App.Features.ExternalBrowser;
-using FuFuCode.App.Features.Performance;
 using FuFuCode.App.Features.Plugins;
 using FuFuCode.App.Features.SettingsExperience;
 using FuFuCode.App.Features.Shortcuts;
@@ -58,12 +57,10 @@ internal interface IMainWindowShell
 {
     AppActionRegistry Actions { get; }
     string? ActiveScheduledId { get; }
-    ISpeechService? ActiveSpeech { get; }
     bool AnimateNextLayout { get; set; }
     CustomizationModule Appearance { get; }
     void ApplyWorkspaceLayout(bool snap = false);
     Task<ProjectTrustDecision?> AskTrustAsync(ProjectTrustStatus status);
-    void AttachComputerCursorOverlay();
     Task AttachRealSessionLoadedAsync(bool preservePage = false);
     void AttachWorkspaceContext(MainViewModel vm);
     List<RealSessionHost> BackgroundHosts { get; }
@@ -114,7 +111,6 @@ internal interface IMainWindowShell
     void HideStartupOverlay();
     RealSessionHost? Host { get; set; }
     string? IdleReal();
-    void InitializePerformance(string dataRoot);
     bool IsClosed { get; }
     bool IsRightDrawerForTesting { get; set; }
     bool IsShortcutCompositionActive();
@@ -138,7 +134,6 @@ internal interface IMainWindowShell
     NotificationCenterViewModel Notifications { get; }
     Views.NotificationCenterView NotificationsView { get; }
     void OnCustomizedTurnSettled(MainViewModel vm);
-    void OnPluginPageStateChanged(object? sender, EventArgs e);
     void OpenDockPage(string id, DockZone target);
     Task OpenExtensionMarketAsync();
     Task OpenProjectAsync();
@@ -147,7 +142,6 @@ internal interface IMainWindowShell
     MainWindow Owner { get; }
     TransitioningContentControl PageHost { get; }
     Grid ParkedPages { get; }
-    PerfHostWiring? PerfWiring { get; }
     Features.Plugins.PluginWorkspacePageHost? PluginPageHost { get; set; }
     PluginPagesModule PluginPages { get; }
     void PruneDockLayout();
@@ -183,13 +177,10 @@ internal interface IMainWindowShell
     Task ShowAuthenticationAsync();
     Task ShowKernelTimelineAsync();
     Task ShowSchedulesAsync();
-    Task ShowSpeechSettingsAsync();
     Task ShowTextAsync(string title, string text);
     SideChatModule SideChat { get; }
     ExtensionUiDialogHost? SideDialogHost { get; }
     Border SidebarBorder { get; }
-    ISpeechService Speech { get; }
-    bool SpeechInstalled { get; }
     StartupScreen Startup { get; }
     Image StartupArt { get; }
     Border StartupCard { get; }
@@ -203,14 +194,11 @@ internal interface IMainWindowShell
     TextBlock StartupText { get; }
     Task SwitchProjectAsync(string path);
     Task SwitchSessionAsync(string? sessionId);
+    Task RenameSessionAsync(string name);
     bool Switching { get; set; }
-    void SyncPerformanceSettings();
-    void SyncSpeechService();
     void SynchronizeAuxiliaryPageVisibility();
     bool SyncingDockState { get; set; }
     Border TerminalBorder { get; }
-    ITerminalWorkspacePage? TerminalPage { get; set; }
-    bool TerminalPageVisible { get; set; }
     DeadZoneGridSplitter TerminalSplitter { get; }
     void ToggleDock(DockZone zone);
     TrayIntegration Tray { get; }

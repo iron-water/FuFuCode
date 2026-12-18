@@ -106,6 +106,12 @@ public sealed record SidebarSessionSnapshot
     public int FailedExtensionCount { get; init; }
     public string? SettingsLoadIssue { get; init; }
     public bool CanInspectContext { get; init; }
+    public string? OutcomeText { get; init; }
+    public bool WaitingForApproval { get; init; }
+    public bool Failed { get; init; }
+    public string? BranchName { get; init; }
+    public string? BackendId { get; init; }
+    public string? BackendName { get; init; }
 
     public static SidebarSessionSnapshot Empty { get; } = new();
 }

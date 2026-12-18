@@ -2,11 +2,17 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using Avalonia;
+using Avalonia.Controls;
 using FuFuCode.App.Features.SettingsExperience;
 using FuFuCode.App.Infrastructure;
 using FuFuCode.App.Integration;
 using FuFuCode.App.ViewModels;
+using FuFuCode.App.Views;
+using FuFuCode.Core;
+using FuFuCode.Core.Backend;
 using FuFuCode.Core.Extensions;
+using FuFuCode.Core.Surfaces;
 
 namespace FuFuCode.App.Tests;
 
@@ -75,29 +81,27 @@ internal static class SettingsTests
             }.Normalize();
             Check(illegal.Promoted.SequenceEqual(new[] { "notifications" }) && illegal.Demoted.SequenceEqual(new[] { "browser" }),
                 "规范化丢弃跨层级与重复/未知条目");
-            var legacy = new SettingsNavPreference { Promoted = ["performance"] }.Normalize();
-            Check(legacy.Promoted.SequenceEqual(new[] { "perf-monitor" }) &&
-                  SettingsNavCatalog.TierOf("performance") == SettingsNavTier.Basic,
-                "「性能」旧 id performance 的升级偏好迁到 perf-monitor；performance 归「性能与内存」");
+            Check(SettingsNavCatalog.TierOf("performance") == SettingsNavTier.Basic,
+                "performance 归「性能与内存」基础类");
 
             var storeRoot = Path.Combine(root, "store");
             var store = new SettingsNavPreferenceStore(storeRoot);
             Check(store.IsPersistent && store.Current == SettingsNavPreference.Empty, "首次加载为空偏好");
-            store.Save(new SettingsNavPreference { Promoted = ["notifications", "perf-monitor"], Demoted = ["browser"] });
+            store.Save(new SettingsNavPreference { Promoted = ["notifications", "functions"], Demoted = ["browser"] });
             var preferenceFile = Path.Combine(storeRoot, SettingsNavPreferenceStore.FileName);
             Check(File.Exists(preferenceFile), "偏好写入 settings-nav.json");
             Check(File.ReadAllText(preferenceFile).Contains("notifications", StringComparison.Ordinal),
                 "落盘内容包含升级条目");
             var reloaded = new SettingsNavPreferenceStore(storeRoot);
-            Check(reloaded.Current.Promoted.SequenceEqual(new[] { "notifications", "perf-monitor" }) &&
+            Check(reloaded.Current.Promoted.SequenceEqual(new[] { "notifications", "functions" }) &&
                   reloaded.Current.Demoted.SequenceEqual(new[] { "browser" }),
                 "重新加载恢复升降级偏好");
 
             Check(SettingsNavCatalog.All.Where(d => reloaded.Current.EffectiveTier(d.Id) == SettingsNavTier.Features).Select(i => i.Id)
-                      .SequenceEqual(new[] { "marketplace", "terminal", "files", "notifications", "perf-monitor" }),
+                      .SequenceEqual(new[] { "marketplace", "notifications", "functions" }),
                 "升级的小功能并入大功能组");
             Check(SettingsNavCatalog.All.Where(d => reloaded.Current.EffectiveTier(d.Id) == SettingsNavTier.Other).Select(i => i.Id)
-                      .SequenceEqual(new[] { "browser", "background", "config", "functions", "memory" }),
+                      .SequenceEqual(new[] { "browser", "background", "config", "memory" }),
                 "降级的大功能收纳进其他组");
 
             // VM 层：命令写盘后新实例恢复同一层级。
@@ -127,9 +131,9 @@ internal static class SettingsTests
             demoteVm.AttachNavPreference(Path.Combine(root, "vm-demote"));
             Check(!demoteVm.Categories.Any(c => c.Id == "automation") && !demoteVm.OtherHubItems.Any(c => c.Id == "automation"),
                 "已退役的工作模式不出现在设置中");
-            demoteVm.ToggleNavTierCommand.Execute(demoteVm.Categories.Single(c => c.Id == "terminal"));
-            Check(!demoteVm.Categories.Any(c => c.Id == "terminal") &&
-                  demoteVm.OtherHubItems.Single(c => c.Id == "terminal").Tier == SettingsNavTier.Other,
+            demoteVm.ToggleNavTierCommand.Execute(demoteVm.Categories.Single(c => c.Id == "browser"));
+            Check(!demoteVm.Categories.Any(c => c.Id == "browser") &&
+                  demoteVm.OtherHubItems.Single(c => c.Id == "browser").Tier == SettingsNavTier.Other,
                 "大功能降级命令把条目收纳进其他");
             demoteVm.ToggleNavTierCommand.Execute(demoteVm.Categories.Single(c => c.Id == "appearance"));
             Check(demoteVm.Categories.Single(c => c.Id == "appearance").Tier == SettingsNavTier.Basic,
@@ -145,7 +149,7 @@ internal static class SettingsTests
             var eventStore = new SettingsNavPreferenceStore(eventRoot);
             var changedEvents = 0;
             eventStore.Changed += _ => changedEvents++;
-            eventStore.Save(new SettingsNavPreference { Demoted = ["terminal"] });
+            eventStore.Save(new SettingsNavPreference { Demoted = ["marketplace"] });
             Check(changedEvents == 1, "保存偏好触发 Changed（侧栏据此重排）");
             File.WriteAllText(Path.Combine(eventRoot, SettingsNavPreferenceStore.FileName),
                 """{"version":1,"promoted":[],"demoted":["browser"]}""");
@@ -156,37 +160,37 @@ internal static class SettingsTests
             var externalRoot = Path.Combine(root, "vm-external");
             Directory.CreateDirectory(externalRoot);
             var externalNav = Path.Combine(externalRoot, SettingsNavPreferenceStore.FileName);
-            File.WriteAllText(externalNav, """{"version":1,"promoted":[],"demoted":["terminal"]}""");
+            File.WriteAllText(externalNav, """{"version":1,"promoted":[],"demoted":["browser"]}""");
             var externalVm = new SettingsPageViewModel();
             externalVm.AttachNavPreference(externalRoot);
-            Check(externalVm.FilteredCategories.All(c => c.Id != "terminal") &&
-                  externalVm.OtherHubItems.Any(c => c.Id == "terminal"),
-                "外部设定的收纳在 Attach 后立即生效（一级侧栏不再列终端）");
+            Check(externalVm.FilteredCategories.All(c => c.Id != "browser") &&
+                  externalVm.OtherHubItems.Any(c => c.Id == "browser"),
+                "外部设定的收纳在 Attach 后立即生效（一级侧栏不再列浏览器）");
 
             // 运行中另一个实例/手工编辑改盘：进入设置页重读即自愈，不用重启应用。
-            File.WriteAllText(externalNav, """{"version":1,"promoted":[],"demoted":["terminal","browser"]}""");
+            File.WriteAllText(externalNav, """{"version":1,"promoted":[],"demoted":["browser","marketplace"]}""");
             externalVm.RefreshNavPreference();
-            Check(externalVm.FilteredCategories.All(c => c.Id is not ("terminal" or "browser")) &&
-                  externalVm.OtherHubItems.Any(c => c.Id == "browser"),
+            Check(externalVm.FilteredCategories.All(c => c.Id is not ("browser" or "marketplace")) &&
+                  externalVm.OtherHubItems.Any(c => c.Id == "marketplace"),
                 "进入设置页重读偏好后新增的收纳立即生效");
 
             // settings-nav.json 会被扫描器/备份/另一实例短暂独占：读不到时不能把侧栏弹回平铺。
             using (var hold = new FileStream(externalNav, FileMode.Open, FileAccess.Read, FileShare.None))
             {
                 externalVm.RefreshNavPreference();
-                Check(externalVm.FilteredCategories.All(c => c.Id is not ("terminal" or "browser")) &&
-                      externalVm.OtherHubItems.Any(c => c.Id == "terminal"),
+                Check(externalVm.FilteredCategories.All(c => c.Id is not ("browser" or "marketplace")) &&
+                      externalVm.OtherHubItems.Any(c => c.Id == "browser"),
                     "偏好文件被占用时沿用上次成功的偏好，不把收纳条目弹回一级侧栏");
                 Check(externalVm.NavPreference.Demoted.Count == 2, "占用期间内存偏好保持完整");
             }
             externalVm.RefreshNavPreference();
-            Check(externalVm.FilteredCategories.All(c => c.Id is not ("terminal" or "browser")),
+            Check(externalVm.FilteredCategories.All(c => c.Id is not ("browser" or "marketplace")),
                 "占用解除后重读不改变已有收纳");
 
             // 连进程启动时主文件就被占用：用上次成功的快照兜底，而不是把侧栏弹回平铺。
             var lastGoodRoot = Path.Combine(root, "store-lastgood");
             var lastGoodStore = new SettingsNavPreferenceStore(lastGoodRoot);
-            lastGoodStore.Save(new SettingsNavPreference { Demoted = ["terminal", "browser"] });
+            lastGoodStore.Save(new SettingsNavPreference { Demoted = ["browser", "marketplace"] });
             Check(File.Exists(Path.Combine(lastGoodRoot, SettingsNavPreferenceStore.LastGoodFileName)),
                 "成功读取/保存后写侧栏兜底快照");
             using (var startupLock = new FileStream(Path.Combine(lastGoodRoot, SettingsNavPreferenceStore.FileName),
@@ -195,7 +199,7 @@ internal static class SettingsTests
                 var startupLocked = new SettingsNavPreferenceStore(lastGoodRoot);
                 Check(startupLocked.UsedLastGood && startupLocked.LastLoadError is not null,
                     "启动时主文件被占用会标记回退到兜底快照");
-                Check(startupLocked.Current.Demoted.SequenceEqual(new[] { "terminal", "browser" }),
+                Check(startupLocked.Current.Demoted.SequenceEqual(new[] { "browser", "marketplace" }),
                     "启动时主文件被占用也从兜底快照恢复收纳，不显示成全部一级");
             }
 
@@ -232,9 +236,9 @@ internal static class SettingsTests
                 .Where(item => SettingsNavLayout.Matches(item, term)).Select(item => item.Id).ToArray();
             Check(Matches("proxy").SequenceEqual(new[] { "network" }),
                 "搜索命中基础类条目");
-            // 高级页的 FUMO 命令解释器设置同样以 shell 为关键词，跨层级同时命中。
-            Check(Matches("shell").SequenceEqual(new[] { "advanced", "terminal" }), "搜索命中大功能条目");
-            Check(Matches("trace").SequenceEqual(new[] { "perf-monitor" }), "搜索命中其他类小功能");
+            // 高级页的 FUMO 命令解释器设置以 shell 为关键词命中基础类；App 侧已屏蔽 terminal。
+            Check(Matches("shell").SequenceEqual(new[] { "advanced" }), "搜索命中高级页的命令解释器条目");
+            Check(Matches("tray").SequenceEqual(new[] { "background" }), "搜索命中其他类小功能");
             Check(Matches("MEMORY.md").SequenceEqual(new[] { "memory" }), "搜索命中记忆设置");
             Check(Matches("不存在的关键词").Length == 0, "无命中时不输出任何条目");
 
@@ -253,7 +257,7 @@ internal static class SettingsTests
             Check(searchVm.Categories.Any(c => c.Id == "appearance") &&
                   searchVm.OtherHubItems.Any(c => c.Id == "functions"),
                 "侧栏一级包含外观，「其他」包含会话与消息");
-            searchVm.SelectCategory("terminal");
+            searchVm.SelectCategory("browser");
             searchVm.NavigateTo("marketplace");
             Check(searchVm.SelectedCategory?.Id == "marketplace" && searchVm.CurrentPageId.Length == 0,
                 "功能状态页可跳到一级分类");
@@ -286,9 +290,9 @@ internal static class SettingsTests
             Check(WorkbenchActionDefaults.Placement("status.duration").Position == UiActionPosition.StatusRight &&
                   WorkbenchActionDefaults.Placement("status.branch").Position == UiActionPosition.StatusRight,
                 "状态栏默认包含用时与分支指标");
-            Check(WorkbenchActionDefaults.ExplicitIcon("terminal.paste") == "ClipboardPaste" &&
+            Check(WorkbenchActionDefaults.ExplicitIcon("browser.new-tab") == "Add" &&
                   WorkbenchActionDefaults.ExplicitIcon("browser.focus-address") == "Edit",
-                "动作图标显式映射覆盖终端与浏览器细分动作");
+                "动作图标显式映射覆盖浏览器细分动作");
 
             var pluginLayout = new WorkbenchLayoutState();
             Check(pluginLayout.Hidden[DockZone.Left] && pluginLayout.Pages[DockZone.Left].Count == 0 &&
@@ -303,9 +307,12 @@ internal static class SettingsTests
                 "ui.json 解析不会丢弃插件页布局");
 
             var editStore = new WorkbenchAppearanceStore(Path.Combine(root, "layout-edit"));
-            var editVm = new WorkbenchCustomizationViewModel(editStore);
-            editVm.EditLayout(l => { l.Move("files", DockZone.Right); });
-            Check(editStore.Current.Layout?.Find("files") == DockZone.Right,
+            var editVm = new WorkbenchCustomizationViewModel(editStore)
+            {
+                PageCatalog = () => [new("sessions", "会话")],
+            };
+            editVm.EditLayout(l => { l.Move("sessions", DockZone.Right); });
+            Check(editStore.Current.Layout?.Find("sessions") == DockZone.Right,
                 "设置页布局编辑写入真实 ui.json 状态");
 
             // ================= 4.2 Fluent 暗色三档底色 =================
@@ -416,6 +423,130 @@ internal static class SettingsTests
                   persistedLocks.IsLocked("fumo.shell"),
                 "ResetKernelPolicies 恢复 ModelGrant.All 开放默认且保留 locks.json 既有锁（L-03）");
 
+            // P1-P5: ui.* 表面总控持久化与动态表面节点共存 + SessionIsland 模块化卡片/胶囊/动作磁贴无痛渲染
+            var surfaceRoot = Path.Combine(root, "island-surface-test");
+            var projectRoot = Path.Combine(root, "island-project");
+            Directory.CreateDirectory(surfaceRoot);
+            Directory.CreateDirectory(projectRoot);
+            var surfaceStore = new SurfaceStore(advDataRoot);
+            surfaceStore.UpsertSurface(new MetaSurfaceSpec
+            {
+                Id = "keep-me",
+                Title = "保留全局卡",
+                Target = SurfaceTarget.SidebarRight,
+                Scope = SurfaceScope.Global,
+                Language = "json",
+                Source = """{"nodes":[{"kind":"text","text":"kept"}]}""",
+            }, null, projectRoot);
+            advVm.SetSurfaceControl(CapabilityRegistry.UiIslandChip, System.Text.Json.JsonSerializer.SerializeToElement(false));
+            var afterCtrlUpdate = surfaceStore.ListSurfaces(projectRoot);
+            Check(!SurfaceControlsFile.Load(advDataRoot).IslandChip &&
+                  afterCtrlUpdate.Any(s => s.Id == "keep-me"),
+                "surfaces.json 更新 controls 时不会覆盖已挂载的 surfaces 列表");
+
+            var extHost = AppExtensionHost.Acquire(surfaceRoot);
+            try
+            {
+                var dynamicSurfaces = new List<MetaSurfaceSpec>
+                {
+                    new()
+                    {
+                        Id = "chip-one",
+                        Title = "胶囊",
+                        Target = SurfaceTarget.IslandChip,
+                        Scope = SurfaceScope.Session,
+                        Language = "json",
+                    },
+                };
+                var snapshots = new Dictionary<string, MetaSurfaceSnapshot>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["chip-one"] = new MetaSurfaceSnapshot
+                    {
+                        SurfaceId = "chip-one",
+                        Title = "胶囊",
+                        Target = SurfaceTarget.IslandChip,
+                        ChipText = "构建 99%",
+                    },
+                };
+                for (var i = 1; i <= 4; i++)
+                {
+                    var cid = $"dyna-card-{i}";
+                    dynamicSurfaces.Add(new MetaSurfaceSpec
+                    {
+                        Id = cid,
+                        Title = $"动态卡{i}",
+                        Target = SurfaceTarget.IslandCard,
+                        Order = i,
+                        Scope = SurfaceScope.Session,
+                        Language = "json",
+                    });
+                    snapshots[cid] = new MetaSurfaceSnapshot
+                    {
+                        SurfaceId = cid,
+                        Title = $"动态卡{i}",
+                        Target = SurfaceTarget.IslandCard,
+                        Nodes =
+                        [
+                            MetaSurfaceNode.MetricsGrid(new MetaSurfaceMetric("P99", $"{i * 10}ms")),
+                            MetaSurfaceNode.SparklineNode("吞吐", [1, 3, 2, 4]),
+                        ],
+                    };
+                }
+                extHost.AcceptSurfaceSnapshot(new HostSurfaceStateSnapshot(
+                    "epoch-1",
+                    10,
+                    "sess-app",
+                    projectRoot,
+                    new SurfaceControlConfig { IslandControl = SurfaceControlConfig.IslandFull, IslandChip = true },
+                    dynamicSurfaces,
+                    snapshots,
+                    dynamicSurfaces.Where(s => s.IsSidebarSurface).Select(s => s.ToPanelDescriptor()).ToArray(),
+                    new SurfaceLayoutState()));
+
+                var hostPanel = new StackPanel();
+                var overlayPanel = new Panel { IsVisible = false };
+                var overlayHost = new ContentControl();
+                var brandFallback = new Border();
+                var hostWin = new Window();
+                var tiles = new SessionIslandTile[]
+                {
+                    new("session.rename", "重命名", "Edit", null, () => Task.CompletedTask),
+                    new("topology", "协作拓扑", "Branch", null, () => Task.CompletedTask),
+                };
+                var island = new SessionIsland(
+                    hostWin,
+                    hostPanel,
+                    overlayPanel,
+                    overlayHost,
+                    brandFallback,
+                    _ => null,
+                    () => new SessionIslandState("测试会话", "空闲", false, false, "gpt-5", "12k", false, null, null, "proj", "main", DateTimeOffset.UtcNow, "fumo", "FUMO"),
+                    () => tiles,
+                    () => extHost,
+                    () => surfaceRoot,
+                    () => projectRoot);
+                island.Build();
+                var dynamicCardsContainer = FindByAutomationId<StackPanel>(overlayHost, "island-dynamic-cards");
+                var tilesContainer = FindByAutomationId<WrapPanel>(overlayHost, "island-action-tiles");
+                var chipPill = FindByAutomationId<Border>(hostPanel, "island-chip-slot");
+                var pluginWidgets = FindByAutomationId<StackPanel>(overlayHost, "island-plugin-widgets");
+                Check(pluginWidgets is not null &&
+                      tilesContainer is { Children.Count: 2 } &&
+                      dynamicCardsContainer is { Children.Count: 3 } &&
+                      chipPill is { IsVisible: true } &&
+                      !overlayPanel.IsVisible,
+                    "SessionIsland 模块化：扩展微件槽、实时动作磁贴、胶囊芯片显隐、动态卡上限 3 张且绝不抢焦点");
+
+                var sidebarDesc = new SidebarPanelDescriptor("keep-me", "动态侧栏", "dyn", "◈", "Sparkle", SidebarZone.Right, 100, SidebarPanelSource.HostExtension, "surface:keep-me");
+                var sidebarView = new DeclarativeSidebarPanelView(sidebarDesc, extHost);
+                sidebarView.SetProject(projectRoot, false);
+                sidebarView.Dispose();
+            }
+            finally
+            {
+                TestUiHost.PumpTask(extHost.ReleaseAsync().AsTask());
+            }
+
             Console.WriteLine($"\n全部通过：{passed} 项断言");
             return 0;
         }
@@ -430,5 +561,27 @@ internal static class SettingsTests
             try { if (Directory.Exists(root)) Directory.Delete(root, true); }
             catch (IOException) { /* 临时目录清理失败不影响测试结论 */ }
         }
+    }
+
+    private static T? FindByAutomationId<T>(Control root, string automationId) where T : Control
+    {
+        if (root is T match &&
+            string.Equals(Avalonia.Automation.AutomationProperties.GetAutomationId(match), automationId, StringComparison.Ordinal))
+            return match;
+        switch (root)
+        {
+            case ContentControl { Content: Control c }:
+                return FindByAutomationId<T>(c, automationId);
+            case Decorator { Child: Control c }:
+                return FindByAutomationId<T>(c, automationId);
+            case Panel p:
+                foreach (var child in p.Children)
+                {
+                    if (child is Control cc && FindByAutomationId<T>(cc, automationId) is { } found)
+                        return found;
+                }
+                break;
+        }
+        return null;
     }
 }

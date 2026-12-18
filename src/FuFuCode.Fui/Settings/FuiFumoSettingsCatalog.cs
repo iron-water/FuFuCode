@@ -1,5 +1,6 @@
 using System.Globalization;
 using FuFuCode.Core;
+using FuFuCode.Core.Backend;
 using FuFuCode.Core.Shell;
 
 namespace FuFuCode.Fui;
@@ -44,11 +45,23 @@ internal static class FuiFumoSettingsCatalog
 
     internal static readonly IReadOnlyList<FuiFumoSettingDefinition> Definitions = Build();
 
+    private static RegistryEntry? Reg(string key) =>
+        CapabilityRegistry.TryResolve(key, out var e) ? e : null;
+
+    private static string RegLabel(string key, string fallback) =>
+        Reg(key)?.Title ?? fallback;
+
+    private static IReadOnlyList<FuiSettingOption> RegOptions(string key, IReadOnlyList<FuiSettingOption> fallback) =>
+        Reg(key)?.Ui?.ChoiceItems is { Count: > 0 } items
+            ? items.Select(c => new FuiSettingOption(c.Value, c.Label)).ToArray()
+            : fallback;
+
     internal static FuiFumoSettingDefinition? Find(string? key)
     {
         if (string.IsNullOrWhiteSpace(key)) return null;
         var trimmed = key.Trim();
-        var canonical = Aliases.TryGetValue(trimmed, out var mapped) ? mapped : trimmed;
+        var canonical = CapabilityRegistry.TryCanonicalize(trimmed)
+                        ?? (Aliases.TryGetValue(trimmed, out var mapped) ? mapped : trimmed);
         return Definitions.FirstOrDefault(d => string.Equals(d.Key, canonical, StringComparison.OrdinalIgnoreCase));
     }
 
@@ -134,20 +147,21 @@ internal static class FuiFumoSettingsCatalog
     private static IReadOnlyList<FuiFumoSettingDefinition> Build()
     {
         var defaultShellName = CommandShells.Find(CommandShells.DefaultId)?.DisplayName ?? CommandShells.DefaultId;
-        var shellOptions = new List<FuiSettingOption> { new("auto", $"默认 ({defaultShellName})") };
-        shellOptions.AddRange(CommandShells.All.Select(kind => new FuiSettingOption(kind.Id, kind.DisplayName)));
+        var fallbackShellOptions = new List<FuiSettingOption> { new("auto", $"默认 ({defaultShellName})") };
+        fallbackShellOptions.AddRange(CommandShells.All.Select(kind => new FuiSettingOption(kind.Id, kind.DisplayName)));
 
         return
         [
             new(
                 SettingKeys.FumoCheckpoints,
-                "影子 Git 检查点",
+                RegLabel(SettingKeys.FumoCheckpoints, "工作区检查点模式"),
                 FuiSettingKind.Choice,
+                RegOptions(SettingKeys.FumoCheckpoints,
                 [
                     new(FumoSettings.CheckpointsAuto, "自动"),
                     new(FumoSettings.CheckpointsOn, "开启"),
                     new(FumoSettings.CheckpointsOff, "关闭")
-                ],
+                ]),
                 "写入全局 settings.json（与桌面端和 CLI 共享）；新建或重新打开会话生效。\nauto：自动护栏与规模熔断 · on：绕过默认规模熔断 · off：关闭检查点。\n项目 .fumo/workspace.json 与启动参数（--no-checkpoints / --checkpoints）优先级更高。",
                 s => s.EffectiveCheckpoints,
                 (s, v) =>
@@ -160,10 +174,10 @@ internal static class FuiFumoSettingsCatalog
                 s => $"{CheckpointsLabel(s.EffectiveCheckpoints)} ({s.EffectiveCheckpoints})"),
             new(
                 "fumo.shell",
-                "命令解释器",
+                RegLabel("fumo.shell", "命令解释器"),
                 FuiSettingKind.Choice,
-                shellOptions,
-                "FUMO run_command 使用的命令解释器（写入全局 settings.json，下一次命令调用生效）。",
+                RegOptions("fumo.shell", fallbackShellOptions),
+                Reg("fumo.shell")?.Description ?? "FUMO run_command 使用的命令解释器（写入全局 settings.json，下一次命令调用生效）。",
                 s => s.Shell ?? "auto",
                 (s, v) =>
                 {
@@ -179,16 +193,16 @@ internal static class FuiFumoSettingsCatalog
                 s => ShellLabel(s.Shell)),
             new(
                 "fumo.shell-profile",
-                "加载 shell 配置文件",
+                RegLabel("fumo.shell-profile", "加载 shell 配置文件"),
                 FuiSettingKind.Toggle,
                 [new("false", "关"), new("true", "开")],
-                "执行命令时是否加载解释器的用户配置文件（PowerShell $PROFILE / cmd AutoRun / bash --login）。",
+                Reg("fumo.shell-profile")?.Description ?? "执行命令时是否加载解释器的用户配置文件。",
                 s => s.LoadShellProfile ? "true" : "false",
                 (s, v) => s with { LoadShellProfile = ParseBool(v, "fumo.shell-profile") },
                 s => s.LoadShellProfile ? "开" : "关"),
             new(
                 "fumo.command-timeout",
-                "命令默认超时（秒）",
+                RegLabel("fumo.command-timeout", "命令默认超时（秒）"),
                 FuiSettingKind.Number,
                 [],
                 $"run_command 未显式传 timeout_seconds 时的默认超时（1..{FumoSettings.MaxCommandTimeoutSeconds} 秒，写入全局 settings.json）。",
@@ -204,25 +218,25 @@ internal static class FuiFumoSettingsCatalog
                 InputHint: $"输入 1..{FumoSettings.MaxCommandTimeoutSeconds} 秒，Enter 保存 · Esc 取消"),
             new(
                 "fumo.allow-command-timeout-override",
-                "允许模型覆写命令超时",
+                RegLabel("fumo.allow-command-timeout-override", "允许模型覆写命令超时"),
                 FuiSettingKind.Toggle,
                 [new("true", "开"), new("false", "关")],
-                "是否向会话开放 run_command.timeout_seconds 参数（默认开；关闭后隐藏该参数，一律使用命令默认超时）。",
+                Reg("fumo.allow-command-timeout-override")?.Description ?? "是否向会话开放 run_command.timeout_seconds 参数。",
                 s => s.AllowCommandTimeoutOverride ? "true" : "false",
                 (s, v) => s with { AllowCommandTimeoutOverride = ParseBool(v, "fumo.allow-command-timeout-override") },
                 s => s.AllowCommandTimeoutOverride ? "开" : "关"),
             new(
                 "fumo.native-web-search",
-                "模型原生联网搜索",
+                RegLabel("fumo.native-web-search", "模型原生联网搜索"),
                 FuiSettingKind.Toggle,
                 [new("true", "开"), new("false", "关")],
-                "允许模型通过线协议使用服务端原生联网搜索（不支持时自动降级，写入全局 settings.json）。",
+                Reg("fumo.native-web-search")?.Description ?? "允许模型通过线协议使用服务端原生联网搜索。",
                 s => s.NativeWebSearch ? "true" : "false",
                 (s, v) => s with { NativeWebSearch = ParseBool(v, "fumo.native-web-search") },
                 s => s.NativeWebSearch ? "开" : "关"),
             new(
                 "fumo.project-doc-max-chars",
-                "项目约定字符预算",
+                RegLabel("fumo.project-doc-max-chars", "项目约定字符预算"),
                 FuiSettingKind.Number,
                 [],
                 $"AGENTS.md 等项目约定注入系统提示的总字符预算（1..{FumoSettings.MaxProjectDocMaxChars}，写入全局 settings.json；项目 .fumo/kernel.json 可覆盖）。",
@@ -238,7 +252,7 @@ internal static class FuiFumoSettingsCatalog
                 InputHint: $"输入 1..{FumoSettings.MaxProjectDocMaxChars} 字符，Enter 保存 · Esc 取消"),
             new(
                 "fumo.rules-max-chars",
-                "RULES.md 字符预算",
+                RegLabel("fumo.rules-max-chars", "RULES.md 字符预算"),
                 FuiSettingKind.Number,
                 [],
                 $"RULES.md 恒定生效规则正文的总字符预算（1..{FumoSettings.MaxRulesMaxChars}，写入全局 settings.json；项目 .fumo/kernel.json 可覆盖）。",

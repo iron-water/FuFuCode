@@ -100,7 +100,7 @@ flowchart TB
 
 | Platform | Package / Entry | Bundled Runtime | Notes |
 | --- | --- | --- | --- |
-| **Windows x64 (Latest)** | [`v2.4.0` Releases](https://github.com/iron-water/FuFuCode/releases/tag/v2.4.0) — `FuFuCode-Native-Setup.exe` / `FuFuCodeNative.zip` | **`.NET 11`** (shared under `cli\dotnet\`) | Bundles `chat.interactive-ui` & `performance.monitor`; optional plugins in `FuFuCode-2.4.0-win-x64-plugins.zip`. Installer is unsigned; verify with `SHA256SUMS.txt`. Open a **new** terminal after setup for `fui`, `fufucode` and `ffc`. |
+| **Windows x64 (Latest)** | [`v2.4.0` Releases](https://github.com/iron-water/FuFuCode/releases/tag/v2.4.0) — `FuFuCode-Native-Setup.exe` / `FuFuCodeNative.zip` | **`.NET 11`** (shared under `cli\dotnet\`) | Builds from `main` bundle 9 extensions (`sidebar.*`, `diagram.*`, `agent.browser-use`, `tool.antifufu`, `island.token-meter`); optional `tool.headless-ui` is packaged separately. Installer is unsigned; verify with `SHA256SUMS.txt`. Open a **new** terminal after setup for `fui`, `fufucode` and `ffc`. |
 | **Linux x64 (Latest Major)** | [`v2.0.0` Releases](https://github.com/iron-water/FuFuCode/releases/tag/v2.0.0) — `FuFuCode-2.0.0-linux-x64.tar.gz` | **`.NET 10`** (v2.0.0 archive) / **`.NET 11`** when built from `main` | No `sudo` required (`./fufucode-linux-x64/install.sh` installs to `~/.local/lib/fufucode` & links `~/.local/bin/{fufucode,fui}`). Desktop App requires a graphical session; CLI/FUI work headless. Requires x86-64-v2+ on x64. |
 
 - **External dependencies**:
@@ -283,7 +283,7 @@ All clients (`App`, `FUI`, and `CLI`) talk to a single per-user, per-data-root `
 
 - **Fluent v2 & Native Chrome**: Built on Avalonia `12.1.3` + `SkiaSharp` `3.119.4` + `LiveMarkdown.Avalonia` `2.4.3`, custom 48 px titlebar (`SessionIsland` header pill), Mica translucency support, and configurable `MemoryProfile` (software raster fallback & GPU cache bounds).
 - **Flexible Workbench**: 3 collapsible dock regions (`Left`, `Right`, `Bottom` with animated transitions & narrow-screen overlay drawers), drag-out **Floating Windows** (single tab or entire dock region, optional `Topmost`, persistent bounds), multi-window shared live session (`window.new` / `window.session`), and **Scratch Workspace** mode.
-- **Team and extension panels**: Open **Labmen** to inspect members and connections. Current native packages include the notification and sidebar extensions. Side Chat is a separate [optional extension](ext/sidechat/).
+- **Team and extension panels**: Open **Labmen** to inspect members and connections. Current builds from `main` bundle the Sessions sidebar (`sidebar.sessions`), token-rate island widget (`island.token-meter`), diagram renderers, Browser Use, and AntifuFu; earlier standalone extensions such as `sidechat` and `notifications` live in the [archive](ext/future/).
 - **Command Palette (`Ctrl+K` / `Ctrl+Shift+P`)**: Searches actions, open sessions across projects, and settings categories; default global bindings include `Ctrl+P` (files), `Ctrl+J` (bottom dock), and `Alt+Left` (back). Single-instance activation and system tray (`CloseToTray`, session switcher, accent palette).
 
 ### Terminal Workbench — FUI (`src/FuFuCode.Fui`)
@@ -345,18 +345,17 @@ For builds from `main`, the catalog's `BundledInNativeSetup` flag controls which
 
 | Folder | Extension ID | Version | Entrypoints | Purpose |
 | --- | --- | --- | --- | --- |
-| [`ext/cron`](ext/cron/) | `automation.cron` | `1.0.0` | `fumo` | Persistent scheduled / heartbeat task store (`scheduled-tasks.json`) for `FumoHost` |
+| [`ext/browser-use`](ext/browser-use/) | `agent.browser-use` | `1.1.0` | `fumo` | Chrome/Edge browser relay & DOM/ARIA/CDP control tools |
 | [`ext/diagram-drawio`](ext/diagram-drawio/) | `diagram.drawio` | `1.0.0` | `fumo` | Pure-C# renderer for `drawio`/`mxgraph` fences and `.drawio*` files ([README](ext/diagram-drawio/README.md)) |
 | [`ext/diagram-plantuml`](ext/diagram-plantuml/) | `diagram.plantuml` | `1.0.0` | `fumo` | Pure-C# offline PlantUML renderer + optional local CLI fallback ([README](ext/diagram-plantuml/README.md)) |
-| [`ext/headless-ui`](ext/headless-ui/) | `tool.headless-ui` | `1.0.0` | `bin` (`ui`) | `Avalonia.Headless` runner for `fufucode ui` snapshots, screenshots, and scripted UI checks |
-| [`ext/memory`](ext/memory/) | `tool.memory` | `1.0.0` | `fumo` | Session memory notebook (`memory/MEMORY.md`) with `memory_save` (secret-scanned) and `memory_forget` |
-| [`ext/notifications`](ext/notifications/) | `workspace.notifications` | `2.0.0` | `faces.app` | Notification inbox, approvals, and activity |
-| [`ext/sidebar-info`](ext/sidebar-info/) | `sidebar.info` | `1.0.0` | `fumo` + FUI/App | Session details, model, permissions, and diagnostics |
-| [`ext/sidebar-context`](ext/sidebar-context/) | `sidebar.context` | `1.0.0` | `fumo` + FUI/App | Context usage, compaction, and pending messages |
-| [`ext/sidebar-plan`](ext/sidebar-plan/) | `sidebar.plan` | `1.0.0` | `fumo` + FUI/App | Task plan and progress |
-| [`ext/sidebar-jobs`](ext/sidebar-jobs/) | `sidebar.jobs` | `1.0.0` | `fumo` + FUI/App | Background commands |
-| [`ext/sidechat`](ext/sidechat/) | `workspace.sidechat` | `2.0.0` | `faces.app` | Temporary chat alongside the current session |
-| [`ext/browser-extension-src`](ext/browser-extension-src/) -> [`ext/browser-extension-mv3`](ext/browser-extension-mv3/) | `FuFuCode Browser Assistant` | `2.1.0` | Chrome/Edge MV3 | Side panel + 3-pane tab console, zero static content scripts, Chrome Native Messaging (`sh.fufucode.browser`) + pairing relay, Inspect Pro, F12 capture, Teach recorder + GIF export ([README](ext/browser-extension-mv3/README.md)) |
+| [`ext/antifufu`](ext/antifufu/) | `tool.antifufu` | `1.0.0` | `fumo` | Reverse-engineering workbench MCP bridge (`af_*` tools via local Python runtime) |
+| [`ext/headless-ui`](ext/headless-ui/) | `tool.headless-ui` | `1.0.0` | `bin` (`ui`) | Optional `Avalonia.Headless` runner for `fufucode ui` snapshots, screenshots, and scripted UI checks |
+| [`ext/sidebar-sessions`](ext/sidebar-sessions/) | `sidebar.sessions` | `1.0.0` | `fumo` + FUI + `faces.app` | Project session switcher (cross-platform core panel + Fluent desktop view) |
+| [`ext/sidebar-info`](ext/sidebar-info/) | `sidebar.info` | `1.0.0` | `fumo` + `faces.fui` | Session details, model, permissions, and diagnostics (FUI) |
+| [`ext/sidebar-context`](ext/sidebar-context/) | `sidebar.context` | `1.0.0` | `fumo` + `faces.fui` | Context usage, compaction, and pending messages (FUI) |
+| [`ext/sidebar-plan`](ext/sidebar-plan/) | `sidebar.plan` | `1.0.0` | `fumo` + `faces.fui` | Task plan and progress (FUI) |
+| [`ext/island-token-meter`](ext/island-token-meter/) | `island.token-meter` | `1.0.0` | `faces.app` | Live token-rate widget inside the Desktop `SessionIsland` |
+| [`ext/browser-extension-src`](ext/browser-extension-src/) -> [`ext/browser-extension-mv3`](ext/browser-extension-mv3/) | `FuFuCode Browser Assistant` | `2.2.0` | Chrome/Edge MV3 | Side panel + 3-pane tab console, zero static content scripts, Chrome Native Messaging (`sh.fufucode.browser`) + pairing relay, Inspect Pro, F12 capture, Teach recorder + GIF export ([README](ext/browser-extension-mv3/README.md)) |
 | [`ext/fufu-magpie`](ext/fufu-magpie/) | `fufu-magpie` | `0.2.0` | Magpie JS agent | Syncs Magpie gateway model & effort into FuFuCode's shared `settings.json` ([README](ext/fufu-magpie/README.md)) |
 
 ---

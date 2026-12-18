@@ -52,6 +52,7 @@ internal sealed class SessionHub : IAsyncDisposable
         }
         if (!string.IsNullOrWhiteSpace(resolved))
             _ = services.Extensions.SetProjectAsync(resolved);
+        services.Surfaces?.NotifyChanged();
     }
 
     public bool TryNotifyFocused(string kind, string text)

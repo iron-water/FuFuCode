@@ -12,29 +12,13 @@ namespace FuFuCode.App.Features.Shortcuts;
 /// </summary>
 public static class ShortcutDefaults
 {
-    /// <summary>明确把按键写进终端输入的动作，规则校验时按终端优先处理。</summary>
-    private static readonly HashSet<string> TerminalInputActions = new(StringComparer.Ordinal)
-    {
-        "terminal", "terminal.copy", "terminal.paste", "terminal.interrupt", "terminal.new",
-        "terminal.copy-or-interrupt",
-    };
-
     /// <summary>动作 ID → 作用范围。未列出的动作先匹配命名空间，其余默认全局。</summary>
     private static readonly Dictionary<string, ShortcutScope> Scopes = new(StringComparer.Ordinal)
     {
         ["commands"] = ShortcutScope.Global,
-        ["files"] = ShortcutScope.Global,
         ["toggle.bottom"] = ShortcutScope.Global,
         ["navigate.back"] = ShortcutScope.Global,
         ["browser"] = ShortcutScope.Browser,
-        ["terminal"] = ShortcutScope.Terminal,
-        ["terminal.copy"] = ShortcutScope.Terminal,
-        ["terminal.paste"] = ShortcutScope.Terminal,
-        ["terminal.find"] = ShortcutScope.Terminal,
-        ["terminal.bottom"] = ShortcutScope.Terminal,
-        ["terminal.copy-or-interrupt"] = ShortcutScope.Terminal,
-        ["terminal.interrupt"] = ShortcutScope.Terminal,
-        ["terminal.new"] = ShortcutScope.Terminal,
         ["edit.undo"] = ShortcutScope.Editor,
         ["edit.redo"] = ShortcutScope.Editor,
         ["edit.cut"] = ShortcutScope.Editor,
@@ -46,18 +30,13 @@ public static class ShortcutDefaults
 
     /// <summary>
     /// 动作 ID → 默认绑定。与当前源码中的硬编码行为一致：
-    /// 命令面板 Ctrl+K / Ctrl+Shift+P、文件 Ctrl+P、底部面板 Ctrl+J、返回 Alt+左。
+    /// 命令面板 Ctrl+K / Ctrl+Shift+P、底部面板 Ctrl+J、返回 Alt+左。
     /// </summary>
     private static readonly Dictionary<string, string[]> Bindings = new(StringComparer.Ordinal)
     {
         ["commands"] = ["Ctrl+K", "Ctrl+Shift+P"],
-        ["files"] = ["Ctrl+P"],
         ["toggle.bottom"] = ["Ctrl+J"],
         ["navigate.back"] = ["Alt+Left"],
-        ["terminal.copy"] = ["Ctrl+Shift+C"],
-        ["terminal.paste"] = ["Ctrl+V", "Shift+Insert"],
-        ["terminal.find"] = ["Ctrl+F"],
-        ["terminal.copy-or-interrupt"] = ["Ctrl+C"],
     };
 
     public static ShortcutScope ScopeOf(string id) =>
@@ -75,5 +54,5 @@ public static class ShortcutDefaults
         return [];
     }
 
-    public static bool TargetsTerminalInput(string id) => TerminalInputActions.Contains(id);
+    public static bool TargetsTerminalInput(string id) => false;
 }

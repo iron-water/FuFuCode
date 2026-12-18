@@ -1,0 +1,16 @@
+{
+  "sdk": 2,
+  "id": "sidebar.sessions",
+  "version": "1.0.0",
+  "name": "会话",
+  "description": "当前项目对话串管理：基于会话注意力规则展示活跃或可恢复对话，支持新建、切换、内联重命名、分叉与安全删除。",
+  "category": "workspace",
+  "author": "FuFuCode Team",
+  "permissions": [],
+  "enabledByDefault": true,
+  "fumo": "FuFuCode.Extensions.SidebarSessions.dll",
+  "faces": {
+    "fui": "FuFuCode.Extensions.SidebarSessions.dll",
+    "app": "FuFuCode.Extensions.SidebarSessions.Avalonia.dll"
+  }
+}

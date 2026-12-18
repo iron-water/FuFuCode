@@ -1,11 +1,15 @@
 using System;
 using System.Collections.Specialized;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Threading;
+using FuFuCode.App.Abstractions;
+using FuFuCode.App.Infrastructure;
 using FuFuCode.App.Integration;
 using FuFuCode.App.ViewModels;
+using FuFuCode.Core;
 using FuFuCode.Core.Extensions;
 using FuFuCode.Core.Hosting;
 
@@ -15,11 +19,14 @@ namespace FuFuCode.App.Views;
 internal sealed class WindowSidebarStateProvider(IMainWindowShell shell) : ISidebarSessionStateProvider, IDisposable
 {
     private volatile Lazy<SidebarSessionSnapshot> _snapshot = new(() => SidebarSessionSnapshot.Empty);
+    private readonly TokenSpeedTracker _tokenSpeed = new();
     private RemoteAppSession? _session;
     private InputViewModel? _input;
     private HostInspection? _inspection;
     private CancellationTokenSource? _lifetime;
     private Task<string>? _sampling;
+    private long? _lastOutputTokens;
+    private long _lastDeltaUiTicks;
     private int _queued;
     private bool _disposed;
     public event Action? Changed;
@@ -35,6 +42,9 @@ internal sealed class WindowSidebarStateProvider(IMainWindowShell shell) : ISide
         if (switched)
         {
             Unbind();
+            _tokenSpeed.Reset();
+            _lastOutputTokens = null;
+            _lastDeltaUiTicks = 0;
             _session = session;
             _input = vm?.Input;
             if (_input is not null) _input.Attachments.CollectionChanged += OnAttachmentsChanged;
@@ -42,14 +52,59 @@ internal sealed class WindowSidebarStateProvider(IMainWindowShell shell) : ISide
             {
                 _lifetime = CancellationTokenSource.CreateLinkedTokenSource(shell.BootstrapCts.Token);
                 session.Chat.StateChanged += OnStateChanged;
+                session.Chat.Event += OnSessionEvent;
             }
         }
         Publish(host);
         if ((switched || settled) && session is not null) _ = SampleAsync();
     }
 
+    private static double NowSeconds() => Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
+
     private void OnAttachmentsChanged(object? sender, NotifyCollectionChangedEventArgs args) => QueueRefresh();
     private void OnStateChanged(HostSessionState state) => QueueRefresh();
+
+    private void OnSessionEvent(object? sender, SessionEvent e)
+    {
+        if (_disposed) return;
+        switch (e)
+        {
+            case SessionEvent.MessageStarted started when started.Role == MessageRole.Assistant:
+                _tokenSpeed.BeginTurn(NowSeconds(), _lastOutputTokens);
+                QueueRefresh();
+                break;
+            case SessionEvent.TextAppended text:
+                _tokenSpeed.RecordDelta(text.Delta, NowSeconds());
+                QueueThrottledRefresh();
+                break;
+            case SessionEvent.ThinkingAppended thinking:
+                _tokenSpeed.RecordDelta(thinking.Delta, NowSeconds());
+                QueueThrottledRefresh();
+                break;
+            case SessionEvent.MessageFinished finished when finished.FinalMessage.Role == MessageRole.Assistant:
+                if (finished.CumulativeUsage?.OutputTokens is { } outTok)
+                    _lastOutputTokens = outTok;
+                QueueRefresh();
+                break;
+            case SessionEvent.TurnSettled:
+                _tokenSpeed.CompleteTurn(NowSeconds(), _lastOutputTokens);
+                QueueRefresh();
+                break;
+            case SessionEvent.SessionError:
+            case SessionEvent.ActivityChanged:
+                QueueRefresh();
+                break;
+        }
+    }
+
+    private void QueueThrottledRefresh()
+    {
+        var now = Environment.TickCount64;
+        var prev = Interlocked.Read(ref _lastDeltaUiTicks);
+        if (now - prev < 150) return;
+        if (Interlocked.CompareExchange(ref _lastDeltaUiTicks, now, prev) != prev) return;
+        QueueRefresh();
+    }
     private void QueueRefresh()
     {
         if (Interlocked.Exchange(ref _queued, 1) != 0) return;
@@ -67,6 +122,9 @@ internal sealed class WindowSidebarStateProvider(IMainWindowShell shell) : ISide
         var state = session?.Remote.State;
         var inspection = _inspection;
         var extensions = shell.ExtensionHostState?.ListExtensions() ?? [];
+        var outcomeText = vm?.StatusBar.OutcomeText;
+        var branchLabel = shell.Commands.BranchLabel;
+        var branchName = string.IsNullOrWhiteSpace(branchLabel) ? null : branchLabel.Replace("Git：", "");
         var view = new SidebarSessionSnapshot
         {
             SessionId = session?.Session.Id ?? string.Empty,
@@ -76,7 +134,18 @@ internal sealed class WindowSidebarStateProvider(IMainWindowShell shell) : ISide
             ExecutionMode = vm?.Input.ExecutionMode ?? "未知",
             IsBusy = vm?.Input.IsTurnActive == true,
             StatusText = vm?.StatusBar.ActivityText ?? "空闲",
+            OutcomeText = outcomeText,
+            Failed = outcomeText?.Contains("失败", StringComparison.Ordinal) == true,
+            WaitingForApproval = vm?.StatusBar.IsApprovalVisible == true &&
+                                 (vm.StatusBar.ActivityText.Contains("等待", StringComparison.Ordinal) ||
+                                  vm.StatusBar.ActivityText.Contains("审批", StringComparison.Ordinal)),
+            BranchName = branchName,
+            BackendId = vm?.CurrentBackendId,
+            BackendName = vm?.CurrentBackendName,
             Usage = vm?.StatusBar is { HasUsage: true } status ? new(null, null, null, null, null, status.UsageText) : null,
+            LiveTokensPerSecond = _tokenSpeed.LiveTokensPerSecond,
+            PeakTokensPerSecond = _tokenSpeed.PeakTokensPerSecond,
+            LastTurnTokensPerSecond = _tokenSpeed.LastTurnTokensPerSecond,
             ContextSampling = _sampling is { IsCompleted: false },
             Attachments = _input?.Attachments.Select(a => new SidebarAttachmentItem(a.Path, a.Image?.MimeType, a.ByteCount)).ToArray() ?? [],
             ActiveExtensionCount = extensions.Count(e => e.IsActive),
@@ -166,8 +235,16 @@ internal sealed class WindowSidebarStateProvider(IMainWindowShell shell) : ISide
         var target = id switch
         {
             "doctor" => "help.troubleshoot", "resume" => "commands", "transcript" => "session.search",
-            "rename" => "session.rename", _ => actionId,
+            "rename" => "session.rename",
+            "open-context" => "commands",
+            "open-topology" => "topology",
+            _ => actionId,
         };
+        if (id == "open-context" && shell.CanOpenDockPage("context"))
+        {
+            shell.OpenDockPage("context", DockZone.Right);
+            return string.Empty;
+        }
         var execution = await shell.Actions.ExecuteAsync(target);
         return execution.Executed ? string.Empty : execution.Reason ?? "该操作当前不可用。";
     }
@@ -191,7 +268,11 @@ internal sealed class WindowSidebarStateProvider(IMainWindowShell shell) : ISide
     private void Unbind()
     {
         if (_input is not null) _input.Attachments.CollectionChanged -= OnAttachmentsChanged;
-        if (_session is not null) _session.Chat.StateChanged -= OnStateChanged;
+        if (_session is not null)
+        {
+            _session.Chat.StateChanged -= OnStateChanged;
+            _session.Chat.Event -= OnSessionEvent;
+        }
         _lifetime?.Cancel();
         _lifetime?.Dispose();
         _lifetime = null;

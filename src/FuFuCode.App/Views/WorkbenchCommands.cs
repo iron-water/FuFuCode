@@ -60,18 +60,6 @@ internal sealed class WorkbenchCommands(IMainWindowShell shell)
         Action("window.session", "在新窗口中打开当前会话（同步）", "窗口",
             OpenSessionInSharedWindowAsync,
             () => _shell.Host is null ? "会话尚未就绪" : null);
-        // 朗读只在 service.speech-synthesis 插件激活时存在：未安装时播放类动作整条从菜单消失，
-        // 不留一排灰色条目；设置动作始终保留，作为未安装时的说明与安装入口。
-        string? SpeechReady() => _shell.SpeechInstalled ? null : "未安装或未启用语音朗读扩展，请在设置 › 扩展中安装 service.speech-synthesis";
-        Now("speech.stop", "停止朗读", "会话", _shell.Speech.Stop,
-            () => SpeechReady() ?? (_shell.Speech.IsSpeaking ? null : "没有正在朗读的回复"), hideWhenUnavailable: true);
-        Action("speech.pause", "暂停朗读", "会话", _shell.Speech.PauseAsync,
-            () => SpeechReady() ?? (_shell.Speech.IsSpeaking && !_shell.Speech.IsPaused ? null : "没有可暂停的朗读"), hideWhenUnavailable: true);
-        Action("speech.resume", "继续朗读", "会话", _shell.Speech.ResumeAsync,
-            () => SpeechReady() ?? (_shell.Speech.IsPaused ? null : "朗读未暂停"), hideWhenUnavailable: true);
-        Action("speech.settings", "朗读设置", "会话", _shell.ShowSpeechSettingsAsync);
-        Action("speech.start", "开始朗读", "会话", () => _shell.Speech.SpeakAsync(LastAssistantText()),
-            () => SpeechReady() ?? (LastAssistantText().Length == 0 ? "没有可朗读的回复" : null), hideWhenUnavailable: true);
         Now("session.rename", "重命名", "会话", () => _shell.ChatPage.BeginRename(), () => _shell.ViewModel?.Conversation.CanRename == true ? null : "Mock 会话没有持久名称");
         Now("session.search", "会话内查找", "会话", _shell.ChatPage.FindConversation, _shell.Ready);
         Action("session.fork", "分叉", "会话", () => _shell.ChatPage.ChooseForkPointAsync(), _shell.IdleReal);
@@ -107,7 +95,7 @@ internal sealed class WorkbenchCommands(IMainWindowShell shell)
         Now("view.zoomIn", "放大", "窗口", () => SetZoom(_zoom + .1));
         Now("view.zoomOut", "缩小", "窗口", () => SetZoom(_zoom - .1));
         Now("view.zoomReset", "实际大小", "窗口", () => SetZoom(1));
-        foreach (var (id, title) in new[] { ("status.connection", "后端连接"), ("status.shell", "Shell 连接"), ("status.activity", "会话活动"), ("status.tokens", "会话 Token"), ("status.duration", "会话用时"), ("status.project", "项目名称"), ("status.branch", "Git 分支") })
+        foreach (var (id, title) in new[] { ("status.connection", "后端连接"), ("status.activity", "会话活动"), ("status.tokens", "会话 Token"), ("status.duration", "会话用时"), ("status.project", "项目名称"), ("status.branch", "Git 分支") })
             Action(id, title, "状态", () => ShowTextAsync(title, _shell.Appearance.StatusText(id)));
         Now("edit.undo", "撤销", "编辑", () => FocusedText()?.Undo());
         Now("edit.redo", "重做", "编辑", () => FocusedText()?.Redo());
@@ -170,28 +158,11 @@ internal sealed class WorkbenchCommands(IMainWindowShell shell)
         }
     }
 
-    private Task SwitchChatTabFocusAsync()
-    {
-        if (_shell.ViewModel?.IsChatPage != true) return _shell.NavigateWorkspaceAsync(AppPage.Chat);
-        if (_shell.ChatPage.IsKeyboardFocusWithin)
-        {
-            var page = _shell.DockLayout.Selected[DockZone.Right];
-            if (page is null || !_shell.WorkbenchPages.ContainsKey(page))
-                page = _shell.DockLayout.Pages[DockZone.Right].FirstOrDefault(_shell.WorkbenchPages.ContainsKey)
-                    ?? _shell.WorkbenchPages.KnownPageIds.FirstOrDefault();
-            if (page is null) return Task.CompletedTask;
-            _shell.OpenDockPage(page, DockZone.Right);
-            _shell.WorkbenchPages[page].Content.Focusable = true; _shell.WorkbenchPages[page].Content.Focus();
-        }
-        else _shell.ChatPage.Input.Focus();
-        return Task.CompletedTask;
-    }
     internal void PreviewArtifact(string path)
     {
         var full = Path.GetFullPath(path, _shell.Host?.ProjectPath ?? Environment.CurrentDirectory);
         if (!File.Exists(full)) throw new FileNotFoundException("文件已不存在", full);
         if (_shell.ExtensionHostState?.FilePreviewService?.OpenFilePreview(full) == true) return;
-        if (_shell.ExtensionHostState?.BrowserHostService?.TryPreviewFile(full) == true) return;
         MainWindow.OpenExternal(full);
     }
     internal void RecordNavigation()

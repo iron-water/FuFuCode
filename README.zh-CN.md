@@ -100,7 +100,7 @@ flowchart TB
 
 | 平台 | 发布包 / 下载入口 | 内置运行时 | 说明与前置条件 |
 | --- | --- | --- | --- |
-| **Windows x64（最新）** | [`v2.4.0` 发布页](https://github.com/iron-water/FuFuCode/releases/tag/v2.4.0) — `FuFuCode-Native-Setup.exe` / `FuFuCodeNative.zip` | **`.NET 11`**（共享于 `cli\dotnet\`） | 默认随包内置 `chat.interactive-ui` 与 `performance.monitor`；其余扩展位于 `FuFuCode-2.4.0-win-x64-plugins.zip`。安装器未签名，请结合 `SHA256SUMS.txt` 校验；安装后需**新开一个终端**方可直接调用 `fui`、`fufucode` 与 `ffc`。 |
+| **Windows x64（最新）** | [`v2.4.0` 发布页](https://github.com/iron-water/FuFuCode/releases/tag/v2.4.0) — `FuFuCode-Native-Setup.exe` / `FuFuCodeNative.zip` | **`.NET 11`**（共享于 `cli\dotnet\`） | 基于 `main` 的构建默认随包内置 9 个公开扩展（会话/信息/上下文/计划侧栏、Draw.io/PlantUML、Browser Use、AntifuFu、令牌速率微件）；`tool.headless-ui` 提供独立可选包。安装器未签名，请结合 `SHA256SUMS.txt` 校验；安装后需**新开一个终端**方可直接调用 `fui`、`fufucode` 与 `ffc`。 |
 | **Linux x64（最新大版本）** | [`v2.0.0` 发布页](https://github.com/iron-water/FuFuCode/releases/tag/v2.0.0) — `FuFuCode-2.0.0-linux-x64.tar.gz` | **`.NET 10`**（v2.0.0 包）/ 基于 `main` 自编译为 **`.NET 11`** | 运行 `./fufucode-linux-x64/install.sh` 免 `sudo` 安装到 `~/.local/lib/fufucode` 并软链至 `~/.local/bin/{fufucode,fui}`。桌面端需要图形会话，CLI 与 FUI 可在纯终端运行；x64 需支持 x86-64-v2+。 |
 
 - **外部依赖说明**：
@@ -281,7 +281,7 @@ FuFuCode 定位为具备完全主机能力的工程工具，同时通过结构�
 
 - **界面引擎与原生窗体**：基于 **Avalonia `12.1.3`** + **`SkiaSharp` `3.119.4`** + **`LiveMarkdown.Avalonia` `2.4.3`**，采用 WinUI Fluent v2 语义 Token、48 px 自定义标题栏（居中 `SessionIsland` 会话胶囊）、Windows Mica 半透明材质，支持软件渲染回退与 GPU 缓存限制（`MemoryProfile`）。
 - **高度自由的工作区布局**：左 / 右 / 下三个可折叠带动画停靠区（窄窗 `< 1100 DIP` 自动切为抽屉浮层）、标签页任意跨区拖拽或拖出成独立**浮动窗口**（支持整栏浮动、独立置顶与窗口坐标持久化）、同会话多开同步窗口（`window.new` / `window.session`）以及临时 Scratch 工作区（"不在项目中工作"）。
-- **团队与扩展面板**：打开 **Labmen 协作拓扑** 查看成员与连接。当前原生安装包随附通知与侧栏扩展；[侧聊](ext/sidechat/) 是单独安装的可选扩展。
+- **团队与扩展面板**：打开 **Labmen 协作拓扑** 查看成员与连接。`main` 当前随包提供会话侧栏（`sidebar.sessions`）、灵动岛速率微件（`island.token-meter`）、图表渲染、浏览器控制与 AntifuFu 扩展；早期独立实验扩展（如 `sidechat`、`notifications`）已移至[封存目录](ext/future/)。
 - **全局命令面板（`Ctrl+K` / `Ctrl+Shift+P`）**：统一索引全部功能动作、打开中会话与设置项；支持单实例激活互斥与系统托盘常驻（`CloseToTray`、最近/置顶会话切换、主题色调色盘）。
 
 ### 2. 全屏终端工作台 FUI（`src/FuFuCode.Fui`）
@@ -342,18 +342,17 @@ FuFuCode 通过统一的 **`sdk: 2`** 清单（`manifest.json`）+ 可逆 `IExte
 
 | 目录 | 扩展 ID | 版本 | 入口形态 | 功能概述 |
 | --- | --- | --- | --- | --- |
-| [`ext/cron`](ext/cron/) | `automation.cron` | `1.0.0` | `fumo` | 为 `FumoHost` 提供基于 `scheduled-tasks.json` 的定时/巡检任务存储与管理面板 |
+| [`ext/browser-use`](ext/browser-use/) | `agent.browser-use` | `1.1.0` | `fumo` | Chrome/Edge 浏览器伴随中继、DOM/ARIA 读取与 CDP 控制工具 |
 | [`ext/diagram-drawio`](ext/diagram-drawio/) | `diagram.drawio` | `1.0.0` | `fumo` | 纯 C# 解析并渲染 `drawio`/`mxgraph` 围栏及 `.drawio*` 文件（[说明](ext/diagram-drawio/README.md)） |
 | [`ext/diagram-plantuml`](ext/diagram-plantuml/) | `diagram.plantuml` | `1.0.0` | `fumo` | 纯 C# 离线 PlantUML 矢量渲染器 + 可选本机 CLI 回退（[说明](ext/diagram-plantuml/README.md)） |
-| [`ext/headless-ui`](ext/headless-ui/) | `tool.headless-ui` | `1.0.0` | `bin` (`ui`) | 基于 `Avalonia.Headless` 的独立可执行程序，支撑 `fufucode ui` 无头截图与控件驱动 |
-| [`ext/memory`](ext/memory/) | `tool.memory` | `1.0.0` | `fumo` | 会话记忆笔记本（`memory/MEMORY.md`），提供 `memory_save`（带敏感信息扫描）与 `memory_forget` |
-| [`ext/notifications`](ext/notifications/) | `workspace.notifications` | `2.0.0` | `faces.app` | 通知收件箱、待审批事项与活动记录 |
-| [`ext/sidebar-info`](ext/sidebar-info/) | `sidebar.info` | `1.0.0` | `fumo` + FUI/App | 会话信息、模型、权限与环境诊断 |
-| [`ext/sidebar-context`](ext/sidebar-context/) | `sidebar.context` | `1.0.0` | `fumo` + FUI/App | 上下文占用、压缩点与待发队列 |
-| [`ext/sidebar-plan`](ext/sidebar-plan/) | `sidebar.plan` | `1.0.0` | `fumo` + FUI/App | 任务计划与进度 |
-| [`ext/sidebar-jobs`](ext/sidebar-jobs/) | `sidebar.jobs` | `1.0.0` | `fumo` + FUI/App | 后台命令 |
-| [`ext/sidechat`](ext/sidechat/) | `workspace.sidechat` | `2.0.0` | `faces.app` | 在当前对话旁打开临时侧聊 |
-| [`ext/browser-extension-src`](ext/browser-extension-src/) -> [`ext/browser-extension-mv3`](ext/browser-extension-mv3/) | `FuFuCode Browser Assistant` | `2.1.0` | Chrome/Edge MV3 | 零静态注入浏览器伴随扩展：Side Panel + 三栏控制台、Native Messaging 免密直连与配对码中继、Inspect Pro、F12 HAR/报错脱敏抓包、Teach 录制与 GIF 导出（[说明](ext/browser-extension-mv3/README.md)） |
+| [`ext/antifufu`](ext/antifufu/) | `tool.antifufu` | `1.0.0` | `fumo` | AntifuFu 逆向工作台 MCP 桥接（经本地 Python 运行时挂载 `af_*` 工具） |
+| [`ext/headless-ui`](ext/headless-ui/) | `tool.headless-ui` | `1.0.0` | `bin` (`ui`) | 可选独立分发，基于 `Avalonia.Headless` 支撑 `fufucode ui` 无头截图与控件驱动 |
+| [`ext/sidebar-sessions`](ext/sidebar-sessions/) | `sidebar.sessions` | `1.0.0` | `fumo` + FUI + `faces.app` | 当前项目会话列表侧栏（跨端核心面板 + 桌面 Fluent 原生视图） |
+| [`ext/sidebar-info`](ext/sidebar-info/) | `sidebar.info` | `1.0.0` | `fumo` + `faces.fui` | 会话信息、模型、权限与环境诊断（FUI 侧栏） |
+| [`ext/sidebar-context`](ext/sidebar-context/) | `sidebar.context` | `1.0.0` | `fumo` + `faces.fui` | 上下文占用、压缩点与待发队列（FUI 侧栏） |
+| [`ext/sidebar-plan`](ext/sidebar-plan/) | `sidebar.plan` | `1.0.0` | `fumo` + `faces.fui` | 任务计划与进度（FUI 侧栏） |
+| [`ext/island-token-meter`](ext/island-token-meter/) | `island.token-meter` | `1.0.0` | `faces.app` | 桌面端 `SessionIsland` 实时令牌速率微件 |
+| [`ext/browser-extension-src`](ext/browser-extension-src/) -> [`ext/browser-extension-mv3`](ext/browser-extension-mv3/) | `FuFuCode Browser Assistant` | `2.2.0` | Chrome/Edge MV3 | 零静态注入浏览器伴随扩展：Side Panel + 三栏控制台、Native Messaging 免密直连与配对码中继、Inspect Pro、F12 HAR/报错脱敏抓包、Teach 录制与 GIF 导出（[说明](ext/browser-extension-mv3/README.md)） |
 | [`ext/fufu-magpie`](ext/fufu-magpie/) | `fufu-magpie` | `0.2.0` | Magpie Agent | 将 Magpie 选择的模型、思考等级与本地网关同步写入 FuFuCode 根 `settings.json`（[说明](ext/fufu-magpie/README.md)） |
 
 ---

@@ -8,9 +8,7 @@
   "author": "FuFuCode",
   "permissions": [],
   "enabledByDefault": true,
-  "fumo": "FuFuCode.Extensions.SidebarInfo.dll",
   "faces": {
-    "fui": "FuFuCode.Extensions.SidebarInfo.dll",
-    "app": "FuFuCode.Extensions.SidebarInfo.dll"
+    "fui": "FuFuCode.Extensions.SidebarInfo.dll"
   }
 }

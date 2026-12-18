@@ -154,6 +154,7 @@ internal sealed partial class TuiController
         AttachExtensionInteraction(session);
         InitTabs();
         ObserveLabmen();
+        ObserveSurfaces();
         CheckHostElevationMismatch();
     }
 
@@ -412,6 +413,7 @@ internal sealed partial class TuiController
         // There may still be an approval behind a large batch of streaming events.
         if (!_active.Events.TryPeek(out _)) UpdateWorkbench();
         ObserveLabmen();
+        ObserveSurfaces();
         ObserveSidebarTasks();
         ObserveAutoTitle();
         RefreshOpenTranscriptPanels();
@@ -1936,6 +1938,7 @@ internal sealed partial class TuiController
 
     private void ActivateSidebarBodyAction(string action)
     {
+        if (HandleDynamicSurfaceSidebarAction(action)) return;
         if (action.StartsWith(ExtensionPanelActionPrefix, StringComparison.Ordinal))
         {
             var payload = action[ExtensionPanelActionPrefix.Length..];
@@ -2464,6 +2467,7 @@ internal sealed partial class TuiController
             _busyPromptCts = null;
             _job?.Lifetime.Dispose();
             await StopLabmenFeedAsync();
+            await StopSurfaceFeedAsync();
             await DisposeAllTabsAsync();
         }
     }

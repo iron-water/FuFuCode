@@ -23,7 +23,6 @@ public sealed class SettingsSystemView : UserControl
         var body = new StackPanel { Spacing = 0 };
         body.Children.Add(BuildStorage());
         body.Children.Add(BuildPerformanceMemory());
-        body.Children.Add(BuildPerformanceMonitor());
         body.Children.Add(BuildNotifications());
         body.Children.Add(BuildBackground());
         Content = body;
@@ -62,25 +61,6 @@ public sealed class SettingsSystemView : UserControl
             SettingsLayout.ToggleRow("减少终端回滚", null, TwoWayToggle("ReduceTerminalScrollback"), "Settings"),
             SettingsLayout.ToggleRow("浏览器后台降内存", null, TwoWayToggle("ReduceBackgroundBrowserMemory"), "Settings"),
             presetRow));
-        return section;
-    }
-
-    private static Control BuildPerformanceMonitor()
-    {
-        var section = new StackPanel { Spacing = 8 };
-        section.Bind(IsVisibleProperty, new Binding("ShowPerformance"));
-
-        var hint = new TextBlock { TextWrapping = TextWrapping.Wrap };
-        hint.Classes.Add("caption");
-        hint.Bind(TextBlock.TextProperty, new Binding("PerformanceHintText"));
-        hint.Bind(IsVisibleProperty, new Binding("ShowPerformanceHint"));
-
-        var plugin = new ContentControl();
-        plugin.Bind(ContentControl.ContentProperty, new Binding("PerformanceContent"));
-        plugin.Bind(IsVisibleProperty, new Binding("PerformancePluginAvailable"));
-
-        section.Children.Add(hint);
-        section.Children.Add(plugin);
         return section;
     }
 

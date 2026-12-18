@@ -34,8 +34,8 @@ public static class KernelCapability
 
     public static PureToolDefinition Definition { get; } = new(
         ToolName,
-        "查询或调整会话内核与权限（默认 inspect）：inspect 查状态；models 查模型/档位；context 查上下文预算；permissions 查全量开放权限（含默认值/locked/bound/layer/setBy/风险建议）；set_permission 按三闸门与范围锁规则改未锁权限；lock 在当前会话自锁或收窄范围锁（只紧不可解）；configure 按授权改参；tighten_approval 单向收紧审批。",
-        """{"type":"object","properties":{"action":{"type":"string","enum":["inspect","models","context","permissions","set_permission","lock","configure","tighten_approval"],"description":"操作（默认 inspect）：inspect | models | context | permissions | set_permission | lock | configure | tighten_approval"},"key":{"type":"string","description":"[permissions] 可选键或关键字过滤；[set_permission / lock] 目标权限键"},"category":{"type":"string","description":"[permissions] 按分类过滤（session/fumo/security/team/ext/agent）"},"setting":{"type":"string","enum":["timeout","skip_writes_after_failure","compaction_threshold","renderer"],"description":"[configure] 目标项"},"id":{"type":"string","description":"[configure:timeout] 在途工具调用 ID"},"value":{"description":"[configure / set_permission] 目标新值（布尔、整数、小数、字符串或数组）"},"bound":{"type":"object","description":"[lock] 可选范围锁边界（仅支持 minimum / maximum / enum）；省略表示硬锁"},"level":{"type":"string","enum":["Automatic","Rules","Human"],"description":"[tighten_approval] 更严格的审批档位"}}}""");
+        "查询或调整会话内核与权限（默认 inspect）：inspect 查状态；models 查模型/档位；context 查上下文预算；permissions / search 查全量开放权限（含默认值/schema/locked/bound/layer/setBy/风险建议）；get 查单项详情；set / set_permission 按三闸门与范围锁规则改未锁权限；lock 在当前会话自锁或收窄范围锁（只紧不可解）；configure 按授权改参；tighten_approval 单向收紧审批。",
+        """{"type":"object","properties":{"action":{"type":"string","enum":["inspect","models","context","permissions","get","search","set_permission","set","lock","configure","tighten_approval"],"description":"操作（默认 inspect）：inspect | models | context | permissions | get | search | set_permission | set | lock | configure | tighten_approval"},"key":{"type":"string","description":"[permissions / search / get] 键或关键字过滤；[set_permission / set / lock] 目标权限键"},"category":{"type":"string","description":"[permissions / search] 按分类过滤（session/fumo/security/team/ext/agent/ui）"},"setting":{"type":"string","enum":["timeout","skip_writes_after_failure","compaction_threshold","renderer"],"description":"[configure] 目标项"},"id":{"type":"string","description":"[configure:timeout] 在途工具调用 ID"},"value":{"description":"[configure / set_permission / set] 目标新值（布尔、整数、小数、字符串或数组）"},"bound":{"type":"object","description":"[lock] 可选范围锁边界（仅支持 minimum / maximum / enum）；省略表示硬锁"},"level":{"type":"string","enum":["Automatic","Rules","Human"],"description":"[tighten_approval] 更严格的审批档位"}}}""");
 
     public static bool IsReadOnlyCall(PureToolCall call)
     {
@@ -48,7 +48,7 @@ public static class KernelCapability
             if (action.ValueKind != JsonValueKind.String) return false;
             var raw = action.GetString();
             if (string.IsNullOrWhiteSpace(raw)) return true;
-            return raw.Trim().ToLowerInvariant() is "inspect" or "models" or "context" or "permissions";
+            return raw.Trim().ToLowerInvariant() is "inspect" or "models" or "context" or "permissions" or "get" or "search";
         }
         catch (JsonException)
         {
@@ -206,6 +206,7 @@ public static class KernelCapability
                         return new PureToolResult(call.Id, true, payload);
                     }
                     case "permissions":
+                    case "search":
                     {
                         var entries = governance?.ListEntries() ?? BuildFallbackEntries(permissions, authority, models?.Invoke(), TryHost(engine));
                         var keyFilter = args.TryGetProperty("key", out var kElem) && kElem.ValueKind == JsonValueKind.String
@@ -217,32 +218,37 @@ public static class KernelCapability
                             (string.IsNullOrWhiteSpace(catFilter) || string.Equals(e.Category, catFilter, StringComparison.OrdinalIgnoreCase)) &&
                             (string.IsNullOrWhiteSpace(keyFilter) ||
                              e.Key.Contains(keyFilter, StringComparison.OrdinalIgnoreCase) ||
-                             e.Label.Contains(keyFilter, StringComparison.OrdinalIgnoreCase))).ToArray();
+                             e.Label.Contains(keyFilter, StringComparison.OrdinalIgnoreCase) ||
+                             (e.Description?.Contains(keyFilter, StringComparison.OrdinalIgnoreCase) ?? false))).ToArray();
                         var resultJson = JsonSerializer.Serialize(new
                         {
                             total = entries.Count(e => e.ModelExposed),
                             lockedCount = entries.Count(e => e.ModelExposed && e.Locked),
                             categories = entries.Where(e => e.ModelExposed).Select(e => e.Category).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
-                            entries = filtered.Select(e => new
-                            {
-                                key = e.Key,
-                                category = e.Category,
-                                label = e.Label,
-                                value = e.Value,
-                                prefill = e.Prefill,
-                                locked = e.Locked,
-                                bound = e.Bound,
-                                layer = e.LockLayer,
-                                setBy = e.LockSetBy,
-                                promptVisible = e.PromptVisible,
-                                advisory = e.Advisory.ToString(),
-                                allowed = e.Allowed,
-                                description = e.Description
-                            })
+                            entries = filtered.Select(FormatPolicyEntry)
                         });
                         return new PureToolResult(call.Id, true, resultJson);
                     }
+                    case "get":
+                    {
+                        if (!args.TryGetProperty("key", out var keyElem) || keyElem.ValueKind != JsonValueKind.String ||
+                            string.IsNullOrWhiteSpace(keyElem.GetString()))
+                            return new PureToolResult(call.Id, false, "get 需要非空字符串参数 'key'。");
+                        var rawKey = keyElem.GetString()!.Trim();
+                        var found = governance is not null
+                            ? governance.FindEntry(rawKey)
+                            : BuildFallbackEntries(permissions, authority, models?.Invoke(), TryHost(engine))
+                                .FirstOrDefault(e => string.Equals(e.Key, rawKey, StringComparison.OrdinalIgnoreCase));
+                        if (found is null || !found.ModelExposed)
+                            return new PureToolResult(call.Id, false, $"未知或未对模型开放的权限键：'{rawKey}'。");
+                        return new PureToolResult(call.Id, true, JsonSerializer.Serialize(new
+                        {
+                            ok = true,
+                            entry = FormatPolicyEntry(found)
+                        }));
+                    }
                     case "set_permission":
+                    case "set":
                     {
                         if (!args.TryGetProperty("key", out var keyElem) || keyElem.ValueKind != JsonValueKind.String ||
                             string.IsNullOrWhiteSpace(keyElem.GetString()))
@@ -261,17 +267,7 @@ public static class KernelCapability
                         {
                             ok = result.Success,
                             message = result.Message,
-                            entry = result.Entry is null ? null : new
-                            {
-                                key = result.Entry.Key,
-                                value = result.Entry.Value,
-                                prefill = result.Entry.Prefill,
-                                locked = result.Entry.Locked,
-                                bound = result.Entry.Bound,
-                                layer = result.Entry.LockLayer,
-                                setBy = result.Entry.LockSetBy,
-                                advisory = result.Entry.Advisory.ToString(),
-                            }
+                            entry = result.Entry is null ? null : FormatPolicyEntry(result.Entry)
                         });
                         return new PureToolResult(call.Id, result.Success, responseJson);
                     }
@@ -295,17 +291,7 @@ public static class KernelCapability
                         {
                             ok = result.Success,
                             message = result.Message,
-                            entry = result.Entry is null ? null : new
-                            {
-                                key = result.Entry.Key,
-                                value = result.Entry.Value,
-                                prefill = result.Entry.Prefill,
-                                locked = result.Entry.Locked,
-                                bound = result.Entry.Bound,
-                                layer = result.Entry.LockLayer,
-                                setBy = result.Entry.LockSetBy,
-                                advisory = result.Entry.Advisory.ToString(),
-                            }
+                            entry = result.Entry is null ? null : FormatPolicyEntry(result.Entry)
                         });
                         return new PureToolResult(call.Id, result.Success, responseJson);
                     }
@@ -338,10 +324,30 @@ public static class KernelCapability
                     }
                     default:
                         return new PureToolResult(call.Id, false,
-                            $"未知 action '{action}'；支持 inspect / models / context / permissions / set_permission / lock / configure / tighten_approval。");
+                            $"未知 action '{action}'；支持 inspect / models / context / permissions / get / search / set_permission / set / lock / configure / tighten_approval。");
                 }
             });
     }
+
+    private static object FormatPolicyEntry(PolicyEntry e) => new
+    {
+        key = e.Key,
+        category = e.Category,
+        kind = e.Kind,
+        label = e.Label,
+        value = e.Value,
+        prefill = e.Prefill,
+        locked = e.Locked,
+        bound = e.Bound,
+        layer = e.LockLayer,
+        setBy = e.LockSetBy,
+        apply = e.Apply.ToString(),
+        promptVisible = e.PromptVisible,
+        advisory = e.Advisory.ToString(),
+        allowed = e.Allowed,
+        schema = e.Schema,
+        description = e.Description
+    };
 
     private static KernelHost? TryHost(Func<PureCSharpAgentEngine>? engine)
     {

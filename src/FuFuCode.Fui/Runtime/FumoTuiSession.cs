@@ -255,6 +255,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         TeamResult? teams = null;
         foreach (var record in runtime.Metadata.ListSessions(owner.Id))
         {
+            if (record.ProjectId != owner.Id) continue;
             if (record.Backend != BackendId.NativeCSharp) continue;
             if (!string.IsNullOrWhiteSpace(record.Name)) continue;
             if (!IsKnownEmptySession(runtime.Layout, record)) continue;
@@ -294,7 +295,8 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     private static bool ShouldSkipForContinue(AppDataLayout layout, SessionRecord record)
     {
         var path = NativeSessionFactory.SessionFilePath(layout, record.ProjectId, record.Id);
-        if (!File.Exists(path))
+        var info = new FileInfo(path);
+        if (!info.Exists)
             return string.IsNullOrWhiteSpace(record.Name) && string.IsNullOrWhiteSpace(record.FilePath);
         try
         {
@@ -303,8 +305,10 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
             var summary = KernelEventLog.InspectSummary(stream);
             if (summary.MessageCount == 0 && string.IsNullOrWhiteSpace(record.Name))
                 return true;
-            // 跳过从未与人类直接对话过的团队子成员（仅含非人类入站），避免 --continue 落到自动调集的子代理上。
-            return summary.HasNonHumanInbound && !summary.HasHumanMessage;
+            var entry = new SessionSummaryEntry(info.Length, info.LastWriteTimeUtc.Ticks, Readable: true,
+                summary.MessageCount, summary.FirstUserText, summary.HasHumanMessage, summary.HasNonHumanInbound);
+            // 共享注意力谓词：没有人类输入（含未与人类对话过的团队成员）或“未继续的 fork 副本”都不算可继续会话。
+            return !SessionAttention.IsResumable(record, entry, fileExists: true);
         }
         catch
         {
@@ -324,7 +328,8 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
             if (record is null && owner is not null)
             {
                 var localMatches = metadata.ListSessions(owner.Id)
-                    .Where(candidate => candidate.Backend == BackendId.NativeCSharp &&
+                    .Where(candidate => candidate.ProjectId == owner.Id &&
+                                        candidate.Backend == BackendId.NativeCSharp &&
                                         candidate.Id.StartsWith(id, StringComparison.OrdinalIgnoreCase))
                     .ToArray();
                 if (localMatches.Length == 1) record = localMatches[0];
@@ -357,7 +362,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         if (owner is not null)
         {
             var candidates = metadata.ListSessions(owner.Id)
-                .Where(record => record.Backend == BackendId.NativeCSharp)
+                .Where(record => record.ProjectId == owner.Id && record.Backend == BackendId.NativeCSharp)
                 .ToArray();
             var nonEmpty = candidates.FirstOrDefault(record => !ShouldSkipForContinue(runtime.Layout, record));
             if (nonEmpty is not null) return nonEmpty;

@@ -539,7 +539,7 @@ internal static class ImageRenderTests
                 "PrepareAsync sends multi-format clipboard images without forcing PNG-only rejection");
 
             // 3. File URI & CopyQ text/uri-list & GNOME x-special/gnome-copied-files protocols
-            Check(SmartPasteRouter.TryParseFileUri("file:///C:/Users/mio/my%20pic.png?v=1#top", out var uri1) &&
+            Check(SmartPasteRouter.TryParseFileUri("file:///C:/Users/user/my%20pic.png?v=1#top", out var uri1) &&
                   uri1.EndsWith("my pic.png", StringComparison.OrdinalIgnoreCase),
                 "percent-encoded file:/// URI parses cleanly");
             if (OperatingSystem.IsWindows())

@@ -101,7 +101,7 @@ internal static class InteractiveControlsTests
             Key(ui, ConsoleKey.Escape);
             Eq(null, ui.ActiveDialog, "Esc closes studio dialog");
             Eq(false, ui.SidePanelOpen, "cancelling studio restores SidePanelOpen=false");
-            Eq("info", ui.SidePanelId, "cancelling studio restores the default extension");
+            Eq("sessions", ui.SidePanelId, "cancelling studio restores the default extension");
             Require(Math.Abs(ui.SidePanelRatio - FuiSidePanelCatalog.DefaultRatio) < 0.001, "cancelling studio restores default ratio");
 
             // 5. Reopen, adjust via keyboard (Space toggle, Tab -> Slider -> Shift+Right), and click Save!

@@ -61,9 +61,13 @@ internal interface IFuiExtensionSession
     FuFuCode.Core.Extensions.ExtensionRuntime Extensions { get; }
     FuFuCode.Core.Hosting.RemoteHostClient? HostClient => null;
     FuFuCode.Core.Hosting.RemoteTeamClient? TeamClient => null;
+    FuFuCode.Core.Hosting.RemoteSurfaceClient? SurfaceClient => null;
     void AttachExtensionInteraction(FuiExtensionInteraction.ISink sink);
     void DetachExtensionInteraction(FuiExtensionInteraction.ISink sink);
     IDisposable AttachSidebarStateProvider(FuFuCode.Core.Extensions.ISidebarSessionStateProvider provider) => NoopDisposable.Instance;
+    IDisposable AttachSessionHostService(FuFuCode.Core.Extensions.ISessionHostService service) => NoopDisposable.Instance;
+    FuFuCode.Core.Extensions.SessionHostSnapshot ReadOwnProjectSessions() => FuFuCode.Core.Extensions.SessionHostSnapshot.Empty;
+    void DeleteOwnProjectSession(string sessionId) => throw new NotSupportedException("当前会话不支持删除历史会话。");
     IReadOnlyDictionary<string, FuFuCode.Core.Hosting.HostExtension>? HostExtensionStates => null;
     Task SyncHostExtensionsAsync(CancellationToken ct = default) => Task.CompletedTask;
 }

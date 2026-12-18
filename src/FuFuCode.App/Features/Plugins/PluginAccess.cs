@@ -16,12 +16,6 @@ public static class PluginAccess
     /// <summary>Browser Use 扩展 ID。</summary>
     public const string BrowserUsePluginId = "agent.browser-use";
 
-    /// <summary>Computer Use 扩展 ID。</summary>
-    public const string ComputerUsePluginId = "agent.computer-use";
-
-    /// <summary>语音朗读服务扩展 ID。</summary>
-    public const string SpeechPluginId = "service.speech-synthesis";
-
     /// <summary>用户定时任务扩展 ID。</summary>
     public const string CronPluginId = "automation.cron";
 
@@ -33,13 +27,6 @@ public static class PluginAccess
     {
         ArgumentNullException.ThrowIfNull(vm);
         return IsPluginActive(vm.DataRoot, BrowserUsePluginId);
-    }
-
-    /// <summary>电脑操控工具是否真正解锁。</summary>
-    public static bool ComputerControlEnabled(WorkbenchCustomizationViewModel vm)
-    {
-        ArgumentNullException.ThrowIfNull(vm);
-        return IsPluginActive(vm.DataRoot, ComputerUsePluginId);
     }
 
     /// <summary>浏览器控制的真实状态说明；未启用时给出指引。</summary>

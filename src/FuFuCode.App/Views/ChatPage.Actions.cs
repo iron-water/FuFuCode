@@ -14,8 +14,6 @@ namespace FuFuCode.App.Views;
 
 public partial class ChatPage
 {
-    internal event Action<string>? SideQuestionRequested;
-
     public void AddContext(string text, string source)
     {
         if (DataContext is not MainViewModel vm || string.IsNullOrWhiteSpace(text)) return;
@@ -30,7 +28,6 @@ public partial class ChatPage
         OnInputFocusRequested();
     }
 
-    public void AskAbout(string text, string source) => SideQuestionRequested?.Invoke(source + "\n" + text);
     public void ReportActionError(string text) => (DataContext as MainViewModel)?.Timeline.AddNotification(text);
 
     internal void ScrollToMessage(string id)
@@ -82,8 +79,6 @@ public partial class ChatPage
                 await Avalonia.Input.Platform.ClipboardExtensions.SetTextAsync(clipboard,text);
         });
         Add("添加到上下文", () => { AddContext(text,"选中片段"); return Task.CompletedTask; });
-        Add("在侧边栏提问", () => { AskAbout(text,"选中片段"); return Task.CompletedTask; });
-        Add("更多详情", () => { AskAbout(text,"请结合原文解释"); return Task.CompletedTask; });
         Add("添加到当前任务草稿", () => { EditMessage("任务补充：\n" + text); return Task.CompletedTask; });
         menu.ShowAt(anchor);
         void Add(string title, Func<Task> action)

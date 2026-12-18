@@ -1,3 +1,5 @@
+using FuFuCode.Core.Backend;
+
 namespace FuFuCode.Core;
 
 /// <summary>设置页一级分类层级：App 与 FUI 共用同一套三级骨架。</summary>
@@ -34,11 +36,9 @@ public static class SettingsSections
     public const string Extensions = "marketplace";
     public const string Browser = "browser";
     public const string Terminal = "terminal";
-    public const string Files = "files";
     public const string Notifications = "notifications";
     public const string Background = "background";
     public const string Config = "config";
-    public const string PerfMonitor = "perf-monitor";
     public const string Functions = "functions";
     public const string Memory = "memory";
 
@@ -46,27 +46,12 @@ public static class SettingsSections
         [SettingsSectionTier.Basic, SettingsSectionTier.Features, SettingsSectionTier.Other];
 
     public static readonly IReadOnlyList<SettingsSectionDefinition> All =
-    [
-        new(Appearance, "外观", SettingsSectionTier.Basic),
-        new(About, "关于", SettingsSectionTier.Basic),
-        new(Network, "网络与端点", SettingsSectionTier.Basic),
-        new(Shortcuts, "键盘快捷键", SettingsSectionTier.Basic),
-        new(Models, "模型与思考", SettingsSectionTier.Basic),
-        new(Security, "安全中心", SettingsSectionTier.Basic),
-        new(Storage, "储存", SettingsSectionTier.Basic),
-        new(Performance, "性能与内存", SettingsSectionTier.Basic),
-        new(Advanced, "高级", SettingsSectionTier.Basic),
-        new(Extensions, "扩展", SettingsSectionTier.Features),
-        new(Browser, "浏览器", SettingsSectionTier.Features),
-        new(Terminal, "终端", SettingsSectionTier.Features),
-        new(Files, "文件管理", SettingsSectionTier.Features),
-        new(Notifications, "通知", SettingsSectionTier.Other),
-        new(Background, "后台与托盘", SettingsSectionTier.Other),
-        new(Config, "配置文件", SettingsSectionTier.Other),
-        new(PerfMonitor, "性能", SettingsSectionTier.Other),
-        new(Functions, "会话与消息", SettingsSectionTier.Other),
-        new(Memory, "记忆", SettingsSectionTier.Other),
-    ];
+        CapabilityRegistry.GetNavPages()
+            .Select(p => new SettingsSectionDefinition(
+                p.Ref ?? p.Key["ui.page.".Length..],
+                p.Title,
+                Enum.TryParse<SettingsSectionTier>(p.Ui?.Tier, ignoreCase: true, out var tier) ? tier : SettingsSectionTier.Other))
+            .ToArray();
 
     public static SettingsSectionDefinition? Find(string? id) =>
         id is null ? null : All.FirstOrDefault(s => string.Equals(s.Id, id, StringComparison.Ordinal));

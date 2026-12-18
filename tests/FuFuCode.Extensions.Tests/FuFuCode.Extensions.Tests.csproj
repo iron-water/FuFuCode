@@ -16,20 +16,17 @@
     <ProjectReference Include="../../ext/browser-use/FuFuCode.Extensions.BrowserUse.csproj" />
     <ProjectReference Include="../../ext/diagram-plantuml/FuFuCode.Extensions.DiagramPlantUml.csproj" />
     <ProjectReference Include="../../ext/diagram-drawio/FuFuCode.Extensions.DiagramDrawio.csproj" />
-    <ProjectReference Include="../../ext/memory/FuFuCode.Extensions.Memory.csproj" />
+    <ProjectReference Include="../../ext/antifufu/FuFuCode.Extensions.AntiFuFu.csproj" />
     <ProjectReference Include="../../ext/sidebar-info/FuFuCode.Extensions.SidebarInfo.csproj" />
     <ProjectReference Include="../../ext/sidebar-context/FuFuCode.Extensions.SidebarContext.csproj" />
     <ProjectReference Include="../../ext/sidebar-plan/FuFuCode.Extensions.SidebarPlan.csproj" />
-    <ProjectReference Include="../../ext/sidebar-jobs/FuFuCode.Extensions.SidebarJobs.csproj" />
-    <ProjectReference Include="../../ext/sidechat/FuFuCode.Extensions.SideChat.csproj" />
-    <ProjectReference Include="../../ext/notifications/FuFuCode.Extensions.Notifications.csproj" />
+    <ProjectReference Include="../../ext/sidebar-sessions/Core/FuFuCode.Extensions.SidebarSessions.csproj" />
+    <ProjectReference Include="../../ext/sidebar-sessions/Avalonia/FuFuCode.Extensions.SidebarSessions.Avalonia.csproj" />
+    <ProjectReference Include="../../ext/island-token-meter/FuFuCode.Extensions.IslandTokenMeter.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Avalonia" />
     <PackageReference Include="Avalonia.Headless" />
     <PackageReference Include="Avalonia.Themes.Fluent" />
-  </ItemGroup>
-  <ItemGroup>
-    <None Include="../../ext/memory/manifest.json" Link="Fixtures/memory-manifest.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

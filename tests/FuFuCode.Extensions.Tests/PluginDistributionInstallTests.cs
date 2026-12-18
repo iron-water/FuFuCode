@@ -9,11 +9,11 @@ using FuFuCode.Core.Extensions;
 namespace FuFuCode.Extensions.Tests;
 
 /// <summary>
-/// 扩展原地发现、多根优先级、真实程序集加载（Memory）、无效清单报错与 RescanAsync 版本热重载验证。
+/// 扩展原地发现、多根优先级、真实程序集加载（AntiFuFu）、无效清单报错与 RescanAsync 版本热重载验证。
 /// </summary>
 internal static class PluginDistributionInstallTests
 {
-    private const string ExtensionId = "tool.memory";
+    private const string ExtensionId = "tool.antifufu";
 
     public static async Task RunAsync(Checks checks)
     {
@@ -21,7 +21,7 @@ internal static class PluginDistributionInstallTests
         Directory.CreateDirectory(root);
         try
         {
-            await TestMemoryInPlaceAssemblyLoadAsync(checks, root);
+            await TestInPlaceAssemblyLoadAsync(checks, root);
             await TestMultiRootPrecedenceAndInvalidManifestAsync(checks, root);
             await TestRescanReloadsVersionChangeAsync(checks, root);
         }
@@ -31,45 +31,49 @@ internal static class PluginDistributionInstallTests
         }
     }
 
-    private static async Task TestMemoryInPlaceAssemblyLoadAsync(Checks checks, string root)
+    private static async Task TestInPlaceAssemblyLoadAsync(Checks checks, string root)
     {
         var extRoot = Path.Combine(root, "ext");
         var dataRoot = Path.Combine(root, "data");
-        var memoryDir = Path.Combine(extRoot, "memory");
-        Directory.CreateDirectory(memoryDir);
+        var pluginDir = Path.Combine(extRoot, "antifufu");
+        Directory.CreateDirectory(pluginDir);
 
-        File.Copy(Path.Combine(AppContext.BaseDirectory, "FuFuCode.Extensions.Memory.dll"),
-            Path.Combine(memoryDir, "FuFuCode.Extensions.Memory.dll"), overwrite: true);
-        File.Copy(Path.Combine(AppContext.BaseDirectory, "Fixtures", "memory-manifest.json"),
-            Path.Combine(memoryDir, "manifest.json"), overwrite: true);
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "FuFuCode.Extensions.AntiFuFu.dll"),
+            Path.Combine(pluginDir, "FuFuCode.Extensions.AntiFuFu.dll"), overwrite: true);
+        var repoExt = FindRepoExtDirectory();
+        File.Copy(Path.Combine(repoExt, "antifufu", "manifest.json"),
+            Path.Combine(pluginDir, "manifest.json"), overwrite: true);
 
         await using var runtime = new ExtensionRuntime(new ExtensionRuntimeOptions
         {
             DataRoot = dataRoot,
-            Face = ExtensionFaces.App,
+            Face = ExtensionFaces.Fui,
             Roots = [extRoot],
             WatchState = false,
         });
         await runtime.StartAsync(root);
 
         var pkg = runtime.Catalog.Find(ExtensionId);
-        checks.Check(pkg is not null && pkg.Manifest.Fumo == "FuFuCode.Extensions.Memory.dll",
-            "从扩展根直接原地发现 Memory 清单与程序集（无需二次拷贝）");
-        checks.Check(!runtime.Tools.Capabilities.Any(c => c.Descriptor.Name == "memory_save"),
-            "默认停用时不加载记忆扩展程序集、不注册工具");
+        checks.Check(pkg is not null && pkg.Manifest.Fumo == "FuFuCode.Extensions.AntiFuFu.dll",
+            "从扩展根直接原地发现 AntiFuFu 清单与程序集（无需二次拷贝）");
+        checks.Check(runtime.IsActive(ExtensionId), "启用态通过 ExtensionLoadContext 真正激活 AntiFuFu 程序集");
+        checks.Check(runtime.Panels.For(ExtensionId).Any(p => p.PanelId == "antifufu"),
+            "未部署工作台时优雅降级为待命状态并暴露 antifufu 诊断面板");
 
-        await runtime.SetEnabledAsync(ExtensionId, true);
-        checks.Check(runtime.IsActive(ExtensionId), "启用后通过 ExtensionLoadContext 真正激活 Memory 程序集");
-        checks.Check(runtime.Tools.Capabilities.Any(c => c.Descriptor.Name == "memory_save"),
-            "激活后 memory_save 工具注册到扩展工具集");
-
-        // 停用再启用幂等
         await runtime.SetEnabledAsync(ExtensionId, false);
-        checks.Check(!runtime.Tools.Capabilities.Any(c => c.Descriptor.Name == "memory_save"),
-            "停用后 memory_save 工具从扩展工具集撤回");
+        checks.Check(!runtime.IsActive(ExtensionId) && !runtime.Panels.For(ExtensionId).Any(),
+            "停用后撤回面板与工具注册");
         await runtime.SetEnabledAsync(ExtensionId, true);
-        checks.Check(runtime.Tools.Capabilities.Any(c => c.Descriptor.Name == "memory_save"),
-            "重新启用后 memory_save 工具再次上线");
+        checks.Check(runtime.IsActive(ExtensionId) && runtime.Panels.For(ExtensionId).Any(),
+            "重新启用后恢复激活");
+    }
+
+    private static string FindRepoExtDirectory()
+    {
+        foreach (var start in new[] { AppContext.BaseDirectory, Environment.CurrentDirectory })
+            for (var dir = new DirectoryInfo(start); dir is not null; dir = dir.Parent)
+                if (File.Exists(Path.Combine(dir.FullName, "FuFuCode.sln"))) return Path.Combine(dir.FullName, "ext");
+        throw new DirectoryNotFoundException("FuFuCode.sln not found.");
     }
 
     private static Task TestMultiRootPrecedenceAndInvalidManifestAsync(Checks checks, string root)

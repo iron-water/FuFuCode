@@ -102,6 +102,15 @@ internal sealed class TeamStore : IDisposable
         }
     }
 
+    internal HashSet<string> AllMemberIds()
+    {
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            return new HashSet<string>(_membership.Keys, StringComparer.Ordinal);
+        }
+    }
+
     private static TeamMember Detach(TeamMember m) => m.Tools is { Length: > 0 } || m.Excluded is { Length: > 0 }
         ? m with { Tools = m.Tools?.ToArray(), Excluded = m.Excluded?.ToArray() } : m;
 

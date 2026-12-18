@@ -197,12 +197,29 @@ public sealed partial class NativeCSharpChatSession
         }
     }
 
+    internal void RegisterDisposeAction(Action action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        lock (_gate)
+        {
+            if (_disposed)
+            {
+                action();
+                return;
+            }
+            _onDispose += action;
+        }
+    }
+
     public void Dispose()
     {
+        Action? onDispose;
         lock (_gate)
         {
             if (_disposed) return;
             _disposed = true;
+            onDispose = _onDispose;
+            _onDispose = null;
             _activeCts?.Cancel();
             try { _backgroundToolsCts.Cancel(); } catch (ObjectDisposedException) { }
             foreach (var retiredBg in _retiredBackgroundCts)
@@ -210,6 +227,7 @@ public sealed partial class NativeCSharpChatSession
                 try { retiredBg.Cancel(); } catch (ObjectDisposedException) { }
             }
         }
+        try { onDispose?.Invoke(); } catch { }
     }
 
     public async ValueTask DisposeAsync()

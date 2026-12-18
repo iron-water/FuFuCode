@@ -69,7 +69,8 @@ internal static class FuiSidePanelCatalog
     internal const double MinRatio = 0.16;
     internal const double MaxRatio = 0.55;
 
-    internal const string DefaultId = "info";
+    internal const string DefaultId = "sessions";
+    internal const string DefaultRightId = "context";
 
     internal static FuiSettings ToggleVisibleTab(FuiSettings settings, ISidebarPanelRegistry registry, string id)
     {
@@ -110,8 +111,8 @@ internal static class FuiSidePanelCatalog
     internal static string NormalizeId(ISidebarPanelRegistry registry, string? id) =>
         registry.Find(id)?.Id ?? registry.Find(DefaultId)?.Id ?? (registry.All.Count > 0 ? registry.All[0].Id : DefaultId);
 
-    internal static string NormalizeStoredId(string? id) =>
-        string.IsNullOrWhiteSpace(id) || id.Trim().Equals("sessions", StringComparison.OrdinalIgnoreCase) ? DefaultId : id.Trim();
+    internal static string NormalizeStoredId(string? id, string fallback = DefaultId) =>
+        string.IsNullOrWhiteSpace(id) ? fallback : id.Trim();
 
     internal static int ComputeWidth(int totalColumns, double ratio, bool zoomed)
     {

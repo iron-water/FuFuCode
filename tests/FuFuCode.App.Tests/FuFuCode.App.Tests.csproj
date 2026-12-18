@@ -19,7 +19,4 @@
     <PackageReference Include="Avalonia.Headless" />
     <PackageReference Include="Avalonia.Themes.Fluent" />
   </ItemGroup>
-  <ItemGroup>
-    <Using Include="FuFuCode.App.Abstractions.Automation.Harnesses" />
-  </ItemGroup>
 </Project>

@@ -277,6 +277,10 @@ public sealed partial class NativeCSharpChatSession
             lock (_gate)
             {
                 if (_messageId is null) return;
+                if (outcome == SessionOutcome.Suspended &&
+                    _toolsByIndex.Values.Concat(_serverSearches.Values)
+                        .Any(t => t.Status is ToolCallStatus.Pending or ToolCallStatus.Running))
+                    return;
                 events = [];
                 foreach (var tool in _toolsByIndex.Values.Concat(_serverSearches.Values))
                 {

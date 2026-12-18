@@ -1495,13 +1495,6 @@
     <Setter Property="BorderThickness" Value="2"/>
     <Setter Property="BorderBrush" Value="{DynamicResource AppAccent}"/>
   </Style>
-  <!-- 会话岛波形：绘制与状态过渡由控件负责，仅在此提供可随主题更新的语义画刷。 -->
-  <Style Selector="views|IslandWaveform.islandWave">
-    <Setter Property="IdleBrush" Value="{DynamicResource AppTextDim}"/>
-    <Setter Property="RunningBrush" Value="{DynamicResource AppAccent}"/>
-    <Setter Property="FailedBrush" Value="{DynamicResource AppCriticalForeground}"/>
-    <Setter Property="HorizontalAlignment" Value="Stretch"/>
-  </Style>
 
   <!-- Labmen 拓扑命令栏（沿用旧 Graph Office 功能区布局）：分组带底部标题，组间发丝竖线；可停靠顶部或底部。 -->
   <Style Selector="Border.labmenRibbon">

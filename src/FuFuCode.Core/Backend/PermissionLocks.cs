@@ -247,6 +247,192 @@ public static class PermissionLockBound
             return da == db;
         return JsonElement.DeepEquals(a, b);
     }
+
+    /// <summary>
+    /// 解析人类输入的范围锁规格（支持 null/free、locked、JSON、enum:a,b、逗号分隔枚举值、min..max、&gt;=min、&lt;=max）。
+    /// </summary>
+    public static bool TryParseHumanSpec(string raw, JsonElement? schema,
+        out PermissionLockState state, out JsonElement? bound, out string error)
+    {
+        state = PermissionLockState.Free;
+        bound = null;
+        error = "";
+        var trimmed = (raw ?? "").Trim();
+        if (trimmed.Length == 0 ||
+            trimmed.Equals("null", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("free", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("clear", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("none", StringComparison.OrdinalIgnoreCase))
+        {
+            state = PermissionLockState.Free;
+            bound = null;
+            return true;
+        }
+        if (trimmed.Equals("locked", StringComparison.OrdinalIgnoreCase))
+        {
+            state = PermissionLockState.Locked;
+            bound = null;
+            return true;
+        }
+
+        if (trimmed.StartsWith('{'))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(trimmed);
+                bound = Validate(doc.RootElement.Clone());
+                state = PermissionLockState.Bounded;
+                return true;
+            }
+            catch (Exception ex) when (ex is JsonException or ArgumentException)
+            {
+                error = "范围锁 JSON 无效：" + ex.Message;
+                return false;
+            }
+        }
+
+        if (trimmed.StartsWith("enum:", StringComparison.OrdinalIgnoreCase))
+        {
+            var items = ParseEnumItems(trimmed["enum:".Length..], schema, out error);
+            if (items is null) return false;
+            bound = JsonSerializer.SerializeToElement(new { @enum = items });
+            state = PermissionLockState.Bounded;
+            return true;
+        }
+
+        var schemaHasEnum = schema is { ValueKind: JsonValueKind.Object } sEnum &&
+                            sEnum.TryGetProperty("enum", out var eArr) && eArr.ValueKind == JsonValueKind.Array;
+        var primaryType = ReadPrimaryType(schema);
+
+        if (trimmed.StartsWith(">=", StringComparison.Ordinal) || trimmed.StartsWith("<=", StringComparison.Ordinal))
+        {
+            var isMin = trimmed[0] == '>';
+            if (!decimal.TryParse(trimmed[2..].Trim(), NumberStyles.Number, CultureInfo.InvariantCulture, out var num))
+            {
+                error = $"无效数值范围：{trimmed}";
+                return false;
+            }
+            if (primaryType == "integer" && num != Math.Truncate(num))
+            {
+                error = "整数设置项的范围边界必须为整数。";
+                return false;
+            }
+            bound = isMin
+                ? JsonSerializer.SerializeToElement(new { minimum = num })
+                : JsonSerializer.SerializeToElement(new { maximum = num });
+            state = PermissionLockState.Bounded;
+            return true;
+        }
+
+        var dots = trimmed.IndexOf("..", StringComparison.Ordinal);
+        if (dots >= 0)
+        {
+            var left = trimmed[..dots].Trim();
+            var right = trimmed[(dots + 2)..].Trim();
+            var dict = new Dictionary<string, object?>();
+            if (left.Length > 0)
+            {
+                if (!decimal.TryParse(left, NumberStyles.Number, CultureInfo.InvariantCulture, out var lo))
+                {
+                    error = $"无效最小值：{left}";
+                    return false;
+                }
+                if (primaryType == "integer" && lo != Math.Truncate(lo))
+                {
+                    error = "整数设置项的最小值必须为整数。";
+                    return false;
+                }
+                dict["minimum"] = primaryType == "integer" ? (long)lo : lo;
+            }
+            if (right.Length > 0)
+            {
+                if (!decimal.TryParse(right, NumberStyles.Number, CultureInfo.InvariantCulture, out var hi))
+                {
+                    error = $"无效最大值：{right}";
+                    return false;
+                }
+                if (primaryType == "integer" && hi != Math.Truncate(hi))
+                {
+                    error = "整数设置项的最大值必须为整数。";
+                    return false;
+                }
+                dict["maximum"] = primaryType == "integer" ? (long)hi : hi;
+            }
+            if (dict.Count == 0)
+            {
+                error = "请至少输入最小值或最大值（如 10..60）。";
+                return false;
+            }
+            try
+            {
+                bound = Validate(JsonSerializer.SerializeToElement(dict));
+                state = PermissionLockState.Bounded;
+                return true;
+            }
+            catch (ArgumentException ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+
+        if (schemaHasEnum || trimmed.Contains(',', StringComparison.Ordinal) || trimmed.Contains(';', StringComparison.Ordinal))
+        {
+            var items = ParseEnumItems(trimmed, schema, out error);
+            if (items is null) return false;
+            bound = JsonSerializer.SerializeToElement(new { @enum = items });
+            state = PermissionLockState.Bounded;
+            return true;
+        }
+
+        error = $"无法识别的范围锁格式：'{trimmed}'。可用：null / locked / enum:a,b / min..max / {{\"enum\":[...]}}。";
+        return false;
+    }
+
+    private static string[]? ParseEnumItems(string rawList, JsonElement? schema, out string error)
+    {
+        error = "";
+        var items = rawList.Split([',', ';', '，', '；'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        if (items.Length == 0)
+        {
+            error = "枚举范围锁至少需要 1 个允许值。";
+            return null;
+        }
+        if (schema is { ValueKind: JsonValueKind.Object } s &&
+            s.TryGetProperty("enum", out var allowedEl) && allowedEl.ValueKind == JsonValueKind.Array)
+        {
+            var canonical = allowedEl.EnumerateArray()
+                .Where(e => e.ValueKind == JsonValueKind.String)
+                .Select(e => e.GetString()!)
+                .ToArray();
+            var mapped = new List<string>(items.Length);
+            foreach (var item in items)
+            {
+                var found = canonical.FirstOrDefault(c => string.Equals(c, item, StringComparison.OrdinalIgnoreCase));
+                if (found is null)
+                {
+                    error = $"值 '{item}' 不在允许枚举列表内（可选：{string.Join(", ", canonical)}）。";
+                    return null;
+                }
+                if (!mapped.Contains(found, StringComparer.OrdinalIgnoreCase))
+                    mapped.Add(found);
+            }
+            return mapped.ToArray();
+        }
+        return items;
+    }
+
+    private static string? ReadPrimaryType(JsonElement? schema)
+    {
+        if (schema is not { ValueKind: JsonValueKind.Object } obj || !obj.TryGetProperty("type", out var t))
+            return null;
+        if (t.ValueKind == JsonValueKind.String) return t.GetString();
+        if (t.ValueKind == JsonValueKind.Array)
+            return t.EnumerateArray().FirstOrDefault(e => e.ValueKind == JsonValueKind.String && e.GetString() != "null").GetString();
+        return null;
+    }
 }
 
 /// <summary>

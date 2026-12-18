@@ -1,8 +1,6 @@
 using System.Threading.Tasks;
-using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Markup.Xaml.MarkupExtensions;
-using FuFuCode.App.Features.Skins;
 
 namespace FuFuCode.App.Views;
 
@@ -13,7 +11,7 @@ internal static class SkinDialog
     {
         foreach (var resource in owner.Resources) dialog.Resources[resource.Key] = resource.Value;
         dialog.FontFamily = owner.FontFamily;
-        using var lease = SkinLease.Apply(dialog, SkinCatalog.Resolve(SkinCatalog.DefaultStorageKey), owner.RequestedThemeVariant);
+        dialog.RequestedThemeVariant = owner.RequestedThemeVariant;
         // 代码构建的 Window 默认没有主题底色，深色下会显示成纯黑。
         // 所有经这里展示的对话框统一使用应用对话框底色；显式设过背景的保持原样。
         if (!dialog.IsSet(Window.BackgroundProperty))

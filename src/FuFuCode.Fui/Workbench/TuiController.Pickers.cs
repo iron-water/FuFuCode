@@ -204,7 +204,14 @@ internal sealed partial class TuiController
             {
                 // Toggled human lock state for the selected policy setting.
             }
-            else if (_pickerAction is "settings" or "status-segments" or "side-panel-tabs" or "extension-detail" &&
+            else if (_pickerAction == "settings" && ctrl && key.Key == ConsoleKey.B &&
+                     _picker.Current is { } boundTarget &&
+                     BeginSettingBoundEdit(boundTarget.Value, _picker.View.Query, _settingsCategory))
+            {
+                // Opened bounded lock configuration for the selected setting.
+            }
+            else if ((_pickerAction is "settings" or "status-segments" or "side-panel-tabs" or "extension-detail" ||
+                      (_pickerAction is not null && _pickerAction.StartsWith("bound-enum:", StringComparison.Ordinal))) &&
                      _picker.Current is { Control: not null } controlled &&
                      ((key.Key is ConsoleKey.LeftArrow or ConsoleKey.RightArrow &&
                        (_picker.View.Query.Length == 0 || key.Modifiers.HasFlag(ConsoleModifiers.Shift))) ||
@@ -460,6 +467,9 @@ internal sealed partial class TuiController
                 return;
             case var soundPick when soundPick.StartsWith("sound-pick:", StringComparison.Ordinal):
                 ApplySoundPickerChoice(soundPick["sound-pick:".Length..], choice.Value);
+                return;
+            case var boundPick when boundPick.StartsWith("bound-enum:", StringComparison.Ordinal):
+                ApplyBoundEnumChoice(boundPick["bound-enum:".Length..], choice.Value);
                 return;
             case "help":
                 if (FuiCommands.Get(choice.Value) is { } helpCmd)

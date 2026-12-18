@@ -868,7 +868,7 @@ internal static class ToolCardTests
             {
                 new { path = "src/Alpha.cs", content = "a1\na2\na3" },
                 new { path = "src/Beta.cs", content = "b1\nb2" },
-                new { path = "docs/Gamma.md", content = "g1", append = true }
+                new { path = "notes/Gamma.md", content = "g1", append = true }
             }
         });
         var batchWrite = Project("write_file", batchWriteArgs, ToolCallStatus.Completed,

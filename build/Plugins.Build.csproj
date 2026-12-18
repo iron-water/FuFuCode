@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!--
     标准插件统一并行构建入口（供 deploy-install / publish-local / package-native 共用）。
-    所有插件彼此共享 FuFuCode.Core / App.Abstractions / App.PluginUi 等上游底座，
+    所有插件彼此共享 FuFuCode.Core / App.Abstractions / App.ExtensionUi 等上游底座，
     通过单次 MSBuild 并行图构建全部插件，并输出各插件准确 TargetPath 映射。
   -->
   <PropertyGroup>
@@ -20,17 +20,16 @@
 
   <ItemGroup>
     <ProjectReference Include="..\ext\browser-use\FuFuCode.Extensions.BrowserUse.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\ext\cron\FuFuCode.Extensions.CronSchedules.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\ext\memory\FuFuCode.Extensions.Memory.csproj" ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="..\ext\diagram-plantuml\FuFuCode.Extensions.DiagramPlantUml.csproj" ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="..\ext\diagram-drawio\FuFuCode.Extensions.DiagramDrawio.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\antifufu\FuFuCode.Extensions.AntiFuFu.csproj" ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="..\ext\headless-ui\FuFuCode.HeadlessUi.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\sidebar-sessions\Core\FuFuCode.Extensions.SidebarSessions.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\sidebar-sessions\Avalonia\FuFuCode.Extensions.SidebarSessions.Avalonia.csproj" ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="..\ext\sidebar-info\FuFuCode.Extensions.SidebarInfo.csproj" ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="..\ext\sidebar-context\FuFuCode.Extensions.SidebarContext.csproj" ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="..\ext\sidebar-plan\FuFuCode.Extensions.SidebarPlan.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\ext\sidebar-jobs\FuFuCode.Extensions.SidebarJobs.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\ext\sidechat\FuFuCode.Extensions.SideChat.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\ext\notifications\FuFuCode.Extensions.Notifications.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\island-token-meter\FuFuCode.Extensions.IslandTokenMeter.csproj" ReferenceOutputAssembly="false" Private="false" />
   </ItemGroup>
 
   <Target Name="WritePluginOutputMap" AfterTargets="Build" Condition="'$(PluginOutputMapFile)' != ''">

@@ -47,6 +47,7 @@ internal sealed partial class TeamRuntime : IDisposable
     }
 
     internal TeamSnapshot[] List() => _store.List();
+    internal HashSet<string> BoundSessionIds() => _store.AllMemberIds();
     private TeamSnapshot Get(string id) => _store.Get(id) ?? throw new KeyNotFoundException("未知团队。");
     private static TeamMember Member(TeamSnapshot team, string? id) => team.Members.FirstOrDefault(m => m.Id == id)
         ?? throw new UnauthorizedAccessException("目标不在团队内。");

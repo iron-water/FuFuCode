@@ -9,10 +9,6 @@ namespace FuFuCode.App.ViewModels;
 /// <summary>工作台页面目录项：设置页只读取宿主真实注册的页面，不维护第二份页面清单。</summary>
 public sealed record WorkbenchPageChoice(string Id, string Title);
 
-/// <summary>设置页里“功能入口”类分类的真实运行状态：状态词 + 说明 + 打开的页面或动作。</summary>
-public sealed record WorkbenchFeatureStatus(
-    string State, string Detail, string? PageId = null, string? ActionId = null, string? ActionLabel = null);
-
 public sealed class WorkbenchCustomizationViewModel : ViewModelBase
 {
     private readonly WorkbenchAppearanceStore _store;
@@ -37,10 +33,6 @@ public sealed class WorkbenchCustomizationViewModel : ViewModelBase
     /// <summary>页面集合变化（插件启停）后由宿主通知设置页重建页面位置行。</summary>
     public event Action? PagesChanged;
     public void NotifyPagesChanged() { OnPropertyChanged(nameof(Pages)); PagesChanged?.Invoke(); }
-    /// <summary>宿主提供的功能运行状态（终端插件等）。</summary>
-    public Func<string, WorkbenchFeatureStatus>? FeatureStatus { get; set; }
-    public WorkbenchFeatureStatus StatusOf(string pageId) =>
-        FeatureStatus?.Invoke(pageId) ?? new("未知", "宿主尚未提供该功能的运行状态。");
     public event Action? ActionsChanged;
     private IEnumerable<string> KnownPageIds => Pages.Select(page => page.Id).Distinct(StringComparer.Ordinal);
     public WorkbenchLayoutState Layout => WorkbenchLayoutState.Restore((Current.Layout ?? LayoutSnapshot?.Invoke() ?? new()).Serialize(), KnownPageIds);

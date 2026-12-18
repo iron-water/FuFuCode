@@ -24,6 +24,7 @@ public static class CapabilityNames
     public const string Team = "team";
     public const string Msg = "msg";
     public const string Board = "board";
+    public const string Surface = "surface";
     public static bool IsLabmen(string name) => name is Team or Msg or Board;
 
     public static IReadOnlySet<string> Meta { get; } = new HashSet<string>(StringComparer.Ordinal)
@@ -38,6 +39,7 @@ public static class CapabilityNames
         Team,
         Msg,
         Board,
+        Surface,
     };
 
     public static bool IsMeta(string? name) => !string.IsNullOrEmpty(name) && Meta.Contains(name);

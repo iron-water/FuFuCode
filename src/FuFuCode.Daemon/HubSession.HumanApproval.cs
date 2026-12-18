@@ -67,7 +67,7 @@ internal sealed partial class HubSession
                 e.Kind == "dispatched" && e.Call?.Id == wait.CallId && e.Call.Name == wait.Entry.Call!.Name);
             var closed = new HostApprovalClosed(wait.Id, granted, true, client,
                 stop ? reason : approve && !granted ? result.Content : null);
-            FinishHumanWait(wait, stopped: stop, decision: closed);
+            FinishHumanWait(wait, stopped: stop, decision: closed, toolOutput: result.Content);
             return closed;
         }
         finally { _humanDecision.Release(); }

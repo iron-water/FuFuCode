@@ -113,7 +113,6 @@ public partial class MainWindow : Window
     internal MainWindow(AppOptions options, RealSessionHost? sharedHost)
     {
         _host = sharedHost;
-        Program.Startup?.Mark("window.ctor.begin", options.Mode.ToString());
         _options = options;
         if (Program.SelfTestMode)
             ConfirmDiscardSettingsForTesting = _ => Task.FromResult(true);
@@ -131,12 +130,10 @@ public partial class MainWindow : Window
         Browser.InitializeBrowserSettings();
         Core.Diagnostics.StartupProbe.Mark("window.browser-settings", "browser settings initialized");
         Shortcuts.InitializeShortcuts();
-        Program.Startup?.Mark("window.shell", "workspace shell, caption and global workspace ready");
         PluginPages.InitializePluginPages();
         Core.Diagnostics.StartupProbe.Mark("window.plugin-pages", "extension pages synchronized");
         InitializeStorage();
         Core.Diagnostics.StartupProbe.Mark("window.storage", "storage page initialized");
-        Program.Startup?.Mark("window.plugins", "extension runtime wired");
         AddHandler(GotFocusEvent, (_, e) => { if (e.Source is TextBox text) Commands.LastTextFocus = text; }, Avalonia.Interactivity.RoutingStrategies.Bubble);
 
         // Mica：仅当系统实际启用了 Mica 才把页面/侧栏背景换为透明层，其余（含无头）保持实色。
@@ -167,7 +164,6 @@ public partial class MainWindow : Window
             NavigationProgress.IsVisible = true;
         }
 
-        Program.Startup?.Mark("window.ctor.end", "MainWindow constructed");
         Loaded += OnLoaded;
         Opened += (_, _) => Core.Diagnostics.StartupProbe.Mark("window.opened", "native window shown");
         Activated += OnWindowActivatedSyncExternal;
@@ -230,7 +226,6 @@ public partial class MainWindow : Window
         if (session is Mock.MockChatSession)
         {
             vm.Commands.Detach();
-            Performance.Wiring?.AttachSession(session, "预览会话", session.CurrentModel);
         }
         Core.Diagnostics.StartupProbe.Mark("attach.settings", "settings context begin");
         AttachSettingsContext(vm);
@@ -393,6 +388,7 @@ public partial class MainWindow : Window
             _ => (object)_chatPage,
         };
         SyncConversationHook();
+        SyncSurfaceScope();
     }
 
     private void BindSettingsPage(bool showing)
@@ -429,7 +425,6 @@ public partial class MainWindow : Window
     {
         Core.Diagnostics.StartupProbe.Mark("window.loaded", "first layout pass done");
         ApplyMicaOverrides();
-        ComputerCursor.AttachComputerCursorOverlay();
         // 发布渠道构建：启动后台检查 GitHub 新版本，有更新弹提示窗口（自身延迟，不阻塞启动）。
         if (_host is null) _ = Updates.CheckForUpdatesOnStartupAsync();
         if (_options.Mode == AppSessionMode.Real)
@@ -480,13 +475,10 @@ public partial class MainWindow : Window
                 }
             }
 
-            Program.Startup?.Mark("session.bootstrap", "real session bootstrap begins");
             await BootstrapRealAsync();
             return;
         }
 
-        Program.Startup?.Mark("session.ready", "mock session ready");
-        Program.Startup?.FinishAfterRender();
         if (DataContext is MainViewModel vm)
         {
             await vm.InitializeCommand.ExecuteAsync(null);
@@ -528,7 +520,6 @@ public partial class MainWindow : Window
             StartupPickProject.IsVisible = false;
             ScrollToEnd();
             Core.Diagnostics.StartupProbe.Mark("session.ready", "startup overlay hidden, timeline scrolled");
-            Program.Startup?.FinishAfterRender();
             // 系统通知激活：会话和窗口级订阅就绪后再定位收件箱或处理审批请求。
             if (Program.StartupActivationPayload is { } startPayload)
             {
@@ -670,6 +661,7 @@ public partial class MainWindow : Window
         var page = preservePage ? _vm?.CurrentPage ?? AppPage.Chat : InitialSessionPage(_options);
         var current = host.Current.Session;
         StartLabmenClient();
+        StartSurfaceClient();
         var header = new ConversationHeaderViewModel(current.Id, current.Name, host.ProjectPath, RenameSessionAsync);
         AttachSession(host.Chat, header, new RealPromptSteering(host), page);
         // 启动落点只用一次；跟随成员或新建窗口不应继承。激活请求仍由 BootstrapRealAsync 定位。
@@ -695,7 +687,6 @@ public partial class MainWindow : Window
         // 每个窗口拥有自己的输入视图；已提交内容由共享会话同步。
         Drafts.WireDraftPersistence(vm);
 
-        Performance.Wiring?.AttachSession(host.Chat, current.Name ?? current.Id, host.Chat.CurrentModel, deferHistory ? [] : host.CurrentTranscript(), current.Id);
         _dialogHost!.Attach(host.Chat);
         if (!ReferenceEquals(_resyncWiredChat, host.Current.Chat))
         {
@@ -1021,13 +1012,13 @@ public partial class MainWindow : Window
             await SideChat.CloseSideChatAsync();
             _bootstrapCts.Cancel();
             await StopLabmenClientAsync();
+            await StopSurfaceClientAsync();
 
             _dialogHost?.Detach();
             Drafts.Debounce?.Stop();
             Dock.SaveWorkspaceDimensions();
             FloatingDock.DisposeFloatingDocks();
             _pluginPageHost?.Dispose();
-            Performance.DisposePerformance();
             if (_extensionHost is { } extHostToRelease)
             {
                 _extensionHost = null;
@@ -1109,7 +1100,6 @@ public partial class MainWindow : Window
         Integration.SessionChangeBus.Changed -= OnSessionMetadataChanged;
         if (_host is { } host)
             Integration.SessionWindowRegistry.TryUnregisterOwner(host.Current.Session.Id, this);
-        ComputerCursor.DisposeComputerCursorOverlay();
         _bootstrapCts.Dispose();
         if (Tray.BackgroundStore is not null)
         {

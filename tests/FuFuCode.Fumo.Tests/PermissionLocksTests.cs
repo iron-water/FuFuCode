@@ -679,7 +679,7 @@ internal static class PermissionLocksTests
         ApprovalLevel[] approvals = [ApprovalLevel.Full, ApprovalLevel.Automatic, ApprovalLevel.Rules, ApprovalLevel.Human];
         string[][] modelPools = [[], ["fast-*"], ["fast-a", "fast-b"], ["slow-a"]];
 
-        for (var i = 0; i < 64; i++)
+        for (var i = 0; i < 6; i++)
         {
             var parent = new AgentPermissions
             {

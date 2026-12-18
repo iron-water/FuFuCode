@@ -72,20 +72,25 @@ internal static class PluginMarketplaceTests
         ExtensionManifest LoadRepoManifest(string slug) =>
             ExtensionManifest.Load(Path.Combine(repoExt!, slug, "manifest.json"));
 
-        // 完整打包集合由 scripts/packaging/test-plugin-staging.ps1 守卫；这里覆盖 SDK 对省略、false、true 的解析。
-        var cron = LoadRepoManifest("cron");
-        var sidechat = LoadRepoManifest("sidechat");
-        var notifications = LoadRepoManifest("notifications");
-        checks.Check(cron.Id == "automation.cron" && !cron.EnabledByDefault && cron.Permissions.Count > 0,
-            "可选定时任务未指定启用状态时默认关闭并声明权限");
-        checks.Check(sidechat.Id == "workspace.sidechat" && !sidechat.EnabledByDefault && sidechat.Permissions.Count > 0,
-            "可选侧聊显式默认关闭并声明权限");
-        checks.Check(notifications.Id == "workspace.notifications" && notifications.EnabledByDefault && notifications.Permissions.Count > 0,
-            "随安装包提供的通知默认启用并声明权限");
+        // 完整打包集合由 scripts/packaging/test-plugin-staging.ps1 守卫；这里覆盖 SDK 对省略、true 的解析及隔离区过滤。
+        var headless = LoadRepoManifest("headless-ui");
+        var antifufu = LoadRepoManifest("antifufu");
+        var sessions = LoadRepoManifest("sidebar-sessions");
+        var tokenMeter = LoadRepoManifest("island-token-meter");
+        checks.Check(headless.Id == "tool.headless-ui" && !headless.EnabledByDefault && headless.Permissions.Count > 0,
+            "可选无头 UI 未指定启用状态时默认关闭并声明权限");
+        checks.Check(antifufu.Id == "tool.antifufu" && antifufu.EnabledByDefault && antifufu.Permissions.Count > 0,
+            "随安装包提供的 AntifuFu 默认启用并声明权限");
+        checks.Check(sessions.Id == "sidebar.sessions" && sessions.EnabledByDefault,
+            "随安装包提供的会话侧栏默认启用");
+        checks.Check(tokenMeter.Id == "island.token-meter" && tokenMeter.EnabledByDefault,
+            "随安装包提供的令牌速率微件默认启用");
 
         var defaultCatalog = ExtensionCatalog.ScanDefault();
         checks.Check(defaultCatalog.Find("core.csharp") is null, "FUMO 原生内核内建，不作为扩展目录条目");
         checks.Check(defaultCatalog.Find("automation.auto-dev") is null, "AutoDev 已退役，不进入扩展目录");
+        foreach (var retiredId in new[] { "automation.cron", "workspace.sidechat", "workspace.notifications", "tool.memory", "workspace.sidebar-jobs" })
+            checks.Check(defaultCatalog.Find(retiredId) is null, $"隔离区 ext/future 的 {retiredId} 不进入扩展目录");
         checks.Check(!defaultCatalog.All.Any(p => p.Id.StartsWith("backend.", StringComparison.Ordinal)),
             "隔离区 ext/future 的可选后端不进入扩展目录");
     }

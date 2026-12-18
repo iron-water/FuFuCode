@@ -767,8 +767,8 @@ internal static class TerminalTests
         Eq("", TerminalSurface.ResolveWorkingDirectorySyncSequence(muxWt, @"C:\Projects\FuFuCode", ref nonWtCwd),
             "multiplexed WT skips direct OSC 9;9");
         string? linuxCwd = null;
-        var osc7 = TerminalSurface.ResolveWorkingDirectorySyncSequence(wt, "/home/sushi/my proj", ref linuxCwd);
-        Eq(true, osc7.StartsWith("\x1b]7;file://", StringComparison.Ordinal) && osc7.EndsWith("/home/sushi/my%20proj\a", StringComparison.Ordinal),
+        var osc7 = TerminalSurface.ResolveWorkingDirectorySyncSequence(wt, "/home/user/my proj", ref linuxCwd);
+        Eq(true, osc7.StartsWith("\x1b]7;file://", StringComparison.Ordinal) && osc7.EndsWith("/home/user/my%20proj\a", StringComparison.Ordinal),
             "POSIX absolute path emits standard OSC 7 instead of Windows-only OSC 9;9");
 
         // 2b. Linux Console.ReadKey Alt+[ and Alt+\ folding regressions (P0-13, P0-14, P1-20).

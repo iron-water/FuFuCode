@@ -14,7 +14,9 @@ internal sealed class FumoClientRuntime
     private int _references = 1;
     private int _tabSequence;
     private readonly SwitchableSidebarStateProvider _sidebarState = new();
+    private readonly SwitchableSessionHostService _sessionHost = new();
     private IAsyncDisposable? _sidebarStateLease;
+    private IAsyncDisposable? _sessionHostLease;
     private readonly SemaphoreSlim _syncExtensions = new(1, 1);
     private volatile IReadOnlyDictionary<string, HostExtension>? _hostExtensionStates;
     public IReadOnlyDictionary<string, HostExtension>? HostExtensionStates => _hostExtensionStates;
@@ -34,6 +36,7 @@ internal sealed class FumoClientRuntime
         Remote = new RemoteSessionOptions(layout, "fui") { ConversationHook = false, CheckpointsMode = checkpointsMode, StartHost = StartHostForTesting };
         Host = new RemoteHostClient(Remote);
         Teams = new RemoteTeamClient(Remote);
+        Surfaces = new RemoteSurfaceClient(Remote);
         Interaction = new FuiExtensionInteraction();
         var factories = ExtensionFactoriesForTesting;
         if (factories is null) _hostExtensionStates = new Dictionary<string, HostExtension>(StringComparer.OrdinalIgnoreCase);
@@ -56,11 +59,15 @@ internal sealed class FumoClientRuntime
     public RemoteSessionOptions Remote { get; }
     public RemoteHostClient Host { get; }
     public RemoteTeamClient Teams { get; }
+    public RemoteSurfaceClient Surfaces { get; }
     public ExtensionRuntime Extensions { get; }
     public FuiExtensionInteraction Interaction { get; }
 
     public IDisposable AttachSidebarStateProvider(ISidebarSessionStateProvider provider) =>
         _sidebarState.Attach(provider);
+
+    public IDisposable AttachSessionHostService(ISessionHostService service) =>
+        _sessionHost.Attach(service);
 
     public string NextTabId() => "t" + Interlocked.Increment(ref _tabSequence);
 
@@ -70,6 +77,8 @@ internal sealed class FumoClientRuntime
     public async Task StartAsync(string projectPath, CancellationToken cancellationToken)
     {
         _sidebarStateLease = await Extensions.ProvideAsync<ISidebarSessionStateProvider>(_sidebarState, cancellationToken)
+            .ConfigureAwait(false);
+        _sessionHostLease = await Extensions.ProvideAsync<ISessionHostService>(_sessionHost, cancellationToken)
             .ConfigureAwait(false);
         await Extensions.StartAsync(projectPath, cancellationToken).ConfigureAwait(false);
         FuiDiagramHost.Default.Attach(Extensions);
@@ -130,8 +139,17 @@ internal sealed class FumoClientRuntime
             await _sidebarStateLease.DisposeAsync().ConfigureAwait(false);
             _sidebarStateLease = null;
         }
+        if (_sessionHostLease is not null)
+        {
+            await _sessionHostLease.DisposeAsync().ConfigureAwait(false);
+            _sessionHostLease = null;
+        }
         try { await Extensions.DisposeAsync().ConfigureAwait(false); }
-        finally { await Teams.DisposeAsync().ConfigureAwait(false); }
+        finally
+        {
+            await Surfaces.DisposeAsync().ConfigureAwait(false);
+            await Teams.DisposeAsync().ConfigureAwait(false);
+        }
     }
 
     private sealed class SwitchableSidebarStateProvider : ISidebarSessionStateProvider
@@ -169,6 +187,58 @@ internal sealed class FumoClientRuntime
             Active() is { } active
                 ? active.ExecuteActionAsync(actionId, cancellationToken)
                 : ValueTask.FromResult(string.Empty);
+
+        private sealed class DetachHandle(Action detach) : IDisposable
+        {
+            private Action? _detach = detach;
+            public void Dispose() => Interlocked.Exchange(ref _detach, null)?.Invoke();
+        }
+    }
+
+    private sealed class SwitchableSessionHostService : ISessionHostService
+    {
+        private readonly Lock _gate = new();
+        private readonly List<ISessionHostService> _stack = [];
+
+        public event Action? Changed;
+
+        public IDisposable Attach(ISessionHostService service)
+        {
+            ArgumentNullException.ThrowIfNull(service);
+            lock (_gate) _stack.Add(service);
+            service.Changed += ForwardChanged;
+            Changed?.Invoke();
+            return new DetachHandle(() =>
+            {
+                service.Changed -= ForwardChanged;
+                lock (_gate) _stack.Remove(service);
+                Changed?.Invoke();
+            });
+        }
+
+        private void ForwardChanged() => Changed?.Invoke();
+
+        private ISessionHostService? Active()
+        {
+            lock (_gate) return _stack.Count > 0 ? _stack[^1] : null;
+        }
+
+        public SessionHostSnapshot ReadSnapshot() => Active()?.ReadSnapshot() ?? SessionHostSnapshot.Empty;
+
+        public Task<string?> NewSessionAsync(string? name = null, CancellationToken cancellationToken = default) =>
+            Active()?.NewSessionAsync(name, cancellationToken) ?? Task.FromResult<string?>(null);
+
+        public Task SwitchSessionAsync(string sessionId, CancellationToken cancellationToken = default) =>
+            Active()?.SwitchSessionAsync(sessionId, cancellationToken) ?? Task.CompletedTask;
+
+        public Task RenameSessionAsync(string sessionId, string newTitle, CancellationToken cancellationToken = default) =>
+            Active()?.RenameSessionAsync(sessionId, newTitle, cancellationToken) ?? Task.CompletedTask;
+
+        public Task ForkCurrentAsync(CancellationToken cancellationToken = default) =>
+            Active()?.ForkCurrentAsync(cancellationToken) ?? Task.CompletedTask;
+
+        public Task DeleteSessionAsync(string sessionId, CancellationToken cancellationToken = default) =>
+            Active()?.DeleteSessionAsync(sessionId, cancellationToken) ?? Task.CompletedTask;
 
         private sealed class DetachHandle(Action detach) : IDisposable
         {

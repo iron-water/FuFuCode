@@ -81,7 +81,6 @@ public sealed partial class WorkbenchSectionsView : UserControl
     }
 
     public event Action<string>? PageRequested;
-    public event Action<string>? ActionRequested;
 
     public WorkbenchSectionsView()
     {
@@ -160,7 +159,6 @@ public sealed partial class WorkbenchSectionsView : UserControl
             case "functions.names": RenderNames(vm, rows); break;
             case "functions.floating": RenderFloating(vm, rows); break;
             case "browser": RenderBrowserSettings(vm, rows); break;
-            case "terminal" or "files": RenderFeatureStatus(vm, rows); break;
             case "config": RenderConfig(vm, rows); break;
             default: break;
         }

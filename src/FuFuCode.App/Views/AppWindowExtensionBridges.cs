@@ -37,6 +37,7 @@ internal sealed class AppWindowExtensionBridges : IDisposable
     private readonly WindowSidebarStateProvider _sidebarState;
     private readonly WindowWorkspaceSessionBridge _sessionBridge;
     private readonly WindowNotificationHostService _notificationHost;
+    private readonly WindowSessionHostService _sessionHost;
 
     public AppWindowExtensionBridges(IMainWindowShell shell)
     {
@@ -44,20 +45,23 @@ internal sealed class AppWindowExtensionBridges : IDisposable
         _sidebarState = new WindowSidebarStateProvider(shell);
         _sessionBridge = new WindowWorkspaceSessionBridge(shell);
         _notificationHost = new WindowNotificationHostService(shell, this);
+        _sessionHost = new WindowSessionHostService(shell);
         Bindings = new(_sidebarState, new WindowWorkspaceDockService(this), _sessionBridge,
-            _notificationHost, new WindowSideChatHostService(shell));
+            _notificationHost, new WindowSideChatHostService(shell), _sessionHost);
     }
 
     public void AttachTo(AppExtensionHost host)
     {
         Detach();
         _sidebarState.RaiseChanged();
+        _sessionHost.RaiseChanged();
         _attachments.Add(host.AttachSidebarStateProvider(_sidebarState));
         _attachments.Add(host.AttachWorkspaceDockService(Bindings.Dock));
         _attachments.Add(host.AttachWorkspaceSessionBridge(_sessionBridge));
         _attachments.Add(host.AttachAppActionHostService(new WindowAppActionHostService(_shell, Bindings)));
         _attachments.Add(host.AttachSideChatHostService(Bindings.SideChat));
         _attachments.Add(host.AttachNotificationHostService(_notificationHost));
+        _attachments.Add(host.AttachSessionHostService(_sessionHost));
     }
 
     public void NotifyContextChanged()
@@ -66,6 +70,7 @@ internal sealed class AppWindowExtensionBridges : IDisposable
         using var scope = Bindings.Enter();
         _sessionBridge.RaiseContextChanged();
         _sidebarState.RaiseChanged();
+        _sessionHost.RaiseChanged();
     }
 
     public void NotifyTurnSettled()
@@ -74,6 +79,7 @@ internal sealed class AppWindowExtensionBridges : IDisposable
         using var scope = Bindings.Enter();
         _sessionBridge.RaiseTurnSettled();
         _sidebarState.RaiseChanged(settled: true);
+        _sessionHost.RaiseChanged();
     }
 
     public void NotifyNotificationsChanged()
@@ -441,5 +447,101 @@ internal sealed class AppWindowExtensionBridges : IDisposable
             using var scope = owner.Bindings.Enter();
             return isVisible();
         };
+    }
+
+    private sealed class WindowSessionHostService(IMainWindowShell shell) : ISessionHostService
+    {
+        public event Action? Changed;
+
+        public void RaiseChanged() => Changed?.Invoke();
+
+        public SessionHostSnapshot ReadSnapshot()
+        {
+            if (shell.Host is not { HasLiveSession: true } host)
+                return SessionHostSnapshot.Empty;
+
+            var current = host.Current.Session;
+            var project = host.Manager.Metadata.GetProject(current.ProjectId);
+            var cards = SessionAttentionCatalog.Load(host.Manager.Layout, host.Manager.Metadata, project.Id, current.Id, project.Id);
+            var ordered = SessionAttentionCatalog.OrderForAttention(
+                cards.Where(c => (c.Resumable || string.Equals(c.Record.Id, current.Id, StringComparison.Ordinal)) &&
+                                 SessionAttention.IsOwnProject(c.Record, project)),
+                current.Id);
+            var entries = ordered.Select(c => new SessionListEntry(
+                c.Record.Id,
+                SessionTitles.Display(c.Record),
+                c.Project.Path,
+                c.Record.LastOpened,
+                string.Equals(c.Record.Id, current.Id, StringComparison.Ordinal),
+                c.Resumable,
+                c.Summary.Count,
+                c.Summary.Preview,
+                c.Record.ParentSessionId)).ToArray();
+            return new SessionHostSnapshot(project.Path, current.Id, entries);
+        }
+
+        public async Task<string?> NewSessionAsync(string? name = null, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await Dispatcher.UIThread.InvokeAsync(() => shell.SwitchSessionAsync(null));
+            Changed?.Invoke();
+            return shell.Host?.Current.Session.Id;
+        }
+
+        public async Task SwitchSessionAsync(string sessionId, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+            if (string.Equals(shell.Host?.Current.Session.Id, sessionId, StringComparison.Ordinal))
+                return;
+            await Dispatcher.UIThread.InvokeAsync(() => shell.SwitchSessionAsync(sessionId));
+            Changed?.Invoke();
+        }
+
+        public async Task RenameSessionAsync(string sessionId, string newTitle, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+            var trimmed = newTitle?.Trim() ?? string.Empty;
+            if (trimmed.Length == 0) throw new ArgumentException("会话名称不能为空。", nameof(newTitle));
+
+            if (shell.Host is not { HasLiveSession: true } host)
+                throw new InvalidOperationException("当前无活跃会话。");
+
+            if (string.Equals(host.Current.Session.Id, sessionId, StringComparison.Ordinal))
+            {
+                await Dispatcher.UIThread.InvokeAsync(() => shell.RenameSessionAsync(trimmed));
+            }
+            else
+            {
+                await host.Host.RenameSessionAsync(sessionId, trimmed, userSet: true, cancellationToken).ConfigureAwait(false);
+                Dispatcher.UIThread.Post(() => Integration.SessionChangeBus.Publish(this));
+            }
+            Changed?.Invoke();
+        }
+
+        public async Task ForkCurrentAsync(CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var result = await Dispatcher.UIThread.InvokeAsync(() => shell.Actions.ExecuteAsync("session.fork"));
+            if (!result.Executed)
+                throw new InvalidOperationException(result.Reason ?? "当前会话无法分叉。");
+            Changed?.Invoke();
+        }
+
+        public async Task DeleteSessionAsync(string sessionId, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+            if (shell.Host is not { HasLiveSession: true } host)
+                throw new InvalidOperationException("当前无活跃会话。");
+            if (string.Equals(host.Current.Session.Id, sessionId, StringComparison.Ordinal))
+                throw new InvalidOperationException("不能删除当前正在进行的会话；请先新建或切换到其他会话。");
+
+            await host.ReleaseRetainedAsync(sessionId).ConfigureAwait(false);
+            SessionDeletion.Delete(host.Manager.Layout, host.Manager.Metadata, host.ProjectPath, sessionId);
+            Dispatcher.UIThread.Post(() => Integration.SessionChangeBus.Publish(this));
+            Changed?.Invoke();
+        }
     }
 }

@@ -1,13 +1,20 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Input;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
+using Avalonia.Threading;
+using FuFuCode.App.Integration;
+using FuFuCode.Core.Backend;
+using FuFuCode.Core.Surfaces;
 
 namespace FuFuCode.App.Views;
 
@@ -28,11 +35,19 @@ internal sealed record SessionIslandState(
     string? BackendId,
     string? BackendName);
 
+internal sealed record SessionIslandTile(
+    string Id,
+    string Title,
+    string IconKey,
+    ICommand? Command,
+    Func<Task>? ExecuteAsync = null);
+
 /// <summary>
-/// 会话灵动岛（iOS Dynamic Island 语义）：顶栏中央的活态胶囊。
-/// 紧凑态把"谁在跑、跑到哪、跑了多久、花了多少、谁在等"压成一行：
-///   ● 呼吸点(运行/空闲/失败) + 会话名 + 模型 + 状态词 + ⏱用时 + ⚡用量
-/// 展开面板 = 主窗 IslandOverlay 里的卡片（不用 Popup：独立视觉树拿不到窗口样式/资源）。
+/// 模块化会话灵动岛（决策 #4）：
+/// 1) IslandChipSlot：紧凑胶囊尾端受限单行状态芯片（由 ui.island.chip / ui.island.control 控制，绝不抢焦点）；
+/// 2) IslandCardSlot：状态卡片 + 真实上下文/会话卡 + Labmen 拓扑卡 + 最多 3 张模型热挂载卡；
+/// 3) QuickActionTiles：实时投影 UiActionPosition.SessionIsland 与 island.action 动态表面磁贴；
+/// 4) 岛设置齿轮弹层：直控内置卡显隐、ui.island.chip/control 开关与锁定、动态表面逐项锁定/卸载。
 /// </summary>
 internal sealed class SessionIsland(
     Window window,
@@ -41,8 +56,15 @@ internal sealed class SessionIsland(
     ContentControl overlayHost,
     Control brandFallback,
     Func<string, ICommand?> command,
-    Func<SessionIslandState> state)
+    Func<SessionIslandState> state,
+    Func<IReadOnlyList<SessionIslandTile>>? actionTiles = null,
+    Func<AppExtensionHost?>? extensionHost = null,
+    Func<string?>? dataRootProvider = null,
+    Func<string?>? projectRootProvider = null,
+    Action? openContextPanel = null)
 {
+    private const int MaxDynamicCards = 3;
+
     private readonly Window _window = window;
     private readonly Panel _host = host;
     private readonly Panel _overlay = overlay;
@@ -50,21 +72,30 @@ internal sealed class SessionIsland(
     private readonly Control _brandFallback = brandFallback;
     private readonly Func<string, ICommand?> _command = command;
     private readonly Func<SessionIslandState> _state = state;
+    private readonly Func<IReadOnlyList<SessionIslandTile>>? _actionTiles = actionTiles;
+    private readonly Func<AppExtensionHost?>? _extensionHost = extensionHost;
+    private readonly Func<string?>? _dataRootProvider = dataRootProvider;
+    private readonly Func<string?>? _projectRootProvider = projectRootProvider;
+    private readonly Action? _openContextPanel = openContextPanel;
 
     private Border? _islandPill;
     private Border? _islandDot;
     private TextBlock? _islandTitle;
     private TextBlock? _islandModel;
+    private Border? _islandChipPill;
+    private TextBlock? _islandChipText;
     private Avalonia.Controls.Shapes.Path? _islandBackend;
     private Border? _islandBackendCircle;
     private Border? _islandSatellite;
     private TextBlock? _islandSatCount;
-    private TextBlock? _islandLiveMeta;
-    private Border? _islandLiveDot;
-    private TextBlock? _islandLiveText;
-    private Panel? _statusVisualHost;
-    private TextBlock? _islandPanelTitle;
-    private TextBlock? _islandPanelSubtitle;
+    private StackPanel? _pluginWidgetsHost;
+    private StackPanel? _dynamicCardsHost;
+    private WrapPanel? _tilesRow;
+    private Button? _gearBtn;
+    private string? _lastWidgetSignature;
+    private readonly List<(string WidgetId, string Title, Control Host)> _renderedWidgets = [];
+    private readonly HashSet<string> _hiddenWidgetIds = new(StringComparer.OrdinalIgnoreCase);
+    private long _lastRenderedSurfaceRevision = -1;
 
     /// <summary>构建/重建会话岛：接管顶栏中央（隐藏"品牌+裸标题"回退块）。</summary>
     public void Build()
@@ -93,19 +124,24 @@ internal sealed class SessionIsland(
         _overlayHost.Content = null;
         _overlay.IsVisible = false;
         _islandPill = null;
-        _islandDot = _islandSatellite = _islandLiveDot = null;
+        _islandDot = _islandSatellite = null;
         _islandTitle = _islandModel = _islandSatCount = null;
+        _islandChipPill = null;
+        _islandChipText = null;
         _islandBackend = null;
         _islandBackendCircle = null;
-        _islandLiveMeta = _islandLiveText = _islandPanelTitle = _islandPanelSubtitle = null;
-        _statusVisualHost = null;
+        _pluginWidgetsHost = null;
+        _dynamicCardsHost = null;
+        _tilesRow = null;
+        _gearBtn = null;
+        _lastWidgetSignature = null;
+        _renderedWidgets.Clear();
+        _lastRenderedSurfaceRevision = -1;
 
         _brandFallback.IsVisible = false;
 
-        // ── 紧凑胶囊：● 后端图标 · 会话名 · 模型 ⌄ ─────────────────────
-        // 状态点=会话状态；后端图标=当前内核（形状区分，不靠颜色）；末位展开。
+        // ── 紧凑胶囊：● 后端图标 · 会话名 · 模型 · [IslandChipSlot] ─────────────
         _islandDot = new Border { Width = 10, Height = 10, CornerRadius = new CornerRadius(5), VerticalAlignment = VerticalAlignment.Center };
-        // 后端标识：非 FUMO 用形状图标；FUMO 暂用"圆框 F"占位，后续统一视觉资产。
         _islandBackend = new Avalonia.Controls.Shapes.Path
         {
             Width = 16, Height = 16, Stretch = Stretch.Uniform,
@@ -122,22 +158,45 @@ internal sealed class SessionIsland(
         _islandBackendCircle.Classes.Add("islandBackendCircle");
         _islandBackendCircle.Bind(Border.BorderBrushProperty, new DynamicResourceExtension("AppTextSecondary"));
         var backendHost = new Panel { VerticalAlignment = VerticalAlignment.Center, Children = { _islandBackendCircle, _islandBackend } };
-        _islandTitle = new TextBlock { FontSize = 14, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center,
-            MaxWidth = 220, TextTrimming = TextTrimming.CharacterEllipsis };
-        _islandModel = new TextBlock { FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center,
-            MaxWidth = 170, TextTrimming = TextTrimming.CharacterEllipsis };
+        _islandTitle = new TextBlock
+        {
+            FontSize = 14, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center,
+            MaxWidth = 220, TextTrimming = TextTrimming.CharacterEllipsis
+        };
+        _islandModel = new TextBlock
+        {
+            FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center,
+            MaxWidth = 170, TextTrimming = TextTrimming.CharacterEllipsis
+        };
         _islandModel.Classes.Add("dim");
-        // 会话岛不再显示下拉箭头（用户 2026-10-29 要求删除，后续可能在该位置放别的图标）。
-        // 需要新图标时在这里追加到 pillContent，不要再恢复 chevron。
 
-        var pillContent = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center };
+        // 模块化 IslandChipSlot：受控单行状态芯片，不偷焦点
+        _islandChipText = new TextBlock
+        {
+            FontSize = 11,
+            VerticalAlignment = VerticalAlignment.Center,
+            MaxWidth = 140,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+        _islandChipPill = new Border
+        {
+            IsVisible = false,
+            Focusable = false,
+            CornerRadius = new CornerRadius(9),
+            Padding = new Thickness(7, 2),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = _islandChipText,
+        };
+        _islandChipPill.Classes.Add("badge");
+        Avalonia.Automation.AutomationProperties.SetAutomationId(_islandChipPill, "island-chip-slot");
+
+        var pillContent = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
         pillContent.Children.Add(_islandDot);
         pillContent.Children.Add(backendHost);
         pillContent.Children.Add(_islandTitle);
         pillContent.Children.Add(_islandModel);
+        pillContent.Children.Add(_islandChipPill);
 
-        // 胶囊为 Border：PointerPressed 标记 handled，顶栏 PointerPressed→BeginMoveDrag
-        // 的冒泡监听不会触发（默认不订阅 handledEventsToo），点击岛不误判为拖窗。
         _islandPill = new Border
         {
             Child = pillContent,
@@ -221,85 +280,17 @@ internal sealed class SessionIsland(
 
     private Control BuildIslandPanel()
     {
-        // ── 卡 1：状态占位 ──────────────────────────────────────
-        _islandPanelTitle = new TextBlock { FontSize = 14, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
-        _islandPanelSubtitle = new TextBlock { FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis };
-        _islandPanelSubtitle.Classes.Add("meta");
-        var who = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
-        who.Children.Add(_islandPanelTitle);
-        who.Children.Add(_islandPanelSubtitle);
+        // ── 扩展模块卡片槽（由 island.* 插件通过 ExtensionIslandWidget 注入）──
+        _pluginWidgetsHost = new StackPanel { Spacing = 10, IsVisible = false };
+        Avalonia.Automation.AutomationProperties.SetAutomationId(_pluginWidgetsHost, "island-plugin-widgets");
 
-        _islandLiveMeta = new TextBlock { FontSize = 12, TextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
-        _islandLiveMeta.Classes.Add("meta");
-        var statusHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 10 };
-        statusHeader.Children.Add(who);
-        Grid.SetColumn(_islandLiveMeta, 1); statusHeader.Children.Add(_islandLiveMeta);
+        // ── 动态模型挂载卡片槽（最多 3 张）──────────────────────────
+        _dynamicCardsHost = new StackPanel { Spacing = 8, IsVisible = false };
+        Avalonia.Automation.AutomationProperties.SetAutomationId(_dynamicCardsHost, "island-dynamic-cards");
 
-        _islandLiveDot = new Border { Width = 8, Height = 8, CornerRadius = new CornerRadius(4), VerticalAlignment = VerticalAlignment.Center };
-        _islandLiveDot.Classes.Add("islandStatusDot");
-        _islandLiveText = new TextBlock { FontSize = 12, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
-        _islandLiveText.Classes.Add("meta");
-        var statusPlaceholder = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 8, VerticalAlignment = VerticalAlignment.Bottom };
-        statusPlaceholder.Children.Add(_islandLiveDot);
-        Grid.SetColumn(_islandLiveText, 1); statusPlaceholder.Children.Add(_islandLiveText);
-
-        var waveform = new Views.IslandWaveform { Height = 48 };
-        Avalonia.Automation.AutomationProperties.SetAutomationId(waveform, "island-waveform");
-        // TODO(真实吞吐)：当前用运行活跃度驱动，接 PerfTracer 后改为 token/s
-        _statusVisualHost = new Panel
-        {
-            Height = 48,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            Children = { waveform },
-        };
-        var statusBody = new Grid { RowDefinitions = new RowDefinitions("Auto,48,Auto"), RowSpacing = 8 };
-        statusBody.Children.Add(statusHeader);
-        Grid.SetRow(_statusVisualHost, 1); statusBody.Children.Add(_statusVisualHost);
-        Grid.SetRow(statusPlaceholder, 2); statusBody.Children.Add(statusPlaceholder);
-        var statusCard = new Border { Tag = "状态", Child = statusBody };
-        statusCard.Classes.Add("islandWidget");
-
-        // ── 卡 2：会话占位 ──────────────────────────────────────
-        var sessionLabel = new TextBlock { Text = "卡片二", FontSize = 14, VerticalAlignment = VerticalAlignment.Top };
-        sessionLabel.Classes.Add("meta");
-        var refreshIcon = new PathIcon { Width = 14, Height = 14, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-        Infrastructure.IconResources.Apply(refreshIcon, "Icon.ArrowClockwise");
-        refreshIcon.Bind(PathIcon.ForegroundProperty, new DynamicResourceExtension("AppTextDim"));
-        // 刷新仅作视觉占位，不接命令。
-        var refreshPlaceholder = new Border
-        {
-            Width = 24, Height = 24, CornerRadius = new CornerRadius(12),
-            HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Top,
-            Child = refreshIcon,
-        };
-        refreshPlaceholder.Bind(Border.BackgroundProperty, new DynamicResourceExtension("AppSubtleBackground"));
-        var sessionBody = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
-        sessionBody.Children.Add(sessionLabel);
-        Grid.SetColumn(refreshPlaceholder, 1); sessionBody.Children.Add(refreshPlaceholder);
-        var sessionCard = new Border { Height = 72, Tag = "会话", Child = sessionBody };
-        sessionCard.Classes.Add("islandWidget");
-
-        // ── 卡 3：协作拓扑 ──────────────────────────────────────
-        var taskLabel = new TextBlock { Text = "Labmen 协作拓扑", FontSize = 14, VerticalAlignment = VerticalAlignment.Top };
-        taskLabel.Classes.Add("meta");
-        var topologyEntry = new Button { Content = taskLabel, Command = _command("topology"),
-            HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left };
-        Avalonia.Automation.AutomationProperties.SetAutomationId(topologyEntry, "island-topology");
-        var taskCard = new Border { Height = 72, Tag = "Labmen", Child = topologyEntry };
-        taskCard.Classes.Add("islandWidget");
-
-        // 候选卡片，用户后续拖/点加入上方三卡。
-        var candidates = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        for (var i = 0; i < 4; i++)
-        {
-            var addIcon = new PathIcon { Width = 20, Height = 20 };
-            Infrastructure.IconResources.Apply(addIcon, "Icon.Add");
-            var tile = new Button { Width = 56, Height = 56, Content = addIcon, FocusAdorner = null };
-            tile.Classes.Add("islandTileSmall");
-            Avalonia.Automation.AutomationProperties.SetName(tile, "候选卡片" + (i + 1));
-            candidates.Children.Add(tile);
-        }
+        // ── 快捷动作磁贴行（UiActionPosition.SessionIsland + island.action）────────
+        _tilesRow = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 8 };
+        Avalonia.Automation.AutomationProperties.SetAutomationId(_tilesRow, "island-action-tiles");
 
         var gearIcon = new PathIcon { Width = 16, Height = 16 };
         Infrastructure.IconResources.Apply(gearIcon, "Icon.Settings");
@@ -309,24 +300,23 @@ internal sealed class SessionIsland(
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Bottom,
         };
+        _gearBtn = gear;
         gear.Classes.Add("islandGear");
         ToolTip.SetTip(gear, "岛设置");
         Avalonia.Automation.AutomationProperties.SetName(gear, "岛设置");
+        gear.Click += (_, _) => ShowGearSettingsFlyout(gear);
         var bottomRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
-        bottomRow.Children.Add(candidates);
+        bottomRow.Children.Add(_tilesRow);
         Grid.SetColumn(gear, 1); bottomRow.Children.Add(gear);
 
-        // 竖向顺序：三张展示卡（间距 10）→ 候选磁贴行（间距 8，右下角岛设置）。
         var cards = new StackPanel { Spacing = 10 };
-        cards.Children.Add(statusCard);
-        cards.Children.Add(sessionCard);
-        cards.Children.Add(taskCard);
+        cards.Children.Add(_pluginWidgetsHost);
+        cards.Children.Add(_dynamicCardsHost);
         bottomRow.Margin = new Thickness(0, 8, 0, 0);
         var widgets = new StackPanel { Spacing = 0 };
         widgets.Children.Add(cards);
         widgets.Children.Add(bottomRow);
 
-        // 尾指：旋转菱形指向胶囊，与卡片同底色同描边。
         var tail = new Border
         {
             Width = 11, Height = 11,
@@ -343,76 +333,436 @@ internal sealed class SessionIsland(
         var stack = new StackPanel { Margin = new Thickness(0, 6, 0, 0) };
         stack.Children.Add(tail);
         stack.Children.Add(card);
+
+        RebuildPluginWidgets(_extensionHost?.Invoke());
+        RebuildQuickActionTiles(null);
         return stack;
     }
 
-    /// <summary>每秒刷新岛与展开面板的活态（由主窗状态计时器统一驱动）。</summary>
+    /// <summary>每秒或表面快照更新时刷新岛与展开面板（绝不抢占焦点）。</summary>
     public void Refresh()
     {
         if (_islandPill is null) return;
-        var (title, activity, running, failed, model, usage, hasQueue, queued, outcome, project, branch, turnStarted, backendId, backendName) = _state();
+        var s = _state();
 
         // ── 紧凑胶囊 ──
-        // 窄窗分级收缩：先丢模型，再丢用量，最后只留"点 + 名称 + 展开"。
-        // 中间列本身也裁剪，三者合起来保证顶栏永不互相压字。
-        var windowWidth = _window.Bounds.Width > 0 ? _window.Bounds.Width : _window.Width;
+        var rawWidth = _window.Bounds.Width > 0 ? _window.Bounds.Width : _window.Width;
+        var windowWidth = double.IsFinite(rawWidth) && rawWidth > 0 ? rawWidth : 1280d;
         var narrow = windowWidth < 1000;
-        if (_islandPill is not null)
-            _islandPill.MaxWidth = Math.Max(170, windowWidth - 600);
-        _islandTitle?.SetValue(TextBlock.TextProperty, title);
-        _islandModel?.SetValue(TextBlock.TextProperty, ShortModelName(model));
-        _islandModel?.SetValue(Visual.IsVisibleProperty, !string.IsNullOrEmpty(model) && !narrow);
+        _islandPill.MaxWidth = Math.Max(170, windowWidth - 600);
+        _islandTitle?.SetValue(TextBlock.TextProperty, s.Title);
+        _islandModel?.SetValue(TextBlock.TextProperty, ShortModelName(s.Model));
+        _islandModel?.SetValue(Visual.IsVisibleProperty, !string.IsNullOrEmpty(s.Model) && !narrow);
         if (_islandDot is not null)
         {
-            _islandDot.Classes.Set("running", running);
-            _islandDot.Classes.Set("failed", !running && failed);
-            _islandDot.Classes.Set("idle", !running && !failed);
+            _islandDot.Classes.Set("running", s.Running);
+            _islandDot.Classes.Set("failed", !s.Running && s.Failed);
+            _islandDot.Classes.Set("idle", !s.Running && !s.Failed);
         }
-        var showLive = running || failed;
-        UpdateIslandBackendIcon(backendId, backendName);
+        UpdateIslandBackendIcon(s.BackendId, s.BackendName);
 
-        // 卫星点：有排队时亮起并显示数量
-        _islandSatellite?.SetValue(Visual.IsVisibleProperty, hasQueue);
-        _islandSatCount?.SetValue(TextBlock.TextProperty, queued?.Replace("队列：", "") ?? "");
+        _islandSatellite?.SetValue(Visual.IsVisibleProperty, s.HasQueue);
+        _islandSatCount?.SetValue(TextBlock.TextProperty, s.Queued?.Replace("队列：", "") ?? "");
 
-        // ── 展开面板 ──
-        _islandPanelTitle?.SetValue(TextBlock.TextProperty, title);
-        var parts = new List<string>(3);
-        if (!string.IsNullOrEmpty(model)) parts.Add(model);
-        if (!string.IsNullOrEmpty(project)) parts.Add(project);
-        if (!string.IsNullOrEmpty(branch) && branch != "未查询") parts.Add(branch);
-        _islandPanelSubtitle?.SetValue(TextBlock.TextProperty, string.Join("  ", parts));
-        _islandLiveMeta?.SetValue(TextBlock.TextProperty,
-            (showLive ? "⏱ " + (DateTimeOffset.UtcNow - turnStarted).ToString(@"mm\:ss") : activity) + (string.IsNullOrEmpty(usage) ? "" : "\n" + usage.Replace("会话累计：", "")));
-        _islandLiveText?.SetValue(TextBlock.TextProperty,
-            running ? $"{activity} · {queued ?? "执行中"}"
-            : failed ? outcome
-            : string.IsNullOrEmpty(usage) ? activity
-            : "上次回合 " + usage.Replace("会话累计：", ""));
-        if (_islandLiveDot is not null)
+        // ── 扩展模块卡片 + 动态模型表面 + 快捷磁贴同步 ──
+        var extHost = _extensionHost?.Invoke();
+        RebuildPluginWidgets(extHost);
+        var surfSnap = extHost?.SurfaceSnapshot;
+        ApplyChipSlot(surfSnap, narrow);
+        if (surfSnap is not null && surfSnap.Revision != _lastRenderedSurfaceRevision)
         {
-            _islandLiveDot.Classes.Set("running", running);
-            _islandLiveDot.Classes.Set("failed", !running && failed);
-            _islandLiveDot.Classes.Set("idle", !running && !failed);
-        }
-        if (_statusVisualHost?.Children is { Count: > 0 } visuals && visuals[0] is Views.IslandWaveform waveform)
-        {
-            var waiting = activity.Contains("等待审批", StringComparison.Ordinal) ||
-                activity.Contains("等待授权", StringComparison.Ordinal) ||
-                activity.Contains("等待确认", StringComparison.Ordinal) ||
-                activity.Contains("审批中", StringComparison.Ordinal);
-            waveform.State = waiting ? Views.IslandWaveformState.Waiting
-                : running ? Views.IslandWaveformState.Running
-                : failed ? Views.IslandWaveformState.Failed
-                : Views.IslandWaveformState.Idle;
-            if (waveform.State == Views.IslandWaveformState.Running)
-                waveform.Push(0.55 + (Random.Shared.NextDouble() - 0.5) * 0.1);
-            else if (waveform.State == Views.IslandWaveformState.Idle)
-                waveform.Push(0);
+            _lastRenderedSurfaceRevision = surfSnap.Revision;
+            RebuildDynamicCards(surfSnap, extHost);
+            RebuildQuickActionTiles(surfSnap);
         }
     }
 
-    /// <summary>先查主窗资源，再回落 Application（图标表挂在应用级样式）。</summary>
+    private void RebuildPluginWidgets(AppExtensionHost? extHost)
+    {
+        if (_pluginWidgetsHost is null) return;
+        var entries = extHost is null
+            ? []
+            : extHost.IslandWidgets.Entries
+                .OrderBy(e => e.Item.Order)
+                .ThenBy(e => e.Item.WidgetId, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+        var signature = entries.Length == 0
+            ? string.Empty
+            : string.Join("\n", entries.Select(e => $"{e.ExtensionId}:{e.Item.WidgetId}:{e.Item.Order}"));
+
+        if (!string.Equals(signature, _lastWidgetSignature, StringComparison.Ordinal))
+        {
+            _lastWidgetSignature = signature;
+            _pluginWidgetsHost.Children.Clear();
+            _renderedWidgets.Clear();
+            foreach (var entry in entries)
+            {
+                var widget = entry.Item;
+                Control hostControl;
+                try
+                {
+                    var created = widget.Create() as Control ?? new TextBlock { Text = widget.Title };
+                    if (created is Border border && border.Classes.Contains("islandWidget"))
+                    {
+                        hostControl = border;
+                    }
+                    else
+                    {
+                        var wrapped = new Border { Tag = widget.Title, Child = created };
+                        wrapped.Classes.Add("islandWidget");
+                        hostControl = wrapped;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    var errText = new TextBlock { Text = $"模块 {widget.Title} 加载失败：{ex.GetBaseException().Message}", TextWrapping = TextWrapping.Wrap };
+                    var wrapped = new Border { Tag = widget.Title, Child = errText };
+                    wrapped.Classes.Add("islandWidget");
+                    hostControl = wrapped;
+                }
+                Avalonia.Automation.AutomationProperties.SetAutomationId(hostControl, "island-widget-" + widget.WidgetId);
+                _renderedWidgets.Add((widget.WidgetId, widget.Title, hostControl));
+                _pluginWidgetsHost.Children.Add(hostControl);
+            }
+        }
+
+        var anyVisible = false;
+        foreach (var (widgetId, _, host) in _renderedWidgets)
+        {
+            var visible = !_hiddenWidgetIds.Contains(widgetId);
+            host.IsVisible = visible;
+            if (visible) anyVisible = true;
+        }
+        _pluginWidgetsHost.IsVisible = anyVisible;
+    }
+
+    private void ApplyChipSlot(HostSurfaceStateSnapshot? surfSnap, bool narrow)
+    {
+        if (_islandChipPill is null || _islandChipText is null) return;
+        var controls = LoadEffectiveControls(surfSnap);
+        if (narrow || !controls.IslandChip || controls.IslandControl == SurfaceControlConfig.IslandOff || surfSnap is null)
+        {
+            _islandChipPill.IsVisible = false;
+            return;
+        }
+        var chipSpec = surfSnap.Surfaces.FirstOrDefault(s => s.Target == SurfaceTarget.IslandChip && !s.Disabled);
+        if (chipSpec is null)
+        {
+            _islandChipPill.IsVisible = false;
+            return;
+        }
+        surfSnap.Snapshots.TryGetValue(chipSpec.Id, out var eval);
+        var text = eval?.ChipText ?? eval?.Badge ?? chipSpec.ShortTitle;
+        if (string.IsNullOrWhiteSpace(text)) text = chipSpec.Title;
+        _islandChipText.Text = text;
+        _islandChipPill.IsVisible = !string.IsNullOrWhiteSpace(text);
+    }
+
+    private void RebuildDynamicCards(HostSurfaceStateSnapshot surfSnap, AppExtensionHost? extHost)
+    {
+        if (_dynamicCardsHost is null) return;
+        _dynamicCardsHost.Children.Clear();
+        var controls = surfSnap.Controls;
+        if (controls.IslandControl is SurfaceControlConfig.IslandOff or SurfaceControlConfig.IslandChipsOnly)
+        {
+            _dynamicCardsHost.IsVisible = false;
+            return;
+        }
+
+        var cards = surfSnap.Surfaces
+            .Where(s => s.Target == SurfaceTarget.IslandCard && !s.Disabled)
+            .OrderBy(s => s.Order)
+            .Take(MaxDynamicCards)
+            .ToArray();
+
+        if (cards.Length == 0)
+        {
+            _dynamicCardsHost.IsVisible = false;
+            return;
+        }
+
+        var projectRoot = _projectRootProvider?.Invoke();
+        var dataRoot = _dataRootProvider?.Invoke() ?? extHost?.DataRoot;
+        var lockStore = !string.IsNullOrWhiteSpace(dataRoot) ? new PermissionLockStore(dataRoot, projectRoot) : null;
+
+        foreach (var spec in cards)
+        {
+            surfSnap.Snapshots.TryGetValue(spec.Id, out var eval);
+            var titleTb = new TextBlock
+            {
+                Text = spec.Title,
+                FontSize = 13,
+                FontWeight = FontWeight.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            };
+            var scopeLbl = new TextBlock { Text = MetaSurfaceAstRenderer.FormatScopeLabel(spec.Scope), FontSize = 10.5 };
+            scopeLbl.Classes.Add("caption");
+            var scopePill = new Border
+            {
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(5, 1),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = scopeLbl,
+            };
+            scopePill.Classes.Add("badge");
+
+            var lockKey = "ui.surface." + spec.Id.ToLowerInvariant();
+            var lockBtn = new Button
+            {
+                Content = lockStore?.Resolve(lockKey).IsLocked == true ? "已锁" : "未锁",
+                Padding = new Thickness(6, 2),
+                FontSize = 11,
+                FocusAdorner = null,
+            };
+            lockBtn.Classes.Add("subtle");
+            lockBtn.Click += (_, _) =>
+            {
+                if (lockStore is null) return;
+                var cur = lockStore.Resolve(lockKey).IsLocked;
+                lockStore.SetHumanLocked(lockKey, !cur);
+                lockBtn.Content = !cur ? "已锁" : "未锁";
+            };
+
+            var removeBtn = new Button
+            {
+                Content = "移除",
+                Padding = new Thickness(6, 2),
+                FontSize = 11,
+                FocusAdorner = null,
+            };
+            removeBtn.Classes.Add("subtle");
+            removeBtn.Click += (_, _) =>
+            {
+                if (extHost is null) return;
+                _ = extHost.ExecuteSurfaceCommandAsync(new SurfaceCommand { Action = "unmount", Id = spec.Id });
+            };
+
+            var headLeft = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { titleTb, scopePill } };
+            var headRight = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { lockBtn, removeBtn } };
+            var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 6 };
+            header.Children.Add(headLeft);
+            Grid.SetColumn(headRight, 1);
+            header.Children.Add(headRight);
+
+            var body = new StackPanel { Spacing = 6 };
+            if (eval is not null)
+            {
+                MetaSurfaceAstRenderer.Render(
+                    _window,
+                    body,
+                    eval.Nodes,
+                    eval.Metrics,
+                    eval.Lines,
+                    eval.Actions,
+                    (actId, val, vals) => extHost is null
+                        ? Task.CompletedTask
+                        : extHost.RunSurfaceActionAsync(spec.Id, actId, val, vals),
+                    compact: true);
+            }
+
+            var wrapper = new StackPanel { Spacing = 6, Children = { header, body } };
+            var card = new Border { Tag = spec.Title, Child = wrapper };
+            card.Classes.Add("islandWidget");
+            _dynamicCardsHost.Children.Add(card);
+        }
+
+        _dynamicCardsHost.IsVisible = true;
+    }
+
+    private void RebuildQuickActionTiles(HostSurfaceStateSnapshot? surfSnap)
+    {
+        if (_tilesRow is null) return;
+        _tilesRow.Children.Clear();
+        var tiles = new List<SessionIslandTile>();
+        if (_actionTiles?.Invoke() is { } builtIn)
+            tiles.AddRange(builtIn);
+
+        var controls = LoadEffectiveControls(surfSnap);
+        var extHost = _extensionHost?.Invoke();
+        if (surfSnap is not null && controls.IslandControl == SurfaceControlConfig.IslandFull && extHost is not null)
+        {
+            foreach (var spec in surfSnap.Surfaces.Where(s => s.Target == SurfaceTarget.IslandAction && !s.Disabled).OrderBy(s => s.Order))
+            {
+                surfSnap.Snapshots.TryGetValue(spec.Id, out var snap);
+                var actionId = snap?.Actions.FirstOrDefault()?.Id ?? "trigger";
+                tiles.Add(new SessionIslandTile(
+                    "surface:" + spec.Id,
+                    spec.Title,
+                    spec.AppIconKey,
+                    null,
+                    () => extHost.RunSurfaceActionAsync(spec.Id, actionId)));
+            }
+        }
+
+        foreach (var t in tiles.Take(5))
+        {
+            var icon = MakeIcon(t.IconKey, 18);
+            var btn = new Button
+            {
+                Width = 52, Height = 52,
+                Content = icon,
+                FocusAdorner = null,
+            };
+            btn.Classes.Add("islandTileSmall");
+            ToolTip.SetTip(btn, t.Title);
+            Avalonia.Automation.AutomationProperties.SetName(btn, t.Title);
+            Avalonia.Automation.AutomationProperties.SetAutomationId(btn, "island-tile-" + t.Id);
+            if (t.Command is not null)
+            {
+                btn.Command = t.Command;
+                btn.Click += (_, _) => Collapse();
+            }
+            else if (t.ExecuteAsync is { } exec)
+            {
+                btn.Click += (_, _) =>
+                {
+                    Collapse();
+                    _ = exec();
+                };
+            }
+            _tilesRow.Children.Add(btn);
+        }
+    }
+
+    private void ShowGearSettingsFlyout(Button anchor)
+    {
+        var dataRoot = _dataRootProvider?.Invoke() ?? _extensionHost?.Invoke()?.DataRoot;
+        var projectRoot = _projectRootProvider?.Invoke();
+        var controls = !string.IsNullOrWhiteSpace(dataRoot)
+            ? SurfaceControlsFile.Load(dataRoot)
+            : new SurfaceControlConfig();
+        var lockStore = !string.IsNullOrWhiteSpace(dataRoot) ? new PermissionLockStore(dataRoot, projectRoot) : null;
+        var extHost = _extensionHost?.Invoke();
+        var snap = extHost?.SurfaceSnapshot;
+
+        var stack = new StackPanel { Spacing = 8, Width = 280 };
+        var heading = new TextBlock { Text = "灵动岛模块设置", FontWeight = FontWeight.SemiBold };
+        stack.Children.Add(heading);
+
+        CheckBox CardToggle(string label, bool initial, Action<bool> onChange)
+        {
+            var cb = new CheckBox { Content = label, IsChecked = initial };
+            cb.IsCheckedChanged += (_, _) =>
+            {
+                onChange(cb.IsChecked == true);
+                Refresh();
+            };
+            return cb;
+        }
+        foreach (var (widgetId, title, _) in _renderedWidgets)
+        {
+            var visible = !_hiddenWidgetIds.Contains(widgetId);
+            stack.Children.Add(CardToggle("显示 " + title, visible, v =>
+            {
+                if (v) _hiddenWidgetIds.Remove(widgetId);
+                else _hiddenWidgetIds.Add(widgetId);
+            }));
+        }
+
+        if (!string.IsNullOrWhiteSpace(dataRoot))
+        {
+            var chipCb = new CheckBox { Content = "显示顶栏状态胶囊 (ui.island.chip)", IsChecked = controls.IslandChip };
+            chipCb.IsCheckedChanged += (_, _) =>
+            {
+                SurfaceControlsFile.Update(dataRoot, c => c with { IslandChip = chipCb.IsChecked == true });
+                Refresh();
+            };
+            stack.Children.Add(chipCb);
+
+            var modeLbl = new TextBlock { Text = "模型写入门控 (ui.island.control)" };
+            modeLbl.Classes.Add("caption");
+            var modeChoices = new[] { SurfaceControlConfig.IslandFull, SurfaceControlConfig.IslandCards, SurfaceControlConfig.IslandChipsOnly, SurfaceControlConfig.IslandOff };
+            var modeCombo = new ComboBox
+            {
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                ItemsSource = new[] { "full（全部放行）", "cards（仅卡片）", "chips-only（仅胶囊）", "off（关闭写入）" },
+                SelectedIndex = Math.Max(0, Array.IndexOf(modeChoices, controls.IslandControl)),
+            };
+            modeCombo.SelectionChanged += (_, _) =>
+            {
+                var idx = modeCombo.SelectedIndex;
+                if (idx >= 0 && idx < modeChoices.Length)
+                    SurfaceControlsFile.Update(dataRoot, c => c with { IslandControl = modeChoices[idx] });
+            };
+            var lockCtrlBtn = new Button
+            {
+                Content = lockStore?.Resolve(CapabilityRegistry.UiIslandControl).IsLocked == true ? "已锁 ui.island.control" : "锁定 ui.island.control",
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+            };
+            lockCtrlBtn.Classes.Add("subtle");
+            lockCtrlBtn.Click += (_, _) =>
+            {
+                if (lockStore is null) return;
+                var cur = lockStore.Resolve(CapabilityRegistry.UiIslandControl).IsLocked;
+                lockStore.SetHumanLocked(CapabilityRegistry.UiIslandControl, !cur);
+                lockCtrlBtn.Content = !cur ? "已锁 ui.island.control" : "锁定 ui.island.control";
+            };
+            stack.Children.Add(modeLbl);
+            stack.Children.Add(modeCombo);
+            stack.Children.Add(lockCtrlBtn);
+        }
+
+        if (snap is not null)
+        {
+            var islandSpecs = snap.Surfaces.Where(s => s.IsIslandSurface).ToArray();
+            if (islandSpecs.Length > 0)
+            {
+                var mountedLbl = new TextBlock { Text = $"动态灵动岛表面 ({islandSpecs.Length})" };
+                mountedLbl.Classes.Add("caption");
+                stack.Children.Add(mountedLbl);
+                foreach (var item in islandSpecs)
+                {
+                    var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 6 };
+                    row.Children.Add(new TextBlock { Text = item.Title, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
+                    var rm = new Button { Content = "卸载", Padding = new Thickness(6, 2) };
+                    rm.Classes.Add("subtle");
+                    rm.Click += (_, _) => _ = extHost?.ExecuteSurfaceCommandAsync(new SurfaceCommand { Action = "unmount", Id = item.Id });
+                    Grid.SetColumn(rm, 1);
+                    row.Children.Add(rm);
+                    stack.Children.Add(row);
+                }
+            }
+        }
+
+        var openSettingsBtn = new Button
+        {
+            Content = "打开全局权限与界面设置",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
+        openSettingsBtn.Classes.Add("subtle");
+        openSettingsBtn.Click += (_, _) =>
+        {
+            Collapse();
+            _command("settings")?.Execute(null);
+        };
+        stack.Children.Add(openSettingsBtn);
+
+        var flyout = new Flyout
+        {
+            Placement = PlacementMode.TopEdgeAlignedRight,
+            Content = new Border { Padding = new Thickness(6), Child = stack },
+        };
+        flyout.ShowAt(anchor);
+    }
+
+    private SurfaceControlConfig LoadEffectiveControls(HostSurfaceStateSnapshot? surfSnap)
+    {
+        if (surfSnap is not null) return surfSnap.Controls;
+        var root = _dataRootProvider?.Invoke() ?? _extensionHost?.Invoke()?.DataRoot;
+        return !string.IsNullOrWhiteSpace(root) ? SurfaceControlsFile.Load(root) : new SurfaceControlConfig();
+    }
+
+    private PathIcon MakeIcon(string resourceKey, double size)
+    {
+        var key = resourceKey.StartsWith("Icon.", StringComparison.Ordinal) ? resourceKey : "Icon." + resourceKey;
+        var icon = new PathIcon { Width = size, Height = size, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        if (FindGeometry(key) is { } geo) icon.Data = geo;
+        else if (FindGeometry("Icon.Sparkle") is { } fallback) icon.Data = fallback;
+        else Infrastructure.IconResources.Apply(icon, key);
+        return icon;
+    }
+
     private Geometry? FindGeometry(string key)
     {
         if (_window.TryGetResource(key, _window.ActualThemeVariant, out var local) && local is Geometry localGeometry)
@@ -423,12 +773,10 @@ internal sealed class SessionIsland(
         return null;
     }
 
-    /// <summary>胶囊里的后端图标：按内核选形状，不依赖颜色区分。</summary>
     private void UpdateIslandBackendIcon(string? backendId, string? backendName)
     {
         if (_islandBackend is null) return;
         var isFumo = string.IsNullOrWhiteSpace(backendId) || backendId == "fumo";
-        // FUMO：圆框 F 占位；其它后端：形状图标（官方高清图标资产未入库，先用图标表近似）。
         if (_islandBackendCircle is not null) _islandBackendCircle.IsVisible = isFumo;
         if (_islandDot is not null)
         {
@@ -438,14 +786,11 @@ internal sealed class SessionIsland(
         }
         _islandBackend.IsVisible = !isFumo;
         if (!isFumo)
-        {
             _islandBackend.SetValue(Avalonia.Controls.Shapes.Path.DataProperty, FindGeometry("Icon.Sparkle"));
-        }
         Avalonia.Automation.AutomationProperties.SetName(_islandBackendCircle ?? (Control)_islandBackend,
             "后端：" + (string.IsNullOrWhiteSpace(backendName) ? "FUMO" : backendName));
     }
 
-    /// <summary>"vendor/model-name" → "model-name"；无斜杠原样返回。</summary>
     internal static string? ShortModelName(string? model)
     {
         if (string.IsNullOrEmpty(model)) return model;

@@ -18,7 +18,12 @@ internal sealed class WindowsJobProcess : IJobProcess
     public int ExitCode => _process.ExitCode;
     public bool HasExited => _process.HasExited;
     public Task WaitForExitAsync(CancellationToken token) => _process.WaitForExitAsync(token);
-    public void Kill() { if (!_job.IsClosed) Check(TerminateJobObject(_job, 1)); }
+    public void Kill()
+    {
+        if (_job.IsClosed) return;
+        Check(TerminateJobObject(_job, 1));
+        WaitForJobDrain();
+    }
     public void Dispose() { _job.Dispose(); StandardOutput.Dispose(); StandardError.Dispose(); _process.Dispose(); }
 
     private WindowsJobProcess(Process process, SafeFileHandle job, StreamReader output, StreamReader error)
@@ -100,11 +105,24 @@ internal sealed class WindowsJobProcess : IJobProcess
         }
         return b.Append('\\', 2 * slashes).Append('"').ToString();
     }
+    private void WaitForJobDrain()
+    {
+        var deadline = Environment.TickCount64 + 2000;
+        var size = (uint)Marshal.SizeOf<BasicAccounting>();
+        while (!_job.IsClosed &&
+               QueryInformationJobObject(_job, 1, out var info, size, out _) &&
+               info.ActiveProcesses != 0 &&
+               Environment.TickCount64 < deadline)
+        {
+            Thread.Sleep(5);
+        }
+    }
     private static void Check(bool success) { if (!success) throw new Win32Exception(Marshal.GetLastWin32Error()); }
     [StructLayout(LayoutKind.Sequential)] private struct SecurityAttributes { public int Size; public nint Descriptor; public int Inherit; }
     [StructLayout(LayoutKind.Sequential)] private struct Startup { public int Size; public nint Reserved, Desktop, Title; public uint X, Y, XSize, YSize, XChars, YChars, Fill, Flags; public ushort Show, ReservedSize; public nint Reserved2, Input, Output, Error; }
     [StructLayout(LayoutKind.Sequential)] private struct StartupEx { public Startup Info; public nint Attributes; }
     [StructLayout(LayoutKind.Sequential)] private struct ProcessInfo { public nint Process, Thread; public int Id, ThreadId; }
+    [StructLayout(LayoutKind.Sequential)] private struct BasicAccounting { public long UserTime, KernelTime, PeriodUserTime, PeriodKernelTime; public uint PageFaults, TotalProcesses, ActiveProcesses, TerminatedProcesses; }
     [StructLayout(LayoutKind.Sequential)] private struct BasicLimits { public long ProcessTime, JobTime; public uint Flags; public nuint MinWorking, MaxWorking; public uint Active; public nuint Affinity; public uint Priority, Scheduling; }
     [StructLayout(LayoutKind.Sequential)] private struct ExtendedLimits { public BasicLimits Basic; public ulong ReadOps, WriteOps, OtherOps, ReadBytes, WriteBytes, OtherBytes; public nuint ProcessMemory, JobMemory, PeakProcess, PeakJob; }
     [DllImport("kernel32", SetLastError = true)] private static extern bool CreatePipe(out SafeFileHandle read, out SafeFileHandle write, ref SecurityAttributes sa, uint size);
@@ -112,6 +130,7 @@ internal sealed class WindowsJobProcess : IJobProcess
     [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)] private static extern SafeFileHandle CreateFileW(string name, uint access, uint share, ref SecurityAttributes sa, uint creation, uint flags, nint template);
     [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)] private static extern SafeFileHandle CreateJobObjectW(nint sa, string? name);
     [DllImport("kernel32", SetLastError = true)] private static extern bool SetInformationJobObject(SafeFileHandle job, int type, ref ExtendedLimits info, uint size);
+    [DllImport("kernel32", SetLastError = true)] private static extern bool QueryInformationJobObject(SafeFileHandle job, int infoClass, out BasicAccounting info, uint length, out uint returned);
     [DllImport("kernel32", SetLastError = true)] private static extern bool AssignProcessToJobObject(SafeFileHandle job, SafeFileHandle process);
     [DllImport("kernel32", SetLastError = true)] private static extern bool TerminateJobObject(SafeFileHandle job, uint exit);
     [DllImport("kernel32", SetLastError = true)] private static extern bool TerminateProcess(SafeFileHandle process, uint exit);

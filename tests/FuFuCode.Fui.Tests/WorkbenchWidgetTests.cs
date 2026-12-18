@@ -8,7 +8,7 @@ internal static class WorkbenchWidgetTests
 {
     internal static void Run()
     {
-        Picker(); ComposerActions(); Panel(); Reading(); Workflows(); MarkdownTests.Run();
+        Picker(); ComposerActions(); Panel(); Reading(); Workflows();
     }
 
     private static void Picker()

@@ -1,0 +1,14 @@
+{
+  "sdk": 2,
+  "id": "island.session-cards",
+  "version": "3.0.0",
+  "name": "灵动岛上下文与拓扑卡片",
+  "description": "可选灵动岛卡片：会话上下文概览与 Labmen 协作拓扑快捷跳转卡（3.0 默认收起封存）。",
+  "category": "workspace",
+  "author": "FuFuCode Team",
+  "permissions": [],
+  "enabledByDefault": false,
+  "faces": {
+    "app": "FuFuCode.Extensions.IslandSessionCards.dll"
+  }
+}

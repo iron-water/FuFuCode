@@ -6,7 +6,7 @@
   "description": "按 FUMO 扩展规范挂载设备浏览器（Chrome/Edge）与内置浏览器控制工具：页面状态、DOM/ARIA 抽取、交互操作、多模态截图与 CDP 协议调用。",
   "category": "agent",
   "author": "FuFuCode Team",
-  "enabledByDefault": false,
+  "enabledByDefault": true,
   "permissions": [
     "设备浏览器中继控制",
     "页面 DOM 与 ARIA 读取",

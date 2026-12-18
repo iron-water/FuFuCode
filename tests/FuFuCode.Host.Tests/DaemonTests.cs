@@ -13,6 +13,7 @@ using FuFuCode.Core.Backend;
 using FuFuCode.Core.BrowserRelay;
 using FuFuCode.Core.Extensions;
 using FuFuCode.Core.Hosting;
+using FuFuCode.Core.Surfaces;
 using FuFuCode.Daemon;
 
 namespace FuFuCode.Host.Tests;
@@ -2055,7 +2056,143 @@ internal static class DaemonTests
             }
         });
 
-        Console.WriteLine($"Daemon tests: {passed} passed, {failed} failed");
+        await Case("surface: RemoteSurfaceClient WatchAsync receives live mount, action and session cleanup frames", async () =>
+        {
+            await using var fixture = await Fixture.CreateAsync();
+            var session = await fixture.Runtime.Hub.CreateAsync(new HostCreateArgs(fixture.ProjectDirectory, Trust: true), CancellationToken.None);
+            await using var remote = new RemoteSurfaceClient(new RemoteSessionOptions(fixture.Layout, "surface-test") { StartHost = false });
+            await remote.SetScopeAsync(session.Id, fixture.ProjectDirectory);
+
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+            var enumerator = remote.WatchAsync(cts.Token).GetAsyncEnumerator(cts.Token);
+            try
+            {
+                Assert(await enumerator.MoveNextAsync(), "WatchAsync 应立即返回初始快照");
+                var initial = enumerator.Current;
+                Assert(initial.Epoch.Length > 0 && initial.Controls.SidebarScripts == SurfaceControlConfig.ScriptsAll,
+                    "初始表面快照应包含有效 Epoch 与开放默认控件");
+
+                var mountRes = await remote.ExecuteAsync(new SurfaceCommand
+                {
+                    Action = "mount",
+                    Id = "daemon-card",
+                    Title = "实时遥测卡",
+                    Target = "sidebar.right",
+                    Language = "js",
+                    State = JsonSerializer.SerializeToElement(new { step = 1 }),
+                    Source = """
+                        function render(ctx) {
+                            var s = (ctx.state && ctx.state.step) || 0;
+                            return { badge: "S=" + s, nodes: [{ kind: "text", text: "步数=" + s }] };
+                        }
+                        function onAction(ev, ctx) {
+                            var next = ((ctx.state && ctx.state.step) || 0) + 1;
+                            var r = render({ state: { step: next } });
+                            r.state = { step: next };
+                            return r;
+                        }
+                        """,
+                }, session.Id, fixture.ProjectDirectory, cts.Token);
+                Assert(mountRes.Success, "RemoteSurfaceClient 应成功挂载会话动态表面");
+
+                HostSurfaceStateSnapshot? afterMount = null;
+                while (await enumerator.MoveNextAsync())
+                {
+                    if (enumerator.Current.Surfaces.Any(s => s.Id == "daemon-card"))
+                    {
+                        afterMount = enumerator.Current;
+                        break;
+                    }
+                }
+                Assert(afterMount is not null &&
+                       afterMount.Snapshots.TryGetValue("daemon-card", out var mountedSnap) &&
+                       mountedSnap.Badge == "S=1" &&
+                       afterMount.Panels.Any(p => p.Id == "daemon-card"),
+                    "WatchAsync 应实时推送挂载后的快照与侧栏描述符");
+
+                var actRes = await remote.RunActionAsync(
+                    new HostSurfaceActionArgs("daemon-card", "inc", SessionId: session.Id, ProjectRoot: fixture.ProjectDirectory),
+                    cts.Token);
+                Assert(actRes.Success, "RunActionAsync 应成功执行交互动作");
+
+                HostSurfaceStateSnapshot? afterAction = null;
+                while (await enumerator.MoveNextAsync())
+                {
+                    if (enumerator.Current.Snapshots.TryGetValue("daemon-card", out var s2) && s2.Badge == "S=2")
+                    {
+                        afterAction = enumerator.Current;
+                        break;
+                    }
+                }
+                Assert(afterAction is not null, "WatchAsync 应推送动作更新后的 S=2 状态快照");
+
+                // 语义布局同步（Decision #1 = A）
+                var layoutRes = await remote.ExecuteAsync(new SurfaceCommand
+                {
+                    Action = "layout",
+                    TabId = "daemon-card",
+                    Zone = "Left",
+                    Activate = true,
+                }, session.Id, fixture.ProjectDirectory, cts.Token);
+                Assert(layoutRes.Success, "layout 命令应成功更新语义布局");
+                HostSurfaceStateSnapshot? afterLayout = null;
+                while (await enumerator.MoveNextAsync())
+                {
+                    if (enumerator.Current.Layout.Zones.TryGetValue("daemon-card", out var z) && z == SidebarZone.Left)
+                    {
+                        afterLayout = enumerator.Current;
+                        break;
+                    }
+                }
+                Assert(afterLayout is not null, "WatchAsync 应实时同步 Left 分区与激活状态");
+
+                // 会话卸载/关闭自动清理 Session 作用域表面（Decision #2）
+                await fixture.Runtime.Hub.RestartAsync(session.Id, cts.Token);
+                HostSurfaceStateSnapshot? afterClose = null;
+                while (await enumerator.MoveNextAsync())
+                {
+                    if (!enumerator.Current.Surfaces.Any(s => s.Id == "daemon-card"))
+                    {
+                        afterClose = enumerator.Current;
+                        break;
+                    }
+                }
+                Assert(afterClose is not null, "会话销毁后应自动清理 Session 作用域动态表面并推送");
+            }
+            finally
+            {
+                await enumerator.DisposeAsync();
+            }
+        });
+
+        await Case("surface: ui.* surface controls and Bounded locks round-trip across stores", () =>
+        {
+            var data = Fixture.NewRoot("cli-surface");
+            try
+            {
+                SurfaceControlsFile.Update(data, c => c with
+                {
+                    SidebarScripts = SurfaceControlConfig.ScriptsSession,
+                    IslandControl = SurfaceControlConfig.IslandCards,
+                    IslandChip = false,
+                });
+                var locks = new PermissionLockStore(data);
+                CapabilityRegistry.TryResolve(CapabilityRegistry.UiSidebarScripts, out var scriptsEntry);
+                var schema = scriptsEntry!.Schema!.Value;
+                Assert(PermissionLockBound.TryParseHumanSpec("enum:session", schema, out var state, out var bound, out _) &&
+                       state == PermissionLockState.Bounded && bound is { ValueKind: JsonValueKind.Object },
+                    "TryParseHumanSpec 应解析 enum:session");
+                locks.SetHuman(CapabilityRegistry.UiSidebarScripts, new LockSpec(PermissionLockState.Bounded, bound!.Value, SetBy: "human"));
+                var res = new PermissionLockStore(data).Resolve(CapabilityRegistry.UiSidebarScripts);
+                var reloadedControls = SurfaceControlsFile.Load(data);
+                Assert(res.IsBounded && reloadedControls.SidebarScripts == SurfaceControlConfig.ScriptsSession &&
+                       !reloadedControls.IslandChip && reloadedControls.IslandControl == SurfaceControlConfig.IslandCards,
+                    "surfaces.json 与 locks.json 应无损互通往返");
+            }
+            finally { try { Directory.Delete(data, true); } catch { } }
+            return Task.CompletedTask;
+        });
+
         Console.WriteLine($"Daemon tests: {passed} passed, {failed} failed");
         return failed == 0 ? 0 : 1;
     }

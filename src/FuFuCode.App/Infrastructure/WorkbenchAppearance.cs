@@ -41,7 +41,6 @@ public sealed record WorkbenchAppearance
     public string Surface { get; init; } = "fluent";
     // Retain an unknown stored identity for forward compatibility; resolve only for display/application.
     public string Skin { get; init; } = "fluent";
-    [JsonIgnore] public SkinResolution SkinResolution => SkinCatalog.Resolve(Skin);
     public double FontSize { get; init; } = 14;
     public string EnglishFont { get; init; } = "system";
     public string ChineseFont { get; init; } = "system";

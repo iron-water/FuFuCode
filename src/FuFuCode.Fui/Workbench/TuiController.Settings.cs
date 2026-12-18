@@ -21,7 +21,11 @@ internal sealed partial class TuiController
     private FuFuCode.Core.FumoSettings _ephemeralFumoSettings = new();
     private FuFuCode.Core.TeamReportSettings _ephemeralTeamReports = new();
     private FuFuCode.Core.Security.SecuritySettings _ephemeralSecuritySettings = new();
+    private FuFuCode.Core.Surfaces.SurfaceControlConfig _ephemeralSurfaceControls = new();
     private readonly HashSet<string> _ephemeralLocks = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, System.Text.Json.JsonElement> _ephemeralBounds = new(StringComparer.OrdinalIgnoreCase);
+    private string? _boundPickerReturnQuery;
+    private string? _boundPickerReturnCategory;
 
     private sealed record InlineEditSession(
         string Kind,
@@ -125,22 +129,38 @@ internal sealed partial class TuiController
         return _lazyLockStore;
     }
 
-    private bool IsKeyLocked(string key)
+    private FuFuCode.Core.Backend.PermissionLockResolution ResolveKeyLockResolution(string key)
     {
         if (TryGetPermissionLockStore() is { } locks)
-            return locks.IsLocked(key);
-        var canonical = FuFuCode.Core.Backend.PermissionKeyRegistry.TryCanonicalize(key) ?? key;
-        return _ephemeralLocks.Contains(canonical);
+            return locks.Resolve(key);
+        var canonical = FuFuCode.Core.Backend.CapabilityRegistry.TryCanonicalize(key) ?? key;
+        if (_ephemeralLocks.Contains(canonical))
+            return new(canonical, FuFuCode.Core.Backend.PermissionLockState.Locked, null, "memory", "human");
+        if (_ephemeralBounds.TryGetValue(canonical, out var bound))
+            return new(canonical, FuFuCode.Core.Backend.PermissionLockState.Bounded, bound, "memory", "human");
+        return new(canonical, FuFuCode.Core.Backend.PermissionLockState.Free, null, null, null);
     }
 
+    private bool IsKeyLocked(string key) =>
+        ResolveKeyLockResolution(key).IsLocked;
+
     private bool ApplyKeyLock(string key, bool locked, string label, bool statusOnly = false)
+    {
+        return ApplyKeyLockSpec(key, locked ? FuFuCode.Core.Backend.PermissionLockState.Locked : FuFuCode.Core.Backend.PermissionLockState.Free,
+            bound: null, label, statusOnly);
+    }
+
+    private bool ApplyKeyLockSpec(string key, FuFuCode.Core.Backend.PermissionLockState state, System.Text.Json.JsonElement? bound,
+        string label, bool statusOnly = false)
     {
         try
         {
             var def = FuFuCode.Core.Backend.PermissionKeyRegistry.RequireLockable(key);
             if (TryGetPermissionLockStore() is { } locks)
             {
-                var result = locks.SetHumanLocked(def.Key, locked);
+                var result = state == FuFuCode.Core.Backend.PermissionLockState.Free
+                    ? locks.ClearHuman(def.Key)
+                    : locks.SetHuman(def.Key, new FuFuCode.Core.Backend.LockSpec(state, bound, SetBy: "human"));
                 if (!result.Success)
                 {
                     Error(result.Message);
@@ -149,21 +169,73 @@ internal sealed partial class TuiController
             }
             else
             {
-                if (locked) _ephemeralLocks.Add(def.Key);
-                else _ephemeralLocks.Remove(def.Key);
+                _ephemeralLocks.Remove(def.Key);
+                _ephemeralBounds.Remove(def.Key);
+                if (state == FuFuCode.Core.Backend.PermissionLockState.Locked)
+                    _ephemeralLocks.Add(def.Key);
+                else if (state == FuFuCode.Core.Backend.PermissionLockState.Bounded && bound is { } b)
+                    _ephemeralBounds[def.Key] = b.Clone();
             }
+            var notice = state switch
+            {
+                FuFuCode.Core.Backend.PermissionLockState.Locked => $"已锁定：{label}",
+                FuFuCode.Core.Backend.PermissionLockState.Bounded =>
+                    $"已设范围锁：{label}（{(bound is { } b ? FuFuCode.Core.Backend.PermissionLockBound.Format(b) : "")}）",
+                _ => $"已解锁：{label}"
+            };
+            if (statusOnly) _status = notice;
+            else Info(notice);
+            Dirty = true;
+            return true;
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException or InvalidDataException)
         {
             Error(ex.GetBaseException().Message);
             return false;
         }
-        var notice = $"{(locked ? "已锁定" : "已解锁")}：{label}";
-        if (statusOnly) _status = notice;
-        else Info(notice);
-        Dirty = true;
-        return true;
     }
+
+    private FuFuCode.Core.Surfaces.SurfaceControlConfig CurrentSurfaceControls()
+    {
+        if (EffectiveDataRoot() is { Length: > 0 } root)
+            return FuFuCode.Core.Surfaces.SurfaceControlsFile.Load(root);
+        return _ephemeralSurfaceControls;
+    }
+
+    private bool ApplySurfaceControl(string key, string rawValue, string? label = null, bool statusOnly = false)
+    {
+        try
+        {
+            var elem = rawValue.TrimStart().StartsWith('[') || rawValue.TrimStart().StartsWith('{')
+                ? System.Text.Json.JsonDocument.Parse(rawValue).RootElement.Clone()
+                : System.Text.Json.JsonSerializer.SerializeToElement(rawValue);
+            FuFuCode.Core.Surfaces.SurfaceControlConfig next;
+            if (EffectiveDataRoot() is { Length: > 0 } root)
+                next = FuFuCode.Core.Surfaces.SurfaceControlsFile.Update(root, c => c.Apply(key, elem));
+            else
+                next = _ephemeralSurfaceControls = _ephemeralSurfaceControls.Apply(key, elem).Normalize();
+            var formatted = FormatSurfaceControlValue(key, next);
+            var msg = $"{label ?? key}：{formatted}";
+            if (statusOnly) _status = msg;
+            else Info(msg);
+            Dirty = true;
+            return true;
+        }
+        catch (Exception ex) when (ex is ArgumentException or System.Text.Json.JsonException or IOException or UnauthorizedAccessException)
+        {
+            Error(ex.GetBaseException().Message);
+            return false;
+        }
+    }
+
+    private static string FormatSurfaceControlValue(string key, FuFuCode.Core.Surfaces.SurfaceControlConfig controls) =>
+        controls.Read(key) switch
+        {
+            bool b => b ? "开" : "关",
+            string[] arr => arr.Length == 0 ? "无" : string.Join(", ", arr),
+            object o => o.ToString() ?? "",
+            null => ""
+        };
 
     private FuFuCode.Core.Security.SecuritySettings CurrentSecuritySettings()
     {
@@ -388,7 +460,7 @@ internal sealed partial class TuiController
         _inlineEdit = null;
         _composer.ImportDraft(edit.SavedDraft);
         _status = "已取消编辑";
-        if (reopenSettings && edit.Kind is "setting" or "fumo-setting" or "security-setting")
+        if (reopenSettings && edit.Kind is "setting" or "fumo-setting" or "security-setting" or "surface-control" or "setting-bound")
             OpenSettings(edit.ReturnQuery ?? "", edit.ReturnCategory, edit.SettingKey);
         Dirty = true;
     }
@@ -456,6 +528,44 @@ internal sealed partial class TuiController
                     _status = "输入无效：" + ex.Message;
                     Error(ex.Message);
                 }
+                return;
+            case "surface-control" when edit.SettingKey is { } surfKey:
+                if (ApplySurfaceControl(surfKey, raw, FuFuCode.Core.Backend.CapabilityRegistry.TryResolve(surfKey, out var surfEntry) ? surfEntry.Title : surfKey))
+                {
+                    _inlineEdit = null;
+                    _composer.ImportDraft(edit.SavedDraft);
+                    OpenSettings(edit.ReturnQuery ?? "", edit.ReturnCategory, surfKey);
+                }
+                return;
+            case "setting-bound" when edit.SettingKey is { } boundKey:
+            {
+                if (!FuFuCode.Core.Backend.CapabilityRegistry.TryResolve(boundKey, out var def) || !def.Lockable)
+                {
+                    _inlineEdit = null;
+                    _composer.ImportDraft(edit.SavedDraft);
+                    return;
+                }
+                if (!FuFuCode.Core.Backend.PermissionLockBound.TryParseHumanSpec(raw, def.Schema, out var state, out var bound, out var parseErr))
+                {
+                    _status = "输入无效：" + parseErr;
+                    Error(parseErr);
+                    return;
+                }
+                if (ApplyKeyLockSpec(def.Key, state, bound, ResolveLockDisplayLabel(def.Key)))
+                {
+                    _inlineEdit = null;
+                    _composer.ImportDraft(edit.SavedDraft);
+                    OpenSettings(edit.ReturnQuery ?? "", edit.ReturnCategory, def.Key);
+                }
+                return;
+            }
+            case "surface-input" when edit.SettingKey is { } surfTarget:
+                _inlineEdit = null;
+                _composer.ImportDraft(edit.SavedDraft);
+                var parts = surfTarget.Split('|', 2);
+                if (parts.Length == 2)
+                    ExecuteSurfaceActionAsync(parts[0], parts[1], raw);
+                Dirty = true;
                 return;
             case "rename":
                 _inlineEdit = null;
@@ -668,9 +778,18 @@ internal sealed partial class TuiController
             ApplySettings(nextKeys, $"{actionLabel}：{chord.Format()}（已保存）");
             return;
         }
+        if (key.EndsWith(".bound", StringComparison.OrdinalIgnoreCase) &&
+            TrySetSettingBound(key[..^".bound".Length], value))
+            return;
         if (key.EndsWith(".locked", StringComparison.OrdinalIgnoreCase) &&
             TrySetSettingLock(key[..^".locked".Length], value))
             return;
+        if (FuFuCode.Core.Backend.CapabilityRegistry.TryResolve(key, out var surfEntry) &&
+            surfEntry.Kind == FuFuCode.Core.Backend.EntryKind.SurfaceControl)
+        {
+            ApplySurfaceControl(surfEntry.Key, value, surfEntry.Title);
+            return;
+        }
         if (FuiFumoSettingsCatalog.Find(key) is { } fumoDef)
         {
             FuFuCode.Core.FumoSettings preview;
@@ -728,8 +847,8 @@ internal sealed partial class TuiController
             ? SectionChoices(section)
             : string.IsNullOrWhiteSpace(query) ? SettingsHubChoices() : SettingsSearchChoices();
         var footer = section is not null
-            ? "←→ 滑条/选项微调 · Space 开关 · Ctrl+L 锁/解锁 · Esc/Backspace 返回设置主页"
-            : $"Enter 进入分区 · Ctrl+L 锁/解锁 · 直接输入关键词跨分区搜索 · 再点{FuiGlyphs.Settings}收起";
+            ? "←→ 滑条/选项微调 · Space 开关 · Ctrl+L 锁/解 · Ctrl+B 范围锁 · Esc/Backspace 返回"
+            : $"Enter 进入分区 · Ctrl+L 锁/解 · Ctrl+B 范围锁 · 直接输入关键词跨分区搜索 · 再点{FuiGlyphs.Settings}收起";
 
         OpenPicker("settings", title, choices, query,
             new FuiPickerOptions(
@@ -854,7 +973,7 @@ internal sealed partial class TuiController
                 var choice = FuiFumoSettingsCatalog.BuildChoice(current, def);
                 choice = choice with { Detail = choice.Detail ?? def.Detail };
                 permissions.TryGetValue(def.Key, out var entry);
-                return WithPermissionMetadata(choice, entry, IsKeyLocked(def.Key), lockable: true,
+                return WithPermissionMetadata(choice, entry, ResolveKeyLockResolution(def.Key), lockable: true,
                     def.FormatValue(new FuFuCode.Core.FumoSettings()));
             }
             case FuiSectionItemKind.Team when FuiTeamSettingsCatalog.Find(item.Value) is { } def:
@@ -863,7 +982,7 @@ internal sealed partial class TuiController
                 var choice = FuiTeamSettingsCatalog.BuildChoice(current, def);
                 choice = choice with { Detail = choice.Detail ?? def.Detail };
                 permissions.TryGetValue(def.Key, out var entry);
-                return WithPermissionMetadata(choice, entry, IsKeyLocked(def.Key), lockable: true,
+                return WithPermissionMetadata(choice, entry, ResolveKeyLockResolution(def.Key), lockable: true,
                     def.FormatValue(new FuFuCode.Core.TeamReportSettings()));
             }
             case FuiSectionItemKind.Security when FuiSecuritySettingsCatalog.Find(item.Value) is { } def:
@@ -872,25 +991,50 @@ internal sealed partial class TuiController
                 var choice = FuiSecuritySettingsCatalog.BuildChoice(current, def);
                 permissions.TryGetValue(def.Key, out var entry);
                 return WithPermissionMetadata(choice, entry,
-                    IsKeyLocked(def.Key), lockable: true,
+                    ResolveKeyLockResolution(def.Key), lockable: true,
                     def.FormatValue(new FuFuCode.Core.Security.SecuritySettings()));
+            }
+            case FuiSectionItemKind.SurfaceControl when FuFuCode.Core.Backend.CapabilityRegistry.TryResolve(item.Value, out var reg):
+            {
+                var controls = CurrentSurfaceControls();
+                var val = controls.Read(reg.Key);
+                var formatted = FormatSurfaceControlValue(reg.Key, controls);
+                var editor = FuFuCode.Core.Backend.CapabilityRegistry.InferEditor(reg);
+                FuiChoiceControl? control = editor switch
+                {
+                    "toggle" => new(FuiChoiceControlKind.Toggle, BoolValue: val is true, SettingKey: reg.Key),
+                    "choice" => new(FuiChoiceControlKind.Choice, ValueLabel: formatted, SettingKey: reg.Key),
+                    _ => null,
+                };
+                var editable = editor == "list" ? " ✎" : "";
+                var choice = new FuiChoice(
+                    reg.Key,
+                    $"{reg.Title}  {formatted}{editable}",
+                    reg.Description,
+                    SearchText: $"{reg.Key} ui surface island sidebar {reg.Title} {formatted}")
+                {
+                    Control = control,
+                };
+                permissions.TryGetValue(reg.Key, out var entry);
+                var defVal = FuFuCode.Core.Backend.CapabilityRegistry.UnwrapJsonDefault(reg.Default)?.ToString() ?? "";
+                return WithPermissionMetadata(choice, entry, ResolveKeyLockResolution(reg.Key), lockable: true, defVal);
             }
             case FuiSectionItemKind.Lock:
             {
-                var locked = IsKeyLocked(item.Value);
+                var lockRes = ResolveKeyLockResolution(item.Value);
                 permissions.TryGetValue(item.Value, out var entry);
                 var title = string.Equals(item.Value, FuFuCode.Core.Backend.PermissionKeyRegistry.SessionApproval, StringComparison.OrdinalIgnoreCase)
                     ? "会话审批档位锁"
                     : item.Value;
                 var choice = new FuiChoice(
                     item.Value,
-                    $"{title}  {(locked ? "已锁" : "未锁")}",
-                    "锁定后模型不得通过 kernel(set_permission / tighten_approval) 修改会话审批档位；解锁需人类操作。",
-                    SearchText: $"{item.Value} approval.level {title} 审批 锁 lock")
+                    $"{title}  {(lockRes.IsLocked ? "已锁" : lockRes.IsBounded ? "受限" : "未锁")}",
+                    "锁定后模型不得通过 kernel(set_permission / tighten_approval) 修改会话审批档位；支持 Ctrl+B 限制可选档位范围。",
+                    SearchText: $"{item.Value} approval.level {title} 审批 锁 lock bounded")
                 {
-                    Control = new FuiChoiceControl(FuiChoiceControlKind.Toggle, BoolValue: locked, SettingKey: item.Value)
+                    Control = new FuiChoiceControl(FuiChoiceControlKind.Toggle, BoolValue: lockRes.IsLocked, SettingKey: item.Value)
                 };
-                return WithPermissionMetadata(choice, entry, locked, lockable: true, defaultValue: "未锁");
+                return WithPermissionMetadata(choice, entry, lockRes, lockable: true, defaultValue: "未锁");
             }
             default:
                 return null;
@@ -979,8 +1123,9 @@ internal sealed partial class TuiController
     }
 
     private bool IsItemLocked(FuiSectionItem item, IReadOnlyDictionary<string, FuFuCode.Core.Backend.PolicyEntry> permissions) =>
-        item.Kind is FuiSectionItemKind.Fumo or FuiSectionItemKind.Team or FuiSectionItemKind.Security or FuiSectionItemKind.Lock
-        && IsKeyLocked(item.Value);
+        item.Kind is FuiSectionItemKind.Fumo or FuiSectionItemKind.Team or FuiSectionItemKind.Security
+            or FuiSectionItemKind.SurfaceControl or FuiSectionItemKind.Lock
+        && !ResolveKeyLockResolution(item.Value).IsFree;
 
     /// <summary>
     /// 与模型经 kernel(permissions) 看到的同一份权限投影（前哨 + 三闸门 + 后哨）。
@@ -1009,9 +1154,13 @@ internal sealed partial class TuiController
     /// 纯界面偏好不对模型开放，因此只有默认值，没有锁。
     /// </summary>
     private static FuiChoice WithPermissionMetadata(FuiChoice choice, FuFuCode.Core.Backend.PolicyEntry? entry,
-        bool locked, bool lockable, string? defaultValue)
+        FuFuCode.Core.Backend.PermissionLockResolution lockRes, bool lockable, string? defaultValue)
     {
-        var lines = new List<string>(4);
+        var locked = lockRes.IsLocked;
+        var bounded = lockRes.IsBounded;
+        var boundText = bounded && lockRes.Bound is { } b ? FuFuCode.Core.Backend.PermissionLockBound.Format(b) : null;
+
+        var lines = new List<string>(5);
         if (!string.IsNullOrWhiteSpace(choice.Detail)) lines.Add(choice.Detail!);
         if (entry is { ModelExposed: true })
         {
@@ -1024,17 +1173,36 @@ internal sealed partial class TuiController
         }
         if (!string.IsNullOrWhiteSpace(defaultValue)) lines.Add($"默认：{defaultValue}");
         if (lockable)
-            lines.Add(locked ? "锁：已锁定（模型不可改 · Ctrl+L 解锁）" : "锁：未锁定（模型可改 · Ctrl+L 锁定）");
-        var search = locked
-            ? (choice.SearchText ?? choice.Label) + " 已锁 锁定 lock locked"
-            : choice.SearchText;
+        {
+            if (locked)
+                lines.Add($"锁：已锁定（来源：{lockRes.Layer ?? "global"}/{lockRes.SetBy ?? "human"} · Ctrl+L 解锁 · Ctrl+B 改范围）");
+            else if (bounded)
+                lines.Add($"锁：范围受限 [{boundText}]（来源：{lockRes.Layer ?? "global"}/{lockRes.SetBy ?? "human"} · Ctrl+B 改范围 · Ctrl+L 全锁/解锁）");
+            else
+                lines.Add("锁：未锁定（模型可改 · Ctrl+L 锁定 · Ctrl+B 设范围锁）");
+        }
+
+        var badge = locked ? " [锁]" : bounded ? $" [界:{boundText}]" : "";
+        var searchExtra = locked
+            ? " 已锁 锁定 lock locked"
+            : bounded
+                ? $" 受限 范围锁 bounded {boundText}"
+                : "";
         return choice with
         {
-            Label = locked ? $"{choice.Label} [锁]" : choice.Label,
+            Label = choice.Label + badge,
             Detail = string.Join("\n", lines),
-            SearchText = search,
+            SearchText = string.IsNullOrEmpty(searchExtra) ? choice.SearchText : (choice.SearchText ?? choice.Label) + searchExtra,
         };
     }
+
+    private static FuiChoice WithPermissionMetadata(FuiChoice choice, FuFuCode.Core.Backend.PolicyEntry? entry,
+        bool locked, bool lockable, string? defaultValue) =>
+        WithPermissionMetadata(choice, entry,
+            new FuFuCode.Core.Backend.PermissionLockResolution(choice.Value,
+                locked ? FuFuCode.Core.Backend.PermissionLockState.Locked : FuFuCode.Core.Backend.PermissionLockState.Free,
+                null, null, null),
+            lockable, defaultValue);
 
     private static string? AdvisoryLabel(FuFuCode.Core.Backend.PolicyAdvisory advisory) => advisory switch
     {
@@ -1049,19 +1217,168 @@ internal sealed partial class TuiController
         FuiFumoSettingsCatalog.Find(canonicalKey)?.Label
         ?? FuiTeamSettingsCatalog.Find(canonicalKey)?.Label
         ?? FuiSecuritySettingsCatalog.Find(canonicalKey)?.Label
-        ?? (string.Equals(canonicalKey, FuFuCode.Core.Backend.PermissionKeyRegistry.SessionApproval, StringComparison.OrdinalIgnoreCase)
-            ? "会话审批档位"
-            : canonicalKey);
+        ?? (FuFuCode.Core.Backend.CapabilityRegistry.TryResolve(canonicalKey, out var reg) ? reg.Title : canonicalKey);
 
     private bool ToggleSettingLockInline(string key)
     {
         if (!FuFuCode.Core.Backend.PermissionKeyRegistry.TryResolve(key, out var def) || !def.Lockable)
             return false;
-        var locked = !IsKeyLocked(def.Key);
-        if (!ApplyKeyLock(def.Key, locked, ResolveLockDisplayLabel(def.Key), statusOnly: true))
+        var res = ResolveKeyLockResolution(def.Key);
+        var nextState = res.IsFree
+            ? FuFuCode.Core.Backend.PermissionLockState.Locked
+            : FuFuCode.Core.Backend.PermissionLockState.Free;
+        if (!ApplyKeyLockSpec(def.Key, nextState, bound: null, ResolveLockDisplayLabel(def.Key), statusOnly: true))
             return false;
         RefreshSettingsPickerInPlace();
         return true;
+    }
+
+    private bool BeginSettingBoundEdit(string key, string returnQuery, string? returnCategory)
+    {
+        if (!FuFuCode.Core.Backend.CapabilityRegistry.TryResolve(key, out var def) || !def.Lockable)
+        {
+            _status = "当前条目不支持设置范围锁。";
+            Dirty = true;
+            return false;
+        }
+        var label = ResolveLockDisplayLabel(def.Key);
+        if (def.Schema is { ValueKind: System.Text.Json.JsonValueKind.Object } schema &&
+            schema.TryGetProperty("enum", out var enumArr) && enumArr.ValueKind == System.Text.Json.JsonValueKind.Array &&
+            enumArr.GetArrayLength() >= 2)
+        {
+            _boundPickerReturnQuery = returnQuery;
+            _boundPickerReturnCategory = returnCategory;
+            OpenBoundEnumPicker(def, label);
+            return true;
+        }
+
+        ClosePicker();
+        var currentRes = ResolveKeyLockResolution(def.Key);
+        var initial = currentRes.IsLocked ? "locked"
+            : currentRes.IsBounded && currentRes.Bound is { } b ? FuFuCode.Core.Backend.PermissionLockBound.Format(b)
+            : "";
+        var savedDraft = _composer.ExportDraft();
+        var hint = "输入范围：min..max / >=min / <=max / enum:a,b / locked / null（Enter 保存 · Esc 取消）";
+        _inlineEdit = new("setting-bound", $"{label} · 范围锁", hint, def.Key, returnQuery, savedDraft, returnCategory);
+        _composer.Replace(initial, initial.Length);
+        _status = $"✎ 设置 {label} 范围锁（{hint}）";
+        Dirty = true;
+        return true;
+    }
+
+    private void OpenBoundEnumPicker(FuFuCode.Core.Backend.RegistryEntry def, string label)
+    {
+        OpenPicker("bound-enum:" + def.Key, $"范围锁 › {label}", BuildBoundEnumChoices(def),
+            options: new FuiPickerOptions(
+                Detail: c => c.Detail,
+                PreserveOrder: true,
+                Footer: "Space/←→ 切换允许值（全选即自动解锁）· Enter 执行动作 · Esc 返回设置"));
+    }
+
+    private IReadOnlyList<FuiChoice> BuildBoundEnumChoices(FuFuCode.Core.Backend.RegistryEntry def)
+    {
+        var res = ResolveKeyLockResolution(def.Key);
+        var allowed = res.IsBounded && res.Bound is { ValueKind: System.Text.Json.JsonValueKind.Object } rb &&
+                      rb.TryGetProperty("enum", out var arr) && arr.ValueKind == System.Text.Json.JsonValueKind.Array
+            ? arr.EnumerateArray().Where(e => e.ValueKind == System.Text.Json.JsonValueKind.String).Select(e => e.GetString()!).ToHashSet(StringComparer.OrdinalIgnoreCase)
+            : null;
+        var list = new List<FuiChoice>
+        {
+            new("back", "← 返回设置"),
+            new("free", "恢复完全自由 (Free)", "清除所有锁定与范围限制"),
+            new("locked", "完全锁定 (Locked)", "完全禁止模型改动，仅人类可解锁"),
+        };
+        if (def.Schema is { ValueKind: System.Text.Json.JsonValueKind.Object } schema &&
+            schema.TryGetProperty("enum", out var enumArr) && enumArr.ValueKind == System.Text.Json.JsonValueKind.Array)
+        {
+            foreach (var item in enumArr.EnumerateArray())
+            {
+                if (item.ValueKind != System.Text.Json.JsonValueKind.String) continue;
+                var val = item.GetString()!;
+                var checkedVal = !res.IsLocked && (allowed is null || allowed.Contains(val));
+                var display = def.Ui?.ChoiceItems?.FirstOrDefault(c => string.Equals(c.Value, val, StringComparison.OrdinalIgnoreCase))?.Label ?? val;
+                list.Add(new("opt:" + val, display, $"允许模型选择 {display} ({val})")
+                {
+                    Control = new FuiChoiceControl(FuiChoiceControlKind.Checkbox, BoolValue: checkedVal, SettingKey: val)
+                });
+            }
+        }
+        return list;
+    }
+
+    private void ApplyBoundEnumChoice(string key, string actionValue)
+    {
+        if (!FuFuCode.Core.Backend.CapabilityRegistry.TryResolve(key, out var def)) return;
+        var label = ResolveLockDisplayLabel(def.Key);
+        if (actionValue == "back")
+        {
+            OpenSettings(_boundPickerReturnQuery ?? "", _boundPickerReturnCategory, def.Key);
+            return;
+        }
+        if (actionValue == "free")
+        {
+            ApplyKeyLockSpec(def.Key, FuFuCode.Core.Backend.PermissionLockState.Free, null, label, statusOnly: true);
+            OpenBoundEnumPicker(def, label);
+            return;
+        }
+        if (actionValue == "locked")
+        {
+            ApplyKeyLockSpec(def.Key, FuFuCode.Core.Backend.PermissionLockState.Locked, null, label, statusOnly: true);
+            OpenBoundEnumPicker(def, label);
+            return;
+        }
+        if (actionValue.StartsWith("opt:", StringComparison.Ordinal))
+        {
+            ToggleBoundEnumOption(def, actionValue["opt:".Length..]);
+            OpenBoundEnumPicker(def, label);
+        }
+    }
+
+    private bool ToggleBoundEnumOption(FuFuCode.Core.Backend.RegistryEntry def, string optionValue)
+    {
+        if (def.Schema is not { ValueKind: System.Text.Json.JsonValueKind.Object } schema ||
+            !schema.TryGetProperty("enum", out var enumArr) || enumArr.ValueKind != System.Text.Json.JsonValueKind.Array)
+            return false;
+        var all = enumArr.EnumerateArray().Where(e => e.ValueKind == System.Text.Json.JsonValueKind.String).Select(e => e.GetString()!).ToArray();
+        var res = ResolveKeyLockResolution(def.Key);
+        var current = res.IsLocked ? [] : res.IsBounded && res.Bound is { ValueKind: System.Text.Json.JsonValueKind.Object } rb &&
+                      rb.TryGetProperty("enum", out var arr) && arr.ValueKind == System.Text.Json.JsonValueKind.Array
+            ? arr.EnumerateArray().Where(e => e.ValueKind == System.Text.Json.JsonValueKind.String).Select(e => e.GetString()!).ToHashSet(StringComparer.OrdinalIgnoreCase)
+            : all.ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        if (!current.Remove(optionValue)) current.Add(optionValue);
+        var ordered = all.Where(a => current.Contains(a)).ToArray();
+        var label = ResolveLockDisplayLabel(def.Key);
+        if (ordered.Length == 0)
+            ApplyKeyLockSpec(def.Key, FuFuCode.Core.Backend.PermissionLockState.Locked, null, label, statusOnly: true);
+        else if (ordered.Length == all.Length)
+            ApplyKeyLockSpec(def.Key, FuFuCode.Core.Backend.PermissionLockState.Free, null, label, statusOnly: true);
+        else
+            ApplyKeyLockSpec(def.Key, FuFuCode.Core.Backend.PermissionLockState.Bounded,
+                System.Text.Json.JsonSerializer.SerializeToElement(new { @enum = ordered }), label, statusOnly: true);
+        _picker?.ReplaceChoices(BuildBoundEnumChoices(def));
+        Dirty = true;
+        return true;
+    }
+
+    private bool TrySetSettingBound(string key, string rawValue)
+    {
+        try
+        {
+            var def = FuFuCode.Core.Backend.CapabilityRegistry.RequireLockable(key);
+            if (!FuFuCode.Core.Backend.PermissionLockBound.TryParseHumanSpec(rawValue, def.Schema, out var state, out var bound, out var err))
+            {
+                Error(err);
+                return true;
+            }
+            ApplyKeyLockSpec(def.Key, state, bound, ResolveLockDisplayLabel(def.Key));
+            return true;
+        }
+        catch (ArgumentException ex)
+        {
+            Error(ex.Message);
+            return true;
+        }
     }
 
     private bool TrySetSettingLock(string key, string rawValue)
@@ -1249,6 +1566,44 @@ internal sealed partial class TuiController
 
     private bool AdjustSettingInline(string key, int direction, bool coarse = false, double? sliderRatio = null)
     {
+        if (_pickerAction is { Length: > 0 } boundAct &&
+            boundAct.StartsWith("bound-enum:", StringComparison.Ordinal) &&
+            FuFuCode.Core.Backend.CapabilityRegistry.TryResolve(boundAct["bound-enum:".Length..], out var boundDef))
+        {
+            return ToggleBoundEnumOption(boundDef, key);
+        }
+        if (FuFuCode.Core.Backend.CapabilityRegistry.TryResolve(key, out var surfEntry) &&
+            surfEntry.Kind == FuFuCode.Core.Backend.EntryKind.SurfaceControl)
+        {
+            var controls = CurrentSurfaceControls();
+            var editor = FuFuCode.Core.Backend.CapabilityRegistry.InferEditor(surfEntry);
+            string nextRaw;
+            if (editor == "toggle")
+            {
+                var cur = controls.Read(surfEntry.Key) is true;
+                var nextBool = direction == 0 ? !cur : direction > 0;
+                nextRaw = nextBool ? "true" : "false";
+            }
+            else if (editor == "choice" && surfEntry.Ui?.ChoiceItems is { Count: > 0 } choices)
+            {
+                var cur = controls.Read(surfEntry.Key)?.ToString() ?? "";
+                var idx = 0;
+                for (var i = 0; i < choices.Count; i++)
+                {
+                    if (string.Equals(choices[i].Value, cur, StringComparison.OrdinalIgnoreCase)) { idx = i; break; }
+                }
+                var delta = direction == 0 ? 1 : Math.Sign(direction);
+                nextRaw = choices[(idx + delta + choices.Count) % choices.Count].Value;
+            }
+            else
+            {
+                return false;
+            }
+            if (!ApplySurfaceControl(surfEntry.Key, nextRaw, surfEntry.Title, statusOnly: true))
+                return false;
+            RefreshSettingsPickerInPlace();
+            return true;
+        }
         if (_pickerAction == "extension-detail")
             return AdjustExtensionSettingInline(key, direction);
         if (_pickerAction == "status-segments")
@@ -1822,6 +2177,25 @@ internal sealed partial class TuiController
             var preview = FuiSecuritySettingsCatalog.Cycle(CurrentSecuritySettings(), secDef);
             if (ApplySecuritySettings(_ => preview, $"{secDef.Label}：{secDef.FormatValue(preview)}"))
                 OpenSettings(query, categoryId, secDef.Key);
+            return;
+        }
+        if (FuFuCode.Core.Backend.CapabilityRegistry.TryResolve(key, out var surfEntry) &&
+            surfEntry.Kind == FuFuCode.Core.Backend.EntryKind.SurfaceControl)
+        {
+            if (FuFuCode.Core.Backend.CapabilityRegistry.InferEditor(surfEntry) is "list" or "text")
+            {
+                ClosePicker();
+                var cur = FormatSurfaceControlValue(surfEntry.Key, CurrentSurfaceControls());
+                var savedDraft = _composer.ExportDraft();
+                var hint = surfEntry.AllowedText ?? "逗号或分号分隔；null 清空";
+                _inlineEdit = new("surface-control", surfEntry.Title, hint, surfEntry.Key, query, savedDraft, categoryId);
+                _composer.Replace(cur == "无" ? "" : cur, cur == "无" ? 0 : cur.Length);
+                _status = $"✎ 编辑 {surfEntry.Title}（{hint}）";
+                Dirty = true;
+                return;
+            }
+            if (AdjustSettingInline(surfEntry.Key, 1))
+                OpenSettings(query, categoryId, surfEntry.Key);
             return;
         }
         if (string.Equals(key, FuFuCode.Core.Backend.PermissionKeyRegistry.SessionApproval, StringComparison.OrdinalIgnoreCase))

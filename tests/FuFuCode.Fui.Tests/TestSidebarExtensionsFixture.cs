@@ -2,8 +2,8 @@ using System.Text.Json;
 using FuFuCode.Core.Extensions;
 using FuFuCode.Extensions.SidebarContext;
 using FuFuCode.Extensions.SidebarInfo;
-using FuFuCode.Extensions.SidebarJobs;
 using FuFuCode.Extensions.SidebarPlan;
+using FuFuCode.Extensions.SidebarSessions;
 
 namespace FuFuCode.Fui.Tests;
 
@@ -39,10 +39,10 @@ internal sealed class TestSidebarExtensionsFixture : IAsyncDisposable
 
         var entries = new (string Id, Func<IExtension> Factory)[]
         {
+            ("sidebar.sessions", () => new SidebarSessionsExtension()),
             ("sidebar.info", () => new SidebarInfoExtension()),
             ("sidebar.context", () => new SidebarContextExtension()),
             ("sidebar.plan", () => new SidebarPlanExtension()),
-            ("sidebar.jobs", () => new SidebarJobsExtension()),
         };
 
         var factories = new Dictionary<string, Func<IReadOnlyList<IExtension>>>(StringComparer.OrdinalIgnoreCase);
@@ -72,13 +72,21 @@ internal sealed class TestSidebarExtensionsFixture : IAsyncDisposable
         });
 
         var fixture = new TestSidebarExtensionsFixture(root, runtime);
+        fixture._sessionReg = runtime.ProvideAsync<ISessionHostService>(new StubSessionHost()).GetAwaiter().GetResult();
         fixture._stateReg = runtime.ProvideAsync<ISidebarSessionStateProvider>(fixture._stateProvider).GetAwaiter().GetResult();
         runtime.StartAsync(Environment.CurrentDirectory).GetAwaiter().GetResult();
         return fixture;
     }
 
+    private IAsyncDisposable? _sessionReg;
+
     public async ValueTask DisposeAsync()
     {
+        if (_sessionReg is not null)
+        {
+            try { await _sessionReg.DisposeAsync().ConfigureAwait(false); } catch { }
+            _sessionReg = null;
+        }
         if (_stateReg is not null)
         {
             try { await _stateReg.DisposeAsync().ConfigureAwait(false); } catch { }
@@ -120,5 +128,29 @@ internal sealed class TestSidebarExtensionsFixture : IAsyncDisposable
             private Action? _onDispose = onDispose;
             public void Dispose() => Interlocked.Exchange(ref _onDispose, null)?.Invoke();
         }
+    }
+
+    private sealed class StubSessionHost : ISessionHostService
+    {
+        public event Action? Changed { add { } remove { } }
+
+        public SessionHostSnapshot ReadSnapshot()
+        {
+            var proj = Environment.CurrentDirectory;
+            var now = DateTimeOffset.UtcNow;
+            var list = new List<SessionListEntry>
+            {
+                new("nav-session-0123456789", "主线会话", proj, now, IsCurrent: true, IsResumable: true),
+            };
+            for (var i = 1; i <= 5; i++)
+                list.Add(new($"hist-{i}", $"历史会话 {i}", proj, now.AddMinutes(-i * 10), IsCurrent: false, IsResumable: true));
+            return new(proj, "nav-session-0123456789", list);
+        }
+
+        public Task<string?> NewSessionAsync(string? name = null, CancellationToken cancellationToken = default) => Task.FromResult<string?>("new");
+        public Task SwitchSessionAsync(string sessionId, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task RenameSessionAsync(string sessionId, string newTitle, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task ForkCurrentAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task DeleteSessionAsync(string sessionId, CancellationToken cancellationToken = default) => Task.CompletedTask;
     }
 }
