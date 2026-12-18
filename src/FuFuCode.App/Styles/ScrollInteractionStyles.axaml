@@ -35,8 +35,8 @@
                 <ControlTemplate>
                   <Border Background="Transparent">
                     <Border Name="SlimScrollThumbPaint" Width="4" Margin="0,2"
-                            HorizontalAlignment="Center" CornerRadius="2"
-                            Background="{DynamicResource AppTextSecondary}"/>
+                            HorizontalAlignment="Center" CornerRadius="{DynamicResource AppRadiusSmall}"
+                            Background="{DynamicResource ScrollBarThumbFill}"/>
                   </Border>
                 </ControlTemplate>
               </Thumb.Template>
@@ -47,12 +47,15 @@
     </Setter>
   </Style>
   <Style Selector="ScrollBar:vertical /template/ Thumb#SlimScrollThumb /template/ Border#SlimScrollThumbPaint">
-    <Setter Property="Opacity" Value="0.55"/>
+    <Setter Property="Background" Value="{DynamicResource ScrollBarThumbFill}"/>
+    <Setter Property="Opacity" Value="0.65"/>
   </Style>
   <Style Selector="ScrollBar:vertical:pointerover /template/ Thumb#SlimScrollThumb /template/ Border#SlimScrollThumbPaint">
-    <Setter Property="Opacity" Value="0.8"/>
+    <Setter Property="Background" Value="{DynamicResource ScrollBarThumbFillPointerOver}"/>
+    <Setter Property="Opacity" Value="0.85"/>
   </Style>
   <Style Selector="ScrollBar:vertical /template/ Thumb#SlimScrollThumb:pressed /template/ Border#SlimScrollThumbPaint">
+    <Setter Property="Background" Value="{DynamicResource ScrollBarThumbFillPressed}"/>
     <Setter Property="Opacity" Value="1"/>
   </Style>
   <Style Selector="ScrollBar:vertical:disabled /template/ Thumb#SlimScrollThumb /template/ Border#SlimScrollThumbPaint">

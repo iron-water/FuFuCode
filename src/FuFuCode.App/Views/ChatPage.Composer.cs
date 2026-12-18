@@ -301,7 +301,7 @@ public partial class ChatPage
                 if (!Uri.TryCreate(url.Text, UriKind.Absolute, out var address) || address.Scheme is not ("http" or "https")) { ReportActionError("请填写 HTTP/HTTPS 链接"); return; }
                 AddContext(address.AbsoluteUri, "链接（未抓取网页内容）"); dialog.Close();
             };
-            await dialog.ShowDialog(owner); return;
+            await FuFuCode.App.Views.SkinDialog.ShowAsync<object?>(dialog, owner); return;
         }
         var filter = kind switch
         {

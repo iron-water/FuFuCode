@@ -54,15 +54,16 @@
             <StaticResource x:Key="ScrollBarThumbFill"               ResourceKey="ControlStrokeColorSecondaryBrush"/>
             <StaticResource x:Key="ScrollBarThumbFillPointerOver"    ResourceKey="ControlStrokeColorSecondaryBrush"/>
             <StaticResource x:Key="ScrollBarThumbFillPressed"        ResourceKey="ControlStrokeColorDefaultBrush"/>
-            <StaticResource x:Key="MenuFlyoutPresenterBackground"    ResourceKey="CardBackgroundFillColorDefaultBrush"/>
-            <StaticResource x:Key="MenuFlyoutPresenterBorderBrush"   ResourceKey="CardStrokeColorDefaultSolidBrush"/>
-            <StaticResource x:Key="ComboBoxDropDownBackground"       ResourceKey="CardBackgroundFillColorDefaultBrush"/>
-            <StaticResource x:Key="ComboBoxDropDownBorderBrush"      ResourceKey="CardStrokeColorDefaultSolidBrush"/>
+            <StaticResource x:Key="MenuFlyoutPresenterBackground"    ResourceKey="MenuSurfaceBrush"/>
+            <StaticResource x:Key="MenuFlyoutPresenterBorderBrush"   ResourceKey="SurfaceStrokeColorFlyoutBrush"/>
+            <StaticResource x:Key="ComboBoxDropDownBackground"       ResourceKey="MenuSurfaceBrush"/>
+            <StaticResource x:Key="ComboBoxDropDownBorderBrush"      ResourceKey="SurfaceStrokeColorFlyoutBrush"/>
             <SolidColorBrush x:Key="ControlStrokeColorForStrongFillWhenOnImageBrush" Color="#59000000"/>
+            <!-- WinUI 3 3-DIP 绝对坐标竖向渐变描边（上 1px 高光/浅边，底 1px 压实边）。 -->
             <LinearGradientBrush x:Key="ControlElevationBorderBrush"
-                                 StartPoint="0%,0%" EndPoint="0%,100%">
-                <GradientStop Offset="0" Color="#0F000000"/>
-                <GradientStop Offset="1" Color="#29000000"/>
+                                 StartPoint="0,0" EndPoint="0,3">
+                <GradientStop Offset="0.33" Color="#0F000000"/>
+                <GradientStop Offset="1.0" Color="#29000000"/>
             </LinearGradientBrush>
             <!-- Subtle fills (NavigationViewItem hover/selected) -->
             <SolidColorBrush x:Key="SubtleFillColorTransparentBrush" Color="#00FFFFFF"/>
@@ -81,8 +82,8 @@
             <SolidColorBrush x:Key="CardStrokeColorDefaultBrush"      Color="#0F000000"/>
             <SolidColorBrush x:Key="CardStrokeColorDefaultSolidBrush" Color="#E1E1E1"/>
             <SolidColorBrush x:Key="DividerStrokeColorDefaultBrush"   Color="#0F000000"/>
-            <SolidColorBrush x:Key="SurfaceStrokeColorDefaultBrush"   Color="#75757566"/>
-            <SolidColorBrush x:Key="SurfaceStrokeColorFlyoutBrush"    Color="#0000000F"/>
+            <SolidColorBrush x:Key="SurfaceStrokeColorDefaultBrush"   Color="#66757575"/>
+            <SolidColorBrush x:Key="SurfaceStrokeColorFlyoutBrush"    Color="#0F000000"/>
             <!-- System status fills -->
             <SolidColorBrush x:Key="SystemFillColorSuccessBrush"   Color="#0F7B0F"/>
             <SolidColorBrush x:Key="SystemFillColorCautionBrush"   Color="#9D5D00"/>
@@ -149,52 +150,52 @@
             <SolidColorBrush x:Key="TextOnAccentFillColorPrimaryBrush"   Color="#000000"/>
             <SolidColorBrush x:Key="TextOnAccentFillColorSecondaryBrush" Color="#80000000"/>
             <SolidColorBrush x:Key="TextOnAccentFillColorDisabledBrush"  Color="#87FFFFFF"/>
-            <!-- Control fills / strokes -->
-            <SolidColorBrush x:Key="ControlFillColorDefaultBrush"    Color="#2C2C2C"/>
-            <SolidColorBrush x:Key="ControlFillColorSecondaryBrush"  Color="#333333"/>
-            <SolidColorBrush x:Key="ControlFillColorTertiaryBrush"   Color="#3A3A3A"/>
-            <SolidColorBrush x:Key="ControlFillColorDisabledBrush"   Color="#2C2C2C"/>
-            <SolidColorBrush x:Key="ControlFillColorInputActiveBrush" Color="#2C2C2C"/>
+            <!-- Control fills / strokes（2026-12-19：废除三档不透明旧规，照搬 WinUI 3 / Windows 11 Settings 分阶与半透明叠层）。 -->
+            <SolidColorBrush x:Key="ControlFillColorDefaultBrush"    Color="#0FFFFFFF"/>
+            <SolidColorBrush x:Key="ControlFillColorSecondaryBrush"  Color="#15FFFFFF"/>
+            <SolidColorBrush x:Key="ControlFillColorTertiaryBrush"   Color="#08FFFFFF"/>
+            <SolidColorBrush x:Key="ControlFillColorDisabledBrush"   Color="#0BFFFFFF"/>
+            <SolidColorBrush x:Key="ControlFillColorInputActiveBrush" Color="#B31E1E1E"/>
             <SolidColorBrush x:Key="ControlStrokeColorDefaultBrush"   Color="#12FFFFFF"/>
             <SolidColorBrush x:Key="ControlStrokeColorSecondaryBrush" Color="#18FFFFFF"/>
-            <!-- 三档底色规范：输入框用深层、滚动条用高亮层、菜单/下拉用栏层。 -->
-            <StaticResource x:Key="TextControlBackground"            ResourceKey="ControlFillColorTertiaryBrush"/>
-            <StaticResource x:Key="TextControlBackgroundPointerOver" ResourceKey="ControlFillColorTertiaryBrush"/>
-            <StaticResource x:Key="TextControlBackgroundFocused"     ResourceKey="ControlFillColorTertiaryBrush"/>
-            <StaticResource x:Key="TextControlBackgroundDisabled"    ResourceKey="ControlFillColorSecondaryBrush"/>
+            <StaticResource x:Key="TextControlBackground"            ResourceKey="ControlFillColorDefaultBrush"/>
+            <StaticResource x:Key="TextControlBackgroundPointerOver" ResourceKey="ControlFillColorSecondaryBrush"/>
+            <StaticResource x:Key="TextControlBackgroundFocused"     ResourceKey="ControlFillColorInputActiveBrush"/>
+            <StaticResource x:Key="TextControlBackgroundDisabled"    ResourceKey="ControlFillColorDisabledBrush"/>
             <StaticResource x:Key="TextControlBorderBrush"           ResourceKey="ControlStrokeColorDefaultBrush"/>
             <StaticResource x:Key="TextControlBorderBrushPointerOver" ResourceKey="ControlStrokeColorSecondaryBrush"/>
             <StaticResource x:Key="ScrollBarThumbFill"               ResourceKey="ControlStrokeColorSecondaryBrush"/>
             <StaticResource x:Key="ScrollBarThumbFillPointerOver"    ResourceKey="ControlStrokeColorSecondaryBrush"/>
             <StaticResource x:Key="ScrollBarThumbFillPressed"        ResourceKey="ControlStrokeColorDefaultBrush"/>
-            <StaticResource x:Key="MenuFlyoutPresenterBackground"    ResourceKey="SolidBackgroundFillColorQuaternaryBrush"/>
-            <StaticResource x:Key="MenuFlyoutPresenterBorderBrush"   ResourceKey="CardStrokeColorDefaultSolidBrush"/>
-            <StaticResource x:Key="ComboBoxDropDownBackground"       ResourceKey="SolidBackgroundFillColorQuaternaryBrush"/>
-            <StaticResource x:Key="ComboBoxDropDownBorderBrush"      ResourceKey="CardStrokeColorDefaultSolidBrush"/>
+            <StaticResource x:Key="MenuFlyoutPresenterBackground"    ResourceKey="MenuSurfaceBrush"/>
+            <StaticResource x:Key="MenuFlyoutPresenterBorderBrush"   ResourceKey="SurfaceStrokeColorFlyoutBrush"/>
+            <StaticResource x:Key="ComboBoxDropDownBackground"       ResourceKey="MenuSurfaceBrush"/>
+            <StaticResource x:Key="ComboBoxDropDownBorderBrush"      ResourceKey="SurfaceStrokeColorFlyoutBrush"/>
             <SolidColorBrush x:Key="ControlStrokeColorForStrongFillWhenOnImageBrush" Color="#42FFFFFF"/>
+            <!-- WinUI 3 3-DIP 绝对坐标竖向渐变描边（深色顶沿高光 #18FFFFFF，下部 #12FFFFFF）。 -->
             <LinearGradientBrush x:Key="ControlElevationBorderBrush"
-                                 StartPoint="0%,0%" EndPoint="0%,100%">
-                <GradientStop Offset="0" Color="#18FFFFFF"/>
-                <GradientStop Offset="1" Color="#12FFFFFF"/>
+                                 StartPoint="0,0" EndPoint="0,3">
+                <GradientStop Offset="0.33" Color="#18FFFFFF"/>
+                <GradientStop Offset="1.0" Color="#12FFFFFF"/>
             </LinearGradientBrush>
             <SolidColorBrush x:Key="SubtleFillColorTransparentBrush" Color="#00FFFFFF"/>
-            <SolidColorBrush x:Key="SubtleFillColorSecondaryBrush"   Color="#3A3A3A"/>
-            <SolidColorBrush x:Key="SubtleFillColorTertiaryBrush"    Color="#3A3A3A"/>
+            <SolidColorBrush x:Key="SubtleFillColorSecondaryBrush"   Color="#0FFFFFFF"/>
+            <SolidColorBrush x:Key="SubtleFillColorTertiaryBrush"    Color="#0AFFFFFF"/>
             <SolidColorBrush x:Key="SubtleFillColorDisabledBrush"    Color="#00000000"/>
-            <!-- Layer / card / background surfaces: Fluent 暗色只使用三档底色。 -->
-            <SolidColorBrush x:Key="SolidBackgroundFillColorBaseBrush"      Color="#1C1C1C"/>
+            <!-- Layer / card / background surfaces：完整 Windows 11 Settings 深色灰阶。 -->
+            <SolidColorBrush x:Key="SolidBackgroundFillColorBaseBrush"      Color="#202020"/>
             <SolidColorBrush x:Key="SolidBackgroundFillColorSecondaryBrush" Color="#1C1C1C"/>
-            <SolidColorBrush x:Key="SolidBackgroundFillColorTertiaryBrush"  Color="#2C2C2C"/>
+            <SolidColorBrush x:Key="SolidBackgroundFillColorTertiaryBrush"  Color="#282828"/>
             <SolidColorBrush x:Key="SolidBackgroundFillColorQuaternaryBrush" Color="#2C2C2C"/>
-            <SolidColorBrush x:Key="LayerFillColorDefaultBrush" Color="#2C2C2C"/>
-            <SolidColorBrush x:Key="LayerFillColorAltBrush"     Color="#2C2C2C"/>
-            <SolidColorBrush x:Key="CardBackgroundFillColorDefaultBrush"   Color="#2C2C2C"/>
-            <SolidColorBrush x:Key="CardBackgroundFillColorSecondaryBrush" Color="#3A3A3A"/>
+            <SolidColorBrush x:Key="LayerFillColorDefaultBrush" Color="#4C3A3A3A"/>
+            <SolidColorBrush x:Key="LayerFillColorAltBrush"     Color="#0DFFFFFF"/>
+            <SolidColorBrush x:Key="CardBackgroundFillColorDefaultBrush"   Color="#0DFFFFFF"/>
+            <SolidColorBrush x:Key="CardBackgroundFillColorSecondaryBrush" Color="#08FFFFFF"/>
             <SolidColorBrush x:Key="CardStrokeColorDefaultBrush"      Color="#19000000"/>
             <SolidColorBrush x:Key="CardStrokeColorDefaultSolidBrush" Color="#1C1C1C"/>
             <SolidColorBrush x:Key="DividerStrokeColorDefaultBrush"   Color="#15FFFFFF"/>
-            <SolidColorBrush x:Key="SurfaceStrokeColorDefaultBrush"   Color="#75757566"/>
-            <SolidColorBrush x:Key="SurfaceStrokeColorFlyoutBrush"    Color="#00000033"/>
+            <SolidColorBrush x:Key="SurfaceStrokeColorDefaultBrush"   Color="#66757575"/>
+            <SolidColorBrush x:Key="SurfaceStrokeColorFlyoutBrush"    Color="#33000000"/>
             <!-- System status fills -->
             <SolidColorBrush x:Key="SystemFillColorSuccessBrush"   Color="#6CCB5F"/>
             <SolidColorBrush x:Key="SystemFillColorCautionBrush"   Color="#FCE100"/>

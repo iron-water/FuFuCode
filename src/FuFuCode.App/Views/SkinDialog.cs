@@ -7,15 +7,19 @@ namespace FuFuCode.App.Views;
 /// <summary>Owned windows are separate resource scopes: inherit the owner's resources, font and theme variant.</summary>
 internal static class SkinDialog
 {
-    internal static async Task<T> ShowAsync<T>(Window dialog, Window owner)
+    /// <summary>将主窗口的资源、字体与主题同步给所属弹窗（含非模态 <c>Show(owner)</c>）。</summary>
+    internal static void ApplyOwnerTheme(Window dialog, Window owner)
     {
         foreach (var resource in owner.Resources) dialog.Resources[resource.Key] = resource.Value;
         dialog.FontFamily = owner.FontFamily;
         dialog.RequestedThemeVariant = owner.RequestedThemeVariant;
-        // 代码构建的 Window 默认没有主题底色，深色下会显示成纯黑。
-        // 所有经这里展示的对话框统一使用应用对话框底色；显式设过背景的保持原样。
         if (!dialog.IsSet(Window.BackgroundProperty))
             dialog.Bind(Window.BackgroundProperty, new DynamicResourceExtension("AppDialogBackground"));
+    }
+
+    internal static async Task<T> ShowAsync<T>(Window dialog, Window owner)
+    {
+        ApplyOwnerTheme(dialog, owner);
         return await dialog.ShowDialog<T>(owner);
     }
 

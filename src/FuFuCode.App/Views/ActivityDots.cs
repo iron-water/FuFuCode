@@ -167,13 +167,14 @@ public sealed class ActivityDots : UserControl
 
     private void OnWindowPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
     {
-        if (e.Property == Window.WindowStateProperty) SyncTimer();
+        if (e.Property == Window.WindowStateProperty || e.Property == Window.IsActiveProperty) SyncTimer();
     }
 
     private bool IsTreeVisible()
     {
         if (VisualRoot is null || !IsVisible) return false;
-        if (_window?.WindowState == WindowState.Minimized) return false;
+        if (Motion.Reduced || Integration.MemoryProfile.DisableVisualEffects) return false;
+        if (_window is { } win && (win.WindowState == WindowState.Minimized || (!Program.SelfTestMode && !win.IsActive))) return false;
         foreach (var ancestor in this.GetVisualAncestors())
         {
             if (!ancestor.IsVisible) return false;

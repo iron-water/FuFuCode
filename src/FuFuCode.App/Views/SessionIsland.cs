@@ -201,8 +201,9 @@ internal sealed class SessionIsland(
         {
             Child = pillContent,
             Padding = new Thickness(18, 0),
-            Height = 48,
-            CornerRadius = new CornerRadius(14),
+            Height = 36,
+            VerticalAlignment = VerticalAlignment.Center,
+            CornerRadius = new CornerRadius(18),
             Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand),
         };
         _islandPill.Classes.Add("sessionIsland");
@@ -234,9 +235,9 @@ internal sealed class SessionIsland(
     }
 
     private bool _islandExpanded;
-    private int _islandMotionVersion;
+    private IDisposable? _islandAnimation;
     private double _islandProgress;
-    private readonly ScaleTransform _islandScale = new(0.97, 0.97);
+    private readonly ScaleTransform _islandScale = new(0.985, 0.985);
     private bool _islandMotionInitialized;
 
     private void ToggleIslandPanel() => SetIslandExpanded(!_islandExpanded);
@@ -246,7 +247,8 @@ internal sealed class SessionIsland(
     private void SetIslandExpanded(bool expanded, bool animate = true)
     {
         _islandExpanded = expanded;
-        var version = ++_islandMotionVersion;
+        _islandAnimation?.Dispose();
+        _islandAnimation = null;
         var from = _islandProgress;
         var target = expanded ? 1d : 0d;
         _overlay.IsVisible = true;
@@ -255,7 +257,7 @@ internal sealed class SessionIsland(
         {
             _islandProgress = progress;
             _overlayHost.Opacity = progress;
-            _islandScale.ScaleX = _islandScale.ScaleY = 0.97 + 0.03 * progress;
+            _islandScale.ScaleX = _islandScale.ScaleY = 0.985 + 0.015 * progress;
         }
         var reduced = Views.Motion.Reduced || Integration.MemoryProfile.DisableVisualEffects;
         if (!animate || reduced || Math.Abs(target - from) < 0.001)
@@ -264,18 +266,14 @@ internal sealed class SessionIsland(
             _overlay.IsVisible = expanded;
             return;
         }
-        var started = System.Diagnostics.Stopwatch.GetTimestamp();
-        var duration = (expanded ? Views.Motion.SlowDuration : Views.Motion.StandardDuration).TotalMilliseconds;
-        void Frame(TimeSpan _)
-        {
-            if (version != _islandMotionVersion) return;
-            var progress = Views.Motion.Reduced || Integration.MemoryProfile.DisableVisualEffects
-                ? 1 : Math.Clamp(System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds / duration, 0, 1);
-            Apply(from + (target - from) * (1 - Math.Pow(1 - progress, 3)));
-            if (progress < 1) _window.RequestAnimationFrame(Frame);
-            else _overlay.IsVisible = _islandExpanded;
-        }
-        _window.RequestAnimationFrame(Frame);
+        // 使用全局 Motion 引擎：展开 250ms Decelerate，收起 167ms Accelerate（motion-system.md §4.3）。
+        var full = expanded ? Views.Motion.Slow : Views.Motion.Base;
+        var duration = TimeSpan.FromMilliseconds(full.TotalMilliseconds * Math.Max(Math.Abs(target - from), 0.35));
+        _islandAnimation = Views.Motion.AnimateValue(
+            from, target, duration, Apply,
+            () => { _islandAnimation = null; _overlay.IsVisible = _islandExpanded; },
+            frameOwner: _window,
+            easing: expanded ? Views.Motion.Decelerate : Views.Motion.Accelerate);
     }
 
     private Control BuildIslandPanel()
@@ -296,7 +294,7 @@ internal sealed class SessionIsland(
         Infrastructure.IconResources.Apply(gearIcon, "Icon.Settings");
         var gear = new Button
         {
-            Width = 36, Height = 36, Content = gearIcon, FocusAdorner = null,
+            Width = 36, Height = 36, Content = gearIcon,
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Bottom,
         };
@@ -321,18 +319,21 @@ internal sealed class SessionIsland(
         {
             Width = 11, Height = 11,
             HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Top,
+            BorderThickness = new Thickness(1, 1, 0, 0),
             RenderTransform = new RotateTransform(45),
             RenderTransformOrigin = new RelativePoint(0.5, 0.5, RelativeUnit.Relative),
-            Margin = new Thickness(0, 0, 0, -6),
+            Margin = new Thickness(0, 1, 0, 0),
+            ZIndex = 1,
         };
         tail.Classes.Add("islandPanelTail");
 
-        var card = new Border { Width = 396, Padding = new Thickness(12), Child = widgets };
+        var card = new Border { Width = 396, Padding = new Thickness(12), Margin = new Thickness(0, 6, 0, 0), Child = widgets };
         card.Classes.Add("islandPanel");
 
-        var stack = new StackPanel { Margin = new Thickness(0, 6, 0, 0) };
-        stack.Children.Add(tail);
+        var stack = new Grid { Margin = new Thickness(0, 2, 0, 0) };
         stack.Children.Add(card);
+        stack.Children.Add(tail);
 
         RebuildPluginWidgets(_extensionHost?.Invoke());
         RebuildQuickActionTiles(null);
@@ -513,7 +514,6 @@ internal sealed class SessionIsland(
                 Content = lockStore?.Resolve(lockKey).IsLocked == true ? "已锁" : "未锁",
                 Padding = new Thickness(6, 2),
                 FontSize = 11,
-                FocusAdorner = null,
             };
             lockBtn.Classes.Add("subtle");
             lockBtn.Click += (_, _) =>
@@ -529,7 +529,6 @@ internal sealed class SessionIsland(
                 Content = "移除",
                 Padding = new Thickness(6, 2),
                 FontSize = 11,
-                FocusAdorner = null,
             };
             removeBtn.Classes.Add("subtle");
             removeBtn.Click += (_, _) =>
@@ -602,7 +601,6 @@ internal sealed class SessionIsland(
             {
                 Width = 52, Height = 52,
                 Content = icon,
-                FocusAdorner = null,
             };
             btn.Classes.Add("islandTileSmall");
             ToolTip.SetTip(btn, t.Title);

@@ -49,7 +49,7 @@ internal sealed partial class LabmenView
         _inspectorStateBadge.Classes.Add("labmenStateBadge");
         _inspectorStateBadge.Child = _inspectorStateText;
         _inspectorMeta.Classes.Add("caption");
-        _inspectorMeta.Classes.Add("tabularNumeric");
+        _inspectorMeta.Classes.Add("numeric");
 
         var closeInspector = IconCloseButton("labmen-inspector-close", "关闭成员信息", () => CloseInspector());
         var header = new Grid { ColumnDefinitions = new("Auto,*,Auto,Auto"), ColumnSpacing = 8 };
@@ -274,7 +274,7 @@ internal sealed partial class LabmenView
             Control content = selectable
                 ? new SelectableTextBlock { Text = value, TextWrapping = TextWrapping.Wrap, FontSize = 12 }
                 : new TextBlock { Text = value, TextWrapping = TextWrapping.Wrap, FontSize = 12 };
-            if (!selectable) content.Classes.Add("tabularNumeric");
+            if (!selectable) content.Classes.Add("numeric");
             _statsBody.Children.Add(new StackPanel { Spacing = 2, Children = { label, content } });
         }
 

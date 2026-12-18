@@ -126,7 +126,25 @@ public sealed class SettingsNetworkView : UserControl
     private static TextBlock DescriptionOf(Border row) =>
         row.GetLogicalDescendants().OfType<TextBlock>().First(block => block.Classes.Contains("settingsRowDesc"));
 
-    private void OnModelChanged(object? sender, PropertyChangedEventArgs args) => Sync();
+    private void OnModelChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName is nameof(SettingsPageViewModel.RestartNoticeText)
+            or nameof(SettingsPageViewModel.HasRestartNotice)
+            or nameof(SettingsPageViewModel.IsMock)
+            or nameof(SettingsPageViewModel.ShowProxyRow)
+            or nameof(SettingsPageViewModel.ProxySummary)
+            or nameof(SettingsPageViewModel.ProxyInput)
+            or nameof(SettingsPageViewModel.ShowEndpointRow)
+            or nameof(SettingsPageViewModel.EndpointSummary)
+            or nameof(SettingsPageViewModel.HasEndpoint)
+            or nameof(SettingsPageViewModel.ProxyError)
+            or nameof(SettingsPageViewModel.HasProxyError)
+            or nameof(SettingsPageViewModel.NetworkStateText)
+            or nameof(SettingsPageViewModel.IsEndpointSaving))
+        {
+            Sync();
+        }
+    }
 
     private void Sync()
     {

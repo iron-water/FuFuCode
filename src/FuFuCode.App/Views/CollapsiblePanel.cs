@@ -169,7 +169,8 @@ public sealed class CollapsiblePanel : ContentControl
     {
         var content = Content as Control ?? _presenter?.Child;
         if (content is null) return 0;
-        var width = Bounds.Width > 0 ? Bounds.Width : double.PositiveInfinity;
+        var width = Bounds.Width > 0 ? Bounds.Width : (Parent as Control)?.Bounds.Width ?? 0;
+        if (width <= 0) width = 560;
         content.Measure(new Size(width, double.PositiveInfinity));
         return Math.Max(0, content.DesiredSize.Height);
     }

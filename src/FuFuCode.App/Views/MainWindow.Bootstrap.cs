@@ -161,12 +161,15 @@ public partial class MainWindow
     }
 
     /// <summary>
-    /// 参考 UniGetUI Styles.WindowsMica.axaml 的做法：只有当 ActualTransparencyLevel == Mica
-    /// 时才覆盖页面/侧栏背景为透明层，让 Mica 透出；回退（含无头渲染）保持实色令牌。
+    /// 参考 UniGetUI Styles.WindowsMica.axaml 的做法：只有当窗口激活且 ActualTransparencyLevel 为 Mica/Acrylic
+    /// 时才覆盖页面/侧栏背景为透明层让材质透出；窗口失焦或回退（含无头渲染）时恢复 Win11 中性实色。
     /// </summary>
     private void ApplyMicaOverrides()
     {
-        if (ActualTransparencyLevel != WindowTransparencyLevel.Mica && ActualTransparencyLevel != WindowTransparencyLevel.AcrylicBlur)
+        var canShowMica = IsActive &&
+            (ActualTransparencyLevel == WindowTransparencyLevel.Mica ||
+             ActualTransparencyLevel == WindowTransparencyLevel.AcrylicBlur);
+        if (!canShowMica)
         {
             if (_micaOverrides is not null)
             {
@@ -176,10 +179,7 @@ public partial class MainWindow
             return;
         }
 
-        if (_micaOverrides is not null)
-        {
-            return;
-        }
+        if (_micaOverrides is not null) return;
 
         var dict = (ResourceDictionary)Avalonia.Markup.Xaml.AvaloniaXamlLoader.Load(
             new Uri("avares://FuFuCode.App/Styles/MicaOverrides.axaml"));

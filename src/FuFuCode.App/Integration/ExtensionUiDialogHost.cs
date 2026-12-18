@@ -99,6 +99,7 @@ public sealed class ExtensionUiDialogHost
         window.Closed += (_, _) => _open.Remove(request.Id);
         if (_owner is not null)
         {
+            Views.SkinDialog.ApplyOwnerTheme(window, _owner);
             window.Show(_owner);
         }
         else

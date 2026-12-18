@@ -17,7 +17,6 @@ public sealed class ComposerFocusBorder : Border
     private TopLevel? _topLevel;
     private Window? _window;
     private readonly DispatcherTimer _pulse = new() { Interval = TimeSpan.FromMilliseconds(40) };
-    private long _started;
     private readonly List<Visual> _visibilityOwners = new();
 
     public ComposerFocusBorder()
@@ -27,32 +26,23 @@ public sealed class ComposerFocusBorder : Border
         BorderBrush = _stroke;
         // 填充延伸到整个描边下面，半透明呼吸时不会出现内外两种底色。
         BackgroundSizing = BackgroundSizing.OuterBorderEdge;
-        BoxShadow = default;
+        // 保留主题卡片阴影（FluentPillShadow），仅去掉无意义的空闲呼吸循环（motion-system.md §4.14）。
         Transitions = null;
-        _pulse.Tick += (_, _) =>
-        {
-            if (!CanPulse) { RefreshPulse(); return; }
-            var seconds = System.Diagnostics.Stopwatch.GetElapsedTime(_started).TotalSeconds;
-            _stroke.Opacity = 0.35 + 0.65 * (0.5 + 0.5 * Math.Cos(seconds * Math.PI / 2.4));
-        };
         PropertyChanged += (_, e) =>
         {
             if (e.Property == IsKeyboardFocusWithinProperty) UpdateStrokeColor();
-            if (e.Property == IsKeyboardFocusWithinProperty || e.Property == IsVisibleProperty) RefreshPulse();
         };
     }
 
     private void UpdateStrokeWidth()
     {
-        // 卡片描边统一 1px（设计规范 §6）；颜色跟随主题令牌：聚焦用强调色，空闲用聚焦描边令牌呼吸。
         BorderThickness = new Thickness(1);
-        Padding = new Thickness(15, 13, 15, 11);
         UpdateStrokeColor();
     }
 
     private void UpdateStrokeColor()
     {
-        var key = IsKeyboardFocusWithin ? "AppAccent" : "AppComposerStrokeFocused";
+        var key = IsKeyboardFocusWithin ? "AppAccent" : "AppComposerStroke";
         if (this.TryFindResource(key, ActualThemeVariant, out var value))
             _stroke.Color = value switch { ISolidColorBrush brush => brush.Color, Color color => color, _ => _stroke.Color };
     }
@@ -60,22 +50,17 @@ public sealed class ComposerFocusBorder : Border
     private void OnScalingChanged(object? sender, EventArgs e) => UpdateStrokeWidth();
 
     internal double PulseStrength => _stroke.Opacity;
-    internal bool IsPulseRunning => _pulse.IsEnabled;
+    internal bool IsPulseRunning => false;
 
     private bool IsWindowActiveForPulse => _window is null ||
         (_window.WindowState != WindowState.Minimized && (Program.SelfTestMode || _window.IsActive));
 
-    private bool CanPulse => IsEffectivelyVisible && _topLevel is not null && IsWindowActiveForPulse &&
-        !IsKeyboardFocusWithin && !Motion.Reduced && !MemoryProfile.DisableVisualEffects;
+    private bool CanPulse => false;
 
     private void RefreshPulse()
     {
-        if (CanPulse && _pulse.IsEnabled) return;
         _pulse.Stop();
         _stroke.Opacity = 1;
-        if (!CanPulse) return;
-        _started = System.Diagnostics.Stopwatch.GetTimestamp();
-        _pulse.Start();
     }
 
     private void OnWindowActivityChanged(object? sender, EventArgs e) => RefreshPulse();

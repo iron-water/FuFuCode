@@ -74,15 +74,6 @@ public sealed class HighlightedCodeView : ContentControl
     {
         Content = _block;
 
-        Transitions = new Avalonia.Animation.Transitions
-        {
-            new Avalonia.Animation.DoubleTransition
-            {
-                Property = MaxHeightProperty,
-                Duration = Motion.StandardDuration,
-                Easing = Motion.FluentEasing,
-            },
-        };
         AttachedToVisualTree += (_, _) =>
         {
             _heightAttached = true;
@@ -171,27 +162,18 @@ public sealed class HighlightedCodeView : ContentControl
         }
 
         _animatingHeight = true;
-        if (IsExpanded)
-        {
-            var target = Math.Max(CollapsedHeight, MeasureContentHeight());
-            MaxHeight = CollapsedHeight;
-            Avalonia.Threading.Dispatcher.UIThread.Post(
-                () => MaxHeight = target,
-                Avalonia.Threading.DispatcherPriority.Background);
-            Avalonia.Threading.DispatcherTimer.RunOnce(
-                () => { _animatingHeight = false; if (IsExpanded) MaxHeight = double.PositiveInfinity; },
-                Motion.Slow);
-            return;
-        }
-
-        var current = Math.Max(Bounds.Height, MeasureContentHeight());
-        MaxHeight = current;
-        Avalonia.Threading.Dispatcher.UIThread.Post(
-            () => MaxHeight = CollapsedHeight,
-            Avalonia.Threading.DispatcherPriority.Background);
-        Avalonia.Threading.DispatcherTimer.RunOnce(
-            () => _animatingHeight = false,
-            Motion.Slow);
+        var from = IsExpanded ? CollapsedHeight : Math.Max(Bounds.Height, CollapsedHeight);
+        var target = IsExpanded ? Math.Max(CollapsedHeight, MeasureContentHeight()) : CollapsedHeight;
+        var duration = IsExpanded ? Motion.Base : Motion.Fast;
+        var easing = IsExpanded ? Motion.Decelerate : Motion.Accelerate;
+        Motion.AnimateValue(from, target, duration,
+            value => MaxHeight = value,
+            () =>
+            {
+                _animatingHeight = false;
+                if (IsExpanded) MaxHeight = double.PositiveInfinity;
+            },
+            TopLevel.GetTopLevel(this), easing);
     }
 
     private double MeasureContentHeight()

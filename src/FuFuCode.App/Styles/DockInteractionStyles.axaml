@@ -48,10 +48,7 @@
     <Setter Property="Height" Value="4"/>
     <Setter Property="VerticalAlignment" Value="Center"/>
   </Style>
-  <Style Selector="GridSplitter.dockSplitter.interactionActive /template/ Border#SplitGrip, GridSplitter.dockSplitter.dragging /template/ Border#SplitGrip, GridSplitter.dockSplitter:focus-visible /template/ Border#SplitGrip">
+  <Style Selector="GridSplitter.dockSplitter.interactionActive /template/ Border#SplitGrip, GridSplitter.dockSplitter.dragging /template/ Border#SplitGrip, GridSplitter.dockSplitter:pointerover /template/ Border#SplitGrip, GridSplitter.dockSplitter:focus-visible /template/ Border#SplitGrip">
     <Setter Property="Background" Value="{DynamicResource AppAccent}"/>
-  </Style>
-  <Style Selector="Border.chromeBar, Border.dockHost, Border#WorkspaceReturnBar">
-    <Setter Property="BorderThickness" Value="0"/>
   </Style>
 </Styles>

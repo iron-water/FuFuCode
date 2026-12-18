@@ -6,7 +6,7 @@ using System.Threading;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
-using Avalonia.Media.Transformation;
+using Avalonia.Media;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using FuFuCode.App.ViewModels;
@@ -27,11 +27,16 @@ public partial class SettingsPage : UserControl
     private MemorySettingsView? _memorySettings;
     private SettingsAboutView? _aboutView;
     private string? _displayedCategory;
+    private string _displayedPageId = "";
     private bool _restoringScroll;
     private int _scrollGeneration;
     private bool? _compactNavigation;
     private bool _syncingNav;
-    private CancellationTokenSource? _contentAnimCts;
+    private IDisposable? _contentAnim;
+    private IDisposable? _crumbAnim;
+    private readonly TranslateTransform _contentOffset = new();
+    private readonly ScaleTransform _contentScale = new(1, 1);
+    private readonly TranslateTransform _crumbOffset = new();
 
     private sealed record Position(Control Control, int Column, int Row, int ColumnSpan, int RowSpan,
         Thickness Margin, HorizontalAlignment Alignment);
@@ -41,6 +46,9 @@ public partial class SettingsPage : UserControl
     {
         InitializeComponent();
         InitializeNavigationMarker();
+        SettingsScrollContent.RenderTransformOrigin = new RelativePoint(0.5, 0.15, RelativeUnit.Relative);
+        SettingsScrollContent.RenderTransform = new TransformGroup { Children = { _contentScale, _contentOffset } };
+        SettingsBreadcrumb.RenderTransform = _crumbOffset;
         // 侧栏选中项不双向绑定：搜索/升降级会重建条目实例，双向绑定会把选中写回成 null。
         SettingsCategoryList.SelectionChanged += OnNavSelectionChanged;
         CompactSettingsCategories.SelectionChanged += OnNavSelectionChanged;
@@ -90,6 +98,7 @@ public partial class SettingsPage : UserControl
         _viewModel = DataContext as SettingsPageViewModel;
         _categoryOffsets.Clear();
         _displayedCategory = _viewModel?.SelectedCategory?.Id;
+        _displayedPageId = _viewModel?.CurrentPageId ?? "";
         _scrollGeneration++;
         _restoringScroll = false;
         if (_viewModel is not null)
@@ -256,20 +265,62 @@ public partial class SettingsPage : UserControl
             _memorySettings.DataContext = vm.Memory;
     }
 
-    private void AnimateContentIn()
+    private enum NavTransition { Entrance, DrillIn, DrillOut }
+
+    private void AnimateContentIn(NavTransition kind, bool animateCrumb = false)
     {
-        _contentAnimCts?.Cancel();
-        _contentAnimCts = new CancellationTokenSource();
-        var host = SettingsContentHost;
-        host.Opacity = 0;
-        host.RenderTransform = TransformOperations.Parse("translate(0px,24px)");
-        Dispatcher.UIThread.Post(() =>
+        _contentAnim?.Dispose();
+        _contentAnim = null;
+        if (Motion.Reduced || Integration.MemoryProfile.DisableVisualEffects)
         {
-            if (_contentAnimCts.IsCancellationRequested) return;
-            host.Opacity = 1;
-            host.RenderTransform = TransformOperations.Parse("translate(0px,0px)");
-        }, DispatcherPriority.Render);
+            SettingsScrollContent.Opacity = 1;
+            _contentOffset.Y = 0;
+            _contentScale.ScaleX = _contentScale.ScaleY = 1;
+            if (animateCrumb)
+            {
+                _crumbAnim?.Dispose();
+                _crumbAnim = null;
+                SettingsBreadcrumb.Opacity = 1;
+                _crumbOffset.X = 0;
+            }
+            return;
+        }
+
+        // Windows 11 Settings 实测动效（对照 PixPin_2026-12-19_05-19-46.mp4）：
+        // 面包屑标题稳住不闪烁；内容区无缩放，前向/切分类从下方 48px 快出慢收上滑进入，返回从上方 24px 轻落归位。
+        var owner = TopLevel.GetTopLevel(this);
+        var (startY, duration, fadeDurationMs) = kind switch
+        {
+            NavTransition.DrillOut => (-24.0, TimeSpan.FromMilliseconds(200), 83.0),
+            _ => (48.0, Motion.Slow, 100.0),
+        };
+        _contentScale.ScaleX = _contentScale.ScaleY = 1;
+        var fadeFraction = Math.Clamp(fadeDurationMs / duration.TotalMilliseconds, 0.2, 1.0);
+        _contentAnim = Motion.AnimateValue(0, 1, duration, t =>
+        {
+            var move = Motion.Decelerate.Ease(t);
+            var fade = Motion.Linear.Ease(Math.Clamp(t / fadeFraction, 0, 1));
+            SettingsScrollContent.Opacity = (kind == NavTransition.DrillOut ? 0.35 : 0.15) +
+                                            (kind == NavTransition.DrillOut ? 0.65 : 0.85) * fade;
+            _contentOffset.Y = startY * (1 - move);
+        }, () =>
+        {
+            _contentAnim = null;
+            SettingsScrollContent.Opacity = 1;
+            _contentOffset.Y = 0;
+        }, frameOwner: owner, easing: Motion.Linear);
+
+        if (animateCrumb)
+        {
+            _crumbAnim?.Dispose();
+            _crumbAnim = null;
+            SettingsBreadcrumb.Opacity = 1;
+            _crumbOffset.X = 0;
+        }
     }
+
+    private static int PageDepth(string pageId) =>
+        string.IsNullOrEmpty(pageId) ? 0 : pageId.Count(c => c == '.') + 1;
 
     private void OnViewModelChanged(object? sender, PropertyChangedEventArgs args)
     {
@@ -288,24 +339,40 @@ public partial class SettingsPage : UserControl
                 return;
 
             case nameof(SettingsPageViewModel.ActivePageId):
+            {
+                var nextPage = _viewModel.CurrentPageId;
+                var nextCategory = _viewModel.SelectedCategory?.Id;
+                // 切换一级分类时 SelectedCategory 随后会触发同一轮过渡，此处不重复播动画避免闪烁。
+                if (!string.Equals(nextCategory, _displayedCategory, StringComparison.Ordinal)) return;
+                if (string.Equals(nextPage, _displayedPageId, StringComparison.Ordinal)) return;
+                var kind = PageDepth(nextPage) >= PageDepth(_displayedPageId)
+                    ? NavTransition.DrillIn
+                    : NavTransition.DrillOut;
+                _displayedPageId = nextPage;
                 SyncActiveSection();
                 Dispatcher.UIThread.Post(() =>
                 {
                     SettingsScroller.Offset = default;
-                    AnimateContentIn();
+                    AnimateContentIn(kind, animateCrumb: true);
                     UpdateResponsiveLayout();
                 }, DispatcherPriority.Loaded);
                 return;
+            }
 
             case nameof(SettingsPageViewModel.SelectedCategory):
+            {
+                var nextCategory = _viewModel.SelectedCategory?.Id;
+                var categoryChanged = !string.Equals(nextCategory, _displayedCategory, StringComparison.Ordinal);
+                if (!categoryChanged) return;
                 SyncNavSelection();
                 SyncActiveSection();
                 if (!_restoringScroll && _displayedCategory is { } previous) _categoryOffsets[previous] = SettingsScroller.Offset;
-                _displayedCategory = _viewModel.SelectedCategory?.Id;
+                _displayedCategory = nextCategory;
+                _displayedPageId = _viewModel.CurrentPageId;
                 var id = _displayedCategory;
                 var generation = ++_scrollGeneration;
                 _restoringScroll = true;
-                AnimateContentIn();
+                AnimateContentIn(NavTransition.Entrance);
                 Dispatcher.UIThread.Post(() =>
                 {
                     if (generation != _scrollGeneration) return;
@@ -314,6 +381,7 @@ public partial class SettingsPage : UserControl
                     UpdateResponsiveLayout();
                 }, DispatcherPriority.Loaded);
                 return;
+            }
         }
     }
 
@@ -333,7 +401,7 @@ public partial class SettingsPage : UserControl
             Grid.SetRow(SettingsContentHost, compact ? 1 : 0);
         }
 
-        var controlBudget = Bounds.Width - 32 - (compact ? 0 : 196) - 48;
+        var controlBudget = Bounds.Width - 24 - (compact ? 0 : 308) - 44;
         var narrowRows = controlBudget < 640;
         foreach (var grid in this.GetVisualDescendants().OfType<Grid>().Where(x => x.Classes.Contains("settingsControlRow") || x.Classes.Contains("settingsPathRow")))
         {

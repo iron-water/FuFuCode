@@ -10,20 +10,20 @@
     <Setter Property="BorderThickness" Value="1"/>
     <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
   </Style>
-  <Style Selector="Border.settingsRow:pointerover,
-                   Border.settingsPanel:not(.subtle):pointerover,
-                   Border.card:pointerover,
+  <Style Selector="Border.settingsRow.clickable:pointerover,
                    Border.toolGroupCard:pointerover,
-                   Border.toolCard:not(.success):not(.failed):not(.running):pointerover">
+                   Border.toolCard:not(.success):not(.failed):not(.running):pointerover,
+                   Border.changeCard:pointerover">
     <Setter Property="BorderBrush" Value="{DynamicResource AppCardStrokeHover}"/>
   </Style>
-  <Style Selector="Border.settingsRow.pointerHover,
+  <Style Selector="Border.settingsRow.clickable.pointerHover,
                    Border.toolCard:not(.success):not(.failed):not(.running).pointerHover">
     <Setter Property="BorderBrush" Value="{DynamicResource AppCardStrokeHover}"/>
   </Style>
-  <Style Selector="Border.card:pointerover,
-                   Border.settingsPanel:not(.subtle):pointerover">
-    <Setter Property="Background" Value="{DynamicResource AppListSelected}"/>
+  <Style Selector="Border.card.clickable:pointerover,
+                   Border.settingsPanel.clickable:not(.subtle):pointerover">
+    <Setter Property="Background" Value="{DynamicResource AppListHover}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppCardStrokeHover}"/>
   </Style>
   <Style Selector="Button.settingsRow">
     <Setter Property="BorderThickness" Value="1"/>
@@ -38,10 +38,5 @@
     <Setter Property="BorderBrush" Value="{TemplateBinding BorderBrush}"/>
     <Setter Property="BorderThickness" Value="{TemplateBinding BorderThickness}"/>
     <Setter Property="CornerRadius" Value="{TemplateBinding CornerRadius}"/>
-  </Style>
-  <Style Selector="Border.toolGroupCard:focus-within,
-                   Border.thinkingBlock:focus-within">
-    <Setter Property="BorderBrush" Value="{DynamicResource AppAccent}"/>
-    <Setter Property="BorderThickness" Value="1"/>
   </Style>
 </Styles>

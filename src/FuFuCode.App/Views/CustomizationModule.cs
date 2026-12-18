@@ -445,8 +445,8 @@ internal sealed class CustomizationModule(IMainWindowShell shell)
     }
 
     /// <summary>
-    /// Fluent 暗色的三档底色与模型输出强调色。只覆盖语义底色键；
-    /// 图标、diff 红绿、代码高亮、终端与状态色保持各自语义，不纳入三档底色。
+    /// 2026-12-19：废除三档不透明底色旧规后，只覆盖用户自定义的模型输出强调色与可选暗色窗口底色，
+    /// 绝不覆盖 AppMicaPageBackground / AppMicaSidebarBackground 或 WinUI 3 半透明叠层令牌。
     /// </summary>
     private void ApplyFluentColorOverrides(WorkbenchAppearance settings)
     {
@@ -461,22 +461,7 @@ internal sealed class CustomizationModule(IMainWindowShell shell)
             ? Color.Parse("#8A570F") : Color.Parse(settings.Emphasis);
         Set("AppEmphasis", new SolidColorBrush(emphasis));
         Set("SecondaryCardBackgroundColor", _shell.Window.ActualThemeVariant == ThemeVariant.Dark
-            ? Color.Parse(settings.BaseBackground) : Color.Parse("#F3F3F3"));
-        if (_shell.Window.ActualThemeVariant != ThemeVariant.Dark) return;
-
-        var deep = new SolidColorBrush(Color.Parse(settings.BaseBackground));
-        var barColor = Color.Parse(settings.BaseBar);
-        // 高亮档必须比一般栏亮一档才看得见（两档备选值有重叠，用户可能选到同色）。
-        var highlightColor = ThemeTiers.EnsureVisibleHighlight(barColor, Color.Parse(settings.BaseHighlight));
-        var bar = new SolidColorBrush(barColor);
-        var highlight = new SolidColorBrush(highlightColor);
-        Set("AppBaseDeep", deep);
-        Set("AppInlineCodeBackground", deep);
-        Set("AppBaseBar", bar);
-        Set("AppBaseHighlight", highlight);
-        foreach (var key in FluentDeepKeys) Set(key, deep);
-        foreach (var key in FluentBarKeys) Set(key, bar);
-        foreach (var key in FluentHighlightKeys) Set(key, highlight);
+            ? Color.Parse("#202020") : Color.Parse("#F3F3F3"));
     }
 
     internal string StatusText(string id) => id switch

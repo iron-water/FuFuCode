@@ -255,7 +255,7 @@
                                           <TextBlock Classes="mono" FontSize="12" FontWeight="SemiBold"
                                                      Text="{Binding ToolName}" VerticalAlignment="Center"/>
                                           <!-- 状态决定卡片描边色：成功绿、失败红、其它黄。 -->
-                                          <TextBlock Classes="meta tabularNumeric" Text="{Binding DurationText}"
+                                          <TextBlock Classes="meta numeric" Text="{Binding DurationText}"
                                                      IsVisible="{Binding HasDuration}" VerticalAlignment="Center"/>
                                           <Button Classes="iconButton" Width="24" Height="24" Padding="0"
                                                   Click="OnCopyToolOutput" IsVisible="{Binding HasOutput}"
@@ -307,7 +307,7 @@
                                           VerticalAlignment="Center" Foreground="{DynamicResource AppTextSecondary}"/>
                                 <!-- 统一字阶：工具名 12.5 收敛到 12，与工具组头一致。 -->
                                 <TextBlock Classes="mono" FontSize="12" FontWeight="SemiBold" Text="{Binding ToolName}" VerticalAlignment="Center"/>
-                                <TextBlock Classes="meta tabularNumeric" Text="{Binding DurationText}"
+                                <TextBlock Classes="meta numeric" Text="{Binding DurationText}"
                                            IsVisible="{Binding HasDuration}" VerticalAlignment="Center"/>
                                 <Button Classes="iconButton" Width="24" Height="24" Padding="0"
                                         Click="OnCopyToolOutput" IsVisible="{Binding HasOutput}"

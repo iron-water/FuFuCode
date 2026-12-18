@@ -158,6 +158,8 @@ public partial class MainWindow : Window
         Loaded += OnLoaded;
         Opened += (_, _) => Core.Diagnostics.StartupProbe.Mark("window.opened", "native window shown");
         Activated += OnWindowActivatedSyncExternal;
+        Activated += (_, _) => ApplyMicaOverrides();
+        Deactivated += (_, _) => ApplyMicaOverrides();
         Closing += OnClosing;
         Closed += OnClosed;
         // 同进程其它窗口改动会话元数据后刷新本窗口标题。

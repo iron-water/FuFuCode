@@ -111,7 +111,7 @@ internal sealed class LabmenToolbar : Border
 
         // 团队：当前团队选择与一行核心摘要。永不折叠，宽度紧张时最后压缩。
         statusLine.Classes.Add("caption");
-        statusLine.Classes.Add("tabularNumeric");
+        statusLine.Classes.Add("numeric");
         statusLine.MaxLines = 1;
         statusLine.TextTrimming = TextTrimming.CharacterEllipsis;
         statusLine.VerticalAlignment = VerticalAlignment.Center;

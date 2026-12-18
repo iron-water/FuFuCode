@@ -67,13 +67,7 @@ public sealed class ShortcutsPage : UserControl
     private void Build()
     {
         var root = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,Auto,*") };
-
-        var header = new StackPanel { Spacing = 4, Margin = new Thickness(0, 0, 0, 12) };
-        var title = new TextBlock { Text = "键盘快捷键" };
-        title.Classes.Add("settingsPageTitle");
-        header.Children.Add(title);
-        Grid.SetRow(header, 0);
-        root.Children.Add(header);
+        // 页面标题由外层 SettingsPage 面包屑统一承载，此处不再重复渲染 settingsPageTitle。
 
         var filters = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 0, 0, 8) };
         _searchBox = new TextBox

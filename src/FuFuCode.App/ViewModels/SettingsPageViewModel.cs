@@ -124,17 +124,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
     {
         get
         {
-            if (CurrentPageId.Length == 0) return CategoryTitle;
-            var parts = new List<string> { CategoryTitle };
-            var prefix = "";
-            foreach (var segment in CurrentPageId.Split('.'))
-            {
-                prefix = prefix.Length == 0 ? segment : prefix + "." + segment;
-                var page = SubPages.FirstOrDefault(p => p.Id == prefix);
-                if (page is not null) parts.Add(page.Title);
-                else if (SubPageFallbackTitle(prefix) is { } fallback) parts.Add(fallback);
-            }
-            return string.Join(" › ", parts);
+            return string.Join(" › ", BreadcrumbTrail.Select(c => c.Title));
         }
     }
 
@@ -143,6 +133,11 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
         get
         {
             var crumbs = new List<SettingsCrumb>();
+            var isFromOtherHub = SelectedCategory is { Id: not OtherHubId } cat &&
+                                 _navStore.Current.EffectiveTier(cat.Id) == SettingsNavTier.Other;
+            if (isFromOtherHub)
+                crumbs.Add(new("其他", OtherHubId, false));
+
             if (CurrentPageId.Length == 0)
             {
                 crumbs.Add(new(CategoryTitle, "", true));
@@ -166,6 +161,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
     private void OpenCrumb(string? id)
     {
         if (string.IsNullOrEmpty(id)) GoBack();
+        else if (id == OtherHubId) SelectCategory(OtherHubId);
         else OpenPage(id);
     }
 

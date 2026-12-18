@@ -249,15 +249,29 @@ internal sealed class DockRegionView : UserControl
             foreach (var stroke in _strokes.Values) stroke.Opacity = ReferenceEquals(stroke, target) ? 1 : 0;
             return;
         }
-        var fading = _strokes.Values.Where(stroke => stroke.Opacity > 0).Select(stroke => (Stroke: stroke, From: stroke.Opacity)).ToArray();
-        void FadeIn()
+        var owner = TopLevel.GetTopLevel(this);
+        var fading = _strokes.Values.Where(stroke => stroke.Opacity > 0 && !ReferenceEquals(stroke, target))
+            .Select(stroke => (Stroke: stroke, From: stroke.Opacity)).ToArray();
+        var targetFrom = target?.Opacity ?? 0;
+        if (fading.Length == 0 && (target is null || Math.Abs(1 - targetFrom) < 0.001))
         {
-            if (generation != _strokeGeneration || target is null) return;
-            _strokeAnimation = Motion.AnimateValue(0, 1, Motion.Fast, value => target.Opacity = value, easing: Motion.Linear);
+            if (target is not null) target.Opacity = 1;
+            return;
         }
-        if (fading.Length == 0) { FadeIn(); return; }
-        _strokeAnimation = Motion.AnimateValue(0, 1, Motion.Fast,
-            value => { foreach (var item in fading) item.Stroke.Opacity = item.From * (1 - value); }, FadeIn, easing: Motion.Linear);
+        // 新旧描边重叠交叉淡化（motion-system.md §5.4），无空帧闪烁。
+        _strokeAnimation = Motion.AnimateValue(0, 1, Motion.Base, value =>
+        {
+            if (generation != _strokeGeneration) return;
+            var exit = Motion.Linear.Ease(Math.Clamp(value / 0.5, 0, 1));
+            var enter = Motion.Decelerate.Ease(value);
+            foreach (var item in fading) item.Stroke.Opacity = item.From * (1 - exit);
+            if (target is not null) target.Opacity = targetFrom + (1 - targetFrom) * enter;
+        }, () =>
+        {
+            if (generation != _strokeGeneration) return;
+            foreach (var stroke in _strokes.Values)
+                stroke.Opacity = ReferenceEquals(stroke, target) ? 1 : 0;
+        }, frameOwner: owner, easing: Motion.Linear);
     }
 
     public void Render(WorkbenchLayoutState state)

@@ -157,8 +157,10 @@
       </Grid>
     </Border>
     <Grid x:Name="GlobalOverlay" Grid.Row="1" ZIndex="30" IsVisible="False">
-      <Border Background="{DynamicResource AppSmokeBackground}"/>
-      <Button Background="Transparent" BorderThickness="0" CornerRadius="0" Click="GlobalScrim_Click"/>
+      <Border x:Name="GlobalOverlaySmoke" Background="{DynamicResource AppSmokeBackground}"/>
+      <Button Background="Transparent" BorderThickness="0" CornerRadius="0" Click="GlobalScrim_Click">
+        <Button.Template><ControlTemplate><Border Background="{TemplateBinding Background}"/></ControlTemplate></Button.Template>
+      </Button>
       <ContentControl x:Name="GlobalOverlayHost" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="24" MinWidth="440" MaxWidth="680" Focusable="True" KeyboardNavigation.TabNavigation="Cycle"/>
     </Grid>
     <!-- 会话岛展开面板：主窗内的 overlay 层（不是 Popup）——

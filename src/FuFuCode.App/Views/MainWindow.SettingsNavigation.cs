@@ -50,7 +50,6 @@ public partial class MainWindow
             // 不做整页淡入：整页从透明起步会让主页面每次点击都闪一下（2026-11-06 已移除，2026-11-24 复核）。
             UpdateLayout();
             Views.SurfaceMotion.Reset(PageHost);
-            await Task.Delay(180);
             Commands.RecordNavigation();
             if (returning) RestoreFocus(_settingsReturnFocus);
         }

@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using Avalonia;
 using Avalonia.Controls;
@@ -42,17 +43,23 @@ internal static class InteractiveFocusRing
     private static void OnPointerMoved(TopLevel topLevel, PointerEventArgs e)
     {
         var state = States.GetOrCreateValue(topLevel);
-        var target = FindInteractiveTarget(e.Source as Visual);
+        var source = e.Source as Visual;
+        var target = FindInteractiveTarget(source);
         if (ReferenceEquals(target, state.Target)) return;
 
-        // 指针仍停在原目标上时忽略中间帧的空命中，防止外框闪烁。
-        if (target is null && state.Target is { IsPointerOver: true, IsEffectivelyVisible: true }) return;
+        // 指针仍停在原可用目标上且当前并非落在排除子元素上时，忽略中间帧的空命中以防闪烁。
+        if (target is null && source is not null && !IsInsideExcluded(source) &&
+            state.Target is { IsPointerOver: true, IsEffectivelyVisible: true, IsEffectivelyEnabled: true })
+            return;
 
         Detach(state);
         if (target is null) return;
 
         var layer = AdornerLayer.GetAdornerLayer(target);
         if (layer is null) return;
+
+        // 若该控件已挂有键盘焦点双层外框，避免重复叠画。
+        if (HasOtherAdorner(layer, target, state.Outer)) return;
 
         var (outer, inner) = EnsureRing(state);
         var radius = ResolveCornerRadius(target);
@@ -129,6 +136,19 @@ internal static class InteractiveFocusRing
         return (outer, inner);
     }
 
+    private static bool HasOtherAdorner(AdornerLayer layer, Control target, Border? ours) =>
+        layer.Children.Any(child =>
+            !ReferenceEquals(child, ours) &&
+            ReferenceEquals(AdornerLayer.GetAdornedElement(child), target));
+
+    private static bool IsInsideExcluded(Visual? source)
+    {
+        for (var cursor = source; cursor is not null; cursor = cursor.GetVisualParent())
+            if (cursor is Control control && IsExcluded(control))
+                return true;
+        return false;
+    }
+
     private static CornerRadius ResolveCornerRadius(Control target) => target switch
     {
         TemplatedControl tc => tc.CornerRadius,
@@ -143,7 +163,7 @@ internal static class InteractiveFocusRing
             if (cursor is not Control control) continue;
             if (!control.IsEffectivelyVisible || !control.IsEffectivelyEnabled || !control.IsHitTestVisible)
                 continue;
-            if (IsExcluded(control)) continue;
+            if (IsExcluded(control)) return null;
             if (IsMouseInteractive(control)) return control;
         }
         return null;
@@ -155,7 +175,7 @@ internal static class InteractiveFocusRing
             return true;
         if (control is Button && control.Parent is Grid { Name: "GlobalOverlay" })
             return true;
-        if (control.Classes.Contains("composerInput"))
+        if (control.Classes.Contains("captionButton") || control.Classes.Contains("composerInput"))
             return true;
         return false;
     }
@@ -171,7 +191,8 @@ internal static class InteractiveFocusRing
         Slider => true,
         NumericUpDown => true,
         TextBox => true,
-        Border b when b.Classes.Contains("clickable") || b.Classes.Contains("settingsRow") || b.Classes.Contains("toolCard") => true,
+        Border b when b.Classes.Contains("clickable") || b.Classes.Contains("toolCard")
+            || b.Classes.Contains("sessionIsland") || b.Classes.Contains("islandSatellite") => true,
         _ => false,
     };
 }

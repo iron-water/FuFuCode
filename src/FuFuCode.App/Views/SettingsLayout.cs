@@ -43,7 +43,13 @@ internal static class SettingsLayout
     /// </summary>
     public static Control CollapsibleGroupHeader(string text, Control body, int count, bool first = false)
     {
-        var chevron = new PathIcon { Width = 12, Height = 12, VerticalAlignment = VerticalAlignment.Center };
+        var chevronRotate = new RotateTransform(0);
+        var chevron = new PathIcon
+        {
+            Width = 12, Height = 12, VerticalAlignment = VerticalAlignment.Center,
+            RenderTransformOrigin = new RelativePoint(0.5, 0.5, RelativeUnit.Relative),
+            RenderTransform = chevronRotate,
+        };
         TryGeometry("Icon.ChevronUp", chevron);
         var countText = new TextBlock { Text = $"{count} 项", VerticalAlignment = VerticalAlignment.Center };
         countText.Classes.Add("meta");
@@ -59,7 +65,7 @@ internal static class SettingsLayout
 
         var header = new Button
         {
-            Padding = new Thickness(0), Margin = new Thickness(0, first ? 0 : 32, 0, 10), MinHeight = 24,
+            Padding = new Thickness(0), Margin = new Thickness(0, first ? 0 : 28, 0, 8), MinHeight = 24,
             HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
             Background = null, BorderThickness = new Thickness(0), Content = content,
         };
@@ -69,14 +75,28 @@ internal static class SettingsLayout
         AutomationProperties.SetAutomationId(body, "settings-collapsible-body-" + text);
 
         var expanded = true;
-        void Apply()
+        IDisposable? chevronAnim = null;
+        void Apply(bool animate)
         {
-            body.IsVisible = expanded;
+            var targetAngle = expanded ? 0 : 180;
+            chevronAnim?.Dispose();
+            chevronAnim = null;
+            if (!animate || Motion.Reduced)
+            {
+                chevronRotate.Angle = targetAngle;
+                body.IsVisible = expanded;
+            }
+            else
+            {
+                chevronAnim = Motion.AnimateValue(chevronRotate.Angle, targetAngle, Motion.Base,
+                    angle => chevronRotate.Angle = angle, frameOwner: TopLevel.GetTopLevel(header),
+                    easing: Motion.Decelerate);
+                Motion.SetVisible(body, expanded, offsetY: -6);
+            }
             countText.IsVisible = !expanded;
-            TryGeometry(expanded ? "Icon.ChevronUp" : "Icon.ChevronDown", chevron);
         }
-        header.Click += (_, _) => { expanded = !expanded; Apply(); };
-        Apply();
+        header.Click += (_, _) => { expanded = !expanded; Apply(animate: true); };
+        Apply(animate: false);
         return header;
     }
 

@@ -56,6 +56,8 @@ public sealed class SettingsModelsView : UserControl
         {
             _model.PropertyChanged -= OnModelChanged;
             _model.DraftsDiscarded -= OnDraftsDiscarded;
+            _model.FilteredPresets.CollectionChanged -= OnListChanged;
+            _model.FilteredEndpointProviders.CollectionChanged -= OnListChanged;
         }
         _model = DataContext as SettingsPageViewModel;
         _endpointKeyBox.Text = string.Empty;
@@ -63,13 +65,27 @@ public sealed class SettingsModelsView : UserControl
         {
             _model.PropertyChanged += OnModelChanged;
             _model.DraftsDiscarded += OnDraftsDiscarded;
+            _model.FilteredPresets.CollectionChanged += OnListChanged;
+            _model.FilteredEndpointProviders.CollectionChanged += OnListChanged;
         }
         RebuildLists();
     }
 
+    private void OnListChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e) =>
+        RebuildLists();
+
     private void OnDraftsDiscarded(object? sender, EventArgs args) => _endpointKeyBox.Text = string.Empty;
 
-    private void OnModelChanged(object? sender, PropertyChangedEventArgs args) => RebuildLists();
+    private void OnModelChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName is nameof(SettingsPageViewModel.HasFilteredPresets)
+            or nameof(SettingsPageViewModel.HasFilteredEndpointProviders)
+            or nameof(SettingsPageViewModel.HasEndpointProviders)
+            or nameof(SettingsPageViewModel.ShowNoProviderMatch))
+        {
+            RebuildLists();
+        }
+    }
 
     private void RebuildLists()
     {

@@ -122,6 +122,8 @@ public sealed partial class SettingsPageViewModel
         _navStore.Save(_navStore.Current.Toggle(category.Id));
         OnPropertyChanged(nameof(CurrentCategoryIsPinned));
         OnPropertyChanged(nameof(CurrentCategoryCanPin));
+        OnPropertyChanged(nameof(Breadcrumb));
+        OnPropertyChanged(nameof(BreadcrumbTrail));
     }
 
     /// <summary>当前选中分类能否被钉到一级侧栏（或从一级侧栏收纳回「其他」）。</summary>
@@ -142,6 +144,8 @@ public sealed partial class SettingsPageViewModel
         if (SelectedCategory is not { } cat || !SettingsNavPreference.CanMove(cat.Id)) return;
         _navStore.Save(_navStore.Current.Toggle(cat.Id));
         OnPropertyChanged(nameof(CurrentCategoryIsPinned));
+        OnPropertyChanged(nameof(Breadcrumb));
+        OnPropertyChanged(nameof(BreadcrumbTrail));
     }
 
     /// <summary>

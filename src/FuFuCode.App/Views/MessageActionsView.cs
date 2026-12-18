@@ -22,6 +22,7 @@ namespace FuFuCode.App.Views;
 public sealed class MessageActionsView : UserControl
 {
     private WorkbenchAppearance _appearance = new();
+    private IDisposable? _iconFade;
     private readonly Button _copy;
     private readonly Button _quote;
     private readonly Button _edit;
@@ -50,7 +51,15 @@ public sealed class MessageActionsView : UserControl
         if (_icons is null) return;
         var visible = _appearance.MessageActions == "show" ||
                       (_appearance.MessageActions == "hover" && IsPointerOver);
-        _icons.Opacity = visible ? 1 : 0;
+        var targetOpacity = visible ? 1.0 : 0.0;
+        _iconFade?.Dispose();
+        _iconFade = null;
+        if (Motion.Reduced || Math.Abs(_icons.Opacity - targetOpacity) < 0.01)
+            _icons.Opacity = targetOpacity;
+        else
+            _iconFade = Motion.AnimateValue(_icons.Opacity, targetOpacity, Motion.Fast,
+                value => _icons.Opacity = value, () => _iconFade = null,
+                frameOwner: TopLevel.GetTopLevel(this), easing: Motion.Linear);
         _icons.IsHitTestVisible = _appearance.MessageActions != "hide";
     }
 
@@ -69,9 +78,9 @@ public sealed class MessageActionsView : UserControl
         SetColor(_retry, "AppEmphasis");
         SetColor(_edit, "AppAccent");
 
-        _usage = new TextBlock { Classes = { "meta", "tabularNumeric" }, VerticalAlignment = VerticalAlignment.Center, IsVisible = false };
+        _usage = new TextBlock { Classes = { "meta", "numeric" }, VerticalAlignment = VerticalAlignment.Center, IsVisible = false };
         _model = new TextBlock { Classes = { "meta" }, VerticalAlignment = VerticalAlignment.Center, IsVisible = false };
-        _time = new TextBlock { Classes = { "meta", "tabularNumeric" }, VerticalAlignment = VerticalAlignment.Center };
+        _time = new TextBlock { Classes = { "meta", "numeric" }, VerticalAlignment = VerticalAlignment.Center };
 
         // 命中区：整条栏 + 图标容器都用透明背景铺满，指针经过间隙时仍算“在栏内”，
         // 避免显隐按单个图标判定造成的一闪一闪。
