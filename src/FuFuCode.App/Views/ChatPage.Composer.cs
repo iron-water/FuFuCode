@@ -226,10 +226,8 @@ public partial class ChatPage
                 CornerRadius = new CornerRadius(4),
                 IsEnabled = _executionMode.IsEnabled,
             };
+            item.Classes.Add("pickerItem");
             item.Classes.Set("permissionSelected", captured == _executionMode.SelectedIndex);
-            item.BorderBrush = Avalonia.Media.Brushes.Transparent;
-            if (captured == _executionMode.SelectedIndex)
-                item.Bind(MenuItem.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("AppAccent"));
             item.Click += (_, _) => _executionMode.SelectedIndex = captured;
             menu.Items.Add(item);
         }
@@ -249,13 +247,9 @@ public partial class ChatPage
                 IsEnabled = captured.IsSupported,
                 FontFamily = InputBox.FontFamily,
                 FontSize = 14,
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(4),
-                BorderBrush = Avalonia.Media.Brushes.Transparent,
             };
+            item.Classes.Add("pickerItem");
             item.Classes.Set("permissionSelected", current);
-            if (current)
-                item.Bind(MenuItem.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("AppAccent"));
             item.Click += (_, _) => { vm.Settings.SelectedThinking = captured; RefreshComposerTools(); };
             menu.Items.Add(item);
         }

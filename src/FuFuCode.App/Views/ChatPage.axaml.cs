@@ -299,14 +299,6 @@ public partial class ChatPage : UserControl
     /// 点击工具组：先切换展开；如果展开的是仍在运行的组，说明用户想看最新执行，
     /// 直接回到底部并继续跟随流式输出。非运行中的组只展开，不移动视点。
     /// </summary>
-    private void OnProcessGroupClicked(object? sender, RoutedEventArgs e)
-    {
-        if (sender is not Control { DataContext: ProcessGroupViewModel group }) return;
-        var offset = TimelineScroller.Offset.Y;
-        group.ToggleExpanded();
-        RestoreScrollOffset(offset);
-    }
-
     private void OnToolGroupClicked(object? sender, RoutedEventArgs e)
     {
         if (sender is not Control { DataContext: ToolGroupViewModel group }) return;

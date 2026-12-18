@@ -45,6 +45,7 @@ public partial class App : Application
                 ToolTip.SetServiceEnabled(control, false));
         }
         Infrastructure.AppTypography.Initialize();
+        Infrastructure.InteractiveFocusRing.Install();
         AvaloniaXamlLoader.Load(this);
         FuFuCode.Core.Diagnostics.StartupProbe.Mark("app.xaml", "Avalonia XAML loaded");
         // 扩展对话框经宿主展示以继承当前皮肤；扩展只依赖 ExtensionUi 契约，不引用宿主内部类型。

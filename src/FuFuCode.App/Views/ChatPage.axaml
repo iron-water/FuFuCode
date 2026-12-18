@@ -198,27 +198,6 @@
                           </ItemsControl>
                         </DataTemplate>
 
-                        <!-- 过程折叠组：回合结束后把连续的思考块与工具组合并为单行，按需展开 -->
-                        <DataTemplate DataType="vm:ProcessGroupViewModel" x:DataType="vm:ProcessGroupViewModel">
-                          <Border Classes="toolGroupCard processGroupCard" Margin="0,4" Classes.failed="{Binding HasError}">
-                            <StackPanel>
-                              <Button Classes="toolGroupHeader" Click="OnProcessGroupClicked"
-                                      HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
-                                      Padding="12,8">
-                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                  <PathIcon Data="{StaticResource Icon.Sparkle}" Width="16" Height="16"
-                                            VerticalAlignment="Center" Foreground="{DynamicResource AppTextSecondary}"/>
-                                  <TextBlock Classes="caption" Text="{Binding SummaryText}"
-                                             VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-                                </StackPanel>
-                              </Button>
-                              <views:CollapsiblePanel IsExpanded="{Binding IsExpanded}">
-                                <ItemsControl ItemsSource="{Binding VisibleItems}" Margin="10,0,10,8"/>
-                              </views:CollapsiblePanel>
-                            </StackPanel>
-                          </Border>
-                        </DataTemplate>
-
                         <!-- 轻量可折叠思考块 -->
                         <DataTemplate DataType="vm:ThinkingBlockViewModel" x:DataType="vm:ThinkingBlockViewModel">
                           <Border Classes="toolGroupCard thinkingBlock" Margin="0,4" Loaded="OnTransientBlockLoaded" views:SmoothShrink.IsEnabled="True">

@@ -127,7 +127,6 @@ public sealed class AssistantMessageViewModel : TimelineEntryViewModel
     private readonly Dictionary<(string MessageId, int Index), BlockViewModel> _blocks = new();
     private readonly List<(string MessageId, int Index)> _blockOrder = new();
     private readonly List<ToolGroupViewModel> _groups = new();
-    private readonly List<ProcessGroupViewModel> _processGroups = new();
     private readonly Dictionary<string, int> _messageOrder = new(StringComparer.Ordinal);
     private bool _restoreProjectionPending;
     private bool _isDetached;
@@ -497,9 +496,6 @@ public sealed class AssistantMessageViewModel : TimelineEntryViewModel
     private static bool IsBlankText(BlockViewModel block) =>
         block is TextBlockViewModel text && string.IsNullOrWhiteSpace(text.Text);
 
-    private static bool IsProcessItem(object item) =>
-        item is ThinkingBlockViewModel or ToolGroupViewModel;
-
     private static void SettleBlock(BlockViewModel block)
     {
         switch (block)
@@ -516,10 +512,9 @@ public sealed class AssistantMessageViewModel : TimelineEntryViewModel
     /// <summary>
     /// 重建渲染投影。
     ///
-    /// 关键是复用已有的 <see cref="ToolGroupViewModel"/> 与 <see cref="ProcessGroupViewModel"/> 实例：
+    /// 关键是复用已有的 <see cref="ToolGroupViewModel"/> 实例：
     /// 展开状态挂在组上，重建时换新实例会让用户刚展开的组在下一个事件到达时突然折叠。
-    /// 回合结束后把连续的思考块与工具组合并为单个收起的 <see cref="ProcessGroupViewModel"/>，
-    /// 避免交错的思考与工具结果在回答上方仍一行行平铺。
+    /// 思考块与工具组各自原地折叠成单行，不再外包一层过程汇总框。
     /// </summary>
     private void RebuildDisplayBlocks()
     {
@@ -568,8 +563,7 @@ public sealed class AssistantMessageViewModel : TimelineEntryViewModel
             _groups.Remove(group);
         }
 
-        var next = _isComplete ? FoldProcessRuns(raw) : raw;
-        if (!_isComplete && _processGroups.Count > 0) _processGroups.Clear();
+        var next = raw;
 
         if (DisplayBlocks.SequenceEqual(next)) return;
         for (var index = 0; index < next.Count; index++)
@@ -581,57 +575,6 @@ public sealed class AssistantMessageViewModel : TimelineEntryViewModel
         }
         while (DisplayBlocks.Count > next.Count) DisplayBlocks.RemoveAt(DisplayBlocks.Count - 1);
         OnPropertyChanged(nameof(HeaderStatusText));
-    }
-
-    private List<object> FoldProcessRuns(List<object> raw)
-    {
-        var folded = new List<object>(raw.Count);
-        var live = new HashSet<ProcessGroupViewModel>();
-        var run = new List<object>();
-        var runOrdinal = 0;
-
-        void FlushRun()
-        {
-            if (run.Count == 0) return;
-            if (run.Count == 1)
-            {
-                folded.Add(run[0]);
-                run.Clear();
-                return;
-            }
-
-            var groupId = run[0] switch
-            {
-                ToolGroupViewModel tg => $"{Id}:process:{runOrdinal}:{tg.GroupId}",
-                BlockViewModel block => $"{Id}:process:{runOrdinal}:b{Blocks.IndexOf(block)}",
-                _ => $"{Id}:process:{runOrdinal}",
-            };
-            runOrdinal++;
-            var process = _processGroups.FirstOrDefault(existing => existing.GroupId == groupId);
-            if (process is null)
-            {
-                process = new ProcessGroupViewModel(groupId);
-                _processGroups.Add(process);
-            }
-            process.UpdateItems(run);
-            live.Add(process);
-            folded.Add(process);
-            run.Clear();
-        }
-
-        foreach (var item in raw)
-        {
-            if (IsProcessItem(item)) run.Add(item);
-            else
-            {
-                FlushRun();
-                folded.Add(item);
-            }
-        }
-        FlushRun();
-
-        _processGroups.RemoveAll(group => !live.Contains(group));
-        return folded;
     }
 
     /// <summary>按稳定 GroupId 复用已有组；找不到才新建。</summary>
@@ -660,7 +603,6 @@ public sealed class AssistantMessageViewModel : TimelineEntryViewModel
         _isDetached = true;
         foreach (var group in _groups) group.Detach();
         _groups.Clear();
-        _processGroups.Clear();
     }
 
     /// <summary>
@@ -735,7 +677,6 @@ public sealed class AssistantMessageViewModel : TimelineEntryViewModel
         foreach (var tool in Blocks.OfType<ToolCallBlockViewModel>()) tool.CollapseOnTurnSettled();
         foreach (var thinking in Blocks.OfType<ThinkingBlockViewModel>()) thinking.CollapseOnTurnSettled();
         RebuildDisplayBlocks();
-        foreach (var process in _processGroups) process.Collapse();
 
         RefreshReferences();
 

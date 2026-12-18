@@ -265,14 +265,14 @@
         <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}"/>
     </Style>
 
-    <!-- WinUI 圆角焦点框 -->
+    <!-- WinUI 圆角双层焦点框（外白 2px 圆角 6 + 内黑 1px 圆角 4，与圆角 4 控件同心） -->
     <Style Selector="avaprimitives|AdornerLayer">
         <Setter Property="DefaultFocusAdorner">
             <FocusAdornerTemplate>
                 <Border BorderBrush="{DynamicResource SystemControlFocusVisualPrimaryBrush}"
-                        BorderThickness="2" CornerRadius="{DynamicResource ControlCornerRadius}">
+                        BorderThickness="2" CornerRadius="6">
                     <Border BorderBrush="{DynamicResource SystemControlFocusVisualSecondaryBrush}"
-                            BorderThickness="1" CornerRadius="{DynamicResource AppRadiusSmall}"/>
+                            BorderThickness="1" CornerRadius="4"/>
                 </Border>
             </FocusAdornerTemplate>
         </Setter>
@@ -855,30 +855,80 @@
         <Setter Property="MinHeight" Value="{DynamicResource AppRowHeight}"/>
     </Style>
 
-    <!-- ComboBox：下拉项内缩 4 使悬停填充不碰弹层圆角边框 -->
+    <!-- ComboBox：对齐 Windows 11 下拉列表（圆角 4、行间留隙、Opacity 悬停淡入防闪白、左侧 3×16 主题色选中条） -->
     <Style Selector="ComboBox">
         <Setter Property="VerticalContentAlignment" Value="Center"/>
     </Style>
     <Style Selector="ComboBoxItem">
-        <Setter Property="Margin" Value="4,0"/>
-        <Setter Property="Padding" Value="8,4"/>
-        <Setter Property="MinHeight" Value="32"/>
+        <Setter Property="Margin" Value="4,2"/>
+        <Setter Property="Padding" Value="8,6,12,6"/>
+        <Setter Property="MinHeight" Value="36"/>
         <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
         <Setter Property="VerticalContentAlignment" Value="Center"/>
+        <Setter Property="HorizontalContentAlignment" Value="Left"/>
         <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="Template">
+            <ControlTemplate TargetType="ComboBoxItem">
+                <Panel Background="Transparent">
+                    <Border Name="ItemFill"
+                            Background="{DynamicResource AppListSelected}"
+                            BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}"
+                            BorderThickness="0"
+                            CornerRadius="{TemplateBinding CornerRadius}"
+                            Opacity="0">
+                        <Border.Transitions>
+                            <Transitions>
+                                <DoubleTransition Property="Opacity" Duration="0:0:0.083" Easing="LinearEasing"/>
+                            </Transitions>
+                        </Border.Transitions>
+                    </Border>
+                    <Grid ColumnDefinitions="Auto,*" MinHeight="{TemplateBinding MinHeight}">
+                        <Border Name="SelectionPill"
+                                Width="3" Height="16" CornerRadius="1.5"
+                                Margin="4,0,0,0"
+                                Background="{DynamicResource AppAccent}"
+                                HorizontalAlignment="Left"
+                                VerticalAlignment="Center"
+                                Opacity="0">
+                            <Border.Transitions>
+                                <Transitions>
+                                    <DoubleTransition Property="Opacity" Duration="0:0:0.167" Easing="0,0,0,1"/>
+                                </Transitions>
+                            </Border.Transitions>
+                        </Border>
+                        <ContentPresenter Name="PART_ContentPresenter"
+                                          Grid.Column="1"
+                                          ContentTemplate="{TemplateBinding ContentTemplate}"
+                                          Content="{TemplateBinding Content}"
+                                          Margin="{TemplateBinding Padding}"
+                                          HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                          VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                                          Foreground="{TemplateBinding Foreground}"/>
+                    </Grid>
+                </Panel>
+            </ControlTemplate>
+        </Setter>
     </Style>
-    <Style Selector="ComboBoxItem:pointerover /template/ ContentPresenter#PART_ContentPresenter,
-                     ComboBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter,
-                     ComboBoxItem:selected:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-        <Setter Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}"/>
-        <Setter Property="BorderBrush" Value="Transparent"/>
-        <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
+    <Style Selector="ComboBoxItem:pointerover /template/ Border#ItemFill">
+        <Setter Property="Opacity" Value="1"/>
+        <Setter Property="BorderThickness" Value="1"/>
     </Style>
-    <Style Selector="ComboBoxItem:pressed /template/ ContentPresenter#PART_ContentPresenter,
-                     ComboBoxItem:selected:pressed /template/ ContentPresenter#PART_ContentPresenter">
-        <Setter Property="Background" Value="{DynamicResource SubtleFillColorTertiaryBrush}"/>
-        <Setter Property="BorderBrush" Value="Transparent"/>
-        <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
+    <Style Selector="ComboBoxItem:selected /template/ Border#ItemFill,
+                     ComboBoxItem:selected:pointerover /template/ Border#ItemFill">
+        <Setter Property="Opacity" Value="1"/>
+        <Setter Property="BorderThickness" Value="1"/>
+    </Style>
+    <Style Selector="ComboBoxItem:selected /template/ Border#SelectionPill">
+        <Setter Property="Opacity" Value="1"/>
+    </Style>
+    <Style Selector="ComboBoxItem:pressed /template/ Border#ItemFill,
+                     ComboBoxItem:selected:pressed /template/ Border#ItemFill">
+        <Setter Property="Opacity" Value="0.82"/>
+        <Setter Property="BorderThickness" Value="1"/>
+    </Style>
+    <Style Selector="ComboBoxItem:disabled">
+        <Setter Property="Foreground" Value="{DynamicResource TextFillColorDisabledBrush}"/>
     </Style>
 
     <!-- WinUI 菜单几何：项内缩、分隔线跨整宽 -->
@@ -886,7 +936,7 @@
         <Setter Property="Background" Value="{DynamicResource MenuSurfaceBrush}"/>
         <Setter Property="BorderBrush" Value="{DynamicResource SurfaceStrokeColorFlyoutBrush}"/>
         <Setter Property="BorderThickness" Value="1"/>
-        <Setter Property="Padding" Value="0,4"/>
+        <Setter Property="Padding" Value="0,2"/>
     </Style>
     <Style Selector="MenuFlyoutPresenter MenuItem">
         <Setter Property="Margin" Value="4,0"/>
