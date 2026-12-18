@@ -455,6 +455,9 @@ internal sealed partial class TuiController
             case "panel":
                 ApplyPanelPickerChoice(choice.Value);
                 return;
+            case "labmen-inbox":
+                ApplyNarrowInboxPickerChoice(choice.Value);
+                return;
             case "tools-hub":
                 AcceptToolsHubChoice(choice.Value);
                 return;

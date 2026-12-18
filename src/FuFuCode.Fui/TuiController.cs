@@ -152,6 +152,7 @@ internal sealed partial class TuiController
         InitNavigationSettings(_settings);
         _active = session;
         AttachExtensionInteraction(session);
+        EnsureInboxSidebarPanelRegistered();
         InitTabs();
         ObserveLabmen();
         ObserveSurfaces();
@@ -168,7 +169,8 @@ internal sealed partial class TuiController
     internal bool HasPendingBackgroundWork =>
         _job is not null || _send is not null || _stop is not null || _reply is not null ||
         _busyPrompt is not null || _sidebarChangesTask is not null ||
-        _sidebarContextTask is not null || _versionCheckTask is not null || _autoTitleTask is not null || _remoteImageDirty || _shellDockDirty || HasBackgroundTabWork;
+        _sidebarContextTask is not null || _versionCheckTask is not null || _autoTitleTask is not null ||
+        _inboxApprovalTask is not null || _remoteImageDirty || _shellDockDirty || HasBackgroundTabWork;
     internal FuiTranscriptSelection? TranscriptSelection => _transcriptSelection;
     internal string PlanDockMode => _planDockMode;
 
@@ -669,10 +671,48 @@ internal sealed partial class TuiController
         if (_dialog?.Id == ExitDialogId && HandleDialogKey(key)) return;
         if (VisibleLabmen is not null)
         {
-            if (!ctrl && !alt) LabmenKey(key.Key);
-            return;
+            if (TryHandleTabShortcutKey(key)) return;
+            if (_inlineEdit is not null && HandleInlineEditKey(key, viewportRows)) return;
+            if (_picker is null)
+            {
+                if (FuiKeyBindingCatalog.Matches(_settings, key, FuiKeyBindingCatalog.ToggleLeftPanel))
+                {
+                    HandleAltL();
+                    return;
+                }
+                if (FuiKeyBindingCatalog.Matches(_settings, key, FuiKeyBindingCatalog.ToggleRightPanel))
+                {
+                    HandleAltR();
+                    return;
+                }
+                if (ctrl && !alt && !shift && key.Key == ConsoleKey.L)
+                {
+                    HandleCtrlL();
+                    return;
+                }
+                if (!ctrl && alt && !shift && key.Key == ConsoleKey.L && !IsKeyBoundToAnyAction(key))
+                {
+                    HandleAltL();
+                    return;
+                }
+                if (!ctrl && alt && !shift && key.Key == ConsoleKey.R && !IsKeyBoundToAnyAction(key))
+                {
+                    HandleAltR();
+                    return;
+                }
+                if (HandleSidePanelKey(key, viewportRows)) return;
+                LabmenKey(key);
+                return;
+            }
         }
         if (TryHandleTabShortcutKey(key)) return;
+        if (_approvals.Count == 0 && _dialog is null && _picker is null && _inlineEdit is null &&
+            _providerSetup is null && _keyCaptureAction is null && !ctrl && !alt && !shift &&
+            key.Key == ConsoleKey.F6)
+        {
+            ToggleLabmen();
+            return;
+        }
         var previewScrolling = _composerMarkdownPreview && _picker is null && _completion is null &&
             !_sidePanelFocused && !_rightPanelFocused && (_lastFrame?.Mouse?.ComposerPreviewMaxScroll ?? 0) > 0;
         var dialogEditingText = _dialog?.FocusedField?.Kind == FuiDialogControlKind.TextInput;
@@ -1135,11 +1175,6 @@ internal sealed partial class TuiController
     internal void Mouse(MouseEvent mouse, int viewportRows, int maxScroll, int pickerRows, MouseHit hit)
     {
         Dirty = true;
-        if (VisibleLabmen is not null)
-        {
-            LabmenMouse(mouse, hit);
-            return;
-        }
         if (mouse.Wheel != MouseWheel.None)
         {
             _transcriptSelection = null;
@@ -1238,6 +1273,11 @@ internal sealed partial class TuiController
                     _composerPreviewScroll = Math.Clamp(_composerPreviewScroll + dir * paneStep, 0, prevRegions.ComposerPreviewMaxScroll);
                     return;
                 }
+                if (VisibleLabmen is not null)
+                {
+                    LabmenMouse(mouse, hit);
+                    return;
+                }
                 var direction = mouse.Wheel == MouseWheel.Up ? 1 : -1;
                 var step = _transcriptWheel.Lines(direction, nowMs, _settings.WheelLines) * altMultiplier;
                 _scroll = Math.Clamp(_scroll + direction * step, 0, Math.Max(0, maxScroll));
@@ -1314,6 +1354,11 @@ internal sealed partial class TuiController
                 _transcriptSelection = sel with { HeadRow = headRow, HeadCol = headCol };
                 return;
             }
+            if (VisibleLabmen is not null)
+            {
+                LabmenMouse(mouse, hit);
+                return;
+            }
             return;
         }
 
@@ -1371,12 +1416,22 @@ internal sealed partial class TuiController
                     _transcriptSelection = null;
                 return;
             }
+            if (VisibleLabmen is not null)
+            {
+                LabmenMouse(mouse, hit);
+                return;
+            }
             return;
         }
 
         // Right-click copies active transcript selection (or composer selection) without mutating clipboard on mere highlight.
         if (mouse.IsRightClick)
         {
+            if (VisibleLabmen is not null)
+            {
+                LabmenMouse(mouse, hit);
+                return;
+            }
             if (_transcriptSelection is { } rightSel && !TranscriptSelectionHelper.IsEmpty(rightSel))
             {
                 CopyTranscriptSelection(rightSel);
@@ -1408,6 +1463,12 @@ internal sealed partial class TuiController
                     }
                 }
             }
+            return;
+        }
+
+        if (mouse.Motion && !mouse.LeftClick && VisibleLabmen is not null)
+        {
+            LabmenMouse(mouse, hit);
             return;
         }
 
@@ -1544,8 +1605,21 @@ internal sealed partial class TuiController
         _sidePanelFocused = false;
         _rightPanelFocused = false;
 
+        if (hit.Kind == MouseHitKind.LabmenAction && VisibleLabmen is not null)
+        {
+            _transcriptSelection = null;
+            _selectingTranscript = false;
+            LabmenMouse(mouse, hit);
+            return;
+        }
+
         if (hit.Kind == MouseHitKind.ChatArea)
         {
+            if (VisibleLabmen is not null)
+            {
+                LabmenMouse(mouse, hit);
+                return;
+            }
             var chatOffsetX = _lastFrame?.Mouse?.ChatOffsetX ?? 0;
             var chatWidth = _lastFrame?.Mouse?.ChatWidth ?? Math.Max(1, (_lastFrame?.Width ?? 80) - chatOffsetX);
             var chatCol = Math.Clamp(mouse.Column - chatOffsetX, 0, chatWidth);
@@ -1829,16 +1903,19 @@ internal sealed partial class TuiController
                 HandleAltR();
                 return;
             case "commands":
-                if (_dialog is null && _job is null) Commands();
+                if (_dialog is null && _job is null) { _labmen = null; Commands(); }
                 return;
             case "rename":
-                if (_dialog is null && _job is null) HandleBareRename(fromMouse: true);
+                if (_dialog is null && _job is null) { _labmen = null; HandleBareRename(fromMouse: true); }
                 return;
             case "host-elevation":
                 if (_dialog is null && _job is null) OpenHostElevationDialog();
                 return;
-            case "resume" or "model" or "team":
-                if (_dialog is null && _job is null && FuiCommands.Get(action) is { } cmd && CanRun(cmd)) Run(cmd, "");
+            case "team":
+                if (_dialog is null && _job is null) ToggleLabmen();
+                return;
+            case "resume" or "model":
+                if (_dialog is null && _job is null && FuiCommands.Get(action) is { } cmd && CanRun(cmd)) { _labmen = null; Run(cmd, ""); }
                 return;
         }
     }
@@ -1938,6 +2015,7 @@ internal sealed partial class TuiController
 
     private void ActivateSidebarBodyAction(string action)
     {
+        if (ActivateInboxSidebarAction(action)) return;
         if (HandleDynamicSurfaceSidebarAction(action)) return;
         if (action.StartsWith(ExtensionPanelActionPrefix, StringComparison.Ordinal))
         {

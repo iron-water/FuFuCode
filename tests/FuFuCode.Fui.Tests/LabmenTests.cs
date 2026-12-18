@@ -16,60 +16,64 @@ internal static class LabmenTests
             new(5, 7, 1.4, 80, 3, 1, 0, 0, 2));
         var view = new LabmenView([team, team with { Id = "second" }]).Move(1);
         Check(view.Member?.Id == "bb" && view.Move(1, teams: true).Team?.Id == "second", "Navigate by stable IDs");
+        Check(!view.InspectorOpen, "Member Inspector is hidden by default to maximize canvas space");
         Check(FumoTuiSession.IsTeamMember(new([team]), "aa") && FumoTuiSession.IsTeamMember(new([team]), "bb") &&
               !FumoTuiSession.IsTeamMember(new([team]), "unrelated"), "Only standalone sessions may update global defaults");
+
         var question = team.Inbox.Single();
-        Check(view.ReplyCommand is { Action: "reply", TeamId: "first", MemberId: "bb", InReplyTo: "q" },
-            "Reply is tied to the originating team, member and question");
         var routed = team with { Inbox = [question with { To = "aa" }] };
-        Check(new LabmenView([routed]).ReplyCommand == null, "Member-to-member asks cannot be answered by accident");
-        var approvalTeam = team with { Inbox = [question with { Delivery = "approval" }] };
-        var approvalView = new LabmenView([approvalTeam], Inbox: true);
-        Check(approvalView.ReplyCommand == null && approvalView.Render(110, 22).Rows.Any(r => r.Text.Contains("前往审批")),
-            "Approval is never an ordinary reply");
+        Check(LabmenView.CountPendingInbox([team]) == 1 && LabmenView.CountPendingInbox([routed]) == 0,
+            "Pending inbox counts only human-directed actionable items, never member-to-member asks");
         var initial = LabmenView.NoticeKeys([team, routed, team with { Id = "second" }]);
         Check(initial.Count == 2 && initial.SetEquals(LabmenView.NoticeKeys([team with { Id = "second" }, team])),
             "Inbox notices are keyed by team and id, independent of snapshot ordering");
-        var waiting = view with { ConfirmStop = true, DetailOffset = 3 };
+
+        var waiting = view.OpenInspector() with { ConfirmStop = true, InspectorScroll = 3 };
         var newer = team with { Updated = now.AddSeconds(3), Inbox = [] };
         var merged = LabmenView.MergeTeams([newer], [team with { Id = "second" }]);
         Check(merged.Length == 2 && LabmenView.MergeTeams(merged, [team]).Single(t => t.Id == "first") == newer,
             "Summon preserves the other teams and a delayed response cannot replace a newer push");
-        var switched = (waiting with { Inbox = true }).Refresh(merged, "second");
-        Check(switched.Team?.Id == "second" && !switched.Inbox && switched.Member?.Id == "aa" &&
-            !switched.ConfirmStop && switched.DetailOffset == 0, "Another team cannot inherit pending selection or stop");
+        var switched = waiting.Refresh(merged, "second");
+        Check(switched.Team?.Id == "second" && !switched.InspectorOpen && switched.Member?.Id == "aa" &&
+            !switched.ConfirmStop && switched.InspectorScroll == 0,
+            "Another team cannot inherit pending stop, scroll, or an unrelated inspector");
+        var switchedBack = switched.SwitchTeam("first");
+        Check(switchedBack.Team?.Id == "first" && switchedBack.Member?.Id == "bb" && switchedBack.InspectorOpen,
+            "Per-team branch memory restores selected member and inspector visibility when switching back");
         var refreshed = waiting.Refresh([team with { Inbox = [], Members = [team.Members[0]] }], team.Id);
-        Check(!refreshed.ConfirmStop && refreshed.ReplyCommand == null && refreshed.DetailOffset == 0,
-            "A live refresh cannot retarget a pending stop or stale reply");
+        Check(!refreshed.ConfirmStop && refreshed.InspectorScroll == 0 && refreshed.Member?.Id == "aa",
+            "A live refresh cannot retarget a pending stop or stale inspector scroll");
         Check(new[] { "doctor", "update-check", "context-refresh", "compact", "plan", "jobs" }.All(TuiController.IsSidebarCommand) &&
             !TuiController.IsSidebarCommand("quit"), "Only supported sidebar commands are bridged");
-        var frame = view.Render(110, 22);
-        var text = string.Join("\n", frame.Rows.Select(r => r.Text));
-        Check(text.Contains("──▶") && text.Contains("parser") && text.Contains("等待 → operator"), "Operator edge and wait");
-        Check(text.Contains("收件箱") && !text.Contains('\u001b'), "Sanitize host output");
-        var target = frame.Mouse!.LabmenHits!.First(h => h.Action == "notice:q");
-        var hit = MouseInput.HitTest(frame.Mouse, new(0, target.Start, target.Row, false, MouseWheel.None, false, true));
-        Check(hit.Action == "notice:q", "Mouse selection preserves message id");
-        foreach (var width in new[] { 1, 12, 40, 80, 120 })
-        {
-            var inbox = (view with { Inbox = true }).Render(width, 12);
-            Check(inbox.Rows.All(r => TerminalText.Width(r.Text) < width), "Leave the terminal wrap cell unused");
-            if (width == 40) Check(inbox.Rows.Any(r => r.Text.Contains("选择分支")), "Narrow inbox");
-        }
-        var layout = new TerminalLayout();
-        var approval = new TuiView("p", "s", "m", "", [], "", 0, 0, "approve?", Labmen: view);
-        Check(layout.Arrange(approval, 100, 24).Mouse?.LabmenHits == null, "Approval takes precedence");
-        Check(layout.Arrange(approval with { Approval = null }, 100, 24).Mouse?.LabmenHits?.Length > 0, "Topology layout");
-        Check(new LabmenView([]).Render(70, 12).Rows.Any(r => r.Text.Contains("暂无团队")), "Empty state");
+
+        // Topology canvas has NO embedded inbox pane; inbox lives in the shared FUI sidebar.
+        var frame = view.OpenInspector().Render(128, 24);
+        var text = Text(frame);
+        Check(text.Contains("▶") && text.Contains("parser") && text.Contains("等待 → operator"),
+            "Operator edge and wait details render in topology + floating Inspector");
+        Check(!text.Contains("│ 收件箱") && frame.Mouse!.LabmenHits!.All(h => !h.Action.StartsWith("notice:", StringComparison.Ordinal)),
+            "Topology canvas must not embed a standalone inbox pane");
+        Check(!text.Contains('\u001b'), "Sanitize host output");
+        var memberHit = frame.Mouse!.LabmenHits!.First(h => h.Action == "member:bb");
+        var hit = MouseInput.HitTest(frame.Mouse, new(0, memberHit.Start, memberHit.Row, false, MouseWheel.None, false, true));
+        Check(hit.Kind == MouseHitKind.LabmenAction && hit.Action == "member:bb",
+            "Mouse hit test dispatches topology clicks via LabmenAction");
+
+        // Ribbon groups, responsive priority folding, placement, hide/restore pill, and settings persistence.
+        RibbonAndSettings(team);
+
+        // Isomorphic workspace shell: approval precedence + sidebars + header + central Labmen composition.
+        WorkspaceShell(view, team);
 
         var forkTeam = new TeamSnapshot("fk", "发布分叉", now,
             [new("op", "root", "", "idle", null, "shared_rw"), new("fw", "worker", "", "idle", "op", "fork")],
             [], [new("res", "fw", "op", "report-done", "result", now)], [],
             new(1, 1, 1, 10, 1, 0, 0, 0, 0));
-        var forkFooter = string.Join("\n", new LabmenView([forkTeam], "fk", "fw").Render(110, 22).Rows.Select(r => r.Text));
-        Check(forkFooter.Contains("[P 发布]"), "Fork member exposes publish action in topology footer");
-        var resultInboxFooter = string.Join("\n", new LabmenView([forkTeam], "fk", "fw", "res", Inbox: true).Render(110, 22).Rows.Select(r => r.Text));
-        Check(!resultInboxFooter.Contains("[Enter 回复提问]"), "Non-ask result notice hides reply prompt in inbox footer");
+        var forkInspector = Text(new LabmenView([forkTeam], "fk", "fw").OpenInspector().Render(116, 22));
+        Check(forkInspector.Contains("[P 发布]") && forkInspector.Contains("[F 跟随]") && forkInspector.Contains("[T 插话]"),
+            "Fork member exposes publish + follow + steer actions in floating Inspector");
+        var nonForkInspector = Text(new LabmenView([forkTeam], "fk", "op").OpenInspector().Render(116, 22));
+        Check(!nonForkInspector.Contains("[P 发布]"), "Non-fork member hides publish action");
         var check = new TeamNotice("review", "host", "human", "核对验收与版本 g2", "publish_check", now, Refs: ["branch", "g1", "g2", "fw"]);
         var review = forkTeam with { Inbox = [check] };
         HashSet<(string Team, string Id)>? seen = null;
@@ -77,24 +81,8 @@ internal static class LabmenTests
             !LabmenView.UpdateNotices([review], ref seen), "Seed old results silently and notify once for new items");
         seen = null;
         Check(LabmenView.UpdateNotices([review], ref seen), "An unanswered publication check needs attention at startup");
-        var pending = new LabmenView([review], Inbox: true).PrepareAction(ConsoleKey.Enter, "op");
-        Check(pending.Pending == new TeamCommand("publish", "fk", "fw", Id: "review", VerifiedGeneration: "g2") &&
-            pending.Render(100, 18).Mouse!.LabmenHits!.Any(h => h.Action == "Y" && h.Confirmation == pending.Pending) &&
-            pending.Render(14, 4).Mouse!.LabmenHits!.All(h => h.Action != "Y"), "Review before publication, never attest a clipped prompt");
-        Check(pending.Refresh([review with { Inbox = [check with { Id = "replacement" }] }], "fk").Pending == null &&
-            (review with { Inbox = [] }).PublicationConfirmation(check) == null, "A replaced or withdrawn request cannot inherit confirmation");
-
-        var alert = new TeamNotice("watch", "host", "human", "collision", "conflict", now, Refs: ["path", "op", "fw"]);
-        var conflict = forkTeam with { Inbox = [alert] };
-        var item = new LabmenView([conflict], Inbox: true);
-        var confirm = item.PrepareAction(ConsoleKey.Enter, "op");
-        Check(Text(item.Render(100, 18)).Contains("解除冲突提示") && Text(confirm.Render(100, 18)).Contains("不会合并文件") &&
-            confirm.ConfirmedAction("op") == new TeamCommand("resolve_conflict", "fk", Id: "watch"),
-            "Acknowledge an exact conflict fact without changing the workspace");
-        Check(confirm.Refresh([conflict with { Inbox = [alert with { Id = "new" }] }], "fk").Pending == null &&
-            new LabmenView([conflict with { Inbox = [alert with { From = "fw" }] }], Inbox: true).InboxAction == null &&
-            new LabmenView([forkTeam], "fk", "fw").PrepareAction(ConsoleKey.A, "ordinary").Pending == null,
-            "A different fact or member text cannot inherit confirmation; an isolated member cannot attach a human session");
+        Check(new LabmenView([forkTeam], "fk", "fw").PrepareAction(ConsoleKey.A, "ordinary").Pending == null,
+            "An isolated fork member cannot attach a human session");
 
         var nested = team with
         {
@@ -109,11 +97,98 @@ internal static class LabmenTests
         Lifetime(team);
         HumanActions(team);
         Bill(team);
+        SidebarInbox(forkTeam, review, nested);
         Controller(nested);
         ResumeTeamFilteringFacts(team);
     }
 
     private static string Text(TerminalFrame frame) => string.Join('\n', frame.Rows.Select(r => r.Text));
+
+    private static void RibbonAndSettings(TeamSnapshot team)
+    {
+        var view = new LabmenView([team, team with { Id = "second", Inbox = [] }]);
+        var wide = view.Render(168, 22);
+        var wideRibbon = wide.Rows[0].Text;
+        Check(wideRibbon.Contains("[N 调集]") && wideRibbon.Contains("[收件箱 1]") && wideRibbon.Contains("[适应]") &&
+            wideRibbon.Contains("[E 展开]") && wideRibbon.Contains("[C 收起]") && wideRibbon.Contains("[⋯]"),
+            "Wide terminal renders all 5 semantic Ribbon groups expanded plus right options menu");
+
+        var medium = view.Render(112, 22);
+        var medRibbon = medium.Rows[0].Text;
+        Check(medRibbon.Contains("[N 调集]") && medRibbon.Contains("[收件箱 1]") &&
+            medRibbon.Contains("[视图▾]") && medRibbon.Contains("[层级▾]") && medRibbon.Contains("[⋯]"),
+            "Medium width folds Hierarchy (prio 1) and View (prio 2) first while keeping Collaborate & Navigate expanded");
+
+        var narrow = view.Render(64, 22);
+        var narrowRibbon = narrow.Rows[0].Text;
+        Check(narrowRibbon.Contains("[协作▾]") && narrowRibbon.Contains("[导航(1)▾]") &&
+            narrowRibbon.Contains("[视图▾]") && narrowRibbon.Contains("[层级▾]") && narrowRibbon.Contains("[⋯]"),
+            "Narrow width folds all 4 collapsible groups in priority order while keeping Team selector and [⋯]");
+
+        // Options dropdown menu & bottom placement & hidden restore pill.
+        var optMenu = view.Click("menu:options").Render(112, 22);
+        Check(Text(optMenu).Contains("位于顶部") && Text(optMenu).Contains("位于底部") && Text(optMenu).Contains("隐藏命令栏"),
+            "Clicking [⋯] opens command bar placement & hide options menu");
+
+        var bottomView = view.WithCommandBar(new(LabmenCommandBarPlacement.Bottom, false));
+        var bottomFrame = bottomView.Render(112, 22);
+        Check(bottomFrame.Rows[^1].Text.Contains("[N 调集]") && bottomFrame.Rows[^1].Text.Contains("[⋯]"),
+            "Bottom placement docks the Ribbon at the bottom row of the Labmen viewport");
+
+        var hiddenView = view.WithCommandBar(new(LabmenCommandBarPlacement.Top, true));
+        var hiddenFrame = hiddenView.Render(112, 22);
+        Check(!hiddenFrame.Rows[0].Text.Contains("[N 调集]") &&
+            hiddenFrame.Mouse!.LabmenHits!.Any(h => h.Action == "bar:show") &&
+            Text(hiddenFrame).Contains("[Ctrl+F1 工具栏]"),
+            "Hidden Ribbon exposes top-right Ctrl+F1 restore pill");
+
+        // Empty state card renders centered summon CTA.
+        var emptyText = Text(new LabmenView([]).Render(76, 14));
+        Check(emptyText.Contains("暂无活跃团队") && emptyText.Contains("[N 调集成员]"), "Empty state card offers direct summon CTA");
+
+        // Persistence round-trip of LabmenCommandBar setting.
+        var dir = Directory.CreateTempSubdirectory("fui-labmen-settings-");
+        try
+        {
+            var store = FuiSettingsStore.Load(dir.FullName);
+            store.Update(s => s with { LabmenCommandBar = new LabmenCommandBarSettings(LabmenCommandBarPlacement.Bottom, true).Serialize() });
+            var reloaded = FuiSettingsStore.Load(dir.FullName).Current;
+            Check(reloaded.LabmenCommandBar == "bottom-hidden" &&
+                LabmenCommandBarSettings.Parse(reloaded.LabmenCommandBar) == new LabmenCommandBarSettings(LabmenCommandBarPlacement.Bottom, true),
+                "FuiSettings persists LabmenCommandBar placement and hidden state cleanly");
+        }
+        finally
+        {
+            try { dir.Delete(recursive: true); } catch { }
+        }
+    }
+
+    private static void WorkspaceShell(LabmenView view, TeamSnapshot team)
+    {
+        var layout = new TerminalLayout();
+        var approval = new TuiView("p", "s", "m", "", [], "", 0, 0, "approve?", Labmen: view);
+        Check(layout.Arrange(approval, 100, 24).Mouse?.LabmenHits == null, "Approval takes precedence over Labmen");
+
+        var session = new Session("ordinary");
+        var ui = new TuiController(session, CancellationToken.None);
+        ui.ApplyLabmen(new(session, new("list"), new([team])));
+        // Open right sidebar to Inbox while Labmen is open.
+        ui.OpenLabmenInboxSidebar();
+        var frame = layout.Arrange(ui.View(), 124, 26);
+        var fullText = Text(frame);
+        Check(frame.Mouse?.LabmenHits?.Length > 0 && frame.Mouse?.RightSidebarWidth > 0 &&
+            frame.Mouse?.HeaderRow == 0 && fullText.Contains("拓扑") && fullText.Contains("收件箱"),
+            "Isomorphic workspace shell composes Header, Right Sidebar Inbox, and central Labmen canvas together");
+
+        // Clicking a Labmen node hits LabmenAction; clicking Right Sidebar body hits RightSidebarBody.
+        var nodeHit = frame.Mouse!.LabmenHits!.First(h => h.Action == "member:aa");
+        var nodeClick = MouseInput.HitTest(frame.Mouse, new(0, nodeHit.Start, nodeHit.Row, false, MouseWheel.None, false, true));
+        Check(nodeClick.Kind == MouseHitKind.LabmenAction && nodeClick.Action == "member:aa",
+            "Central Labmen clicks stay aligned with sidebar offset");
+        var rightClick = MouseInput.HitTest(frame.Mouse, new(0, frame.Mouse.RightSidebarStart + 2, 4, false, MouseWheel.None, false, true));
+        Check(rightClick.Kind == MouseHitKind.RightSidebarBody,
+            "Right sidebar clicks remain live while Labmen topology is open");
+    }
 
     private static void Canvas(TeamSnapshot team)
     {
@@ -125,27 +200,50 @@ internal static class LabmenTests
         Check(topology.Edges.Single(e => e.Kind == "peer") is { From: "bb", To: "ee" } &&
             topology.Edges.Any(e => e is { Kind: "wait", From: "bb", To: "aa" }),
             "Use shared projected links including implicit waits, collapsed endpoints and expiry");
+
         var frame = collapsed.Render(148, 28);
-        var graph = string.Join('\n', frame.Rows.Skip(3).Take(20).Select(r => r.Text));
-        Check(graph.Contains("▸ ×2") && graph.Contains("●1 !1") && !graph.Contains("检查者") &&
-            graph.Contains('╔') && graph.Contains('┌') && graph.Contains('▶') && graph.Contains('▲') &&
+        var graph = string.Join('\n', frame.Rows.Skip(2).Take(25).Select(r => r.Text));
+        Check(graph.Contains("[▸]") && graph.Contains("子团队 ×2 · 活跃 1 · ! 1") && !graph.Contains("检查者") &&
+            graph.Contains('┏') && graph.Contains('╭') && graph.Contains('▶') && graph.Contains('▲') &&
             graph.Contains('▼') && graph.Contains('W') && graph.Contains('P') && graph.Contains('I'),
-            "Orthogonal canvas draws real nodes, collapsed totals and distinct directed secondary links");
+            "App-aligned canvas draws rounded/selected cards, external fold toggle, subteam summary and directed edges");
+        Check(graph.Contains("┄W 等待"), "On-demand edge legend appears when wait/conflict edges exist");
+
+        var plainTeam = team with { Members = [team.Members[0], team.Members[1] with { WaitingFor = null }], Edges = [new("aa", "bb", "summon")] };
+        var plainText = Text(new LabmenView([plainTeam]).Render(120, 22));
+        Check(!plainText.Contains("┄W 等待") && !plainText.Contains("━! 冲突"),
+            "Edge legend stays hidden when there are no wait or conflict edges");
+
         var fold = frame.Mouse!.LabmenHits!.First(h => h.Action == "fold:bb");
         var click = MouseInput.HitTest(frame.Mouse, new(0, fold.Start, fold.Row, false, MouseWheel.None, false, true));
         var open = collapsed.Click(click.Action!);
         var expanded = open.Render(148, 28);
         Check(expanded.Rows.Any(r => r.Spans?.Any(s => s.Ink == Ink.Error && s.Text.Contains("检查者")) == true) &&
-            expanded.Rows.Any(r => r.Spans?.Any(s => s.Ink == Ink.Selection && s.Text.Contains("parser")) == true),
-            "Expand via hit test; keep the selection separate from an exceptional child");
+            expanded.Rows.Any(r => r.Spans?.Any(s => s.Ink == Ink.Header && s.Text.Contains("parser")) == true),
+            "Expand via hit test; keep the selected node accent separate from an exceptional child");
+
+        var expandAll = collapsed.ExpandAllSubteams();
+        Check(expandAll.Topology.Nodes.Length == 5, "ExpandAllSubteams reveals all nested subteams");
+        var collapseAll = expandAll.Move(1).CollapseAllSubteams();
+        Check(collapseAll.Topology.Nodes.Length == 3 && collapseAll.Member?.Id == "bb",
+            "CollapseAllSubteams folds nested subteams and lifts focus to ancestor");
+
         var deep = open.Move(1);
         var refreshed = deep.Refresh([team with { Members = [.. team.Members.Reverse()] }], team.Id);
         Check(refreshed.Member?.Id == "cc" && refreshed.Topology.Nodes.Any(n => n.Member.Id == "cc") &&
             refreshed.Click("fold:bb").Member?.Id == "bb" && collapsed.Topology.Nodes.Length == 3,
             "A reordered push retains focus and expansion without mutating earlier views");
+
         var implicitWait = team with { Members = [team.Members[0] with { WaitCall = "all" }, .. team.Members.Skip(1)] };
-        Check(Text(new LabmenView([implicitWait]).Render(148, 28)).Contains("等待 → parser"),
-            "Implicit wait-all shows active targets from the projection");
+        Check(Text(new LabmenView([implicitWait]).OpenInspector().Render(148, 28)).Contains("等待 → parser"),
+            "Implicit wait-all shows active targets in floating Inspector");
+
+        // Zoom levels 50% / 75% / 100% / 125% / 150% and FitZoom.
+        var zoomedOut = collapsed.ZoomBy(-1).ZoomBy(-1);
+        Check(zoomedOut.ZoomPercent == 50 && Text(zoomedOut.Render(120, 22)).Contains('«'),
+            "50% zoom renders compact 1-line pills");
+        var zoomedIn = collapsed.ZoomBy(1).ZoomBy(1);
+        Check(zoomedIn.ZoomPercent == 150 && zoomedIn.ZoomBy(1).ZoomPercent == 150, "Zoom clamps at 150%");
 
         var large = team with
         {
@@ -160,14 +258,16 @@ internal static class LabmenTests
         Check(Text(viewport).Contains("小地图") && !Text(frame).Contains("小地图") && jumped.Member?.Id == map.Action[4..] &&
             jumped.Render(96, 20).Mouse!.LabmenHits!.Any(h => h.Action == "member:" + jumped.Member!.Id),
             "Only overflowing graphs show an interactive map; selecting its marker moves the viewport");
+
         foreach (var width in new[] { 1, 2, 9, 17, 25, 38, 77, 112 })
         foreach (var height in new[] { 1, 4, 8, 12, 22 })
         {
-            var clipped = jumped.Render(width, height);
+            var clipped = jumped.OpenInspector().Render(width, height);
             Check(clipped.Rows.Length == height && clipped.Rows.All(r => !r.Text.Contains('\u001b') && TerminalText.Width(r.Text) < width),
-                "Clip in terminal cells; do not leak ANSI or write the wrap column");
+                $"Clip in terminal cells ({width}x{height}); do not leak ANSI or write the wrap column");
             Check(clipped.Mouse!.LabmenHits!.All(h => h.Row >= 0 && h.Row < height && h.Start >= 0 && h.Start < h.End &&
-                h.End <= TerminalText.Width(clipped.Rows[h.Row].Text)), "No mouse targets outside the painted raster");
+                h.End <= TerminalText.Width(clipped.Rows[h.Row].Text)),
+                $"No mouse targets outside the painted raster ({width}x{height})");
         }
     }
 
@@ -183,18 +283,14 @@ internal static class LabmenTests
             Members = [team.Members[0] with { Activity = "读取配置\u001b[2J", Result = "过往结果" }, team.Members[1]]
         };
         var view = new LabmenView([current]);
-        var frame = view.Render(112, 22);
-        Check(frame.Rows[1].Text.Contains(TeamPresentation.State(current)) &&
-            frame.Rows[1].Text.Contains(TeamPresentation.Lifetime(current.KeepAlive)) &&
-            frame.Rows[^4].Text.Contains("读取配置") && !frame.Rows[^4].Text.Contains("过往结果") && !Text(frame).Contains('\u001b'),
-            "Team state and policy are distinct from the member's current, sanitized activity");
+        var frame = view.Render(128, 22);
+        var full = Text(frame);
+        Check(frame.Rows[0].Text.Contains("存活·完成") && full.Contains("读取配置") && !full.Contains("过往结果") && !full.Contains('\u001b'),
+            "Ribbon lifetime and node 2nd-line activity render sanitized live activity, distinct from past result");
         var preview = view.Move(1) with { PreviewId = "aa" };
-        Check(preview.Render(112, 22).Rows[^4].Text.Contains("预览 · operator · 读取配置") && preview.Member?.Id == "bb",
-            "Hover reports the previewed member's activity without changing the action target");
-        var inbox = view.Click("inbox");
-        Check(inbox.Notice == report && inbox.Move(1).Notice == fact && inbox.Click("notice:private").Notice == report &&
-            Text(frame).Contains("收件箱 (2)") && !Text(frame).Contains("not-for-human"),
-            "Clicks, keyboard, counts and rendering use the same human inbox, including reports and deadlocks");
+        Check(preview.Render(128, 22).Rows[^1].Text.Contains("预览 · operator · 读取配置") && preview.Member?.Id == "bb",
+            "Hover reports the previewed member's activity in status strip without changing the action target");
+
         HashSet<(string Team, string Id)>? seen = null;
         Check(!LabmenView.UpdateNotices([current], ref seen) && seen?.Count == 2 &&
             !LabmenView.UpdateNotices([current with { Inbox = [report, fact] }], ref seen) &&
@@ -207,11 +303,11 @@ internal static class LabmenTests
     private static void Lifetime(TeamSnapshot team)
     {
         var other = team with { Id = "other" };
-        var view = new LabmenView([team, other], MemberId: "bb", Inbox: true);
+        var view = new LabmenView([team, other], MemberId: "bb");
         var picker = view.PrepareAction(ConsoleKey.L, null);
-        var options = picker.Render(108, 20);
+        var options = picker.Render(108, 22);
         Check(picker.LifetimeIndex == 0 && picker.PickLifetime(ConsoleKey.Enter).Pending == null &&
-            picker.PickLifetime(ConsoleKey.Escape) is { Inbox: true, EditingLifetime: false } &&
+            picker.PickLifetime(ConsoleKey.Escape) is { EditingLifetime: false } &&
             options.Mouse!.LabmenHits!.All(h => h.Action != "Y") && Text(options).Contains("5 分钟"),
             "Lifetime starts at the current policy, can be canceled and never submits a no-op");
         foreach (var (key, mode) in new[] { (ConsoleKey.D1, "auto"), (ConsoleKey.D2, "finish"),
@@ -220,7 +316,7 @@ internal static class LabmenTests
             var source = mode == "auto" ? team with { KeepAlive = "finish", Headless = true } : team;
             var review = new LabmenView([source]).PrepareAction(ConsoleKey.L, null).PickLifetime(key);
             var command = review.ConfirmedAction(null);
-            var frame = review.Render(108, 16);
+            var frame = review.Render(108, 20);
             Check(command == new TeamCommand("lifetime", team.Id, Body: mode) &&
                 Text(options).Contains(TeamPresentation.Lifetime(mode)) && Text(frame).Contains(team.Id) &&
                 Text(frame).Contains($"({source.KeepAlive}) →") && Text(frame).Contains($"({mode})") &&
@@ -250,22 +346,18 @@ internal static class LabmenTests
             attach.ConfirmedAction("changed") == null && attach.Move(-1).Pending == null &&
             attach.Refresh([team with { Members = [team.Members[0]] }], team.Id).Pending == null,
             "Only attach the same ordinary conversation to the explicitly selected operator");
-        Check(view.PrepareAction(ConsoleKey.A, "aa").Pending == null && view.PrepareAction(ConsoleKey.A, null).Pending == null &&
-            view.Click("inbox").PrepareAction(ConsoleKey.D, "standalone").Pending == null,
-            "Do not attach a member/observer or delete a team from its inbox");
+        Check(view.PrepareAction(ConsoleKey.A, "aa").Pending == null && view.PrepareAction(ConsoleKey.A, null).Pending == null,
+            "Do not attach an existing team member or observer session");
         var delete = view.PrepareAction(ConsoleKey.D, "standalone");
         var command = delete.ConfirmedAction("standalone");
         Check(command == new TeamCommand("delete", team.Id) && delete.Refresh([other], other.Id).Pending == null &&
             LabmenView.AfterCommand([team, other], command!, new([])).Single().Id == other.Id,
             "Delete targets the whole team only and an empty success response retires just that team");
-        var modal = delete.Render(100, 15).Mouse!.LabmenHits!;
+        var modal = delete.Render(100, 18).Mouse!.LabmenHits!;
         Check(modal.Any(h => h.Action == "Y" && ReferenceEquals(h.Confirmation, command)) &&
             modal.All(h => h.Action is "Y" or "Escape") &&
             delete.Render(12, 4).Mouse!.LabmenHits!.All(h => h.Action != "Y"),
             "Only a fully displayed confirmation accepts the target; no click-through to the graph");
-        var ask = team.Inbox[0] with { ReceiptId = "receipt-1" };
-        Check(new LabmenView([team with { Inbox = [ask] }]).ReplyCommand?.InReplyTo == "receipt-1",
-            "A routed human answer uses its durable delivery key");
     }
 
     private static void Bill(TeamSnapshot team)
@@ -280,73 +372,184 @@ internal static class LabmenTests
         var text = Text(open.Render(110, 22));
         Check(text.Contains("发布核验 7") && text.Contains("已核验发布 2") && text.Contains("离线校验通过") &&
             text.Contains("尚未满足") && text.Contains("? tokens") && !text.Contains("每次发布") && !text.Contains('\u001b'),
-            "Expanded bill shows verification and completion criteria without inventing token counts");
-        var scrolled = open.Scroll(100, 26, 6);
-        Check(scrolled.BillOffset > 0 && Text(scrolled.Render(26, 6)).Contains("离线校验通过") &&
-            scrolled.Scroll(-100, 26, 6).BillOffset == 0, "A narrow bill wraps and scrolls both ways");
+            "Floating Stats & Acceptance card shows verification and completion criteria without inventing token counts");
+        var scrolled = open.Scroll(100, 34, 10);
+        Check(scrolled.BillOffset > 0 && scrolled.Scroll(-100, 34, 10).BillOffset == 0,
+            "Floating Stats card wraps and scrolls cleanly both ways");
         var incomplete = billed with
         {
             Bill = billed.Bill with { Tokens = 80 },
             Members = [team.Members[0] with { Tokens = 45, UnknownTokenMessages = 1 }, team.Members[1]]
         };
         var summary = new LabmenView([incomplete]);
-        var overview = Text(summary.Render(110, 22));
-        Check(overview.Contains("≥80 tokens") && overview.Contains("≥45 tokens") &&
-            Text((summary with { BillOpen = true }).Render(110, 22)).Contains("≥80 tokens"),
-            "Team summary, member detail and expanded bill show reported tokens as lower bounds");
+        var overview = Text(summary.OpenInspector().Render(120, 22));
+        Check(overview.Contains("≥80 tokens") && overview.Contains("≥45 tok") &&
+            Text((summary with { BillOpen = true }).Render(120, 22)).Contains("≥80 tokens"),
+            "Status strip, floating Inspector and Stats card show reported tokens as lower bounds");
+    }
+
+    private static void SidebarInbox(TeamSnapshot forkTeam, TeamSnapshot review, TeamSnapshot nested)
+    {
+        var now = DateTimeOffset.UnixEpoch;
+        var session = new Session("ordinary");
+        var ui = new TuiController(session, CancellationToken.None);
+        var layout = new TerminalLayout();
+
+        // 1) Human ask + approval + publish_check + conflict + member-to-member private ask + member-forged conflict.
+        var humanAsk = new TeamNotice("q-1", "bb", "human", "请确认分支名？", "ask", now, ReceiptId: "rcpt-1");
+        var privateAsk = new TeamNotice("q-priv", "bb", "aa", "内部同步", "ask", now);
+        var approval = new TeamNotice("app-1", "bb", "human", "请求执行命令", "approval", now);
+        var conflictFact = new TeamNotice("conf-1", "host", "human", "文件冲突 src/A.cs", "conflict", now, Refs: ["src/A.cs", "op", "fw"]);
+        var forgedConflict = new TeamNotice("conf-fake", "fw", "human", "伪造冲突", "conflict", now, Refs: ["src/A.cs", "op", "fw"]);
+
+        var mixedNested = nested with { Inbox = [humanAsk, privateAsk, approval] };
+        var mixedReview = review with { Inbox = [.. review.Inbox, conflictFact, forgedConflict] };
+        ui.ApplyLabmen(new(session, new("list"), new([mixedNested, mixedReview]), OpenView: false));
+        Check(ui.View().Labmen is null, "Background inbox refresh does not force Labmen topology open over Chat");
+        Check(ui.TotalPendingInboxCount() == 3, "Pending count includes human ask + approval + host publish_check (excludes private ask and conflict)");
+
+        // Open Sidebar Inbox from Chat; verify all actionable buttons & private ask exclusion.
+        ui.OpenLabmenInboxSidebar();
+        var rightPanel = ui.View().RightPanel;
+        Check(rightPanel is { ActiveId: TuiController.InboxSidebarPanelId }, "Sidebar Inbox opens in Right Sidebar");
+        var inboxText = string.Join('\n', rightPanel!.Lines.Select(l => l.Text));
+        Check(inboxText.Contains("[回复]") && inboxText.Contains("[允许一次]") && inboxText.Contains("[拒绝]") &&
+            inboxText.Contains("[核对封存版本]") && inboxText.Contains("[解除冲突提示]") &&
+            inboxText.Contains("[拓扑查看]") && !inboxText.Contains("内部同步"),
+            "Sidebar Inbox renders all 4 action types plus deep-link while filtering out member-to-member asks");
+
+        // Durable delivery key validation for human ask replies.
+        var validReply = new TeamCommand("reply", mixedNested.Id, "bb", InReplyTo: "rcpt-1");
+        var staleReply = new TeamCommand("reply", mixedNested.Id, "bb", InReplyTo: "other-rcpt");
+        Check(ui.IsInboxReplyValid(validReply) && !ui.IsInboxReplyValid(staleReply),
+            "Sidebar Inbox validates durable delivery keys before submitting a reply");
+
+        // Two-step publish_check arm -> verify warning -> stale snapshot invalidates armed confirmation.
+        var frame = layout.Arrange(ui.View(), 124, 28);
+        ui.UpdateLayoutMetrics(124, frame.Mouse!.SidebarWidth, frame.Mouse.SidebarMaxScroll,
+            frame.Mouse.RightSidebarWidth, frame.Mouse.RightSidebarMaxScroll, frame);
+        var armPublishRow = frame.Mouse.RightSidebarBodyZones!
+            .First(kv => kv.Value.Any(z => z.Action.StartsWith("inbox:publish-arm:", StringComparison.Ordinal)));
+        var armPublishZone = armPublishRow.Value.First(z => z.Action.StartsWith("inbox:publish-arm:", StringComparison.Ordinal));
+        var clickArm = new MouseEvent(0, frame.Mouse.RightSidebarStart + armPublishZone.Start, armPublishRow.Key, false, MouseWheel.None, false, true);
+        ui.Mouse(clickArm, 24, 0, 0, MouseInput.HitTest(frame.Mouse, clickArm));
+        var armedText = string.Join('\n', ui.View().RightPanel!.Lines.Select(l => l.Text));
+        Check(armedText.Contains("[确认核验并发布]") && armedText.Contains("不会导出或推送"),
+            "Publish check requires explicit two-step verification before submission");
+
+        // Replacing the publish_check invalidates the armed state automatically.
+        var replacedReview = mixedReview with { Inbox = [conflictFact] };
+        ui.ApplyLabmen(new(session, new("list"), new([mixedNested, replacedReview]), OpenView: false));
+        var afterWithdraw = string.Join('\n', ui.View().RightPanel!.Lines.Select(l => l.Text));
+        Check(!afterWithdraw.Contains("[确认核验并发布]"),
+            "Withdrawn or replaced publication check immediately invalidates armed two-step confirmation");
+
+        // Deep-link from Sidebar Inbox into Topology: selects collapsed child 'cc', expands ancestors, opens Inspector!
+        ui.FocusLabmenMember(mixedNested.Id, "cc");
+        var focused = ui.View().Labmen;
+        Check(focused is { Team.Id: "first", Member.Id: "cc", InspectorOpen: true } &&
+            focused.Topology.Nodes.Any(n => n.Member.Id == "cc"),
+            "FocusLabmenMember opens topology on target team, expands collapsed ancestors, selects member, and opens Inspector");
     }
 
     private static void Controller(TeamSnapshot team)
     {
-        var session = new Session("ordinary");
-        var ui = new TuiController(session, CancellationToken.None);
-        void Key(ConsoleKey key) => ui.Key(new('\0', key, false, false, false), 20, 0);
-        ui.ApplyLabmen(new(session, new("list"), new([team])));
-        Key(ConsoleKey.DownArrow);
-        Key(ConsoleKey.Spacebar);
-        Check(ui.View().Labmen?.Topology.Nodes.Length == 5 && ui.LabmenConversationId == session.Id,
-            "Browsing or expanding a different member does not move the window hook");
-        var graph = ui.View().Labmen!.Render(128, 24);
-        ui.UpdateLayoutMetrics(128, 0, 0, lastFrame: graph);
-        var hover = graph.Mouse!.LabmenHits!.First(h => h.Action == "member:cc");
-        ui.Mouse(new(32, hover.Start, hover.Row, false, MouseWheel.None, true, false), 20, 0, 0, MouseHit.None);
-        Check(ui.View().Labmen is { PreviewId: "cc", Member.Id: "bb" }, "Drag preview never retargets an action");
-        Key(ConsoleKey.A); Key(ConsoleKey.A); Key(ConsoleKey.Y);
-        Check(ui.View().Labmen?.Pending is { Action: "attach", OtherId: "bb", MemberId: "ordinary" },
-            "Key repeats and a premature Y before the confirmation is painted cannot submit");
-        Key(ConsoleKey.Escape); Key(ConsoleKey.D);
-        Check(ui.View().Labmen?.Pending is { Action: "delete", MemberId: null }, "D arms whole-team deletion");
-        Key(ConsoleKey.Escape); Key(ConsoleKey.B);
-        Check(ui.View().Labmen is { BillOpen: true, Pending: null } && ui.LabmenConversationId == session.Id,
-            "Opening the bill cannot remove or acquire a hook");
-        Key(ConsoleKey.Escape); Key(ConsoleKey.Tab); Key(ConsoleKey.Enter);
-        Check(ui.View() is { Labmen: null, InlineEditHint: not null } && ui.LabmenConversationId == session.Id,
-            "Editing an inbox answer keeps the underlying live conversation attached");
-        var observer = new Session("");
-        var watch = new TuiController(observer, CancellationToken.None);
-        var other = team with { Id = "other" };
-        watch.ApplyLabmen(new(observer, new("list"), new([team, other])));
-        Check(watch.LabmenConversationId == null, "The projected operator is not an observer's conversation hook");
-        void Press(ConsoleKey key) => watch.Key(new('\0', key, false, false, false), 20, 0);
-        void Click(string action)
+        var dir = Directory.CreateTempSubdirectory("fui-labmen-ctrl-");
+        try
         {
-            var frame = watch.View().Labmen!.Render(110, 22);
-            watch.UpdateLayoutMetrics(110, 0, 0, lastFrame: frame);
-            var zone = frame.Mouse!.LabmenHits!.First(h => h.Action == action);
-            var mouse = new MouseEvent(0, zone.Start, zone.Row, false, MouseWheel.None, false, true);
-            watch.Mouse(mouse, 20, 0, 0, MouseInput.HitTest(frame.Mouse, mouse));
+            var settingsStore = FuiSettingsStore.Load(dir.FullName);
+            var session = new Session("ordinary");
+            var ui = new TuiController(session, CancellationToken.None, settings: settingsStore);
+            var layout = new TerminalLayout();
+            void Key(ConsoleKey key, ConsoleModifiers mods = 0) =>
+                ui.Key(new('\0', key, mods.HasFlag(ConsoleModifiers.Shift), mods.HasFlag(ConsoleModifiers.Alt), mods.HasFlag(ConsoleModifiers.Control)), 22, 0);
+
+            ui.ApplyLabmen(new(session, new("list"), new([team])));
+            Key(ConsoleKey.DownArrow);
+            Key(ConsoleKey.Spacebar);
+            Check(ui.View().Labmen?.Topology.Nodes.Length == 5 && ui.LabmenConversationId == session.Id,
+                "Browsing or expanding a different member does not move the window hook");
+
+            var frame = layout.Arrange(ui.View(), 128, 26);
+            ui.UpdateLayoutMetrics(128, frame.Mouse!.SidebarWidth, frame.Mouse.SidebarMaxScroll,
+                frame.Mouse.RightSidebarWidth, frame.Mouse.RightSidebarMaxScroll, frame);
+            var hover = frame.Mouse!.LabmenHits!.First(h => h.Action == "member:cc");
+            ui.Mouse(new(32, hover.Start, hover.Row, false, MouseWheel.None, true, false), 22, 0, 0, MouseHit.None);
+            Check(ui.View().Labmen is { PreviewId: "cc", Member.Id: "bb" }, "Drag preview never retargets an action");
+
+            // Enter opens floating Inspector; Esc closes Inspector first, second Esc returns to Chat.
+            Key(ConsoleKey.Enter);
+            Check(ui.View().Labmen is { InspectorOpen: true, Member.Id: "bb" }, "Enter opens floating Inspector when closed");
+            Key(ConsoleKey.Escape);
+            Check(ui.View().Labmen is { InspectorOpen: false, Member.Id: "bb" }, "First Esc closes Inspector while staying on topology");
+
+            // Ctrl+F1 hides & persists command bar; Ctrl+F1 again restores it.
+            Key(ConsoleKey.F1, ConsoleModifiers.Control);
+            Check(ui.View().Labmen is { BarHidden: true } && settingsStore.Current.LabmenCommandBar == "top-hidden",
+                "Ctrl+F1 hides topology Ribbon and persists setting");
+            Key(ConsoleKey.F1, ConsoleModifiers.Control);
+            Check(ui.View().Labmen is { BarHidden: false } && settingsStore.Current.LabmenCommandBar == "top",
+                "Second Ctrl+F1 restores topology Ribbon");
+
+            // Anti-stale confirmation gates.
+            Key(ConsoleKey.A); Key(ConsoleKey.A); Key(ConsoleKey.Y);
+            Check(ui.View().Labmen?.Pending is { Action: "attach", OtherId: "bb", MemberId: "ordinary" },
+                "Key repeats and a premature Y before the confirmation is painted cannot submit");
+            Key(ConsoleKey.Escape); Key(ConsoleKey.D);
+            Check(ui.View().Labmen?.Pending is { Action: "delete", MemberId: null }, "D arms whole-team deletion");
+            Key(ConsoleKey.Escape); Key(ConsoleKey.B);
+            Check(ui.View().Labmen is { BillOpen: true, Pending: null } && ui.LabmenConversationId == session.Id,
+                "Opening floating Stats card cannot remove or acquire a hook");
+
+            // Esc closes Bill; Tab opens Right Sidebar Inbox while keeping Labmen open!
+            Key(ConsoleKey.Escape);
+            Check(ui.View().Labmen is { BillOpen: false }, "Esc closes floating Stats card");
+            Key(ConsoleKey.Tab);
+            Check(ui.View().RightPanel is { ActiveId: TuiController.InboxSidebarPanelId, Focused: true } &&
+                ui.View().Labmen is not null,
+                "Tab from Labmen opens Right Sidebar Inbox without leaving Labmen");
+            // Enter on pending human ask inside Sidebar Inbox enters inline edit and preserves hook.
+            Key(ConsoleKey.Enter);
+            Check(ui.View().InlineEditHint is not null && ui.LabmenConversationId == session.Id,
+                "Replying to an inbox ask opens inline edit while keeping live conversation attached");
+            Key(ConsoleKey.Escape);
+
+            // F6 toggles back to Chat.
+            Key(ConsoleKey.F6);
+            Check(ui.View().Labmen is null, "F6 returns cleanly from Labmen topology to Chat");
+
+            var observer = new Session("");
+            var watch = new TuiController(observer, CancellationToken.None);
+            var other = team with { Id = "other" };
+            watch.ApplyLabmen(new(observer, new("list"), new([team, other])));
+            Check(watch.LabmenConversationId == null, "The projected operator is not an observer's conversation hook");
+            void Press(ConsoleKey key) => watch.Key(new('\0', key, false, false, false), 22, 0);
+            void Click(string action)
+            {
+                var f = layout.Arrange(watch.View(), 120, 24);
+                watch.UpdateLayoutMetrics(120, f.Mouse!.SidebarWidth, f.Mouse.SidebarMaxScroll,
+                    f.Mouse.RightSidebarWidth, f.Mouse.RightSidebarMaxScroll, f);
+                var zone = f.Mouse!.LabmenHits!.First(h => h.Action == action);
+                var mouse = new MouseEvent(0, zone.Start, zone.Row, false, MouseWheel.None, false, true);
+                watch.Mouse(mouse, 22, 0, 0, MouseInput.HitTest(f.Mouse, mouse));
+            }
+            Click("cmd:lifetime"); Click("D2"); Press(ConsoleKey.Y);
+            Check(watch.View().Labmen?.Pending == new TeamCommand("lifetime", team.Id, Body: "finish") && watch.LabmenConversationId == null,
+                "Mouse policy selection needs a painted confirmation, never an observer hook");
+            var paintedConfirm = layout.Arrange(watch.View(), 120, 24);
+            watch.UpdateLayoutMetrics(120, 0, 0, lastFrame: paintedConfirm);
+            Press(ConsoleKey.RightArrow); Press(ConsoleKey.L); Press(ConsoleKey.D2); Press(ConsoleKey.Y);
+            Check(watch.View().Labmen?.Pending == new TeamCommand("lifetime", other.Id, Body: "finish"),
+                "A previous team's displayed Y cannot confirm the new team's command");
+            watch.ApplyLabmen(new(observer, new("list"), new([other with { KeepAlive = "suspend" }])));
+            Press(ConsoleKey.Y);
+            Check(watch.View().Labmen is { EditingLifetime: false, Team.KeepAlive: "suspend" } && watch.LabmenConversationId == null,
+                "Manual refresh discards the old review and keeps observation read-only");
         }
-        Click("L"); Click("D2"); Press(ConsoleKey.Y);
-        Check(watch.View().Labmen?.Pending == new TeamCommand("lifetime", team.Id, Body: "finish") && watch.LabmenConversationId == null,
-            "Mouse policy selection needs a painted confirmation, never an observer hook");
-        watch.UpdateLayoutMetrics(110, 0, 0, lastFrame: watch.View().Labmen!.Render(110, 22));
-        Press(ConsoleKey.RightArrow); Press(ConsoleKey.L); Press(ConsoleKey.D2); Press(ConsoleKey.Y);
-        Check(watch.View().Labmen?.Pending == new TeamCommand("lifetime", other.Id, Body: "finish"),
-            "A previous team's displayed Y cannot confirm the new team's command");
-        watch.ApplyLabmen(new(observer, new("list"), new([other with { KeepAlive = "suspend" }])));
-        Press(ConsoleKey.Y);
-        Check(watch.View().Labmen is { EditingLifetime: false, Team.KeepAlive: "suspend" } && watch.LabmenConversationId == null,
-            "Manual refresh discards the old review and keeps observation read-only");
+        finally
+        {
+            try { dir.Delete(recursive: true); } catch { }
+        }
     }
 
     private static void ResumeTeamFilteringFacts(TeamSnapshot team)

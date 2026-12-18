@@ -772,6 +772,8 @@ internal sealed partial class TuiController
         var isLeft = side == FuiSidePanelSide.Left;
         var inPreview = isLeft ? _sidePanelTimelinePreview : _rightPanelTimelinePreview;
         var activeTabId = isLeft ? _sidePanelId : _rightPanelId;
+        if (!inPreview && HandleInboxSidebarKey(key, side))
+            return true;
         var maxPanelScroll = isLeft ? _lastSidebarMaxScroll : _lastRightSidebarMaxScroll;
         ref var panelScroll = ref (inPreview
             ? ref (isLeft ? ref _sidePanelPreviewScroll : ref _rightPanelPreviewScroll)
@@ -789,7 +791,7 @@ internal sealed partial class TuiController
                 }
                 _sidePanelFocused = false;
                 _rightPanelFocused = false;
-                _status = "焦点已返回聊天";
+                _status = VisibleLabmen is not null ? "焦点已返回拓扑" : "焦点已返回聊天";
                 Dirty = true;
                 return true;
             case ConsoleKey.LeftArrow:
@@ -1053,6 +1055,11 @@ internal sealed partial class TuiController
 
     private void RefreshActiveSidePanel(string panelId)
     {
+        if (string.Equals(panelId, InboxSidebarPanelId, StringComparison.OrdinalIgnoreCase))
+        {
+            ActivateInboxSidebarAction(InboxActionPrefix + "refresh");
+            return;
+        }
         if (string.Equals(panelId, "context", StringComparison.OrdinalIgnoreCase))
         {
             RefreshSidebarContext(force: true);
@@ -1202,6 +1209,7 @@ internal sealed partial class TuiController
     private FuiSidePanelView? BuildSidePanelView()
     {
         if (!_sidePanelOpen) return null;
+        EnsureInboxSidebarPanelRegistered();
         var tabs = BuildSidePanelTabs(_sidePanelId);
         var (lines, actions, zones) = _sidePanelTimelinePreview
             ? ((IReadOnlyList<ScreenRow>)[], (IReadOnlyList<string?>?)null, (IReadOnlyList<MouseZone[]?>?)null)
@@ -1224,6 +1232,7 @@ internal sealed partial class TuiController
     private FuiSidePanelView? BuildRightPanelView()
     {
         if (!_rightPanelOpen) return null;
+        EnsureInboxSidebarPanelRegistered();
         var tabs = BuildSidePanelTabs(_rightPanelId);
         var (lines, actions, zones) = _rightPanelTimelinePreview
             ? ((IReadOnlyList<ScreenRow>)[], (IReadOnlyList<string?>?)null, (IReadOnlyList<MouseZone[]?>?)null)

@@ -2,34 +2,95 @@ using FuFuCode.Core.Hosting;
 
 namespace FuFuCode.Fui;
 
+internal enum LabmenCommandBarPlacement { Top, Bottom }
+
+internal readonly record struct LabmenCommandBarSettings(LabmenCommandBarPlacement Placement, bool IsHidden)
+{
+    internal static readonly LabmenCommandBarSettings Default = new(LabmenCommandBarPlacement.Top, false);
+
+    internal string Serialize() =>
+        (Placement == LabmenCommandBarPlacement.Bottom ? "bottom" : "top") + (IsHidden ? "-hidden" : "");
+
+    internal static LabmenCommandBarSettings Parse(string? value) => new(
+        value?.StartsWith("bottom", StringComparison.OrdinalIgnoreCase) == true
+            ? LabmenCommandBarPlacement.Bottom
+            : LabmenCommandBarPlacement.Top,
+        value?.EndsWith("-hidden", StringComparison.OrdinalIgnoreCase) == true);
+
+    internal static string Normalize(string? value) => Parse(value).Serialize();
+}
+
+internal sealed record LabmenBranchState(
+    IReadOnlySet<string> Expanded,
+    string? SelectedId,
+    bool InspectorOpen);
+
 internal readonly record struct LabmenHit(int Row, int Start, int End, string Action, TeamCommand? Confirmation = null);
 
-internal sealed partial record LabmenView(TeamSnapshot[] Teams, string? TeamId = null, string? MemberId = null,
-    string? NoticeId = null, bool Inbox = false, bool ConfirmStop = false, string? Message = null,
-    int DetailOffset = 0)
+internal sealed partial record LabmenView(
+    TeamSnapshot[] Teams,
+    string? TeamId = null,
+    string? MemberId = null,
+    bool ConfirmStop = false,
+    string? Message = null)
 {
+    private static readonly int[] ZoomLevels = [50, 75, 100, 125, 150];
+    private static readonly string[] Lifetimes = ["auto", "finish", "suspend", "cancel"];
+
     internal TeamSnapshot? Team => Teams.FirstOrDefault(x => x.Id == TeamId) ?? Teams.FirstOrDefault();
     internal TeamMember? Member => Team?.Members.FirstOrDefault(x => x.Id == MemberId) ??
         Team?.Members.FirstOrDefault(x => x.OperatorId == null) ?? Team?.Members.FirstOrDefault();
-    private IEnumerable<TeamNotice> InboxItems => Team?.Inbox.Where(TeamPresentation.InInbox) ?? [];
-    internal TeamNotice? Notice => NoticeId == null ? InboxItems.FirstOrDefault() :
-        InboxItems.FirstOrDefault(x => x.DeliveryId == NoticeId) ?? InboxItems.FirstOrDefault();
+
     internal IReadOnlySet<string>? Expanded { get; init; }
+    internal IReadOnlyDictionary<string, LabmenBranchState>? Branches { get; init; }
+    internal bool InspectorOpen { get; init; }
+    internal int InspectorScroll { get; init; }
     internal string? PreviewId { get; init; }
     internal bool BillOpen { get; init; }
     internal int BillOffset { get; init; }
+    internal int ZoomPercent { get; init; } = 100;
+    internal LabmenCommandBarPlacement BarPlacement { get; init; } = LabmenCommandBarPlacement.Top;
+    internal bool BarHidden { get; init; }
+    internal string? OpenMenu { get; init; }
     internal TeamCommand? Pending { get; private init; }
     internal int? LifetimeIndex { get; private init; }
     internal bool EditingLifetime => LifetimeIndex != null || Pending?.Action == "lifetime";
-    private static readonly string[] Lifetimes = ["auto", "finish", "suspend", "cancel"];
+    private bool SuppressFocusExpansion { get; init; }
 
     internal TeamTopology Topology => Team is { } team
-        ? TeamTopology.Project(team, Expanded, Member?.Id) : new([], []);
+        ? TeamTopology.Project(team, Expanded, SuppressFocusExpansion ? null : Member?.Id)
+        : new([], []);
 
-    internal TeamCommand? ReplyCommand => Notice is { Delivery: "ask", To: "human" } question && Team is { } team
-        ? new("reply", team.Id, question.From, InReplyTo: question.DeliveryId) : null;
+    internal bool HasCollapsibleSubteams => Team is { } team &&
+        team.Members.Any(m => m.OperatorId is not null && team.Members.Any(c => c.OperatorId == m.Id));
 
-    internal TeamCommand? InboxAction => Team?.PublicationConfirmation(Notice) ?? Team?.ConflictResolution(Notice);
+    internal int PendingInboxCount => CountPendingInbox(Teams);
+
+    internal static bool IsPendingNotice(TeamSnapshot team, TeamNotice notice) =>
+        notice.To == "human" && (notice.Delivery is "ask" or "approval" || team.PublicationConfirmation(notice) is not null);
+
+    internal static int CountPendingInbox(IEnumerable<TeamSnapshot> teams) =>
+        teams.Sum(CountPendingForTeam);
+
+    internal static int CountPendingForTeam(TeamSnapshot team) =>
+        team.Inbox.Count(n => IsPendingNotice(team, n));
+
+    internal static int CountPendingForMember(TeamSnapshot team, string memberId) =>
+        team.Inbox.Count(n => IsPendingNotice(team, n) &&
+            (n.From == memberId || team.PublicationConfirmation(n)?.MemberId == memberId));
+
+    internal static TeamMember? InboxTarget(TeamSnapshot team, TeamNotice notice)
+    {
+        if (notice.From != "host") return team.Members.FirstOrDefault(m => m.Id == notice.From);
+        if (team.Members.FirstOrDefault(m => m.Id == notice.To) is { } recipient) return recipient;
+        if (team.PublicationConfirmation(notice) is { } check) return team.Members.FirstOrDefault(m => m.Id == check.MemberId);
+        if (notice.Delivery is "conflict" or "conflict_interrupted" && notice.Refs is { } refs)
+        {
+            foreach (var id in refs.Skip(1))
+                if (team.Members.FirstOrDefault(m => m.Id == id) is { } participant) return participant;
+        }
+        return team.Members.FirstOrDefault(m => m.OperatorId is null) ?? team.Members.FirstOrDefault();
+    }
 
     // Seed the history silently. Pending decisions still need attention on a fresh connection.
     internal static bool UpdateNotices(TeamSnapshot[] teams, ref HashSet<(string Team, string Id)>? previous)
@@ -58,32 +119,122 @@ internal sealed partial record LabmenView(TeamSnapshot[] Teams, string? TeamId =
             _ => MergeTeams(current, result.Teams)
         };
 
+    internal static string? AttachProblem(TeamSnapshot[] teams, string? conversationId, TeamMember? owner)
+    {
+        if (string.IsNullOrWhiteSpace(conversationId) || teams.Any(t => t.Members.Any(m => m.Id == conversationId)))
+            return "接入需要当前对话是尚未加入团队的普通会话。";
+        if (owner is null)
+            return "请先选中要担任操作者的成员。";
+        if (owner.ForkKey != null || owner.Workspace == "fork" || owner.Policy?.AllowAttach == false ||
+            owner.State == "ended" || (owner.OperatorId != null && owner.State == "canceled"))
+            return "所选成员不能接入新会话，请选择其他操作者。";
+        return null;
+    }
+
+    internal bool CanAttach(string? conversationId) =>
+        Team is not null && AttachProblem(Teams, conversationId, Member) is null;
+
+    internal LabmenView WithCommandBar(LabmenCommandBarSettings settings) =>
+        this with { BarPlacement = settings.Placement, BarHidden = settings.IsHidden, OpenMenu = null };
+
+    internal LabmenCommandBarSettings CommandBarSettings => new(BarPlacement, BarHidden);
+
     internal LabmenView Refresh(TeamSnapshot[] teams, string? focus)
     {
-        var sorted = teams.OrderByDescending(t => t.Updated).ToArray();
+        var sorted = teams.OrderByDescending(t => t.Updated).ThenBy(t => t.Id, StringComparer.Ordinal).ToArray();
         var previous = Team;
-        var next = new LabmenView(sorted, focus ?? previous?.Id);
-        if (previous == null || next.Team is not { } team || team.Id != previous.Id) return next;
-        next = this with { Teams = sorted, TeamId = team.Id, MemberId = Member?.Id, NoticeId = Notice?.DeliveryId };
+        var prunedBranches = PruneBranches(sorted, SaveCurrentBranch());
+        var targetId = focus ?? previous?.Id;
+        var target = sorted.FirstOrDefault(x => x.Id == targetId) ?? sorted.FirstOrDefault();
+
+        if (previous == null || target is null || target.Id != previous.Id)
+        {
+            var restored = target is not null && prunedBranches.TryGetValue(target.Id, out var saved) ? saved : null;
+            return new LabmenView(sorted, target?.Id, restored?.SelectedId)
+            {
+                Expanded = restored?.Expanded,
+                Branches = prunedBranches,
+                InspectorOpen = restored?.InspectorOpen ?? false,
+                ZoomPercent = ZoomPercent,
+                BarPlacement = BarPlacement,
+                BarHidden = BarHidden
+            };
+        }
+
+        var next = this with
+        {
+            Teams = sorted,
+            TeamId = target.Id,
+            MemberId = Member?.Id,
+            Branches = prunedBranches
+        };
         var sameMember = next.Member?.Id == Member?.Id;
         // Progress updates are harmless; a changed policy, origin or target needs a new review.
-        var rosterChanged = (EditingLifetime || Pending?.Action == "delete") && !team.Members.Select(m => m.Id)
+        var rosterChanged = (EditingLifetime || Pending?.Action == "delete") && !target.Members.Select(m => m.Id)
             .ToHashSet(StringComparer.Ordinal).SetEquals(previous.Members.Select(m => m.Id));
-        if (EditingLifetime && (rosterChanged || team.KeepAlive != previous.KeepAlive ||
-            team.Headless != previous.Headless || team.Goal != previous.Goal))
+        if (EditingLifetime && (rosterChanged || target.KeepAlive != previous.KeepAlive ||
+            target.Headless != previous.Headless || target.Goal != previous.Goal))
+        {
             next = next.ClearConfirmation() with { Message = "团队或存活策略已变更，未执行。按 L 重新选择。" };
+        }
+        var nextMemberId = next.Member?.Id;
+        var keptExpanded = Expanded is null
+            ? null
+            : Expanded.Where(id => target.Members.Any(m => m.Id == id)).ToHashSet(StringComparer.Ordinal);
         return next with
         {
-            MemberId = next.Member?.Id,
-            NoticeId = next.Notice?.DeliveryId,
+            MemberId = nextMemberId,
+            Expanded = keptExpanded,
             ConfirmStop = sameMember && ConfirmStop,
             Pending = rosterChanged ? null : next.ConfirmedAction(Pending?.MemberId),
-            PreviewId = team.Members.Any(m => m.Id == PreviewId) ? PreviewId : null,
-            DetailOffset = sameMember && next.Notice?.DeliveryId == Notice?.DeliveryId ? DetailOffset : 0
+            PreviewId = target.Members.Any(m => m.Id == PreviewId) ? PreviewId : null,
+            InspectorOpen = nextMemberId is not null && InspectorOpen,
+            InspectorScroll = sameMember ? InspectorScroll : 0
         };
     }
 
-    internal LabmenView ClearConfirmation() => this with { Pending = null, LifetimeIndex = null, ConfirmStop = false, PreviewId = null };
+    internal LabmenView ClearConfirmation() =>
+        this with { Pending = null, LifetimeIndex = null, ConfirmStop = false, PreviewId = null, OpenMenu = null };
+
+    internal LabmenView DismissTopOverlay(out bool closed)
+    {
+        if (Pending != null || LifetimeIndex != null)
+        {
+            closed = true;
+            return ClearConfirmation();
+        }
+        if (OpenMenu != null)
+        {
+            closed = true;
+            return this with { OpenMenu = null };
+        }
+        if (BillOpen)
+        {
+            closed = true;
+            return this with { BillOpen = false, BillOffset = 0 };
+        }
+        if (InspectorOpen)
+        {
+            closed = true;
+            return CloseInspector();
+        }
+        closed = false;
+        return this;
+    }
+
+    internal LabmenView OpenInspector()
+    {
+        if (Member is null) return this;
+        var next = ClearConfirmation() with { InspectorOpen = true, BillOpen = false, BillOffset = 0 };
+        return next.WithSavedBranch();
+    }
+
+    internal LabmenView CloseInspector()
+    {
+        if (!InspectorOpen) return this;
+        var next = this with { InspectorOpen = false, InspectorScroll = 0, ConfirmStop = false };
+        return next.WithSavedBranch();
+    }
 
     internal LabmenView PickLifetime(ConsoleKey key)
     {
@@ -109,17 +260,15 @@ internal sealed partial record LabmenView(TeamSnapshot[] Teams, string? TeamId =
     internal LabmenView PrepareAction(ConsoleKey key, string? conversationId)
     {
         var view = ClearConfirmation();
-        if (Team is not { } team || BillOpen) return view;
+        if (Team is not { } team) return view;
         if (key == ConsoleKey.L)
-            return view with { LifetimeIndex = Math.Max(0, Array.IndexOf(Lifetimes, team.KeepAlive)), Message = null };
-        if (Inbox) return key == ConsoleKey.Enter ? view with { Pending = InboxAction } : view;
-        if (key == ConsoleKey.D) return view with { Pending = new("delete", team.Id) };
-        if (key != ConsoleKey.A || Member is not { } owner) return view;
-        if (string.IsNullOrWhiteSpace(conversationId) || Teams.Any(t => t.Members.Any(m => m.Id == conversationId)))
-            return view with { Message = "接入需要当前对话是尚未加入团队的普通会话。" };
-        if (owner.ForkKey != null || owner.Workspace == "fork" || owner.Policy?.AllowAttach == false || owner.State == "ended" || owner.OperatorId != null && owner.State == "canceled")
-            return view with { Message = "所选成员不能接入新会话，请选择其他操作者。" };
-        return view with { Pending = new("attach", team.Id, MemberId: conversationId, OtherId: owner.Id) };
+            return view with { BillOpen = false, BillOffset = 0, LifetimeIndex = Math.Max(0, Array.IndexOf(Lifetimes, team.KeepAlive)), Message = null };
+        if (key == ConsoleKey.D)
+            return view with { BillOpen = false, BillOffset = 0, Pending = new("delete", team.Id), Message = null };
+        if (key != ConsoleKey.A) return view;
+        if (AttachProblem(Teams, conversationId, Member) is { } reason)
+            return view with { Message = reason };
+        return view with { BillOpen = false, BillOffset = 0, Pending = new("attach", team.Id, MemberId: conversationId, OtherId: Member!.Id), Message = null };
     }
 
     internal TeamCommand? ConfirmedAction(string? conversationId)
@@ -127,7 +276,6 @@ internal sealed partial record LabmenView(TeamSnapshot[] Teams, string? TeamId =
         if (Pending is not { } pending || Team is not { } team || team.Id != pending.TeamId) return null;
         if (pending.Action == "lifetime")
             return pending.Body is { } mode && mode != team.KeepAlive && Lifetimes.Contains(mode) ? pending : null;
-        if (pending.Action is "publish" or "resolve_conflict") return Inbox && InboxAction == pending ? pending : null;
         var key = pending.Action == "attach" ? ConsoleKey.A : ConsoleKey.D;
         return PrepareAction(key, conversationId).Pending == pending ? pending : null;
     }
@@ -139,45 +287,212 @@ internal sealed partial record LabmenView(TeamSnapshot[] Teams, string? TeamId =
             var ids = values.ToArray();
             return ids.Length == 0 ? null : ids[Math.Clamp(Array.IndexOf(ids, value) + delta, 0, ids.Length - 1)];
         }
-        if (teams) return new(Teams, Next(Teams.Select(x => x.Id), Team?.Id, delta));
+        if (teams)
+        {
+            var nextTeam = Next(Teams.Select(x => x.Id), Team?.Id, delta);
+            return nextTeam is null || nextTeam == Team?.Id ? ClearConfirmation() : SwitchTeam(nextTeam);
+        }
         if (Team == null) return this;
-        var view = ClearConfirmation() with { DetailOffset = 0 };
-        if (Inbox) return view with { NoticeId = Next(InboxItems.Select(x => x.DeliveryId), Notice?.DeliveryId, delta) };
-        var topology = Topology;
-        return view.SelectMember(topology, Next(topology.Nodes.Select(n => n.Member.Id), Member?.Id, delta));
+        var view = ClearConfirmation() with { InspectorScroll = 0, SuppressFocusExpansion = false };
+        var topology = view.Topology;
+        return view.SelectMember(topology, Next(topology.Nodes.Select(n => n.Member.Id), Member?.Id, delta), openInspector: null);
+    }
+
+    internal LabmenView SwitchTeam(string teamId)
+    {
+        var target = Teams.FirstOrDefault(t => t.Id == teamId);
+        if (target is null) return this;
+        var savedBranches = SaveCurrentBranch();
+        var restored = savedBranches.TryGetValue(target.Id, out var state) ? state : null;
+        return new LabmenView(Teams, target.Id, restored?.SelectedId)
+        {
+            Expanded = restored?.Expanded,
+            Branches = savedBranches,
+            InspectorOpen = restored?.InspectorOpen ?? false,
+            ZoomPercent = ZoomPercent,
+            BarPlacement = BarPlacement,
+            BarHidden = BarHidden
+        };
+    }
+
+    internal LabmenView FocusMember(string teamId, string memberId, bool openInspector = true)
+    {
+        var targetTeam = Teams.FirstOrDefault(t => t.Id == teamId);
+        if (targetTeam is null) return this with { Message = "目标团队已不可用，请刷新侧栏收件箱。" };
+        var switched = Team?.Id == targetTeam.Id ? ClearConfirmation() : SwitchTeam(targetTeam.Id);
+        var byId = targetTeam.Members.ToDictionary(m => m.Id, StringComparer.Ordinal);
+        if (!byId.ContainsKey(memberId))
+            return switched with { BillOpen = false, BillOffset = 0, OpenMenu = null };
+
+        var expanded = new HashSet<string>(switched.Expanded ?? Enumerable.Empty<string>(), StringComparer.Ordinal);
+        var cur = byId[memberId].OperatorId;
+        var guard = targetTeam.Members.Length + 1;
+        while (cur is not null && byId.TryGetValue(cur, out var parent) && guard-- > 0)
+        {
+            if (parent.OperatorId is not null) expanded.Add(parent.Id);
+            cur = parent.OperatorId;
+        }
+        return (switched with
+        {
+            MemberId = memberId,
+            Expanded = expanded,
+            InspectorOpen = openInspector,
+            InspectorScroll = 0,
+            BillOpen = false,
+            BillOffset = 0,
+            OpenMenu = null,
+            SuppressFocusExpansion = false,
+            Message = null
+        }).WithSavedBranch();
+    }
+
+    internal LabmenView ExpandAllSubteams()
+    {
+        if (Team is not { } team) return this;
+        var operators = team.Members.Where(m => m.OperatorId is not null).Select(m => m.OperatorId!).ToHashSet(StringComparer.Ordinal);
+        var expanded = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var member in team.Members)
+            if (member.OperatorId is not null && operators.Contains(member.Id))
+                expanded.Add(member.Id);
+        return (ClearConfirmation() with { Expanded = expanded, SuppressFocusExpansion = false }).WithSavedBranch();
+    }
+
+    internal LabmenView CollapseAllSubteams()
+    {
+        if (Team is not { } team) return this;
+        var byId = team.Members.ToDictionary(m => m.Id, StringComparer.Ordinal);
+        var anchor = Member?.Id;
+        while (anchor is not null && byId.TryGetValue(anchor, out var current) && current.OperatorId is { } parentId &&
+               byId.TryGetValue(parentId, out var parent) && parent.OperatorId is not null)
+        {
+            anchor = parentId;
+        }
+        return (ClearConfirmation() with
+        {
+            Expanded = new HashSet<string>(StringComparer.Ordinal),
+            MemberId = anchor ?? Member?.Id,
+            InspectorScroll = anchor == Member?.Id ? InspectorScroll : 0,
+            SuppressFocusExpansion = true
+        }).WithSavedBranch();
+    }
+
+    internal LabmenView ZoomBy(int step)
+    {
+        var idx = Array.IndexOf(ZoomLevels, ZoomPercent);
+        if (idx < 0) idx = 2; // 100%
+        var next = ZoomLevels[Math.Clamp(idx + step, 0, ZoomLevels.Length - 1)];
+        return this with { ZoomPercent = next, OpenMenu = null };
+    }
+
+    internal LabmenView FitZoom(int canvasCols, int canvasRows)
+    {
+        if (Team is null) return this with { ZoomPercent = 100, OpenMenu = null };
+        var graph = Topology;
+        // Try largest zoom <= 100% that fits cleanly inside the canvas; fall back to 50%.
+        foreach (var candidate in new[] { 100, 75, 50 })
+        {
+            if (LabmenCanvas.FitsInViewport(graph, canvasCols, canvasRows, candidate))
+                return this with { ZoomPercent = candidate, OpenMenu = null };
+        }
+        return this with { ZoomPercent = 50, OpenMenu = null };
     }
 
     // Retain ancestors revealed by focusId when navigation leaves a deep selection. Never mutate a prior frame.
-    private LabmenView SelectMember(TeamTopology topology, string? id, bool toggle = false)
+    private LabmenView SelectMember(TeamTopology topology, string? id, bool toggle = false, bool? openInspector = null)
     {
         var node = topology.Nodes.FirstOrDefault(n => n.Member.Id == id);
         if (node == null) return this;
         var expanded = new HashSet<string>(Expanded ?? Enumerable.Empty<string>(), StringComparer.Ordinal);
         foreach (var parent in topology.Nodes.Where(n => n is { Column: > 0, Descendants: > 0, Collapsed: false }))
             expanded.Add(parent.Member.Id);
+        var collapsing = false;
         if (toggle && node is { Column: > 0, Descendants: > 0 })
         {
             if (node.Collapsed) expanded.Add(node.Member.Id);
-            else expanded.Remove(node.Member.Id);
+            else
+            {
+                expanded.Remove(node.Member.Id);
+                collapsing = true;
+            }
         }
-        return ClearConfirmation() with { MemberId = node.Member.Id, Expanded = expanded, Inbox = false, DetailOffset = 0 };
+        var nextInspector = openInspector ?? InspectorOpen;
+        var sameMember = node.Member.Id == Member?.Id;
+        var next = ClearConfirmation() with
+        {
+            MemberId = node.Member.Id,
+            Expanded = expanded,
+            InspectorOpen = nextInspector,
+            InspectorScroll = sameMember ? InspectorScroll : 0,
+            SuppressFocusExpansion = collapsing
+        };
+        return next.WithSavedBranch();
     }
 
     internal LabmenView Click(string action)
     {
-        if (Pending != null || LifetimeIndex != null || BillOpen) return this;
-        if (action is "inbox" or "graph")
-            return ClearConfirmation() with { Inbox = action == "inbox", DetailOffset = 0 };
+        if (Pending != null || LifetimeIndex != null) return this;
+        if (action == "canvas-blank")
+            return (this with { OpenMenu = null, BillOpen = false, BillOffset = 0, InspectorOpen = false, InspectorScroll = 0 }).WithSavedBranch();
+        if (action == "inspector:close")
+            return CloseInspector();
+        if (action == "bill:close")
+            return this with { BillOpen = false, BillOffset = 0 };
+        if (action == "menu:close")
+            return this with { OpenMenu = null };
+        if (action.StartsWith("menu:", StringComparison.Ordinal))
+        {
+            var menuId = action["menu:".Length..];
+            return this with { OpenMenu = string.Equals(OpenMenu, menuId, StringComparison.Ordinal) ? null : menuId };
+        }
+        if (action == "team:prev")
+            return Move(-1, teams: true);
+        if (action == "team:next")
+            return Move(1, teams: true);
+        if (action.StartsWith("team:", StringComparison.Ordinal))
+            return SwitchTeam(action["team:".Length..]);
+
         var split = action.IndexOf(':');
         if (split < 0) return this;
         var id = action[(split + 1)..];
         return action[..split] switch
         {
-            "member" or "map" => SelectMember(Topology, id),
-            "fold" => SelectMember(Topology, id, toggle: true),
-            "notice" when InboxItems.Any(n => n.DeliveryId == id) =>
-                ClearConfirmation() with { NoticeId = id, Inbox = true, DetailOffset = 0 },
+            "member" => SelectMember(Topology, id, openInspector: true),
+            "map" => SelectMember(Topology, id, openInspector: null),
+            "fold" => SelectMember(Topology, id, toggle: true, openInspector: null),
             _ => this
         };
+    }
+
+    private Dictionary<string, LabmenBranchState> SaveCurrentBranch()
+    {
+        var dict = Branches is null
+            ? new Dictionary<string, LabmenBranchState>(StringComparer.Ordinal)
+            : new Dictionary<string, LabmenBranchState>(Branches, StringComparer.Ordinal);
+        if (Team is { } team)
+        {
+            var expanded = Expanded is null
+                ? new HashSet<string>(StringComparer.Ordinal)
+                : new HashSet<string>(Expanded, StringComparer.Ordinal);
+            dict[team.Id] = new(expanded, Member?.Id, InspectorOpen);
+        }
+        return dict;
+    }
+
+    private LabmenView WithSavedBranch() => this with { Branches = SaveCurrentBranch() };
+
+    private static Dictionary<string, LabmenBranchState> PruneBranches(
+        TeamSnapshot[] teams,
+        Dictionary<string, LabmenBranchState> source)
+    {
+        var result = new Dictionary<string, LabmenBranchState>(StringComparer.Ordinal);
+        foreach (var team in teams)
+        {
+            if (!source.TryGetValue(team.Id, out var state)) continue;
+            var memberIds = team.Members.Select(m => m.Id).ToHashSet(StringComparer.Ordinal);
+            var keptExpanded = state.Expanded.Where(memberIds.Contains).ToHashSet(StringComparer.Ordinal);
+            var keptSel = state.SelectedId is not null && memberIds.Contains(state.SelectedId) ? state.SelectedId : null;
+            result[team.Id] = new(keptExpanded, keptSel, keptSel is not null && state.InspectorOpen);
+        }
+        return result;
     }
 }

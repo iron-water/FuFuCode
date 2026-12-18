@@ -109,6 +109,8 @@ internal sealed partial class TuiController
 
     private string? ResolveSidePanelBadge(SidebarPanelDescriptor descriptor)
     {
+        if (string.Equals(descriptor.Id, InboxSidebarPanelId, StringComparison.OrdinalIgnoreCase))
+            return ResolveInboxSidebarBadge();
         if (descriptor.Source == SidebarPanelSource.LocalExtension &&
             TryFindLocalExtensionPanel(descriptor.Id) is { } local)
         {
@@ -127,6 +129,11 @@ internal sealed partial class TuiController
     private (IReadOnlyList<ScreenRow> Lines, IReadOnlyList<string?> Actions, IReadOnlyList<MouseZone[]?>? Zones)
         BuildSidePanelLines(string id)
     {
+        if (string.Equals(id, InboxSidebarPanelId, StringComparison.OrdinalIgnoreCase))
+        {
+            var (inboxLines, inboxActions, inboxZones) = BuildInboxSidebarLines();
+            return (inboxLines, inboxActions, inboxZones);
+        }
         var desc = SidebarRegistry.Find(id);
         if (desc is null)
             return ([new("该侧栏面板当前未启用。", Ink.Quiet), new("可在 /extensions 中启用对应侧栏扩展。", Ink.Quiet)],

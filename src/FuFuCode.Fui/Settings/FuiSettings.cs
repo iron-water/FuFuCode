@@ -120,6 +120,7 @@ internal sealed record FuiSettings
     public double RightPanelRatio { get; init; } = FuiSidePanelCatalog.DefaultRightRatio;
     public bool RightPanelTimeline { get; init; } = true;
     public IReadOnlyList<string> HiddenSidePanelTabs { get; init; } = [];
+    public string LabmenCommandBar { get; init; } = "top";
     private string _autoTitleMode = "first";
     public string AutoTitleMode { get => _autoTitleMode; init => _autoTitleMode = value; }
     // Legacy bool compatibility: true => "first", false => "off".
@@ -488,6 +489,7 @@ internal sealed class FuiSettingsStore
             RightPanelRatio = ReadDouble(root, "rightPanelRatio", FuiSidePanelCatalog.DefaultRightRatio),
             RightPanelTimeline = ReadBool(root, "rightPanelTimeline", true),
             HiddenSidePanelTabs = hiddenSidePanelTabs,
+            LabmenCommandBar = LabmenCommandBarSettings.Normalize(ReadString(root, "labmenCommandBar", "top")),
             AutoTitleMode = autoTitleMode,
             AutoTitleInterval = autoTitleInterval,
             TitleModel = ReadString(root, "titleModel", ""),
@@ -517,7 +519,7 @@ internal sealed class FuiSettingsStore
         "largePasteLines", "maxDraftRows", "emojiAutocomplete", "vimMode", "composerShape",
         "showWelcome", "enterScheme", "sidePanelOpen", "sidePanelId", "sidePanelRatio",
         "sidePanelTimeline", "rightPanelOpen", "rightPanelId", "rightPanelRatio",
-        "rightPanelTimeline", "hiddenSidePanelTabs", "autoTitle", "autoTitleMode", "autoTitleInterval", "titleModel", "exitWhileRunning", "mathSyntax", "inlineMathMode",
+        "rightPanelTimeline", "hiddenSidePanelTabs", "labmenCommandBar", "autoTitle", "autoTitleMode", "autoTitleInterval", "titleModel", "exitWhileRunning", "mathSyntax", "inlineMathMode",
         "mathColorMode", "mathScale", "mathBrightness", "tikzRenderer", "graphicsMode",
         "terminalProgress", "keyboardProtocol",
         "markdownTypographer", "markdownNumberedHeadings", "markdownCodeLineNumbers", "keybindings"
@@ -613,6 +615,7 @@ internal sealed class FuiSettingsStore
             RightPanelRatio = Math.Clamp(double.IsFinite(settings.RightPanelRatio) ? settings.RightPanelRatio : FuiSidePanelCatalog.DefaultRightRatio,
                 FuiSidePanelCatalog.MinRatio, FuiSidePanelCatalog.MaxRatio),
             HiddenSidePanelTabs = hiddenTabs,
+            LabmenCommandBar = LabmenCommandBarSettings.Normalize(settings.LabmenCommandBar),
             AutoTitleMode = normalizedAutoTitleMode,
             AutoTitleInterval = Math.Clamp(settings.AutoTitleInterval, 1, 20),
             TitleModel = (settings.TitleModel ?? "").Trim(),
@@ -672,6 +675,7 @@ internal sealed class FuiSettingsStore
             writer.WriteString("rightPanelId", settings.RightPanelId);
             writer.WriteNumber("rightPanelRatio", Math.Round(settings.RightPanelRatio, 3));
             writer.WriteBoolean("rightPanelTimeline", settings.RightPanelTimeline);
+            writer.WriteString("labmenCommandBar", LabmenCommandBarSettings.Normalize(settings.LabmenCommandBar));
             writer.WriteStartArray("hiddenSidePanelTabs");
             foreach (var tab in settings.HiddenSidePanelTabs) writer.WriteStringValue(tab);
             writer.WriteEndArray();

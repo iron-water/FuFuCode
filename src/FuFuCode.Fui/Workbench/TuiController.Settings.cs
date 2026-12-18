@@ -472,17 +472,7 @@ internal sealed partial class TuiController
         switch (edit.Kind)
         {
             case "labmen" when _labmenEdit is { } command:
-                if (raw.Length == 0 || _job is not null) return;
-                if (command.Action == "reply" && _labmen?.ReplyCommand != command)
-                {
-                    _status = "问题已失效或已答复，未发送。按 Esc 返回收件箱。";
-                    Dirty = true;
-                    return;
-                }
-                _inlineEdit = null;
-                _composer.ImportDraft(edit.SavedDraft);
-                _labmenEdit = null;
-                RequestLabmen(command.Action == "summon" ? command with { Goal = raw } : command with { Body = raw });
+                SubmitLabmenInlineEdit(edit, raw, command);
                 return;
             case "setting" when edit.SettingKey is { } key && FuiSettingCatalog.Find(key) is { } definition:
                 try

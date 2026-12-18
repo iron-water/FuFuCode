@@ -79,7 +79,8 @@ internal enum MouseHitKind
     TimelinePagePrev,
     TimelinePageNext,
     SidebarCloseLeft,
-    SidebarCloseRight
+    SidebarCloseRight,
+    LabmenAction
 }
 
 internal readonly record struct MouseHit(MouseHitKind Kind, int Index = -1, string? Action = null, int Extra = -1)
@@ -254,14 +255,6 @@ internal static class MouseInput
     {
         if (regions is null || !mouse.LeftClick || mouse.Release || mouse.Motion ||
             mouse.Column < 0 || mouse.Row < 0) return MouseHit.None;
-
-        if (regions.LabmenHits is { } targets)
-        {
-            foreach (var target in targets)
-                if (target.Row == mouse.Row && mouse.Column >= target.Start && mouse.Column < target.End)
-                    return new(MouseHitKind.HeaderAction, Action: target.Action);
-            return MouseHit.None;
-        }
 
         // 1. Draggable dividers take priority.
         if (regions.LeftDividerColumn >= 0 && mouse.Column == regions.LeftDividerColumn)
@@ -495,6 +488,23 @@ internal static class MouseInput
                 }
                 // Header, border, footer, and split-picker right detail pane remain non-clickable.
                 return MouseHit.None;
+            }
+        }
+
+        if (regions.LabmenHits is { } labmenTargets)
+        {
+            foreach (var target in labmenTargets)
+                if (target.Row == mouse.Row && mouse.Column >= target.Start && mouse.Column < target.End)
+                    return new(MouseHitKind.LabmenAction, Action: target.Action);
+            var inComposer = regions.ComposerTop >= 0 && regions.ComposerRows > 0 &&
+                regions.ComposerLines is not null && regions.ComposerStarts is not null &&
+                mouse.Row >= regions.ComposerTop && mouse.Row < regions.ComposerTop + regions.ComposerRows;
+            if (!inComposer)
+            {
+                return regions.TranscriptTopRow >= 0 && mouse.Row >= regions.TranscriptTopRow &&
+                    mouse.Row <= regions.TranscriptBottomRow
+                    ? new(MouseHitKind.ChatArea)
+                    : MouseHit.None;
             }
         }
 

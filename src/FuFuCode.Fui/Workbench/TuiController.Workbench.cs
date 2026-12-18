@@ -459,6 +459,7 @@ internal sealed partial class TuiController
             _pendingSubmitAfterPaste = null;
             ClosePicker();
             if (done.Id == "team") _labmen = null;
+            else if (done.Id == "team-bg") _inboxStatusError = ex.GetBaseException().Message;
             if (done.PreemptedByApproval) AppendLine("error", ex.GetBaseException().Message);
             else Error(ex.GetBaseException().Message);
         }
