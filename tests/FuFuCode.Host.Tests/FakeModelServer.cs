@@ -12,7 +12,7 @@ namespace FuFuCode.Host.Tests;
 /// </summary>
 internal sealed class FakeModelServer : IAsyncDisposable
 {
-    private readonly HttpListener _listener = new();
+    private readonly HttpListener _listener;
     private readonly CancellationTokenSource _stop = new();
     private readonly Task _loop;
     private int _requests;
@@ -20,9 +20,23 @@ internal sealed class FakeModelServer : IAsyncDisposable
 
     public FakeModelServer()
     {
-        Port = FreePort();
-        _listener.Prefixes.Add($"http://127.0.0.1:{Port}/");
-        _listener.Start();
+        for (var attempt = 0; ; attempt++)
+        {
+            var candidatePort = FreePort();
+            var candidate = new HttpListener();
+            candidate.Prefixes.Add($"http://127.0.0.1:{candidatePort}/");
+            try
+            {
+                candidate.Start();
+                _listener = candidate;
+                Port = candidatePort;
+                break;
+            }
+            catch (HttpListenerException) when (attempt < 15)
+            {
+                candidate.Close();
+            }
+        }
         _loop = Task.Run(LoopAsync);
     }
 

@@ -426,9 +426,21 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
             !string.Equals(Path.GetFullPath(path), Path.GetFullPath(record.FilePath), comparison) &&
             !relocatedMatch)
             throw new InvalidDataException("FUMO 会话历史路径无效。");
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
-            64 * 1024, FileOptions.SequentialScan);
-        return KernelEventLog.InspectSummary(stream).MessageCount != 0;
+        // On Linux, KernelEventLog takes an exclusive flock (FileShare.None) briefly while appending;
+        // retry transient sharing violations so reopening an active streaming session succeeds cleanly.
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
+                    64 * 1024, FileOptions.SequentialScan);
+                return KernelEventLog.InspectSummary(stream).MessageCount != 0;
+            }
+            catch (IOException) when (attempt < 20)
+            {
+                Thread.Sleep(15);
+            }
+        }
     }
 
     // ── 发送、队列与停止 ──────────────────────────────────────────
