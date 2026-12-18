@@ -1,5 +1,5 @@
 import { useState } from "preact/hooks";
-import type { ShortcutWorkflow, TabAttachMode, TabBrief } from "../shared/protocol";
+import type { ShortcutWorkflow, TabAttachMode, TabBrief } from "./protocol";
 
 export interface DraftImage { id: string; dataUrl: string; mimeType: string; caption?: string; }
 
@@ -12,17 +12,17 @@ export function Composer(p: {
   tabMode: TabAttachMode; onTabMode: (m: TabAttachMode) => void;
   tabs: TabBrief[]; pinnedTabId: number | null; onPinTab: (id: number | null) => void;
   multiTabIds: number[]; onToggleMulti: (id: number) => void;
-  tabOwner: string | null; sessionKey: string; onTakeOver: (tabId: number) => void;
+  targetTab?: TabBrief; sessionKey?: string; onTakeOver: (tabId: number) => void;
   debuggerOn: boolean; shortcuts: ShortcutWorkflow[];
   onSend: (o: { steer?: boolean; followUp?: boolean }) => void; onSaveDraft: () => void;
   onStop: () => void; onDequeue: () => void;
   onModel: (prov: string, id: string) => void; onThinking: (l: string) => void; onMode: (m: string) => void;
-  onCompact: () => void; onInspect: () => void; onCapture: () => void; onCollectMd: () => void;
+  onCompact: () => void; onInspect: () => void; onCapture: () => void; onCollectMd: (selection?: boolean) => void;
   onToggleDbg: () => void; onSendDbg: () => void; onOpenTeach: () => void; onRunShortcut: (sc: ShortcutWorkflow) => void;
 }) {
   const [showTabs, setShowTabs] = useState(false);
   const [showSlash, setShowSlash] = useState(false);
-  const activeTab = p.tabs.find((t) => t.active);
+  const activeTab = p.targetTab;
 
   const readFiles = (files: FileList | null) => {
     if (!files) return;
@@ -36,8 +36,8 @@ export function Composer(p: {
 
   return (
     <div className="composer" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); readFiles(e.dataTransfer?.files ?? null); }}>
-      {activeTab && p.tabOwner && p.tabOwner !== p.sessionKey && (
-        <div className="banner-warn"><span>此标签页正被会话 ({p.tabOwner}) 占用</span><button className="btn-ghost" onClick={() => p.onTakeOver(activeTab.tabId)}>接管</button></div>
+      {activeTab?.inChatKey && p.sessionKey && activeTab.inChatKey !== p.sessionKey && (
+        <div className="banner-warn"><span>此标签页正被会话 ({activeTab.inChatKey}) 占用</span><button className="btn-ghost" onClick={() => p.onTakeOver(activeTab.tabId)}>接管</button></div>
       )}
 
       <div className="chip-row" style={{ fontSize: 11.5 }}>
@@ -58,7 +58,8 @@ export function Composer(p: {
       <div className="chip-row">
         <button className="btn-ghost" onClick={p.onInspect}>⌖ 拾取</button>
         <button className="btn-ghost" onClick={p.onCapture}>✂ 截图</button>
-        <button className="btn-ghost" onClick={p.onCollectMd}>正文 MD</button>
+        <button className="btn-ghost" onClick={() => p.onCollectMd()}>正文 MD</button>
+        <button className="btn-ghost" onClick={() => p.onCollectMd(true)}>选区</button>
         <button className={`btn-ghost ${p.debuggerOn ? "active" : ""}`} onClick={p.onToggleDbg}>{p.debuggerOn ? "抓错中" : "抓错"}</button>
         {p.debuggerOn && <button className="btn-ghost" onClick={p.onSendDbg}>提取报错</button>}
         <button className="btn-ghost" onClick={p.onOpenTeach}>● Teach</button>
@@ -74,7 +75,7 @@ export function Composer(p: {
       <textarea className="textarea" rows={3} placeholder="Enter 发送，Shift+Enter 换行，支持粘贴/拖入截图…" value={p.draft}
         onInput={(e) => p.onDraft((e.target as HTMLTextAreaElement).value)}
         onPaste={(e) => { const dt = new DataTransfer(); for (const it of Array.from(e.clipboardData?.items ?? [])) if (it.type.startsWith("image/")) { const f = it.getAsFile(); if (f) dt.items.add(f); } if (dt.files.length) readFiles(dt.files); }}
-        onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); if (p.draft.trim() || p.attachments.length) p.onSend(p.busy ? { steer: true } : {}); } }} />
+        onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (p.draft.trim() || p.attachments.length) p.onSend(p.busy ? { steer: true } : {}); } }} />
 
       <div style={{ display: "flex", justifyContent: "space-between", gap: 5, flexWrap: "wrap" }}>
         <div className="chip-row">
@@ -82,7 +83,7 @@ export function Composer(p: {
             {p.models.length ? p.models.map((m) => <option key={`${m.provider}/${m.id}`} value={m.id}>{m.label}</option>) : <option value={p.model}>{p.model || "默认模型"}</option>}
           </select>
           <select className="select" style={{ padding: "3px 5px", fontSize: 11.5 }} value={p.thinking} onChange={(e) => p.onThinking((e.target as HTMLSelectElement).value)}>{p.thinkingLevels.map((l) => <option key={l} value={l}>T:{l}</option>)}</select>
-          <select className="select" style={{ padding: "3px 5px", fontSize: 11.5 }} value={p.executionMode} onChange={(e) => p.onMode((e.target as HTMLSelectElement).value)}><option value="manual">manual</option><option value="auto">auto</option><option value="full">full</option></select>
+          <select className="select" style={{ padding: "3px 5px", fontSize: 11.5 }} value={p.executionMode} onChange={(e) => p.onMode((e.target as HTMLSelectElement).value)}><option value="plan">plan</option><option value="manual">manual</option><option value="auto">auto</option><option value="full">full</option></select>
           <button className="btn-ghost" onClick={p.onCompact}>压缩</button>
         </div>
         <div className="chip-row">

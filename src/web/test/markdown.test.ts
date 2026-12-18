@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { renderSafeMarkdown, texToMathML } from "../src/shared/markdown";
+import { renderSafeMarkdown, texToMathML } from "../src/markdown";
 
 describe("markdown, MathML & XSS sanitizer", () => {
   it("compiles TeX to native MathML fractions, roots, and symbols", () => {

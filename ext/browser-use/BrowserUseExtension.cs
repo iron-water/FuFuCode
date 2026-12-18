@@ -149,8 +149,8 @@ public sealed class BrowserUseTools : ICapabilityProvider
 
     private const string ExternalActionSchema =
         "{\"type\":\"object\",\"properties\":{" +
-        "\"action\":{\"type\":\"string\",\"enum\":[\"state\",\"aria_snapshot\",\"navigate\",\"back\",\"forward\",\"reload\",\"click\",\"dblclick\",\"rightclick\",\"drag\",\"hover\",\"type\",\"fill\",\"clear\",\"scroll\",\"key\",\"select\",\"wait\",\"upload\",\"dialog\",\"get_dom\",\"screenshot\",\"pdf\",\"console\",\"network\",\"downloads\",\"download\",\"cookies\",\"storage\",\"emulate\",\"evaluate\",\"cdp\",\"cdp_targets\",\"cdp_detach\",\"tabs\",\"activate_tab\",\"open_tab\",\"close_tab\",\"group_tabs\",\"ungroup_tabs\"]," +
-        "\"description\":\"动作类型\"}," +
+        "\"action\":{\"type\":\"string\",\"enum\":[\"state\",\"aria_snapshot\",\"navigate\",\"back\",\"forward\",\"reload\",\"click\",\"dblclick\",\"rightclick\",\"drag\",\"hover\",\"type\",\"fill\",\"clear\",\"scroll\",\"key\",\"select\",\"wait\",\"upload\",\"dialog\",\"get_dom\",\"collect\",\"screenshot\",\"pdf\",\"console\",\"network\",\"downloads\",\"download\",\"cookies\",\"storage\",\"emulate\",\"evaluate\",\"cdp\",\"cdp_targets\",\"cdp_detach\",\"tabs\",\"activate_tab\",\"open_tab\",\"close_tab\",\"group_tabs\",\"ungroup_tabs\"]," +
+        "\"description\":\"动作类型。collect 读取网页上下文，arguments.scope 取 page（默认正文）、selection（仅选区）或 element（需 CSS selector），可选 tabId。\"}," +
         "\"arguments\":{\"type\":[\"object\",\"string\"],\"description\":\"动作参数对象（也可直接平铺到顶层），含 url/selector/ref/x/y/text/key/value/timeoutMs/fullPage/tabId/script/returnBase64 等\"}," +
         "\"browserId\":{\"type\":\"string\",\"description\":\"多浏览器时指定目标浏览器 ID（兼容 browser_id）\"}}," +
         "\"required\":[\"action\"]}";
@@ -203,7 +203,7 @@ public sealed class BrowserUseTools : ICapabilityProvider
             [
                 new(ExternalStateTool, "读取设备浏览器（Chrome/Edge）当前标签页、URL、标题与可交互元素状态（支持 tabId/aria/browserId）。", ExternalStateSchema),
                 new(ExternalActionTool,
-                    "控制设备浏览器（导航、点击/输入/按键/拖拽/上传/弹窗、ARIA 树/DOM/截图/PDF、控制台/网络/Cookie/存储/仿真、JS 执行与多标签页管理）。",
+                    "控制设备浏览器（导航、点击/输入/按键/拖拽/上传/弹窗、ARIA 树/DOM/截图/PDF、控制台/网络/Cookie/存储/仿真、JS 执行与多标签页管理）。用 collect 提取正文、选区或指定元素。",
                     ExternalActionSchema),
                 new(ExternalCdpTool, "在设备浏览器标签页或子帧直接调用底层 CDP 方法。", ExternalCdpSchema),
             ];

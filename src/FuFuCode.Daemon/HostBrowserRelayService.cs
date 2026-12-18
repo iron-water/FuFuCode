@@ -61,13 +61,7 @@ internal sealed class HostBrowserRelayService : IAsyncDisposable
             hostSessionResolver: id => hub.FindLive(id)?.Session,
             activeProjectPathAccessor: () => extensions.Project.Path)
         {
-            PromptSentObserver = (sessionId, isSteer) =>
-            {
-                if (!isSteer)
-                    hub.FindLive(sessionId)?.SetExternalTurnOwner();
-            },
-            SubscriberCountChangedObserver = (sessionId, count) =>
-                hub.FindLive(sessionId)?.SetExternalSubscribers(count),
+            Host = hub,
             ShouldDeliverUiToExtension = sessionId =>
             {
                 var onlineOwner = hub.FindLive(sessionId)?.OnlineTurnOwner;
@@ -97,7 +91,7 @@ internal sealed class HostBrowserRelayService : IAsyncDisposable
     internal string HostToken => _hostToken;
 
     private HubSession? ResolveLiveSession(string? agentId) =>
-        (!string.IsNullOrWhiteSpace(agentId) ? _hub.FindLive(agentId) : null) ?? _hub.FindActiveLive();
+        string.IsNullOrWhiteSpace(agentId) ? _hub.FindActiveLive() : _hub.FindLive(agentId);
 
     private string ResolveApprovalOwner(string? agentId)
     {
@@ -257,34 +251,30 @@ internal sealed class HostBrowserRelayService : IAsyncDisposable
 
     private async Task<string> HandleCollectAsync(BrowserRelayCollectRequest request)
     {
-        var (formattedText, savedImages) = BrowserRelayCaptureStore.SaveAndFormat(_layout, request);
         var targetId = !string.IsNullOrWhiteSpace(request.TargetSessionId)
             ? request.TargetSessionId.Trim()
             : _hub.FocusedSessionId;
 
         if (string.IsNullOrWhiteSpace(targetId))
-        {
-            return savedImages.Count > 0
-                ? $"已保存网页上下文与 {savedImages.Count} 张截图，但当前没有聚焦会话。"
-                : "已接收网页上下文，但当前没有聚焦会话。";
-        }
+            throw new InvalidOperationException("未找到接收网页引用的会话，请先打开会话。");
 
         try
         {
             var (session, pin) = await _hub.AcquireAsync(targetId, CancellationToken.None).ConfigureAwait(false);
             using (pin)
             {
+                var (formattedText, savedImages) = BrowserRelayCaptureStore.SaveAndFormat(_layout, request);
                 session.AddContextNote(formattedText);
                 session.EmitNotice("browser-collect", formattedText);
+                return savedImages.Count > 0
+                    ? $"已投递到会话 {targetId}（含 {savedImages.Count} 张截图）。"
+                    : $"已投递到会话 {targetId}。";
             }
-            return savedImages.Count > 0
-                ? $"已投递到会话 {targetId}（含 {savedImages.Count} 张截图）。"
-                : $"已投递到会话 {targetId}。";
         }
         catch (Exception ex)
         {
             _log.Write($"browser-relay collect route failed ({targetId}): {ex.Message}");
-            return $"已保存网页上下文，但投递会话 {targetId} 失败：{ex.Message}";
+            throw new InvalidOperationException($"网页引用未能投递到会话 {targetId}，请检查会话状态。", ex);
         }
     }
 

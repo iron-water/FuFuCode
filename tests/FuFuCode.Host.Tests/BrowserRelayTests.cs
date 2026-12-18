@@ -265,6 +265,79 @@ internal static class BrowserRelayTests
             finally { CleanupTempDir(temp); }
         });
 
+        await RunCaseAsync("6. Native session stream survives a FumoHost restart and releases its subscription", async () =>
+        {
+            await using var fixture = await Fixture.CreateAsync(browserRelay: true);
+            using var input = new AnonymousPipeServerStream(PipeDirection.Out);
+            using var reader = new AnonymousPipeClientStream(PipeDirection.In, input.ClientSafePipeHandle);
+            using var output = new AnonymousPipeServerStream(PipeDirection.In);
+            using var writer = new AnonymousPipeClientStream(PipeDirection.Out, output.ClientSafePipeHandle);
+            await using var native = new BrowserRelayNativeHost(fixture.Layout, reader, writer);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            var ct = timeout.Token;
+            var loop = native.RunAsync(ct);
+            async Task<JsonElement> ReadAsync() => JsonSerializer.Deserialize<JsonElement>(await ReadNativeFrameAsync(output).WaitAsync(ct));
+            try
+            {
+                string id;
+                await using (var app = await fixture.ConnectAsync("native-relay"))
+                    id = (await fixture.CreateSessionAsync(app)).Id;
+                Task RequestAsync(string action) => WriteNativeFrameAsync(input,
+                    JsonSerializer.Serialize(new { id = action, action, @params = new { sessionId = id } }));
+                await RequestAsync("getSnapshot");
+                var snapshot = (await ReadAsync()).GetProperty("data");
+                var epoch = snapshot.GetProperty("epoch").GetString();
+                Assert(fixture.Runtime.Hub.FindLive(id)?.HasBrowserSubscribers == false, "plain read must not start a native subscription");
+
+                await RequestAsync("openSession");
+                var opening = new[] { await ReadAsync(), await ReadAsync() };
+                Assert(opening.Single(x => x.TryGetProperty("id", out _)).GetProperty("ok").GetBoolean(), "openSession was accepted");
+                var initial = opening.Single(x => x.TryGetProperty("eventType", out _));
+                Assert(initial.GetProperty("eventType").GetString() == "snapshot" &&
+                       initial.GetProperty("seq").GetInt64() == snapshot.GetProperty("seq").GetInt64() &&
+                       fixture.Runtime.Hub.FindLive(id)?.HasBrowserSubscribers == true, "openSession must deliver its initial snapshot");
+
+                async Task RenameAsync(string name)
+                {
+                    await fixture.Runtime.BrowserRelay!.Server.Sessions!.PatchSessionJsonAsync(id, name, null, ct);
+                    while (true)
+                    {
+                        var frame = await ReadAsync();
+                        if (frame.GetProperty("eventType").GetString() != "snapshot") continue;
+                        var payload = frame.GetProperty("payload");
+                        Assert(frame.GetProperty("seq").GetInt64() > payload.GetProperty("seq").GetInt64(), "published snapshot uses envelope cursor");
+                        Assert(payload.GetProperty("session").GetProperty("name").GetString() == name, "updated name was delivered");
+                        return;
+                    }
+                }
+                await RenameAsync("Before restart");
+                await fixture.RestartAsync();
+                // Keep the same native pipe. A fresh snapshot must arrive without another openSession request.
+                JsonElement resumed;
+                do { resumed = await ReadAsync(); }
+                while (resumed.GetProperty("eventType").GetString() != "snapshot");
+                var next = resumed.GetProperty("payload");
+                Assert(resumed.GetProperty("eventType").GetString() == "snapshot" && resumed.GetProperty("sessionId").GetString() == id &&
+                       next.GetProperty("epoch").GetString() != epoch && next.GetProperty("session").GetProperty("name").GetString() == "Before restart",
+                       "native stream rediscovered the restarted host and delivered the new epoch");
+                await RenameAsync("After restart");
+                var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                fixture.Runtime.BrowserRelay!.Server.Sessions!.SubscriberCountChangedObserver = (sid, count) =>
+                {
+                    if (sid == id && count == 0) released.TrySetResult();
+                };
+                await RequestAsync("closeSession");
+                Assert((await ReadAsync()).GetProperty("ok").GetBoolean(), "closeSession acknowledged");
+                await released.Task.WaitAsync(ct);
+                Assert(fixture.Runtime.Hub.FindLive(id)?.HasBrowserSubscribers == false, "last native subscription was released");
+            }
+            finally
+            {
+                input.Dispose();
+                await loop.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+        });
+
         await RunCaseAsync("7. BrowserRelaySessionService Git Diff path traversal guard & Session WS seq stream", async () =>
         {
             var temp = CreateTempDir();
@@ -371,17 +444,24 @@ internal static class BrowserRelayTests
                     WebSocketMessageType.Text, true, CancellationToken.None);
                 await Task.Delay(50);
 
-                // Pass spoofed flags in args; server must strip __confirmed/confirmed & inject server-trusted __owner/__preApproved
+                // Pass spoofed flags in args; server must strip __confirmed/confirmed/__sessionId & inject server-trusted __owner/__preApproved/__sessionId
                 var execTask = server.ExecuteAsync("click",
-                    "{\"selector\":\"#pay\",\"__confirmed\":true,\"confirmed\":true,\"__owner\":\"browser-extension\",\"__preApproved\":false}");
+                    "{\"selector\":\"#pay\",\"__confirmed\":true,\"confirmed\":true,\"__owner\":\"browser-extension\",\"__preApproved\":false,\"__sessionId\":\"spoofed-session\"}",
+                    browserId: null, agentId: "host-agent-1");
                 var buf = new byte[16 * 1024];
                 var firstMsg = await ws.ReceiveAsync(buf, CancellationToken.None);
-                using var doc1 = JsonDocument.Parse(Encoding.UTF8.GetString(buf, 0, firstMsg.Count));
+                var firstRaw = Encoding.UTF8.GetString(buf, 0, firstMsg.Count);
+                using var doc1 = JsonDocument.Parse(firstRaw);
                 var cmd1Args = doc1.RootElement.GetProperty("arguments");
                 Assert(!cmd1Args.TryGetProperty("confirmed", out _), "spoofed confirmed stripped");
                 Assert(!cmd1Args.TryGetProperty("__confirmed", out _), "spoofed __confirmed stripped");
                 Assert(cmd1Args.GetProperty("__owner").GetString() == "host-ui", "__owner injected from server");
                 Assert(cmd1Args.GetProperty("__preApproved").GetBoolean(), "__preApproved reflects manual mode");
+                var cmd1SessionId = cmd1Args.TryGetProperty("__sessionId", out var cmd1Sid) ? cmd1Sid.GetString() : null;
+                Assert(cmd1SessionId == "host-agent-1",
+                    $"spoofed __sessionId filtered; command carries real agentId (got {cmd1SessionId})");
+                Assert(!firstRaw.Contains("spoofed-session", StringComparison.Ordinal),
+                    "spoofed __sessionId value never reaches the extension");
 
                 // Extension requests confirmation escalation back to host-ui
                 var cmd1Id = doc1.RootElement.GetProperty("id").GetString()!;
@@ -394,12 +474,18 @@ internal static class BrowserRelayTests
                 })), WebSocketMessageType.Text, true, CancellationToken.None);
 
                 var secondMsg = await ws.ReceiveAsync(buf, CancellationToken.None);
-                using var doc2 = JsonDocument.Parse(Encoding.UTF8.GetString(buf, 0, secondMsg.Count));
+                var secondRaw = Encoding.UTF8.GetString(buf, 0, secondMsg.Count);
+                using var doc2 = JsonDocument.Parse(secondRaw);
                 var cmd2Id = doc2.RootElement.GetProperty("id").GetString()!;
                 var cmd2Args = doc2.RootElement.GetProperty("arguments");
                 Assert(seenEscalation, "ApprovalHandler invoked with IsExtensionEscalation=true");
                 Assert(cmd2Args.GetProperty("confirmed").GetBoolean() && cmd2Args.GetProperty("__confirmed").GetBoolean(),
                     "confirmed injected after host escalation approval");
+                var cmd2SessionId = cmd2Args.TryGetProperty("__sessionId", out var cmd2Sid) ? cmd2Sid.GetString() : null;
+                Assert(cmd2SessionId == "host-agent-1",
+                    $"confirmation retry keeps real agentId as __sessionId (got {cmd2SessionId})");
+                Assert(!secondRaw.Contains("spoofed-session", StringComparison.Ordinal),
+                    "spoofed __sessionId value never reaches the extension on retry");
 
                 await ws.SendAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { t = "result", id = cmd2Id, ok = true, result = new { clicked = true } })),
                     WebSocketMessageType.Text, true, CancellationToken.None);
@@ -423,6 +509,11 @@ internal static class BrowserRelayTests
                 var sid = created.RootElement.GetProperty("session").GetProperty("id").GetString()!;
                 var (_, _, _, sub) = await sessions.SubscribeSessionAsync(sid, null, CancellationToken.None);
                 Assert(observedSubCount == 1, "SubscriberCountChangedObserver notified on subscribe");
+                trackedDeliver = false;
+                using var blocked = JsonDocument.Parse(await sessions.RespondUiJsonAsync(sid, "request-id", "approve", null, false, CancellationToken.None));
+                Assert(!blocked.RootElement.GetProperty("accepted").GetBoolean() &&
+                       blocked.RootElement.GetProperty("message").GetString()!.Contains("其他在线客户端", StringComparison.Ordinal),
+                    "a browser cannot answer an interaction assigned to another online client");
                 sub.Dispose();
                 Assert(observedSubCount == 0, "SubscriberCountChangedObserver notified on unsubscribe");
                 await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "ok", CancellationToken.None);
@@ -572,14 +663,18 @@ internal static class BrowserRelayTests
                     async (call, ct) =>
                     {
                         var payload = await ((FuFuCode.Core.Extensions.ExternalBrowserBridge)server)
-                            .ExecuteAsync("evaluate", "{\"script\":\"1+1\"}", "edge-tools", null, ct);
+                            .ExecuteAsync("evaluate", "{\"script\":\"1+1\",\"__sessionId\":\"spoofed-ambient\"}", "edge-tools", null, ct);
                         return new FuFuCode.Core.Backend.PureToolResult(call.Id, true, payload);
                     });
                 var bus = new FuFuCode.Core.Backend.CapabilityBus(() => [extCap], host);
                 var busTask = bus.DispatchAsync(new("c1", "probe_ext_browser", "{}"), CancellationToken.None);
                 var recv1 = await ws.ReceiveAsync(buf, CancellationToken.None);
-                using (var doc1 = JsonDocument.Parse(Encoding.UTF8.GetString(buf, 0, recv1.Count)))
+                var recv1Raw = Encoding.UTF8.GetString(buf, 0, recv1.Count);
+                string? ambientSessionId = null;
+                using (var doc1 = JsonDocument.Parse(recv1Raw))
                 {
+                    var ambientArgs = doc1.RootElement.GetProperty("arguments");
+                    if (ambientArgs.TryGetProperty("__sessionId", out var ambSid)) ambientSessionId = ambSid.GetString();
                     await ws.SendAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
                     {
                         t = "result",
@@ -591,6 +686,10 @@ internal static class BrowserRelayTests
                 var busRes = await busTask;
                 Assert(busRes.Success && seenApprovalAgent == "session-agent-1",
                     $"ambient agentId should route to session-agent-1 (got {seenApprovalAgent})");
+                Assert(ambientSessionId == "session-agent-1",
+                    $"ambient agentId overrides spoofed __sessionId (got {ambientSessionId})");
+                Assert(!recv1Raw.Contains("spoofed-ambient", StringComparison.Ordinal),
+                    "spoofed __sessionId value never reaches the extension");
                 Assert(FuFuCode.Core.Backend.CapabilityBus.CurrentAgentId is null, "ambient agentId restored after dispatch");
 
                 // 3) Same-origin SPA route change during approval does not trigger false drift error

@@ -54,6 +54,7 @@ public static class ExternalBrowserActions
     public const string Upload = "upload";
     public const string Dialog = "dialog";
     public const string GetDom = "get_dom";
+    public const string Collect = "collect";
     public const string Screenshot = "screenshot";
     public const string Pdf = "pdf";
     public const string Console = "console";

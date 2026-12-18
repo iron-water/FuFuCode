@@ -224,7 +224,7 @@ internal sealed partial class HubSession
             var finalOutput = output ?? target.Output;
             var statusEv = new FuFuCode.App.Abstractions.SessionEvent.ToolCallStatusChanged(
                 msg.Id, idx, callId, status, finalOutput, target.DurationMs);
-            _timeline.Apply(statusEv);
+            ApplyTimelineLocked(statusEv);
             Emit(HostProtocol.Frames.Event, HostProtocol.ToElement<FuFuCode.App.Abstractions.SessionEvent>(statusEv));
             blocks[idx] = target with
             {
@@ -234,7 +234,7 @@ internal sealed partial class HubSession
             };
             var finishedEv = new FuFuCode.App.Abstractions.SessionEvent.MessageFinished(
                 msg.Id, msg with { Blocks = blocks, IsComplete = true }, msg.CumulativeUsage);
-            _timeline.Apply(finishedEv);
+            ApplyTimelineLocked(finishedEv);
             Emit(HostProtocol.Frames.Event, HostProtocol.ToElement<FuFuCode.App.Abstractions.SessionEvent>(finishedEv));
             _timeline.Flush();
             break;

@@ -4,6 +4,7 @@ using System.Threading.Channels;
 using FuFuCode.App.Abstractions;
 using FuFuCode.Core.Approvals;
 using FuFuCode.Core.Backend;
+using FuFuCode.Core.Hosting;
 using FuFuCode.Core.Security;
 
 namespace FuFuCode.Core.BrowserRelay;
@@ -20,6 +21,7 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
     private readonly AppDataLayout _layout;
     private readonly DesktopMetadataStore _metadata;
     private readonly PersistentSessionManager _manager;
+    private readonly Lock _tracking = new();
     private readonly ConcurrentDictionary<string, TrackedSession> _sessions = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<Guid, ChannelWriter<BrowserRelayStreamFrame>> _globalListeners = new();
     private long _globalSeq;
@@ -47,6 +49,7 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
     public AppDataLayout Layout => _layout;
     public DesktopMetadataStore Metadata => _metadata;
     public PersistentSessionManager Manager => _manager;
+    public IBrowserSessionHost? Host { get; init; }
     public Func<string?>? ActiveSessionIdAccessor { get; set; }
     public Func<string, PersistentSession?>? HostSessionResolver { get; set; }
     public Func<string?>? ActiveProjectPathAccessor { get; set; }
@@ -68,9 +71,10 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
             var sessionList = new List<object>(sessions.Count);
             foreach (var s in sessions)
             {
-                var live = TryGetLive(s.Id);
-                var activity = live?.Session.Chat.Activity.ToString() ?? (s.WasActive ? "Running" : "Idle");
-                var pendingCount = live?.Approvals.Pending.Count ?? 0;
+                // 列目录不装载会话，也不为每条记录挂一套事件监听。
+                var live = HostSessionResolver?.Invoke(s.Id) ?? _sessions.GetValueOrDefault(s.Id)?.Session;
+                var activity = live?.Chat.Activity.ToString() ?? (s.WasActive ? "Running" : "Idle");
+                var pendingCount = live?.Chat is IExtensionUiSession ui ? SharedApprovalRegistry.For(ui).Pending.Count : 0;
                 sessionList.Add(new
                 {
                     id = s.Id,
@@ -154,6 +158,11 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
         var trust = _manager.GetProjectTrustStatus(project.Path);
         if (trust.RequiresDecision)
             throw new ProjectTrustDecisionRequiredException(trust);
+        if (Host is { } host)
+        {
+            var info = await host.CreateAsync(new HostCreateArgs(project.Path, name, backendId), cancellationToken, focus: false).ConfigureAwait(false);
+            return await GetSnapshotJsonAsync(info.Id, cancellationToken).ConfigureAwait(false);
+        }
         var created = await _manager.CreateAsync(project.Path, name, cancellationToken).ConfigureAwait(false);
         var tracked = TrackOwned(created);
         return BuildSnapshotJson(tracked);
@@ -165,20 +174,39 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
         if (archived is not null)
             throw new ArgumentException("浏览器会话只支持重命名，不再支持归档。", nameof(archived));
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
-        var tracked = await EnsureTrackedAsync(sessionId, cancellationToken).ConfigureAwait(false);
-        await tracked.Session.RenameAsync(name.Trim(), cancellationToken).ConfigureAwait(false);
-        SessionNamingState.Save(_metadata, sessionId, new(NameUserSet: true, NameAutoAttempted: true));
+        using var lease = await AcquireAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        var tracked = lease.Tracked;
+        if (lease.Commands is { } commands)
+            await commands.RenameAsync(name, true, cancellationToken).ConfigureAwait(false);
+        else
+        {
+            await tracked.Session.RenameAsync(name.Trim(), cancellationToken).ConfigureAwait(false);
+            SessionNamingState.Save(_metadata, sessionId, new(NameUserSet: true, NameAutoAttempted: true));
+        }
+        tracked.PublishSnapshotEvent();
         return BuildSnapshotJson(tracked);
     }
 
     public async Task<string> ForkSessionJsonAsync(string sessionId, string? entryId, CancellationToken cancellationToken)
     {
-        var tracked = await EnsureTrackedAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        using var lease = await AcquireAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        var tracked = lease.Tracked;
         var targetEntryId = entryId;
         if (string.IsNullOrWhiteSpace(targetEntryId))
-            targetEntryId = tracked.Session.History.LeafId ?? tracked.Session.History.Entries.LastOrDefault()?.Id;
+        {
+            // 展示用的消息 ID 不是工作区检查点。沿用桌面端的分叉点规则，最新用户消息在前。
+            var points = lease.Commands is { } commands
+                ? await commands.ForkPointsAsync(cancellationToken).ConfigureAwait(false)
+                : await SessionForks.PointsAsync(tracked.Session, cancellationToken).ConfigureAwait(false);
+            targetEntryId = points.FirstOrDefault()?.EntryId;
+        }
         if (string.IsNullOrWhiteSpace(targetEntryId))
             throw new InvalidOperationException("当前会话没有可分叉的历史节点。");
+        if (Host is { } host)
+        {
+            var fork = await host.ForkAsync(new HostForkArgs(sessionId, targetEntryId), cancellationToken).ConfigureAwait(false);
+            return await GetSnapshotJsonAsync(fork.Session.Id, cancellationToken).ConfigureAwait(false);
+        }
         var forked = await _manager.ForkAsync(tracked.Session, targetEntryId, cancellationToken).ConfigureAwait(false);
         var childTracked = TrackOwned(forked.Session);
         return BuildSnapshotJson(childTracked);
@@ -186,6 +214,11 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
 
     public async Task DeleteSessionAsync(string sessionId)
     {
+        if (Host is { } host)
+        {
+            await host.DeleteAsync(sessionId).ConfigureAwait(false);
+            return;
+        }
         var record = _metadata.GetSession(sessionId);
         var project = _metadata.GetProject(record.ProjectId);
         if (_sessions.TryRemove(sessionId, out var tracked))
@@ -195,13 +228,15 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
 
     public async Task<string> GetEntriesJsonAsync(string sessionId, string? beforeId, int limit, CancellationToken cancellationToken)
     {
-        var tracked = await EnsureTrackedAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        using var lease = await AcquireAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        var tracked = lease.Tracked;
         return BuildEntriesPageJson(tracked, beforeId, Math.Clamp(limit, 1, 200));
     }
 
     public async Task<string> GetSnapshotJsonAsync(string sessionId, CancellationToken cancellationToken)
     {
-        var tracked = await EnsureTrackedAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        using var lease = await AcquireAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        var tracked = lease.Tracked;
         return BuildSnapshotJson(tracked);
     }
 
@@ -210,7 +245,14 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
     {
         if (string.IsNullOrWhiteSpace(text) && (images is null || images.Count == 0))
             throw new ArgumentException("消息不能为空。");
-        var tracked = await EnsureTrackedAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        using var lease = await AcquireAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        var tracked = lease.Tracked;
+        if (lease.Commands is { } commands)
+        {
+            var delivery = steer ? HostDelivery.Steer : followUp ? HostDelivery.FollowUp : HostDelivery.Immediate;
+            await commands.SendBrowserAsync(new HostSendArgs(sessionId, text, delivery, images)).ConfigureAwait(false);
+            return;
+        }
         PromptSentObserver?.Invoke(sessionId, steer);
         var chat = tracked.Session.Chat;
         if (images is { Count: > 0 })
@@ -235,17 +277,22 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
 
     public async Task StopAsync(string sessionId, CancellationToken cancellationToken)
     {
-        var tracked = await EnsureTrackedAsync(sessionId, cancellationToken).ConfigureAwait(false);
-        await tracked.Session.Chat.StopAsync(cancellationToken).ConfigureAwait(false);
+        using var lease = await AcquireAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        if (lease.Commands is { } commands) await commands.StopAsync().ConfigureAwait(false);
+        else await lease.Tracked.Session.Chat.StopAsync(cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<string> DequeueLastJsonAsync(string sessionId, CancellationToken cancellationToken)
     {
-        var tracked = await EnsureTrackedAsync(sessionId, cancellationToken).ConfigureAwait(false);
-        if (tracked.Session.Chat is not NativeCSharpChatSession native ||
-            !native.TryDequeueLast(out var text, out var wasSteering, out _))
-            return JsonSerializer.Serialize(new { ok = false, message = "当前没有可撤回的待发消息。" });
-        return JsonSerializer.Serialize(new { ok = true, text, wasSteering });
+        using var lease = await AcquireAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        HostDequeued? item = null;
+        if (lease.Commands is { } commands) item = commands.DequeueLast();
+        else if (lease.Tracked.Session.Chat is NativeCSharpChatSession native &&
+                 native.TryDequeueLast(out var text, out var wasSteering, out _))
+            item = new HostDequeued(text, wasSteering, null);
+        return item is null
+            ? JsonSerializer.Serialize(new { ok = false, message = "当前没有可撤回的待发消息。" })
+            : JsonSerializer.Serialize(new { ok = true, text = item.Text, wasSteering = item.WasSteering });
     }
 
     public async Task<string> GetModelsJsonAsync(string? sessionId, CancellationToken cancellationToken)
@@ -257,9 +304,8 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
             foreach (var m in ep.AvailableModels)
                 models.Add(new { provider = ep.ProviderName, id = m, label = m, current = string.Equals(m, ep.ModelId, StringComparison.Ordinal) });
         }
-        TrackedSession? tracked = null;
-        if (!string.IsNullOrWhiteSpace(sessionId))
-            tracked = await EnsureTrackedAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        using var lease = string.IsNullOrWhiteSpace(sessionId) ? null : await AcquireAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        var tracked = lease?.Tracked;
         var thinkingLevels = tracked is not null
             ? (await tracked.Session.Coordinator.QueryThinkingLevelsAsync(cancellationToken).ConfigureAwait(false)).Levels.ToArray()
             : ThinkingLevels.KnownOrder.ToArray();
@@ -274,7 +320,15 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
 
     public async Task<string> SetModelJsonAsync(string sessionId, string provider, string modelId, CancellationToken cancellationToken)
     {
-        var tracked = await EnsureTrackedAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        using var lease = await AcquireAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        var tracked = lease.Tracked;
+        if (lease.Commands is { } commands)
+        {
+            var model = tracked.Session.Session.Backend == BackendId.NativeCSharp || string.IsNullOrWhiteSpace(provider)
+                ? modelId : $"{provider}/{modelId}";
+            await commands.SetModelAsync(model, null, cancellationToken).ConfigureAwait(false);
+            return BuildSnapshotJson(tracked);
+        }
         if (tracked.Session.Chat is NativeCSharpChatSession native)
         {
             native.SetModel(modelId);
@@ -294,16 +348,20 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
 
     public async Task<string> SetThinkingLevelJsonAsync(string sessionId, string level, CancellationToken cancellationToken)
     {
-        var tracked = await EnsureTrackedAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        using var lease = await AcquireAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        var tracked = lease.Tracked;
         var normalized = ThinkingLevels.Normalize(level);
+        if (lease.Commands is { } commands)
+        {
+            await commands.SetThinkingAsync(normalized, cancellationToken).ConfigureAwait(false);
+            return BuildSnapshotJson(tracked);
+        }
         if (tracked.Session.Chat is NativeCSharpChatSession)
         {
             var rpc = await tracked.Session.Coordinator.SetThinkingLevelAsync(normalized, cancellationToken).ConfigureAwait(false);
             if (!rpc.Success)
                 throw new ArgumentException(rpc.Error ?? $"不支持的思考等级：{level}");
             _manager.Settings.Update(s => s with { ThinkingLevel = normalized });
-            tracked.PublishStatus();
-            return BuildSnapshotJson(tracked);
         }
         tracked.PublishStatus();
         return BuildSnapshotJson(tracked);
@@ -311,21 +369,29 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
 
     public async Task<string> SetExecutionModeJsonAsync(string sessionId, string mode, CancellationToken cancellationToken)
     {
-        if (mode is not ("manual" or "auto" or "full"))
-            throw new ArgumentException("执行模式必须是 manual / auto / full。");
-        var tracked = await EnsureTrackedAsync(sessionId, cancellationToken).ConfigureAwait(false);
-        if (tracked.Session.Chat is IExecutionModeSession exec)
+        if (mode is not ("plan" or "manual" or "auto" or "full"))
+            throw new ArgumentException("执行模式必须是 plan / manual / auto / full。");
+        using var lease = await AcquireAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        var tracked = lease.Tracked;
+        if (lease.Commands is { } commands)
+            await commands.SetModeAsync(mode, cancellationToken).ConfigureAwait(false);
+        else if (tracked.Session.Chat is IExecutionModeSession exec)
+        {
             await exec.SetExecutionModeAsync(mode, cancellationToken).ConfigureAwait(false);
-        tracked.PublishStatus();
+            tracked.PublishStatus();
+        }
         return BuildSnapshotJson(tracked);
     }
 
     public async Task<string> CompactAsync(string sessionId, bool aggressive, CancellationToken cancellationToken)
     {
-        var tracked = await EnsureTrackedAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        using var lease = await AcquireAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        var tracked = lease.Tracked;
         if (tracked.Session.Chat is NativeCSharpChatSession native)
         {
-            var summary = await native.CompactContextAsync(aggressive, cancellationToken).ConfigureAwait(false);
+            var summary = lease.Commands is { } commands
+                ? await commands.CompactAsync(aggressive, cancellationToken).ConfigureAwait(false)
+                : await native.CompactContextAsync(aggressive, cancellationToken).ConfigureAwait(false);
             tracked.PublishSnapshotEvent();
             return JsonSerializer.Serialize(new { ok = true, summary });
         }
@@ -335,7 +401,10 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
     public async Task<string> RespondUiJsonAsync(string sessionId, string requestId, string? decision,
         string? value, bool cancelled, CancellationToken cancellationToken)
     {
-        var tracked = await EnsureTrackedAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        using var lease = await AcquireAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        var tracked = lease.Tracked;
+        if (ShouldDeliverUiToExtension?.Invoke(sessionId) == false)
+            return JsonSerializer.Serialize(new { ok = false, accepted = false, message = "该交互由其他在线客户端处理。" });
         if (tracked.Session.Chat is not IExtensionUiSession ui)
             throw new InvalidOperationException("当前会话不支持扩展交互审批。");
 
@@ -432,10 +501,11 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
     }
 
     public async Task<(IReadOnlyList<BrowserRelayStreamFrame> Catchup, bool NeedSnapshot, ChannelReader<BrowserRelayStreamFrame> Live, IDisposable Subscription)>
-        SubscribeSessionAsync(string sessionId, long? lastSeq, CancellationToken cancellationToken)
+        SubscribeSessionAsync(string sessionId, long? lastSeq, CancellationToken cancellationToken, string? epoch = null)
     {
-        var tracked = await EnsureTrackedAsync(sessionId, cancellationToken).ConfigureAwait(false);
-        return tracked.Subscribe(lastSeq);
+        using var lease = await AcquireAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        var tracked = lease.Tracked;
+        return tracked.Subscribe(epoch is null || epoch == tracked.Epoch ? lastSeq : null);
     }
 
     public (ChannelReader<BrowserRelayStreamFrame> Reader, IDisposable Subscription) SubscribeGlobal()
@@ -469,19 +539,43 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
             ?? throw new KeyNotFoundException($"未找到项目：{projectIdOrPath}");
     }
 
-    private TrackedSession? TryGetLive(string sessionId)
+    private sealed record Lease(TrackedSession Tracked, IDisposable? Pin = null) : IDisposable
     {
-        if (_sessions.TryGetValue(sessionId, out var existing)) return existing;
-        var hostSession = HostSessionResolver?.Invoke(sessionId);
-        if (hostSession is null) return null;
-        return _sessions.GetOrAdd(sessionId, _ => new TrackedSession(this, hostSession, ownedByRelay: false));
+        public IBrowserSessionCommands? Commands => Tracked.Commands;
+        public void Dispose() => Pin?.Dispose();
     }
 
-    private async Task<TrackedSession> EnsureTrackedAsync(string sessionId, CancellationToken cancellationToken)
+    private async Task<Lease> AcquireAsync(string sessionId, CancellationToken cancellationToken)
     {
-        if (TryGetLive(sessionId) is { } live) return live;
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (Host is { } host)
+        {
+            // 每次向宿主借用。相同 ID 在重启或闲置卸载后可能已是另一条内存实例。
+            var (live, pin) = await host.AcquireAsync(sessionId, cancellationToken).ConfigureAwait(false);
+            try { return new Lease(TrackBorrowed(live.Session, live), pin); }
+            catch { pin.Dispose(); throw; }
+        }
+        if (_sessions.TryGetValue(sessionId, out var tracked)) return new Lease(tracked);
+        if (HostSessionResolver?.Invoke(sessionId) is { } borrowed)
+            return new Lease(TrackBorrowed(borrowed));
         var resumed = await _manager.ResumeAsync(sessionId, cancellationToken).ConfigureAwait(false);
-        return TrackOwned(resumed);
+        return new Lease(TrackOwned(resumed));
+    }
+
+    private TrackedSession TrackBorrowed(PersistentSession session, IBrowserSessionCommands? commands = null)
+    {
+        var id = session.Session.Id;
+        var lifetime = commands?.Lifetime ?? CancellationToken.None;
+        lock (_tracking)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            lifetime.ThrowIfCancellationRequested();
+            if (_sessions.TryGetValue(id, out var existing) && ReferenceEquals(existing.Session, session)) return existing;
+            var tracked = new TrackedSession(this, session, ownedByRelay: false, commands);
+            _sessions[id] = tracked;
+            tracked.WatchLifetime(lifetime);
+            return tracked;
+        }
     }
 
     private TrackedSession TrackOwned(PersistentSession session)
@@ -496,36 +590,37 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
     private string BuildSnapshotJson(TrackedSession tracked)
     {
         var s = tracked.Session;
-        var messages = MessageBlockMapper.MapTranscript(s.History.CurrentBranchMessages, s.Chat.CurrentModel);
+        var (messages, seq, state) = tracked.ReadView();
         var page = messages.Skip(Math.Max(0, messages.Count - 30)).ToArray();
         var pending = BuildPendingUiDtos(tracked);
-        var queued = (s.Chat as IQueuedChatSession)?.PendingQueue.QueuedTexts ?? [];
-        var thinking = (s.Chat as NativeCSharpChatSession)?.ThinkingLevel ?? _manager.Settings.Current.ThinkingLevel ?? "off";
-        var execMode = (s.Chat as IExecutionModeSession)?.ExecutionMode ?? "manual";
-        var canImages = (s.Chat as IChatAttachments)?.CanSendImages ?? false;
+        var queued = state?.Queue.Select(item => item.Text).ToArray() ?? (s.Chat as IQueuedChatSession)?.PendingQueue.QueuedTexts ?? [];
+        var thinking = state?.ThinkingLevel ?? (s.Chat as NativeCSharpChatSession)?.ThinkingLevel ?? _manager.Settings.Current.ThinkingLevel ?? "off";
+        var execMode = state?.ExecutionMode ?? (s.Chat as IExecutionModeSession)?.ExecutionMode ?? "manual";
+        var canImages = state?.CanSendImages ?? (s.Chat as IChatAttachments)?.CanSendImages ?? false;
         var usage = s.Coordinator.GetUsage().Session;
 
         return JsonSerializer.Serialize(new
         {
-            seq = tracked.CurrentSeq,
+            epoch = tracked.Epoch,
+            seq,
             session = new
             {
                 id = s.Session.Id,
                 projectId = s.Project.Id,
                 projectPath = s.Project.Path,
                 projectName = ProjectName(s.Project),
-                name = SessionTitles.Display(s.Session),
+                name = state?.Title ?? SessionTitles.Display(s.Session),
                 backend = BackendCapabilities.StorageId(s.Session.Backend),
                 backendName = BackendCapabilities.For(s.Session.Backend).Name,
-                model = s.Chat.CurrentModel,
+                model = state?.Model ?? s.Chat.CurrentModel,
                 thinkingLevel = thinking,
                 executionMode = execMode,
                 canSendImages = canImages,
-                connection = s.Chat.Connection.ToString(),
-                activity = s.Chat.Activity.ToString(),
-                canSend = s.Chat.CanSend,
-                canStop = s.Chat.CanStop,
-                queuedCount = s.Chat.QueuedCount,
+                connection = (state?.Connection ?? s.Chat.Connection).ToString(),
+                activity = (state?.Activity ?? s.Chat.Activity).ToString(),
+                canSend = state?.CanSend ?? s.Chat.CanSend,
+                canStop = state?.CanStop ?? s.Chat.CanStop,
+                queuedCount = state?.QueuedCount ?? s.Chat.QueuedCount,
                 queuedTexts = queued,
                 planSnippet = (s.Chat as NativeCSharpChatSession)?.CurrentPlanSnippet,
                 usage = new { input = usage.Input.Value, output = usage.Output.Value, assistantMessages = usage.AssistantMessageCount }
@@ -539,7 +634,7 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
 
     private static string BuildEntriesPageJson(TrackedSession tracked, string? beforeId, int limit)
     {
-        var messages = MessageBlockMapper.MapTranscript(tracked.Session.History.CurrentBranchMessages, tracked.Session.Chat.CurrentModel);
+        var messages = tracked.ReadView().Messages;
         var end = messages.Count;
         if (!string.IsNullOrWhiteSpace(beforeId))
         {
@@ -556,6 +651,7 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
         var slice = messages.Skip(start).Take(end - start).Select(MapChatMessageDto).ToArray();
         return JsonSerializer.Serialize(new
         {
+            epoch = tracked.Epoch,
             hasEarlier = start > 0,
             total = messages.Count,
             messages = slice
@@ -626,11 +722,15 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        if (_disposed) return;
-        _disposed = true;
-        foreach (var tracked in _sessions.Values)
-            await tracked.DisposeAsync().ConfigureAwait(false);
-        _sessions.Clear();
+        TrackedSession[] sessions;
+        lock (_tracking)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            sessions = _sessions.Values.ToArray();
+            _sessions.Clear();
+        }
+        foreach (var tracked in sessions) await tracked.DisposeAsync().ConfigureAwait(false);
         foreach (var writer in _globalListeners.Values)
             writer.TryComplete();
         _globalListeners.Clear();
@@ -654,17 +754,26 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
         private readonly IExtensionUiSession? _ui;
         private readonly Lock _gate = new();
         private readonly LinkedList<BrowserRelayStreamFrame> _ring = new();
-        private readonly ConcurrentDictionary<Guid, ChannelWriter<BrowserRelayStreamFrame>> _subscribers = new();
+        private readonly Dictionary<Guid, Sub> _subscribers = new();
+        private CancellationTokenRegistration _lifetime;
         private long _seq;
         private bool _disposed;
 
-        public TrackedSession(BrowserRelaySessionService owner, PersistentSession session, bool ownedByRelay)
+        public TrackedSession(BrowserRelaySessionService owner, PersistentSession session, bool ownedByRelay,
+            IBrowserSessionCommands? commands = null)
         {
             _owner = owner;
+            Commands = commands;
+            Epoch = commands?.Epoch ?? Guid.NewGuid().ToString("N");
             _session = session;
             _ownedByRelay = ownedByRelay;
             _ui = session.Chat as IExtensionUiSession;
             _approvals = _ui is not null ? SharedApprovalRegistry.For(_ui) : throw new InvalidOperationException("会话缺少 IExtensionUiSession。");
+            if (commands is not null)
+            {
+                commands.TimelineChanged += OnTimelineChanged;
+                commands.BrowserStateChanged += OnBrowserStateChanged;
+            }
             _session.Chat.Event += OnChatEvent;
             _approvals.Requested += OnApprovalRequested;
             _approvals.Decided += OnApprovalDecided;
@@ -673,14 +782,28 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
                 _ui.ExtensionUiRequestReceived += OnUiRequestReceived;
                 _ui.ExtensionUiRequestClosed += OnUiRequestClosed;
             }
-            if (_session.Chat is IExecutionModeSession exec)
+            if (Commands is null && _session.Chat is IExecutionModeSession exec)
                 exec.ExecutionModeChanged += OnExecutionModeChanged;
         }
 
         public PersistentSession Session => _session;
+        public IBrowserSessionCommands? Commands { get; }
+        public string Epoch { get; }
         public SharedApprovalGate Approvals => _approvals;
-        public bool OwnedByRelay => _ownedByRelay;
-        public long CurrentSeq { get { lock (_gate) return _seq; } }
+        public void WatchLifetime(CancellationToken token)
+        {
+            _lifetime = token.UnsafeRegister(static state =>
+            {
+                var tracked = (TrackedSession)state!;
+                tracked._owner._sessions.TryRemove(new KeyValuePair<string, TrackedSession>(tracked.Session.Session.Id, tracked));
+                tracked.Detach();
+            }, this);
+        }
+        private long ReadSequence() { lock (_gate) return _seq; }
+
+        public BrowserSessionView ReadView() =>
+            Commands?.ReadBrowserView(ReadSequence) ??
+            new(MessageBlockMapper.MapTranscript(Session.History.CurrentBranchMessages, Session.Chat.CurrentModel), ReadSequence());
 
         public (IReadOnlyList<BrowserRelayStreamFrame> Catchup, bool NeedSnapshot, ChannelReader<BrowserRelayStreamFrame> Live, IDisposable Sub)
             Subscribe(long? lastSeq)
@@ -689,26 +812,50 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
             var ch = Channel.CreateUnbounded<BrowserRelayStreamFrame>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
             List<BrowserRelayStreamFrame> catchup = [];
             var needSnapshot = false;
-            lock (_gate)
+            var sub = new Sub(this, id, ch.Writer, Commands?.SubscribeBrowser());
+            int count;
+            try
             {
-                _subscribers[id] = ch.Writer;
-                if (lastSeq is { } seq && seq > 0)
+                lock (_gate)
                 {
+                    ObjectDisposedException.ThrowIf(_disposed, this);
+                    _subscribers[id] = sub;
+                    count = _subscribers.Count;
                     var minSeq = _ring.First?.Value.Seq ?? (_seq + 1);
-                    if (seq < minSeq - 1) needSnapshot = true;
-                    else catchup = _ring.Where(f => f.Seq > seq).ToList();
+                    if (lastSeq is { } seq && seq > 0 && seq <= _seq && seq >= minSeq - 1)
+                        catchup = _ring.Where(f => f.Seq > seq).ToList();
+                    else needSnapshot = true;
                 }
-                else
-                {
-                    needSnapshot = true;
-                }
+                _owner.SubscriberCountChangedObserver?.Invoke(_session.Session.Id, count);
+                return (catchup, needSnapshot, ch.Reader, sub);
             }
-            _owner.SubscriberCountChangedObserver?.Invoke(_session.Session.Id, _subscribers.Count);
-            return (catchup, needSnapshot, ch.Reader, new Sub(this, id, ch.Writer));
+            catch
+            {
+                // 释放订阅会回到宿主锁，不能持有网关锁。
+                sub.Dispose();
+                throw;
+            }
         }
+
+        // 宿主在锁内推送与桌面一致的状态，包括其他客户端改名、切换模型和结束维护。
+        private void OnBrowserStateChanged(HostSessionState state) => Emit("status", new
+        {
+            sessionId = _session.Session.Id,
+            name = state.Title,
+            activity = state.Activity.ToString(),
+            connection = state.Connection.ToString(),
+            model = state.Model,
+            thinkingLevel = state.ThinkingLevel,
+            executionMode = state.ExecutionMode,
+            canSend = state.CanSend,
+            canStop = state.CanStop,
+            queuedCount = state.QueuedCount,
+            queuedTexts = state.Queue.Select(item => item.Text).ToArray()
+        });
 
         public void PublishStatus()
         {
+            if (Commands is not null) return; // 仅独立网关需要从聊天对象合成状态。
             Emit("status", new
             {
                 sessionId = _session.Session.Id,
@@ -719,14 +866,20 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
                 executionMode = (_session.Chat as IExecutionModeSession)?.ExecutionMode ?? "manual",
                 canSend = _session.Chat.CanSend,
                 canStop = _session.Chat.CanStop,
-                queuedCount = _session.Chat.QueuedCount
+                queuedCount = _session.Chat.QueuedCount,
+                queuedTexts = (_session.Chat as IQueuedChatSession)?.PendingQueue.QueuedTexts ?? []
             });
         }
 
         public void PublishSnapshotEvent()
         {
-            var snap = JsonDocument.Parse(_owner.BuildSnapshotJson(this)).RootElement.Clone();
-            Emit("snapshot", snap);
+            using var snap = JsonDocument.Parse(_owner.BuildSnapshotJson(this));
+            // 序列化期间若已发出更新，通知客户端重读，不能给旧内容盖上新序号。
+            lock (_gate)
+            {
+                if (snap.RootElement.GetProperty("seq").GetInt64() == _seq) Emit("snapshot", snap.RootElement);
+                else Emit("history_sync", new { });
+            }
         }
 
         private void OnExecutionModeChanged(string _) => PublishStatus();
@@ -781,7 +934,8 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
             Emit("uiRequestClosed", new { id = $"{req.Generation:N}:{req.Id}" });
         }
 
-        private void OnChatEvent(object? sender, SessionEvent e)
+        // 此回调和 ReadView 中的游标读取都在宿主时间线锁内，只映射事件本身。
+        private void OnTimelineChanged(SessionEvent e)
         {
             switch (e)
             {
@@ -820,6 +974,14 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
                 case SessionEvent.MessageFinished mf:
                     Emit("messageFinished", new { message = MapChatMessageDto(mf.FinalMessage), usage = mf.CumulativeUsage });
                     break;
+            }
+        }
+
+        private void OnChatEvent(object? sender, SessionEvent e)
+        {
+            if (Commands is null) OnTimelineChanged(e);
+            switch (e)
+            {
                 case SessionEvent.ActivityChanged ac:
                     PublishStatus();
                     _owner.BroadcastGlobal("sessionActivity", new { sessionId = _session.Session.Id, projectId = _session.Project.Id, activity = ac.Activity.ToString() });
@@ -845,23 +1007,31 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
 
         private void Emit(string type, object payload)
         {
-            if (_disposed) return;
-            BrowserRelayStreamFrame frame;
             lock (_gate)
             {
-                var seq = ++_seq;
-                frame = new BrowserRelayStreamFrame(seq, type, JsonSerializer.SerializeToElement(payload), DateTimeOffset.UtcNow);
+                if (_disposed) return;
+                var frame = new BrowserRelayStreamFrame(++_seq, type, JsonSerializer.SerializeToElement(payload), DateTimeOffset.UtcNow);
                 _ring.AddLast(frame);
                 while (_ring.Count > RingCapacity) _ring.RemoveFirst();
+                foreach (var sub in _subscribers.Values) sub.Writer.TryWrite(frame);
             }
-            foreach (var writer in _subscribers.Values)
-                writer.TryWrite(frame);
         }
 
-        public async ValueTask DisposeAsync()
+        private bool Detach()
         {
-            if (_disposed) return;
-            _disposed = true;
+            Sub[] subscriptions;
+            lock (_gate)
+            {
+                if (_disposed) return false;
+                _disposed = true;
+                subscriptions = _subscribers.Values.ToArray();
+                _ring.Clear();
+            }
+            if (Commands is not null)
+            {
+                Commands.TimelineChanged -= OnTimelineChanged;
+                Commands.BrowserStateChanged -= OnBrowserStateChanged;
+            }
             _session.Chat.Event -= OnChatEvent;
             _approvals.Requested -= OnApprovalRequested;
             _approvals.Decided -= OnApprovalDecided;
@@ -870,21 +1040,35 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
                 _ui.ExtensionUiRequestReceived -= OnUiRequestReceived;
                 _ui.ExtensionUiRequestClosed -= OnUiRequestClosed;
             }
-            if (_session.Chat is IExecutionModeSession exec)
+            if (Commands is null && _session.Chat is IExecutionModeSession exec)
                 exec.ExecutionModeChanged -= OnExecutionModeChanged;
-            foreach (var w in _subscribers.Values) w.TryComplete();
-            _subscribers.Clear();
-            if (_ownedByRelay)
-                await _session.DisposeAsync().ConfigureAwait(false);
+            foreach (var sub in subscriptions) sub.Dispose();
+            return true;
         }
 
-        private sealed class Sub(TrackedSession owner, Guid id, ChannelWriter<BrowserRelayStreamFrame> writer) : IDisposable
+        public async ValueTask DisposeAsync()
         {
+            _lifetime.Unregister();
+            if (Detach() && _ownedByRelay) await _session.DisposeAsync().ConfigureAwait(false);
+        }
+
+        private sealed class Sub(TrackedSession owner, Guid id, ChannelWriter<BrowserRelayStreamFrame> writer, IDisposable? browser) : IDisposable
+        {
+            public ChannelWriter<BrowserRelayStreamFrame> Writer { get; } = writer;
+            private int _done;
+
             public void Dispose()
             {
-                owner._subscribers.TryRemove(id, out _);
-                writer.TryComplete();
-                owner._owner.SubscriberCountChangedObserver?.Invoke(owner._session.Session.Id, owner._subscribers.Count);
+                if (Interlocked.Exchange(ref _done, 1) != 0) return;
+                int count;
+                lock (owner._gate)
+                {
+                    owner._subscribers.Remove(id);
+                    count = owner._subscribers.Count;
+                }
+                Writer.TryComplete();
+                browser?.Dispose();
+                owner._owner.SubscriberCountChangedObserver?.Invoke(owner._session.Session.Id, count);
             }
         }
     }

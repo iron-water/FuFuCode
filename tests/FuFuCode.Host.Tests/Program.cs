@@ -4,6 +4,11 @@ internal static class Program
 {
     private static async Task<int> Main(string[] args)
     {
+        if (args is ["--browser-fixture", var browserUseDirectory])
+        {
+            await BrowserExtensionFixture.RunAsync(browserUseDirectory);
+            return 0;
+        }
         if (await WorkspaceScenarios.TryRunAsync(args)) return 0;
         var root = FindRepoRoot();
         var dotnet = Path.Combine(

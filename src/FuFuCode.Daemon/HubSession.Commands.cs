@@ -271,6 +271,12 @@ internal sealed partial class HubSession
             RefreshState();
             throw;
         }
+        // 提交成功可能早于用户消息落盘。立即发送在应答前就要有归属，排队和插话仍以实际开工为准。
+        if (effectiveDelivery == HostDelivery.Immediate)
+        {
+            lock (_gate)
+                if (_origins.Any(pending => ReferenceEquals(pending, origin))) _turnOwner = client;
+        }
         _services.Teams?.HumanInputAccepted(this);
         try
         {

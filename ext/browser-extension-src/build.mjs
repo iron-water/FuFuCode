@@ -1,4 +1,5 @@
 import esbuild from "esbuild";
+import { buildWeb } from "../../src/web/build.mjs";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, rmSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -37,6 +38,7 @@ writeFileSync(
 );
 
 const common = {
+  absWorkingDir: srcRoot,
   bundle: true,
   minifySyntax: true,
   minifyWhitespace: false,
@@ -61,11 +63,10 @@ await Promise.all([
   ...iifeEntries.map(([entry, outfile]) =>
     esbuild.build({ ...common, entryPoints: [path.join(srcRoot, entry)], outfile: path.join(outDir, outfile), format: "iife" })
   ),
-  esbuild.build({
-    ...common,
-    entryPoints: [path.join(srcRoot, "src/panel/main.tsx")],
+  buildWeb({
+    entry: path.join(srcRoot, "src/panel/main.tsx"),
     outfile: path.join(outDir, "panel.js"),
-    format: "esm"
+    options: common
   })
 ]);
 
@@ -79,7 +80,15 @@ for (const rel of [
   "content/collector.js",
   "content/inspect-pro.js",
   "content/recorder.js",
-  "offscreen.js"
+  "offscreen.js",
+  "offscreen.html",
+  "devtools.js",
+  "devtools.html",
+  "devtools-panel.html",
+  "options.html",
+  "panel.html",
+  "panel.js",
+  "panel.css"
 ]) {
   const full = path.join(outDir, rel);
   if (existsSync(full)) {

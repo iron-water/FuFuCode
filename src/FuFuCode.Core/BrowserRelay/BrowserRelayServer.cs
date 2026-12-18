@@ -435,7 +435,7 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
 
         // 剥离任何外部注入的控制与确认标记
         args = JsonSerializer.Serialize(parsed.RootElement.EnumerateObject()
-            .Where(p => p.Name is not ("confirmed" or "__confirmed" or "__owner" or "__preApproved"))
+            .Where(p => p.Name is not ("confirmed" or "__confirmed" or "__owner" or "__preApproved" or "__sessionId"))
             .ToDictionary(p => p.Name, p => p.Value));
 
         var targetUrl = ReadString(args, "url");
@@ -533,7 +533,7 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
                 var preApproved = needsApproval ||
                     string.Equals(execMode, "manual", StringComparison.OrdinalIgnoreCase) ||
                     string.Equals(execMode, "full", StringComparison.OrdinalIgnoreCase);
-                var dispatchArgs = WithControlMeta(args, owner, preApproved, confirmed: false);
+                var dispatchArgs = WithControlMeta(args, owner, normalizedAgent, preApproved, confirmed: false);
                 var result = await DispatchCommandAsync(action, dispatchArgs, target, token).ConfigureAwait(false);
                 using (var resp = JsonDocument.Parse(result))
                 {
@@ -545,7 +545,7 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
                         if (!await ApproveAsync("敏感操作：" + reasonText, isEscalation: true).ConfigureAwait(false))
                             return Error("用户拒绝了敏感操作。");
                         if (Denial(checkPageDrift: true) is { } postSensitive) return Error(postSensitive);
-                        result = await DispatchCommandAsync(action, WithControlMeta(args, owner, preApproved: true, confirmed: true), target, token).ConfigureAwait(false);
+                        result = await DispatchCommandAsync(action, WithControlMeta(args, owner, normalizedAgent, preApproved: true, confirmed: true), target, token).ConfigureAwait(false);
                     }
                 }
                 token.ThrowIfCancellationRequested();
@@ -1059,7 +1059,8 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
         if (TryMatchSessionRoute(req.Path, out var sessionId, out var sub) && sub == "events" && _sessions is not null)
         {
             long? lastSeq = req.Query.TryGetValue("lastSeq", out var s) && long.TryParse(s, out var parsed) ? parsed : null;
-            await RunSessionEventsWebSocketAsync(ws, sessionId, lastSeq, ct).ConfigureAwait(false);
+            req.Query.TryGetValue("epoch", out var epoch);
+            await RunSessionEventsWebSocketAsync(ws, sessionId, lastSeq, epoch, ct).ConfigureAwait(false);
             return;
         }
         await ws.CloseAsync(WebSocketCloseStatus.PolicyViolation, "unknown ws path", ct).ConfigureAwait(false);
@@ -1189,9 +1190,9 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
         await receiveDrain.ConfigureAwait(false);
     }
 
-    private async Task RunSessionEventsWebSocketAsync(WebSocket ws, string sessionId, long? lastSeq, CancellationToken ct)
+    private async Task RunSessionEventsWebSocketAsync(WebSocket ws, string sessionId, long? lastSeq, string? epoch, CancellationToken ct)
     {
-        var (catchup, needSnapshot, reader, sub) = await _sessions!.SubscribeSessionAsync(sessionId, lastSeq, ct).ConfigureAwait(false);
+        var (catchup, needSnapshot, reader, sub) = await _sessions!.SubscribeSessionAsync(sessionId, lastSeq, ct, epoch).ConfigureAwait(false);
         using var _ = sub;
         using var connCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         if (needSnapshot)
@@ -1216,7 +1217,12 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
             }
         }
         catch (OperationCanceledException) { }
-        await receiveDrain.ConfigureAwait(false);
+        finally
+        {
+            // 宿主卸载会话时事件通道先结束，不能继续等待客户端主动断开。
+            await connCts.CancelAsync().ConfigureAwait(false);
+            await receiveDrain.ConfigureAwait(false);
+        }
     }
 
     private static async Task DrainAndCancelAsync(WebSocket ws, CancellationTokenSource connCts)
@@ -1313,9 +1319,8 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
             ReadRawElement(body, "metadata"));
         _lastUrl = req.Url;
         _lastHost = HostOf(req.Url) ?? _lastHost;
-        var message = CollectHandler is null
-            ? "外部浏览器引用已接收，但当前没有可写入的聊天会话。"
-            : await CollectHandler(req).ConfigureAwait(false);
+        var handler = CollectHandler ?? throw new InvalidOperationException("当前宿主未启用网页引用投递。");
+        var message = await handler(req).ConfigureAwait(false);
         await WriteJsonAsync(stream, 200, JsonSerializer.Serialize(new { ok = true, message }), origin, ct).ConfigureAwait(false);
     }
 
@@ -1533,18 +1538,20 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
         return true;
     }
 
-    private static string WithControlMeta(string argsJson, string? owner, bool preApproved, bool confirmed)
+    private static string WithControlMeta(string argsJson, string? owner, string? sessionId, bool preApproved, bool confirmed)
     {
         try
         {
             using var doc = JsonDocument.Parse(argsJson);
             var dict = doc.RootElement.ValueKind == JsonValueKind.Object
                 ? doc.RootElement.EnumerateObject()
-                    .Where(p => p.Name is not ("confirmed" or "__confirmed" or "__owner" or "__preApproved"))
+                    .Where(p => p.Name is not ("confirmed" or "__confirmed" or "__owner" or "__preApproved" or "__sessionId"))
                     .ToDictionary(p => p.Name, p => p.Value.GetRawText(), StringComparer.Ordinal)
                 : new Dictionary<string, string>(StringComparer.Ordinal);
             if (!string.IsNullOrWhiteSpace(owner))
                 dict["__owner"] = JsonSerializer.Serialize(owner, SafeJson);
+            if (!string.IsNullOrWhiteSpace(sessionId))
+                dict["__sessionId"] = JsonSerializer.Serialize(sessionId, SafeJson);
             if (preApproved)
                 dict["__preApproved"] = "true";
             if (confirmed)

@@ -1,0 +1,10 @@
+{
+  "name": "fufucode-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "node ../../ext/browser-extension-src/node_modules/typescript/lib/tsc.js --noEmit",
+    "test": "bun test"
+  }
+}

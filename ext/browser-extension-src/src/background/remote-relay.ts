@@ -21,19 +21,31 @@ export async function pairHostWithCode(p: { url: string; code: string; label?: s
   } catch { return { ok: false, error: `HTTP ${r.status}: ${text.slice(0, 100)}` }; }
 }
 
+type RegisteredHost = RelayHostEndpoint & { port: number };
+
+// The native registry lists the newest gateway first. Its PID, port and token can all change on restart.
+// Keep the local identity stable for the same data root without persisting the directory in browser storage.
+export async function registeredHosts(dataRoot: string | undefined, entries: RegisteredHost[]): Promise<RelayHostEndpoint[]> {
+  const primary = entries.find(ep => ep.hostType === "host");
+  let localId: string | undefined;
+  if (primary && dataRoot) {
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(dataRoot));
+    localId = "host:local:" + Array.from(new Uint8Array(digest, 0, 16), b => b.toString(16).padStart(2, "0")).join("");
+  }
+  return entries.map(ep => ({
+    ...ep, id: ep === primary && localId ? localId : ep.hostId || `${ep.hostType}:${ep.pid}:${ep.port}`,
+    label: `[${ep.hostType.toUpperCase()}] ${ep.projectName || ep.projectPath}`, url: `http://127.0.0.1:${ep.port}`
+  }));
+}
+
 export async function discoverAllHosts(nativeRelay: NativeRelayClient): Promise<RelayHostEndpoint[]> {
   const hosts: RelayHostEndpoint[] = [];
   if (nativeRelay.connect()) {
     try {
-      const res = await nativeRelay.request<{ hosts?: Array<RelayHostEndpoint & { port: number; startedAtUtc?: string }> }>("listHosts", {}, 5000);
-      for (const ep of res?.hosts ?? []) {
-        hosts.push({
-          ...ep, id: ep.hostId || `${ep.hostType}:${ep.pid}:${ep.port}`,
-          label: `[${ep.hostType.toUpperCase()}] ${ep.projectName || ep.projectPath}`, url: `http://127.0.0.1:${ep.port}`
-        });
-      }
+      const res = await nativeRelay.request<{ dataRoot?: string; hosts?: RegisteredHost[] }>("listHosts", {}, 5000);
+      hosts.push(...await registeredHosts(res?.dataRoot, res?.hosts ?? []));
     } catch { /* fallback */ }
-    hosts.push({ id: "native:local", hostType: "native", label: "Standalone FUMO (Native)", url: "native://sh.fufucode.browser", token: "", capabilities: ["sessions", "reverse-browser", "git-diff"], isDefaultNative: true });
+    hosts.push({ id: "native:local", hostType: "native", label: "本机 FumoHost (Native)", url: "native://sh.fufucode.browser", token: "", capabilities: ["sessions", "reverse-browser", "git-diff"], isDefaultNative: true });
   }
 
   const saved = await loadRemoteProfiles();

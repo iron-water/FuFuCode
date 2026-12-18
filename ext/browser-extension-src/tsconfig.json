@@ -10,6 +10,10 @@
     "skipLibCheck": true,
     "noEmit": true,
     "isolatedModules": true,
+    "paths": {
+      "preact": ["./node_modules/preact"],
+      "preact/*": ["./node_modules/preact/*"]
+    },
     "types": ["chrome"]
   },
   "include": ["src/**/*.ts", "src/**/*.tsx", "test/**/*.ts"]

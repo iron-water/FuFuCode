@@ -370,17 +370,7 @@ function D2(n2, t3) {
   return typeof t3 == "function" ? t3(n2) : t3;
 }
 
-// src/shared/rpc.ts
-function createRpcProxy() {
-  return new Proxy({}, {
-    get: (_target, method) => (...args) => chrome.runtime.sendMessage({ $rpc: method, args }).then((res) => {
-      if (res && typeof res == "object" && "$err" in res) throw new Error(String(res.$err));
-      return res?.$res;
-    })
-  });
-}
-
-// src/shared/markdown.ts
+// ../../src/web/src/markdown.ts
 var SYMBOLS = {
   alpha: "\u03B1",
   beta: "\u03B2",
@@ -571,6 +561,426 @@ function renderSafeMarkdown(markdown) {
   return sanitizeHtml(assembled);
 }
 
+// ../../src/web/src/session-drafts.ts
+var emptyDraft = {
+  text: "",
+  attachments: [],
+  inspect: null,
+  tabMode: "follow",
+  pinnedTabId: null,
+  multiTabIds: []
+}, key = (host, session) => JSON.stringify([host, session]), SessionDrafts = class {
+  constructor(publish) {
+    this.publish = publish;
+  }
+  saved = /* @__PURE__ */ new Map();
+  active = key(null);
+  select(host, session) {
+    let target = key(host, session);
+    if (this.active === target) return;
+    this.active = target;
+    let draft = this.saved.get(target) ?? emptyDraft, pending = session && this.saved.get(key(host));
+    pending && (this.saved.delete(key(host)), draft = draft === emptyDraft ? pending : {
+      ...draft,
+      text: [draft.text, pending.text].filter(Boolean).join(`
+`),
+      attachments: [...draft.attachments, ...pending.attachments],
+      inspect: pending.inspect ?? draft.inspect
+    }, this.saved.set(target, draft)), this.publish(draft);
+  }
+  matches(host, session) {
+    return this.active === key(host, session);
+  }
+  forget(host, session) {
+    this.saved.delete(key(host, session));
+  }
+  field(name) {
+    return (value) => {
+      let draft = this.saved.get(this.active) ?? emptyDraft, next = { ...draft, [name]: typeof value == "function" ? value(draft[name]) : value };
+      this.saved.set(this.active, next), this.publish(next);
+    };
+  }
+  setDraft = this.field("text");
+  setAttachments = this.field("attachments");
+  setInspectResult = this.field("inspect");
+  setTabMode = this.field("tabMode");
+  setPinnedTabId = this.field("pinnedTabId");
+  setMultiTabIds = this.field("multiTabIds");
+};
+
+// ../../src/web/src/session-protocol.ts
+var fields = (value) => value && typeof value == "object" && !Array.isArray(value) ? value : {}, text = (value) => typeof value == "string" ? value : void 0, strings = (value) => Array.isArray(value) ? value.filter((item) => typeof item == "string") : void 0, jsonText = (value) => value == null ? void 0 : text(value) ?? JSON.stringify(value);
+function checkResult(value) {
+  let r3 = fields(value);
+  if (r3.ok === !1 || r3.accepted === !1 || r3.error)
+    throw new Error(text(r3.error) || text(r3.message) || "\u5BBF\u4E3B\u62D2\u7EDD\u4E86\u8BF7\u6C42");
+  if (!Object.keys(r3).length) throw new Error("\u5BBF\u4E3B\u672A\u8FD4\u56DE\u6709\u6548\u54CD\u5E94");
+  return r3;
+}
+function normalizeRequest(value) {
+  let r3 = fields(value), p3 = fields(r3.payload), id = text(r3.id ?? r3.approvalId ?? r3.requestId);
+  if (!id) return null;
+  let method = text(r3.method) ?? "confirm", questions = Array.isArray(p3.questions) ? p3.questions.map((q3) => text(fields(q3).question)).filter(Boolean).join(`
+`) : "";
+  return {
+    id,
+    method,
+    title: text(r3.title ?? p3.title),
+    message: text(r3.message ?? p3.message ?? r3.summary) || questions || text(r3.payload),
+    toolName: text(r3.toolName ?? p3.toolName),
+    arguments: jsonText(r3.arguments ?? p3.arguments),
+    directory: text(r3.directory ?? p3.directory),
+    shell: text(r3.shell ?? p3.shell),
+    command: text(r3.command ?? p3.command),
+    allowSession: (r3.allowSession ?? p3.allowSession) === !0,
+    securityRequired: (r3.securityRequired ?? p3.securityRequired) === !0,
+    options: strings(r3.options ?? p3.options),
+    placeholder: text(r3.placeholder ?? p3.placeholder),
+    prefill: text(r3.prefill ?? p3.prefill),
+    receivedAtUtc: text(r3.receivedAtUtc),
+    timeoutSec: typeof r3.timeoutSec == "number" ? r3.timeoutSec : void 0
+  };
+}
+function normalizeBlock(value) {
+  let b2 = fields(value), kind = text(b2.kind) || "Text";
+  return {
+    kind: kind[0].toUpperCase() + kind.slice(1),
+    text: text(b2.text),
+    toolName: text(b2.toolName),
+    toolCallId: text(b2.toolCallId),
+    arguments: jsonText(b2.arguments ?? b2.inputJson),
+    output: jsonText(b2.output),
+    status: text(b2.status),
+    statusText: text(b2.statusText),
+    isError: b2.isError === !0 || b2.status === "Failed",
+    mimeType: text(b2.mimeType),
+    data: text(b2.data)
+  };
+}
+function normalizeEntry(value) {
+  let m3 = fields(value), id = text(m3.id);
+  return id ? {
+    id,
+    parentId: text(m3.parentId) ?? null,
+    role: text(m3.role)?.toLowerCase() || "assistant",
+    streaming: m3.isComplete === !1,
+    timestampUtc: text(m3.timestampUtc) ?? "",
+    blocks: Array.isArray(m3.blocks) ? m3.blocks.map(normalizeBlock) : []
+  } : null;
+}
+function normalizePage(value) {
+  let r3 = checkResult(value), messages = Array.isArray(r3.messages) ? r3.messages : r3.entries;
+  if (!Array.isArray(messages)) throw new Error("\u5BBF\u4E3B\u672A\u8FD4\u56DE\u4F1A\u8BDD\u8BB0\u5F55");
+  let entries = messages.map(normalizeEntry).filter((m3) => m3 !== null);
+  return { entries, hasMoreEntries: entries.length > 0 && (r3.hasEarlier ?? r3.hasMoreEntries ?? r3.hasMore) === !0 };
+}
+function sessionStatus(s3, previous) {
+  return {
+    id: previous?.id ?? text(s3.id) ?? "",
+    projectId: text(s3.projectId) ?? previous?.projectId ?? "",
+    projectPath: text(s3.projectPath) ?? previous?.projectPath ?? "",
+    projectName: text(s3.projectName) ?? previous?.projectName ?? "",
+    name: text(s3.name) ?? previous?.name ?? null,
+    backend: text(s3.backend) ?? previous?.backend ?? "fumo",
+    activity: text(s3.activity) ?? previous?.activity ?? "Idle",
+    connection: text(s3.connection) ?? previous?.connection,
+    canSend: typeof s3.canSend == "boolean" ? s3.canSend : previous?.canSend,
+    canStop: typeof s3.canStop == "boolean" ? s3.canStop : previous?.canStop,
+    model: text(s3.model) ?? previous?.model ?? null,
+    thinking: text(s3.thinkingLevel ?? s3.thinking) ?? previous?.thinking ?? "off",
+    executionMode: text(s3.executionMode ?? s3.mode) ?? previous?.executionMode ?? "manual"
+  };
+}
+function normalizeSnapshot(value, expectedId) {
+  let r3 = checkResult(value), s3 = fields(r3.session), session = sessionStatus(s3);
+  if (!session.id || expectedId && session.id !== expectedId) throw new Error("\u5BBF\u4E3B\u8FD4\u56DE\u7684\u4F1A\u8BDD ID \u65E0\u6548\u6216\u4E0E\u8BF7\u6C42\u4E0D\u7B26");
+  return {
+    session,
+    epoch: text(r3.epoch),
+    seq: typeof r3.seq == "number" ? r3.seq : -1,
+    pendingUi: Array.isArray(r3.pendingUi) ? r3.pendingUi.map(normalizeRequest).filter((p3) => p3 !== null) : [],
+    queuedTexts: strings(s3.queuedTexts) ?? strings(r3.queuedTexts) ?? [],
+    ...normalizePage(r3)
+  };
+}
+function prependHistory(snapshot, before, value) {
+  let epoch = text(fields(value).epoch);
+  if (snapshot.entries[0]?.id !== before || epoch && snapshot.epoch && epoch !== snapshot.epoch) return snapshot;
+  let page = normalizePage(value), ids = new Set(snapshot.entries.map((e3) => e3.id)), older = page.entries.filter((e3) => !ids.has(e3.id) && ids.add(e3.id));
+  return { ...snapshot, entries: [...older, ...snapshot.entries], hasMoreEntries: older.length > 0 && page.hasMoreEntries };
+}
+function replaceSnapshot(current, next) {
+  if (next.session.id !== current.session.id || next.seq >= 0 && next.seq < current.seq || current.epoch && next.epoch && current.epoch !== next.epoch) return current;
+  let first = next.hasMoreEntries ? current.entries.findIndex((e3) => e3.id === next.entries[0]?.id) : -1;
+  return first < 0 ? next : { ...next, entries: [...current.entries.slice(0, first), ...next.entries], hasMoreEntries: current.hasMoreEntries };
+}
+var isBusy = (activity) => ["Running", "Compacting", "Retrying", "Cancelling"].includes(activity ?? "");
+function initialSessionId(tree, saved) {
+  let sessions = tree.projects.flatMap((project) => project.sessions);
+  return [saved, tree.activeSessionId].find((id) => id && sessions.some((s3) => s3.id === id)) ?? sessions.find((s3) => s3.isActiveHostSession)?.id ?? tree.projects.find((p3) => p3.path === tree.activeProjectPath)?.sessions[0]?.id ?? sessions[0]?.id;
+}
+
+// ../../src/web/src/session-events.ts
+var aliases = {
+  text_delta: "textDelta",
+  thinking_delta: "thinkingDelta",
+  tool_start: "blockStarted",
+  tool_end: "blockFinished",
+  turn_end: "turnSettled",
+  ui_requested: "uiRequest",
+  ui_closed: "uiRequestClosed",
+  approval_decided: "uiRequestClosed",
+  mode_changed: "status",
+  session_error: "sessionError",
+  queue_changed: "queueChanged",
+  queue_cleared: "queueCleared"
+};
+function entryIndex(entries, id) {
+  return entries.at(-1)?.id === id ? entries.length - 1 : entries.findIndex((m3) => m3.id === id);
+}
+function putEntry(entries, index, entry) {
+  if (index < 0) return [...entries, entry];
+  let copy = entries.slice();
+  return copy[index] = entry, copy;
+}
+function applyFrame(hostId, snapshot, message) {
+  let { entries } = snapshot, { frame, sessionId } = message;
+  if (message.hostId !== hostId || sessionId !== snapshot.session.id || !frame) return null;
+  let p3 = fields(frame.payload), kind = aliases[frame.t] ?? frame.t;
+  if (p3.sessionId && p3.sessionId !== sessionId || kind === "snapshot" && fields(p3.session).id !== sessionId) return null;
+  let seq = frame.seq ?? (kind === "snapshot" && typeof p3.seq == "number" ? p3.seq : void 0), reloaded = kind === "snapshot" && snapshot.epoch && text(p3.epoch) && p3.epoch !== snapshot.epoch;
+  if (!reloaded && seq !== void 0 && (seq < snapshot.seq || seq === snapshot.seq && kind !== "snapshot")) return null;
+  let next = { ...snapshot, seq: seq ?? snapshot.seq }, result = { snapshot: next };
+  switch (kind) {
+    case "snapshot": {
+      let incoming = normalizeSnapshot(p3, sessionId);
+      incoming.seq = next.seq, result.snapshot = reloaded ? incoming : replaceSnapshot(snapshot, incoming), reloaded && (result.error = null);
+      break;
+    }
+    case "status":
+      next.session = sessionStatus(p3, snapshot.session), next.queuedTexts = strings(p3.queuedTexts) ?? (p3.queuedCount === 0 ? [] : snapshot.queuedTexts), p3.activity === "Running" && snapshot.session.activity !== "Running" && (result.error = null);
+      break;
+    case "queueChanged":
+      next.queuedTexts = strings(p3.queuedTexts) ?? [];
+      break;
+    case "queueCleared":
+      next.queuedTexts = [], result.restore = strings(p3.clearedTexts);
+      break;
+    case "uiRequest": {
+      let req = normalizeRequest(p3);
+      req && (next.pendingUi = [...snapshot.pendingUi.filter((x2) => x2.id !== req.id), req]);
+      break;
+    }
+    case "uiRequestClosed":
+      next.pendingUi = snapshot.pendingUi.filter((x2) => ![p3.id, p3.approvalId, p3.requestId].includes(x2.id)), p3.accepted === !1 && (result.error = text(p3.message) || "\u4EA4\u4E92\u8BF7\u6C42\u5DF2\u5931\u6548");
+      break;
+    case "sessionError":
+      result.error = text(p3.message ?? p3.error) || "\u4F1A\u8BDD\u53D1\u751F\u9519\u8BEF";
+      break;
+    case "turnSettled":
+      next.session = { ...next.session, activity: "Idle", canStop: !1 }, next.entries = entries.map((e3) => e3.streaming ? { ...e3, streaming: !1 } : e3), (p3.outcome === "Failed" || p3.outcome === "Truncated") && (result.error = text(p3.summary) || "\u56DE\u5408\u672A\u5B8C\u6210"), result.refresh = !0;
+      break;
+    case "history_sync":
+      result.refresh = !0;
+      break;
+    case "messageFinished": {
+      let entry = normalizeEntry(p3.message);
+      if (!entry) return null;
+      next.entries = putEntry(entries, entryIndex(entries, entry.id), entry);
+      break;
+    }
+    case "messageStarted":
+    case "blockStarted":
+    case "blockFinished":
+    case "textDelta":
+    case "thinkingDelta":
+    case "toolDelta":
+    case "toolStatus": {
+      let id = text(p3.messageId) || "stream", position = entryIndex(entries, id), previous = entries[position];
+      if (previous && !previous.streaming) break;
+      let entry = previous ? { ...previous, blocks: previous.blocks.slice() } : { id, role: text(p3.role)?.toLowerCase() ?? "assistant", timestampUtc: "", blocks: [], streaming: !0 }, index = typeof p3.contentIndex == "number" ? p3.contentIndex : kind === "thinkingDelta" ? 1 : frame.t === "tool_start" || frame.t === "tool_end" ? 2 : 0, block = entry.blocks[index];
+      kind === "blockStarted" ? entry.blocks[index] = normalizeBlock({ ...p3, kind: p3.kind ?? "toolCall" }) : kind === "blockFinished" ? entry.blocks[index] = p3.block ? normalizeBlock(p3.block) : { ...block, status: "Completed" } : kind === "textDelta" || kind === "thinkingDelta" ? entry.blocks[index] = { kind: kind === "textDelta" ? "Text" : "Thinking", text: (block?.text ?? "") + (text(p3.delta) ?? "") } : (kind === "toolDelta" || kind === "toolStatus") && (entry.blocks[index] = {
+        ...block,
+        kind: "ToolCall",
+        toolCallId: text(p3.toolCallId) ?? block?.toolCallId,
+        arguments: (block?.arguments ?? "") + (text(p3.jsonFragment) ?? ""),
+        status: text(p3.status) ?? block?.status,
+        statusText: text(p3.statusText) ?? block?.statusText,
+        isError: p3.status === "Failed"
+      }), next.entries = putEntry(entries, position, entry);
+      break;
+    }
+    default:
+      return null;
+  }
+  return result;
+}
+
+// ../../src/web/src/session-client.ts
+var emptyPanel = {
+  hostId: null,
+  tree: null,
+  snapshot: null,
+  error: null,
+  models: [],
+  thinkingLevels: ["off", "low", "medium", "high", "xhigh", "max"]
+}, SessionClient = class {
+  constructor(api, publish, restoreDraft, resetInputs) {
+    this.api = api;
+    this.publish = publish;
+    this.restoreDraft = restoreDraft;
+    this.resetInputs = resetInputs;
+  }
+  state = emptyPanel;
+  generation = 0;
+  waiting = null;
+  metaVersion = 0;
+  pendingChanges = /* @__PURE__ */ new Set();
+  sending = !1;
+  update(changes) {
+    this.state = { ...this.state, ...changes }, this.publish(this.state);
+  }
+  invalidate() {
+    this.generation++, this.waiting = null, this.pendingChanges.clear(), this.sending = !1;
+  }
+  reset(hostId, tree) {
+    this.invalidate(), this.resetInputs(), this.update({ ...emptyPanel, hostId, tree });
+  }
+  fail(error) {
+    this.update({ error: error instanceof Error ? error.message : String(error) });
+  }
+  async run(load, done) {
+    let generation = this.generation;
+    try {
+      let result = await load();
+      generation === this.generation && await done(result);
+    } catch (error) {
+      generation === this.generation && this.fail(error);
+    }
+  }
+  async connect(load, init) {
+    this.reset(null, null), await this.run(load, async (res) => {
+      if (!res) throw new Error("\u6269\u5C55\u540E\u53F0\u672A\u54CD\u5E94");
+      let hostId = res.selectedHostId;
+      this.update({ hostId }), init?.(res), hostId && await this.readTree((tree) => {
+        let id = initialSessionId(tree, res.activeSessionId);
+        if (id) return this.open(() => this.api.openSession(id), id);
+        this.readModels("");
+      });
+    });
+  }
+  readTree(ready) {
+    let version = ++this.metaVersion;
+    return this.run(() => this.api.workspaceTree(), (raw) => {
+      if (version !== this.metaVersion) return;
+      let result = checkResult(raw);
+      if (!Array.isArray(result.projects) || !result.projects.every((p3) => Array.isArray(p3?.sessions))) throw new Error("\u5BBF\u4E3B\u8FD4\u56DE\u7684\u4F1A\u8BDD\u6811\u65E0\u6548");
+      let tree = raw;
+      return this.update({ tree }), ready?.(tree);
+    });
+  }
+  readModels(id) {
+    this.run(() => this.api.getModels(id), (raw) => {
+      let result = checkResult(raw), models = Array.isArray(result.models) ? result.models.flatMap((m3) => {
+        let { id: id2, provider, label } = fields(m3);
+        return typeof id2 == "string" && typeof provider == "string" ? [{ id: id2, provider, label: text(label) || id2 }] : [];
+      }) : [];
+      this.update({ models, thinkingLevels: strings(result.thinkingLevels) ?? emptyPanel.thinkingLevels });
+    });
+  }
+  async open(load, expectedId, opened) {
+    let { hostId, tree } = this.state;
+    if (!hostId) return this.fail("\u8BF7\u5148\u8FDE\u63A5\u5BBF\u4E3B");
+    this.reset(hostId, tree);
+    let buffered = [];
+    this.waiting = buffered, await this.run(load, (raw) => {
+      let snapshot = normalizeSnapshot(raw, expectedId);
+      this.waiting = null, this.update({ snapshot }), opened?.(), this.readModels(snapshot.session.id), expectedId || this.readTree();
+      for (let frame of buffered) this.receive(frame);
+    }), this.waiting === buffered && (this.waiting = null);
+  }
+  receive(message) {
+    let { hostId, snapshot } = this.state;
+    if (!(!hostId || hostId !== message.hostId)) {
+      if (this.waiting) {
+        this.waiting.length >= 512 && this.waiting.shift(), this.waiting.push(message);
+        return;
+      }
+      if (snapshot)
+        try {
+          let next = applyFrame(hostId, snapshot, message);
+          if (!next) return;
+          this.update({ snapshot: next.snapshot, error: next.error === void 0 ? this.state.error : next.error }), next.restore?.length && this.restoreDraft(next.restore.join(`
+`)), next.refresh && this.refresh();
+        } catch (error) {
+          this.fail(error);
+        }
+    }
+  }
+  refresh() {
+    let id = this.state.snapshot?.session.id;
+    id && (this.run(() => this.api.getSnapshot(id), (raw) => {
+      let current = this.state.snapshot;
+      if (!current) return;
+      let snapshot = replaceSnapshot(current, normalizeSnapshot(raw, id));
+      snapshot !== current && this.update({ snapshot });
+    }), this.readTree());
+  }
+  earlier() {
+    let current = this.state.snapshot, before = current?.entries[0]?.id;
+    if (!(!current?.hasMoreEntries || !before))
+      return this.run(() => this.api.getEntries(current.session.id, before, 30), (raw) => {
+        let { snapshot } = this.state;
+        snapshot && this.update({ snapshot: prependHistory(snapshot, before, raw) });
+      });
+  }
+  async change(id, load, rename = !1) {
+    let applied = !1, change = this.run(load, (raw) => {
+      let incoming = normalizeSnapshot(raw, id), { snapshot } = this.state;
+      snapshot?.session.id === id && (this.update({ snapshot: replaceSnapshot(snapshot, incoming) }), applied = !snapshot.epoch || !incoming.epoch || snapshot.epoch === incoming.epoch), rename && this.readTree();
+    }).then(() => applied);
+    id === this.state.snapshot?.session.id && this.pendingChanges.add(change);
+    try {
+      await change;
+    } finally {
+      this.pendingChanges.delete(change);
+    }
+  }
+  // The host broadcasts a new mode before it releases its settings lock. Wait for the RPC acknowledgement.
+  async send(load, done, immediate) {
+    let generation = this.generation, epoch = this.state.snapshot?.epoch;
+    if (!(this.sending || !this.state.snapshot)) {
+      this.sending = !0;
+      try {
+        for (; this.pendingChanges.size; ) {
+          let results = await Promise.all(this.pendingChanges);
+          if (generation !== this.generation || results.includes(!1)) return;
+        }
+        let current = this.state.snapshot;
+        if (!current || current.epoch !== epoch) return;
+        if (immediate && current.session.canSend === !1) return this.fail("\u5F53\u524D\u4F1A\u8BDD\u6682\u65F6\u65E0\u6CD5\u53D1\u9001\u6D88\u606F");
+        await this.run(load, done);
+      } finally {
+        generation === this.generation && (this.sending = !1);
+      }
+    }
+  }
+  deleted(id, hostId = this.state.hostId) {
+    hostId === this.state.hostId && (id === this.state.snapshot?.session.id && this.reset(this.state.hostId, this.state.tree), this.readTree());
+  }
+  responded(id, raw) {
+    checkResult(raw);
+    let { snapshot } = this.state;
+    if (!snapshot) return;
+    let pendingUi = snapshot.pendingUi.filter((req) => req.id !== id);
+    this.update({ snapshot: { ...snapshot, pendingUi } });
+  }
+  dequeued(queue, raw) {
+    let result = checkResult(raw), { snapshot } = this.state;
+    snapshot && (snapshot.queuedTexts === queue && this.update({ snapshot: { ...snapshot, queuedTexts: queue.slice(0, -1) } }), typeof result.text == "string" && this.restoreDraft(result.text));
+  }
+};
+
 // node_modules/preact/jsx-runtime/dist/jsxRuntime.module.js
 var f3 = 0;
 function u3(e3, t3, n2, o3, i3, u4) {
@@ -582,9 +992,9 @@ function u3(e3, t3, n2, o3, i3, u4) {
   return l.vnode && l.vnode(l3), l3;
 }
 
-// src/panel/Composer.tsx
+// ../../src/web/src/Composer.tsx
 function Composer(p3) {
-  let [showTabs, setShowTabs] = d2(!1), [showSlash, setShowSlash] = d2(!1), activeTab = p3.tabs.find((t3) => t3.active), readFiles = (files) => {
+  let [showTabs, setShowTabs] = d2(!1), [showSlash, setShowSlash] = d2(!1), activeTab = p3.targetTab, readFiles = (files) => {
     if (files)
       for (let f4 of Array.from(files)) {
         if (!f4.type.startsWith("image/")) continue;
@@ -595,10 +1005,10 @@ function Composer(p3) {
   return /* @__PURE__ */ u3("div", { className: "composer", onDragOver: (e3) => e3.preventDefault(), onDrop: (e3) => {
     e3.preventDefault(), readFiles(e3.dataTransfer?.files ?? null);
   }, children: [
-    activeTab && p3.tabOwner && p3.tabOwner !== p3.sessionKey && /* @__PURE__ */ u3("div", { className: "banner-warn", children: [
+    activeTab?.inChatKey && p3.sessionKey && activeTab.inChatKey !== p3.sessionKey && /* @__PURE__ */ u3("div", { className: "banner-warn", children: [
       /* @__PURE__ */ u3("span", { children: [
         "\u6B64\u6807\u7B7E\u9875\u6B63\u88AB\u4F1A\u8BDD (",
-        p3.tabOwner,
+        activeTab.inChatKey,
         ") \u5360\u7528"
       ] }),
       /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: () => p3.onTakeOver(activeTab.tabId), children: "\u63A5\u7BA1" })
@@ -631,7 +1041,8 @@ function Composer(p3) {
     /* @__PURE__ */ u3("div", { className: "chip-row", children: [
       /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: p3.onInspect, children: "\u2316 \u62FE\u53D6" }),
       /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: p3.onCapture, children: "\u2702 \u622A\u56FE" }),
-      /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: p3.onCollectMd, children: "\u6B63\u6587 MD" }),
+      /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: () => p3.onCollectMd(), children: "\u6B63\u6587 MD" }),
+      /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: () => p3.onCollectMd(!0), children: "\u9009\u533A" }),
       /* @__PURE__ */ u3("button", { className: `btn-ghost ${p3.debuggerOn ? "active" : ""}`, onClick: p3.onToggleDbg, children: p3.debuggerOn ? "\u6293\u9519\u4E2D" : "\u6293\u9519" }),
       p3.debuggerOn && /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: p3.onSendDbg, children: "\u63D0\u53D6\u62A5\u9519" }),
       /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: p3.onOpenTeach, children: "\u25CF Teach" }),
@@ -681,7 +1092,7 @@ function Composer(p3) {
           dt.files.length && readFiles(dt.files);
         },
         onKeyDown: (e3) => {
-          e3.key === "Enter" && !e3.shiftKey && (e3.preventDefault(), (p3.draft.trim() || p3.attachments.length) && p3.onSend(p3.busy ? { steer: !0 } : {}));
+          e3.key === "Enter" && !e3.shiftKey && !e3.isComposing && (e3.preventDefault(), (p3.draft.trim() || p3.attachments.length) && p3.onSend(p3.busy ? { steer: !0 } : {}));
         }
       }
     ),
@@ -696,6 +1107,7 @@ function Composer(p3) {
           l3
         ] }, l3)) }),
         /* @__PURE__ */ u3("select", { className: "select", style: { padding: "3px 5px", fontSize: 11.5 }, value: p3.executionMode, onChange: (e3) => p3.onMode(e3.target.value), children: [
+          /* @__PURE__ */ u3("option", { value: "plan", children: "plan" }),
           /* @__PURE__ */ u3("option", { value: "manual", children: "manual" }),
           /* @__PURE__ */ u3("option", { value: "auto", children: "auto" }),
           /* @__PURE__ */ u3("option", { value: "full", children: "full" })
@@ -712,6 +1124,595 @@ function Composer(p3) {
       ] })
     ] })
   ] });
+}
+
+// ../../src/web/src/Panels.tsx
+function GitDiffPane({ projectPath, rpc: rpc3 }) {
+  let [files, setFiles] = d2([]), [selected, setSelected] = d2(null), [hunks, setHunks] = d2([]), [err, setErr] = d2(null), filesSeq = A2(0), diffSeq = A2(0), load = q2(async () => {
+    let seq = ++filesSeq.current;
+    if (!projectPath) {
+      setFiles([]), setErr(null);
+      return;
+    }
+    setErr(null);
+    try {
+      let d3 = await rpc3.gitChanges(projectPath);
+      if (seq !== filesSeq.current) return;
+      setFiles(d3?.files ?? []), d3?.error && setErr(d3.error);
+    } catch (e3) {
+      seq === filesSeq.current && setErr(e3 instanceof Error ? e3.message : String(e3));
+    }
+  }, [projectPath]);
+  return h2(() => {
+    diffSeq.current++, setSelected(null), setHunks([]), setFiles([]), setErr(null), load();
+  }, [load]), /* @__PURE__ */ u3("div", { style: { display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }, children: [
+    /* @__PURE__ */ u3("div", { className: "topbar", style: { justifyContent: "space-between" }, children: [
+      /* @__PURE__ */ u3("strong", { children: [
+        "Git \u53D8\u66F4 (",
+        files.length,
+        ")"
+      ] }),
+      /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: load, children: "\u27F3" })
+    ] }),
+    err && /* @__PURE__ */ u3("div", { className: "banner-warn", style: { margin: 8 }, children: err }),
+    /* @__PURE__ */ u3("div", { className: "scroll-y", style: { display: "flex", flexDirection: "column", gap: 5 }, children: [
+      projectPath ? files.map((f4) => /* @__PURE__ */ u3(
+        "button",
+        {
+          className: `btn-ghost ${selected === f4.path ? "active" : ""}`,
+          style: { justifyContent: "space-between", width: "100%" },
+          onClick: async () => {
+            let seq = ++diffSeq.current;
+            setSelected(f4.path), setHunks([]), setErr(null);
+            try {
+              let d3 = await rpc3.gitDiff(projectPath, f4.path);
+              if (seq !== diffSeq.current) return;
+              setHunks(d3?.hunks ?? []), d3?.error && setErr(d3.error);
+            } catch (e3) {
+              seq === diffSeq.current && setErr(e3 instanceof Error ? e3.message : String(e3));
+            }
+          },
+          children: [
+            /* @__PURE__ */ u3("span", { style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, children: f4.path }),
+            /* @__PURE__ */ u3("span", { style: { fontSize: 11 }, children: [
+              /* @__PURE__ */ u3("span", { style: { color: "#34d399" }, children: [
+                "+",
+                f4.addedLines
+              ] }),
+              " ",
+              /* @__PURE__ */ u3("span", { style: { color: "#ef4444" }, children: [
+                "-",
+                f4.removedLines
+              ] })
+            ] })
+          ]
+        },
+        f4.path
+      )) : /* @__PURE__ */ u3("span", { style: { color: "var(--muted)" }, children: "\u6253\u5F00\u4F1A\u8BDD\u540E\u67E5\u770B\u5DE5\u4F5C\u533A\u53D8\u66F4" }),
+      selected && hunks.length > 0 && /* @__PURE__ */ u3("div", { className: "card-box", style: { padding: 0, overflow: "hidden", marginTop: 4 }, children: [
+        /* @__PURE__ */ u3("div", { style: { padding: "4px 8px", borderBottom: "1px solid var(--border)", fontSize: 11.5, fontWeight: 600 }, children: selected }),
+        /* @__PURE__ */ u3("div", { style: { maxHeight: 340, overflow: "auto", fontFamily: "Consolas,monospace", fontSize: 11.5 }, children: hunks.map((h3, i3) => /* @__PURE__ */ u3("div", { children: [
+          /* @__PURE__ */ u3("div", { style: { padding: "2px 8px", background: "var(--surface)", color: "var(--accent)" }, children: h3.header }),
+          h3.lines.map((l3, j3) => /* @__PURE__ */ u3("div", { className: l3.kind === "Add" ? "diff-add" : l3.kind === "Remove" ? "diff-rem" : "diff-ctx", style: { padding: "1px 8px", whiteSpace: "pre" }, children: [
+            l3.kind === "Add" ? "+" : l3.kind === "Remove" ? "-" : " ",
+            " ",
+            l3.text
+          ] }, j3))
+        ] }, i3)) })
+      ] })
+    ] })
+  ] });
+}
+function InspectPane({ inspect, onInject, onCopy }) {
+  return inspect ? /* @__PURE__ */ u3("div", { className: "scroll-y", style: { display: "flex", flexDirection: "column", gap: 8 }, children: [
+    /* @__PURE__ */ u3("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center" }, children: [
+      /* @__PURE__ */ u3("strong", { children: [
+        "Inspect Pro \xB7 <",
+        inspect.tagName,
+        ">"
+      ] }),
+      /* @__PURE__ */ u3("button", { className: "btn-primary", onClick: () => onInject(inspect), children: "\u9001\u5165\u8349\u7A3F" })
+    ] }),
+    inspect.screenshotDataUrl && /* @__PURE__ */ u3("img", { src: inspect.screenshotDataUrl, alt: "el", style: { maxWidth: "100%", borderRadius: 6, border: "1px solid var(--border)" } }),
+    /* @__PURE__ */ u3("div", { className: "card-box", children: [
+      /* @__PURE__ */ u3("div", { style: { display: "flex", justifyContent: "space-between" }, children: [
+        /* @__PURE__ */ u3("b", { children: "CSS \u9009\u62E9\u5668" }),
+        /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: () => onCopy(inspect.selector), children: "\u590D\u5236" })
+      ] }),
+      /* @__PURE__ */ u3("pre", { className: "code-block", children: inspect.selector }),
+      /* @__PURE__ */ u3("div", { style: { display: "flex", justifyContent: "space-between" }, children: [
+        /* @__PURE__ */ u3("b", { children: "Playwright" }),
+        /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: () => onCopy(inspect.playwrightSelector), children: "\u590D\u5236" })
+      ] }),
+      /* @__PURE__ */ u3("pre", { className: "code-block", children: inspect.playwrightSelector })
+    ] }),
+    inspect.framework.kind !== "unknown" && /* @__PURE__ */ u3("div", { className: "card-box", children: [
+      /* @__PURE__ */ u3("b", { children: [
+        inspect.framework.kind.toUpperCase(),
+        " \xB7 ",
+        inspect.framework.componentName || "\u7EC4\u4EF6"
+      ] }),
+      inspect.framework.sourceFile && /* @__PURE__ */ u3("div", { children: [
+        "\u6E90\u7801\uFF1A",
+        /* @__PURE__ */ u3("code", { children: [
+          inspect.framework.sourceFile,
+          ":",
+          inspect.framework.lineNumber ?? 1
+        ] })
+      ] }),
+      inspect.framework.componentChain.length > 0 && /* @__PURE__ */ u3("div", { style: { color: "var(--muted)", marginTop: 3 }, children: inspect.framework.componentChain.slice(0, 6).join(" \u2190 ") })
+    ] }),
+    /* @__PURE__ */ u3("div", { className: "card-box", style: { fontSize: 12, display: "flex", flexDirection: "column", gap: 3 }, children: [
+      /* @__PURE__ */ u3("div", { children: [
+        "\u5C3A\u5BF8\uFF1A",
+        inspect.rect.width,
+        "\xD7",
+        inspect.rect.height,
+        " (DPR ",
+        inspect.rect.dpr,
+        ") \xB7 \u5185\u5BB9 ",
+        inspect.boxModel.content.width,
+        "\xD7",
+        inspect.boxModel.content.height
+      ] }),
+      /* @__PURE__ */ u3("div", { children: [
+        "\u76D2\u6A21\u578B\uFF1AMargin ",
+        inspect.boxModel.margin.join("/"),
+        " \xB7 Border ",
+        inspect.boxModel.border.join("/"),
+        " \xB7 Padding ",
+        inspect.boxModel.padding.join("/")
+      ] }),
+      inspect.flexGrid && /* @__PURE__ */ u3("div", { children: [
+        "\u5E03\u5C40\uFF1A",
+        inspect.flexGrid.display,
+        inspect.flexGrid.flexDirection ? ` (${inspect.flexGrid.flexDirection})` : "",
+        inspect.flexGrid.gap && inspect.flexGrid.gap !== "normal" ? ` \xB7 gap ${inspect.flexGrid.gap}` : "",
+        inspect.flexGrid.gridTemplateColumns ? ` \xB7 cols ${inspect.flexGrid.gridTemplateColumns}` : ""
+      ] }),
+      /* @__PURE__ */ u3("div", { children: [
+        "\u5B57\u4F53\uFF1A",
+        inspect.computedStyle.fontSize,
+        " \xB7 ",
+        inspect.computedStyle.color,
+        " \xB7 ARIA: ",
+        inspect.aria.role || "-",
+        ' "',
+        inspect.aria.name,
+        '"'
+      ] })
+    ] })
+  ] }) : /* @__PURE__ */ u3("div", { style: { padding: 14, color: "var(--muted)" }, children: "\u70B9\u51FB\u201C\u62FE\u53D6\u201D\u6216\u6309 Ctrl+Shift+X \u67E5\u770B\u76D2\u6A21\u578B\u3001ARIA \u4E0E React/Vue \u6E90\u7801\u7EBF\u7D22\u3002" });
+}
+
+// ../../src/web/src/App.tsx
+function App({ rpc: rpc3, initPanel, subscribe, SettingsModal: SettingsModal2, TeachModal: TeachModal2 }) {
+  let isFullTab = T2(() => new URLSearchParams(location.search).get("mode") === "fulltab", []), [drawerTab, setDrawerTab] = d2("chat"), [rightTab, setRightTab] = d2("diff"), [hosts, setHosts] = d2([]), [nativeConnected, setNativeConnected] = d2(!1), [nativeError, setNativeError] = d2(null), [tabs, setTabs] = d2([]), [debugTabs, setDebugTabs] = d2([]), [inputs, setInputs] = d2(emptyDraft), drafts = T2(() => new SessionDrafts(setInputs), []), { text: draft, attachments, inspect: inspectResult, tabMode, pinnedTabId, multiTabIds } = inputs, { setDraft, setAttachments, setInspectResult, setTabMode, setPinnedTabId, setMultiTabIds } = drafts, [reverseConfirms, setReverseConfirms] = d2([]), [uiTexts, setUiTexts] = d2({}), [teachOpen, setTeachOpen] = d2(!1), [teachState, setTeachState] = d2({ recording: !1, steps: [] }), [shortcuts, setShortcuts] = d2([]), [settingsOpen, setSettingsOpen] = d2(!1), [sensitiveDomains, setSensitiveDomains] = d2([]), [toast, setToast] = d2(null), bottomRef = A2(null), flash = q2((m3) => {
+    setToast(m3), setTimeout(() => setToast((p3) => p3 === m3 ? null : p3), 3e3);
+  }, []), [panel, setPanel] = d2(emptyPanel), sessions = T2(() => new SessionClient(rpc3, (next) => {
+    drafts.select(next.hostId, next.snapshot?.session.id), setPanel(next);
+  }, (value) => setDraft((d3) => d3 ? `${d3}
+${value}` : value), () => {
+    setUiTexts({}), setToast(null), setReverseConfirms([]);
+  }), [rpc3, drafts]), deleted = q2((hostId, id) => {
+    drafts.forget(hostId, id), sessions.deleted(id, hostId);
+  }, [drafts, sessions]), boot = q2(() => sessions.connect(initPanel, (res) => {
+    if (setHosts(res.hosts ?? []), setNativeConnected(res.nativeConnected), setNativeError(res.nativeError), setTabs(res.tabs ?? []), setTeachState(res.teachState), setShortcuts(res.shortcuts ?? []), setSensitiveDomains(res.customSensitiveDomains ?? []), res.pendingDrafts?.attachments?.length) {
+      setAttachments((p3) => [
+        ...p3,
+        ...res.pendingDrafts.attachments.map((a3, idx) => ({ id: `att_${Date.now()}_${idx}`, dataUrl: a3.dataUrl, mimeType: "image/png", caption: a3.note }))
+      ]);
+      let notes = res.pendingDrafts.attachments.map((a3) => a3.note).filter(Boolean).join(`
+`);
+      notes && setDraft((d3) => d3 ? `${d3}
+${notes}` : notes);
+    }
+    if (res.pendingDrafts?.inspect) {
+      let insp = res.pendingDrafts.inspect;
+      setInspectResult(insp), setRightTab("inspect"), isFullTab || setDrawerTab("inspect"), insp.screenshotDataUrl && setAttachments((p3) => [...p3, { id: `insp_${Date.now()}`, dataUrl: insp.screenshotDataUrl, mimeType: "image/png", caption: insp.selector }]);
+    }
+  }), [initPanel, isFullTab, sessions]);
+  h2(() => {
+    let unsubscribe = subscribe((m3) => {
+      if (m3?.t && !((m3.t === "draft:attachment" || m3.t === "draft:inspect") && !drafts.matches(m3.hostId, m3.sessionId ?? void 0)))
+        if (m3.t === "native:state")
+          setNativeConnected(!!m3.connected), setNativeError(m3.error ?? null);
+        else if (m3.t === "session:deleted") deleted(m3.hostId, m3.sessionId);
+        else if (m3.t === "tab:activeChanged") setTabs(m3.tabs);
+        else if (m3.t === "teach:state") setTeachState(m3.state);
+        else if (m3.t === "reverse:confirmRequested") setReverseConfirms((p3) => [...p3.filter((x2) => x2.confirmId !== m3.request.confirmId), m3.request]);
+        else if (m3.t === "reverse:confirmClosed") setReverseConfirms((p3) => p3.filter((x2) => x2.confirmId !== m3.confirmId));
+        else if (m3.t === "draft:attachment") {
+          setAttachments((p3) => [...p3, { id: `att_${Date.now()}`, dataUrl: m3.dataUrl, mimeType: "image/png", caption: m3.note }]);
+          let note = m3.note;
+          note && setDraft((d3) => d3 ? `${d3}
+${note}` : note);
+        } else if (m3.t === "draft:inspect") {
+          let r3 = m3.inspect;
+          setInspectResult(r3), setRightTab("inspect"), isFullTab || setDrawerTab("inspect"), r3.screenshotDataUrl && setAttachments((p3) => [...p3, { id: `i_${Date.now()}`, dataUrl: r3.screenshotDataUrl, mimeType: "image/png", caption: r3.selector }]);
+        } else m3.t === "draft:collect" ? setDraft((d3) => `${d3 ? d3 + `
+
+` : ""}\u3010${m3.payload.kind || "\u91C7\u96C6"} \xB7 ${m3.payload.title}\u3011
+${m3.payload.url}
+
+${m3.payload.content}`) : m3.t === "relay:frame" && m3.frame && sessions.receive(m3);
+    });
+    return boot(), () => {
+      sessions.invalidate(), unsubscribe();
+    };
+  }, [boot, isFullTab, sessions, subscribe, deleted]);
+  let { hostId: selectedHostId, tree, snapshot, models, thinkingLevels, error } = panel, pendingUi = snapshot?.pendingUi ?? [], entries = snapshot?.entries ?? [], activeSessionId = snapshot?.session.id, activeProjectPath = snapshot?.session.projectPath || tree?.activeProjectPath || null, busy = isBusy(snapshot?.session.activity), currentTab = tabs.find((t3) => tabMode === "pin" ? t3.tabId === pinnedTabId : t3.active), referenceTabId = () => {
+    if (!currentTab) throw new Error(tabMode === "pin" ? "\u8BF7\u9009\u62E9\u53EF\u7528\u7684\u56FA\u5B9A\u6807\u7B7E\u9875" : "\u8BF7\u5148\u6253\u5F00\u53EF\u5F15\u7528\u7684\u7F51\u9875");
+    return currentTab.tabId;
+  }, selectedHost = hosts.find((h3) => h3.id === selectedHostId), online = !!(selectedHost && tree && (selectedHost.hostType !== "native" || nativeConnected) && (!snapshot?.session.connection || snapshot.session.connection === "Connected")), lastEntry = entries.at(-1);
+  h2(() => {
+    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [activeSessionId, lastEntry?.id, lastEntry?.streaming && lastEntry]);
+  let injectInspectToDraft = q2((r3) => {
+    let lines = [
+      `## Inspect Pro <${r3.tagName}>`,
+      `- CSS: \`${r3.selector}\``,
+      `- Playwright: \`${r3.playwrightSelector}\``,
+      ...r3.framework.componentName ? [`- \u7EC4\u4EF6: \`${r3.framework.componentName}\`${r3.framework.sourceFile ? ` (${r3.framework.sourceFile}:${r3.framework.lineNumber ?? 1})` : ""}`] : [],
+      `- \u5C3A\u5BF8: ${r3.rect.width}\xD7${r3.rect.height} (DPR ${r3.rect.dpr}) \xB7 Margin ${r3.boxModel.margin.join("/")} \xB7 Padding ${r3.boxModel.padding.join("/")}`,
+      ...r3.flexGrid ? [`- \u5E03\u5C40: ${r3.flexGrid.display}${r3.flexGrid.flexDirection ? ` (${r3.flexGrid.flexDirection})` : ""}${r3.flexGrid.gap && r3.flexGrid.gap !== "normal" ? ` \xB7 gap ${r3.flexGrid.gap}` : ""}`] : [],
+      `- ARIA: ${r3.aria.role || "-"} "${r3.aria.name}"`,
+      `\`\`\`html
+${r3.outerHtmlSnippet}
+\`\`\``
+    ].join(`
+`);
+    setDraft((d3) => `${d3 ? d3 + `
+
+` : ""}${lines}`), r3.screenshotDataUrl && setAttachments((p3) => p3.some((x2) => x2.dataUrl === r3.screenshotDataUrl) ? p3 : [...p3, { id: `insp_${Date.now()}`, dataUrl: r3.screenshotDataUrl, mimeType: "image/png", caption: r3.selector }]), isFullTab || setDrawerTab("chat");
+  }, [isFullTab]), withTabContext = (raw) => {
+    let picked = tabMode === "follow" ? currentTab ? [currentTab] : [] : tabMode === "pin" ? tabs.filter((t3) => t3.tabId === pinnedTabId) : tabMode === "add" ? tabs.filter((t3) => multiTabIds.includes(t3.tabId)) : [];
+    if (!picked.length) return raw;
+    let attr = (s3) => s3.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    return `${picked.map((t3) => `<chrome-tab id="${t3.tabId}" title="${attr(t3.title)}" url="${attr(t3.url)}" />`).join(`
+`)}
+
+${raw}`;
+  }, showChat = () => {
+    isFullTab || setDrawerTab("chat");
+  }, createSession = (project, name) => void sessions.open(() => rpc3.createSession(project, name), void 0, showChat), changeSetting = (change) => {
+    if (!activeSessionId) return flash("\u8BF7\u5148\u65B0\u5EFA\u6216\u6253\u5F00\u4F1A\u8BDD");
+    sessions.change(activeSessionId, () => change(activeSessionId));
+  }, respond = (id, decision, value, cancelled = !1) => {
+    activeSessionId && sessions.run(() => rpc3.uiResponse(activeSessionId, id, decision, value, cancelled), (r3) => sessions.responded(id, r3));
+  }, clearSentDraft = (result) => {
+    checkResult(result), setDraft((current) => current === draft ? "" : current), setAttachments((current) => current.filter((item) => !attachments.includes(item)));
+  }, collectSite = (prefix) => void sessions.run(() => rpc3.collectMarkdown(referenceTabId()), (c3) => {
+    setDraft((d3) => `${d3 ? d3 + `
+
+` : ""}${prefix} ${currentTab?.siteContext?.label}\uFF1A
+${c3.url}
+
+${c3.content.slice(0, 6e3)}`);
+  }), renderTree = () => /* @__PURE__ */ u3("div", { className: "scroll-y", style: { display: "flex", flexDirection: "column", gap: 8 }, children: [
+    /* @__PURE__ */ u3("div", { style: { display: "flex", justifyContent: "space-between" }, children: [
+      /* @__PURE__ */ u3("b", { children: "\u9879\u76EE\u4E0E\u4F1A\u8BDD" }),
+      /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: () => {
+        let p3 = prompt("\u9879\u76EE\u672C\u5730\u8DEF\u5F84\uFF08\u7559\u7A7A\u4F7F\u7528\u5F53\u524D\u5DE5\u4F5C\u533A\uFF09\uFF1A", activeProjectPath || "");
+        p3 !== null && createSession(p3.trim() || activeProjectPath || "", "\u6D4F\u89C8\u5668\u534F\u540C\u4F1A\u8BDD");
+      }, children: "+ \u65B0\u5EFA" })
+    ] }),
+    (tree?.projects ?? []).map((proj) => /* @__PURE__ */ u3("div", { className: "card-box", style: { padding: 7 }, children: [
+      /* @__PURE__ */ u3("div", { style: { fontWeight: 600, fontSize: 12, marginBottom: 4, display: "flex", justifyContent: "space-between" }, children: [
+        /* @__PURE__ */ u3("span", { title: proj.path, children: proj.name }),
+        /* @__PURE__ */ u3("button", { className: "btn-ghost", style: { padding: "1px 6px" }, onClick: () => createSession(proj.id), children: "+" })
+      ] }),
+      proj.sessions.map((s3) => {
+        let active = s3.id === activeSessionId, running = isBusy(active ? snapshot?.session.activity : s3.activity), approvals = active ? pendingUi.length : s3.pendingApprovals;
+        return /* @__PURE__ */ u3("div", { onClick: () => void sessions.open(() => rpc3.openSession(s3.id), s3.id, showChat), style: { display: "flex", alignItems: "center", gap: 4, padding: "4px 6px", borderRadius: 6, cursor: "pointer", background: active ? "var(--accent-soft)" : "transparent", border: active ? "1px solid var(--accent)" : "1px solid transparent" }, children: [
+          /* @__PURE__ */ u3("span", { className: running ? "dot-live" : "dot-off", style: { opacity: running ? 1 : 0.35 } }),
+          /* @__PURE__ */ u3("span", { style: { flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 12 }, children: active && snapshot?.session.name || s3.name }),
+          approvals > 0 && /* @__PURE__ */ u3("span", { style: { fontSize: 10, padding: "0 4px", borderRadius: 4, background: "var(--warn)", color: "#000", fontWeight: 700 }, children: approvals }),
+          /* @__PURE__ */ u3("button", { className: "btn-ghost", style: { padding: "1px 4px" }, title: "\u5206\u53C9", onClick: (e3) => {
+            e3.stopPropagation(), sessions.open(() => rpc3.forkSession(s3.id), void 0, showChat);
+          }, children: "\u2442" }),
+          /* @__PURE__ */ u3("button", { className: "btn-ghost", style: { padding: "1px 4px" }, title: "\u91CD\u547D\u540D", onClick: (e3) => {
+            e3.stopPropagation();
+            let n2 = prompt("\u91CD\u547D\u540D\uFF1A", s3.name)?.trim();
+            n2 && sessions.change(s3.id, () => rpc3.patchSession(s3.id, n2), !0);
+          }, children: "\u270E" }),
+          /* @__PURE__ */ u3("button", { className: "btn-ghost", style: { padding: "1px 4px" }, title: "\u5220\u9664", onClick: (e3) => {
+            e3.stopPropagation(), selectedHostId && confirm(`\u5220\u9664\u201C${s3.name}\u201D\uFF1F`) && sessions.run(() => rpc3.deleteSession(s3.id), () => deleted(selectedHostId, s3.id));
+          }, children: "\u2715" })
+        ] }, s3.id);
+      })
+    ] }, proj.id))
+  ] });
+  return /* @__PURE__ */ u3("div", { className: "shell", children: [
+    /* @__PURE__ */ u3("div", { className: "topbar", children: [
+      /* @__PURE__ */ u3("span", { className: online ? "dot-live" : "dot-off" }),
+      /* @__PURE__ */ u3("select", { className: "select", style: { flex: 1, minWidth: 0 }, value: selectedHostId ?? "", onChange: (e3) => {
+        let id = e3.currentTarget.value;
+        sessions.connect(async () => {
+          let host = await rpc3.selectHost(id);
+          if (!host || host.id !== id) throw new Error("\u5207\u6362\u5BBF\u4E3B\u5931\u8D25\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u8BD5");
+          return { selectedHostId: host.id, activeSessionId: host.sessionId };
+        });
+      }, children: [
+        !selectedHostId && /* @__PURE__ */ u3("option", { value: "", disabled: !0, children: hosts.length ? "\u8BF7\u9009\u62E9\u5BBF\u4E3B" : "\u672A\u68C0\u6D4B\u5230\u8FD0\u884C\u4E2D\u5BBF\u4E3B" }),
+        hosts.map((h3) => /* @__PURE__ */ u3("option", { value: h3.id, children: [
+          h3.label,
+          h3.sessionTitle ? ` \xB7 ${h3.sessionTitle}` : ""
+        ] }, h3.id))
+      ] }),
+      /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: () => void boot(), title: "\u5237\u65B0", children: "\u27F3" }),
+      activeSessionId && /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: () => {
+        let cmd = `fufucode --project "${activeProjectPath || "."}" --resume ${activeSessionId}`;
+        navigator.clipboard.writeText(cmd), flash("\u5DF2\u590D\u5236\uFF1A" + cmd);
+      }, title: "\u7EC8\u7AEF\u63A5\u529B", children: ">_" }),
+      !isFullTab && /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: () => void rpc3.openFullTab(), title: "\u5168\u5C4F\u63A7\u5236\u53F0", children: "\u229E" }),
+      /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: () => setSettingsOpen(!0), title: "\u914D\u5BF9\u4E0E\u5B89\u5168\u8BBE\u7F6E", children: "\u2699" })
+    ] }),
+    !isFullTab && /* @__PURE__ */ u3("div", { className: "topbar", style: { padding: "4px 10px", gap: 4 }, children: ["chat", "tree", "diff", "inspect"].map((t3) => /* @__PURE__ */ u3("button", { className: `btn-ghost ${drawerTab === t3 ? "active" : ""}`, onClick: () => setDrawerTab(t3), children: { chat: "\u5BF9\u8BDD", tree: "\u4F1A\u8BDD\u6811", diff: "Diff", inspect: "Inspect" }[t3] }, t3)) }),
+    currentTab?.siteContext && /* @__PURE__ */ u3("div", { className: "topbar", style: { background: "var(--accent-soft)", justifyContent: "space-between", padding: "5px 10px" }, children: [
+      /* @__PURE__ */ u3("span", { style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontWeight: 500 }, children: currentTab.siteContext.label }),
+      /* @__PURE__ */ u3("div", { className: "chip-row", children: [
+        /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: () => collectSite("\u8BF7\u6392\u67E5"), children: "\u6392\u67E5" }),
+        /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: () => collectSite("\u7ED3\u5408\u672C\u5730 Diff \u5BA1\u67E5"), children: "\u5BA1 Diff" })
+      ] })
+    ] }),
+    error && /* @__PURE__ */ u3("div", { role: "alert", className: "banner-warn", style: { margin: "6px 10px 0", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }, children: error }),
+    toast && /* @__PURE__ */ u3("div", { className: "banner-info", style: { margin: "6px 10px 0" }, children: toast }),
+    /* @__PURE__ */ u3("div", { className: "workspace-grid", children: [
+      isFullTab && /* @__PURE__ */ u3("div", { className: "col-left", children: renderTree() }),
+      /* @__PURE__ */ u3("div", { className: "col-center", children: [
+        !isFullTab && drawerTab === "tree" && renderTree(),
+        !isFullTab && drawerTab === "diff" && /* @__PURE__ */ u3(GitDiffPane, { rpc: rpc3, projectPath: activeProjectPath }),
+        !isFullTab && drawerTab === "inspect" && /* @__PURE__ */ u3(InspectPane, { inspect: inspectResult, onInject: injectInspectToDraft, onCopy: (s3) => {
+          navigator.clipboard.writeText(s3), flash("\u5DF2\u590D\u5236");
+        } }),
+        (isFullTab || drawerTab === "chat") && /* @__PURE__ */ u3(S, { children: [
+          /* @__PURE__ */ u3("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", padding: "5px 10px", borderBottom: "1px solid var(--border)", fontSize: 11.5, color: "var(--muted)" }, children: [
+            /* @__PURE__ */ u3("span", { title: snapshot?.session.name ?? "", children: [
+              entries.length,
+              " \u6761\u8BB0\u5F55",
+              snapshot && ` \xB7 ${snapshot.session.activity}`,
+              snapshot?.session.connection && !online && ` \xB7 ${snapshot.session.connection}`
+            ] }),
+            /* @__PURE__ */ u3("div", { className: "chip-row", children: [
+              snapshot?.hasMoreEntries && /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: () => void sessions.earlier(), children: "\u66F4\u65E9" }),
+              /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: () => {
+                entries.length && (navigator.clipboard.writeText(entries.map((e3) => `### ${e3.role}
+${e3.blocks.map((b2) => b2.text || "").join(`
+`)}`).join(`
+
+---
+
+`)), flash("\u5DF2\u590D\u5236\u5BF9\u8BDD Markdown"));
+              }, children: "\u5BFC\u51FA MD" }),
+              /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: async () => {
+                try {
+                  let r3 = await rpc3.exportGif(activeSessionId || "default");
+                  Object.assign(document.createElement("a"), { href: r3.dataUrl, download: `fufucode-${Date.now()}.gif` }).click(), flash(`\u5DF2\u5BFC\u51FA ${r3.frameCount} \u5E27 GIF`);
+                } catch (e3) {
+                  flash(e3 instanceof Error ? e3.message : String(e3));
+                }
+              }, children: "\u5BFC\u51FA GIF" })
+            ] })
+          ] }),
+          /* @__PURE__ */ u3("div", { className: "scroll-y", children: [
+            entries.map((entry) => {
+              let tools = entry.blocks.filter((b2) => b2.kind === "ToolCall" || b2.kind === "ToolResult"), normal = entry.blocks.filter((b2) => b2.kind !== "ToolCall" && b2.kind !== "ToolResult");
+              return /* @__PURE__ */ u3("div", { className: `msg ${entry.role === "user" ? "user" : ""}`, children: [
+                /* @__PURE__ */ u3("div", { className: "msg-role", children: [
+                  /* @__PURE__ */ u3("span", { children: entry.role === "user" ? "\u4F60" : entry.streaming ? "FuFuCode \xB7 \u8F93\u51FA\u4E2D" : "FuFuCode" }),
+                  /* @__PURE__ */ u3("span", { children: entry.timestampUtc ? new Date(entry.timestampUtc).toLocaleTimeString() : "" })
+                ] }),
+                tools.length > 0 && /* @__PURE__ */ u3("details", { className: "tool-pill", open: entry.streaming, children: [
+                  /* @__PURE__ */ u3("summary", { children: [
+                    tools.filter((b2) => b2.kind === "ToolCall").length || tools.length,
+                    " \u6B65\u5DE5\u5177\u8C03\u7528",
+                    tools.some((b2) => b2.isError) && " \xB7 \u6709\u5931\u8D25"
+                  ] }),
+                  tools.map((b2, i3) => /* @__PURE__ */ u3("pre", { children: [
+                    /* @__PURE__ */ u3("b", { children: [
+                      b2.toolName || b2.kind,
+                      b2.status && ` \xB7 ${b2.status}`
+                    ] }),
+                    b2.arguments ? `
+${b2.arguments.slice(0, 600)}` : "",
+                    (b2.output || b2.statusText) && `
+\u2192 ${(b2.output || b2.statusText || "").slice(0, 600)}`
+                  ] }, i3))
+                ] }),
+                normal.map((b2, i3) => b2.kind === "Thinking" && b2.text ? /* @__PURE__ */ u3("details", { className: "tool-pill", open: entry.streaming, children: [
+                  /* @__PURE__ */ u3("summary", { children: "\u601D\u8003\u8FC7\u7A0B" }),
+                  /* @__PURE__ */ u3("pre", { style: { whiteSpace: "pre-wrap" }, children: b2.text })
+                ] }, i3) : b2.kind === "Image" && b2.data ? /* @__PURE__ */ u3("img", { src: `data:${b2.mimeType || "image/png"};base64,${b2.data}`, style: { maxWidth: "100%", borderRadius: 6, marginTop: 4 } }, i3) : b2.text ? /* @__PURE__ */ u3("div", { className: "msg-body", dangerouslySetInnerHTML: { __html: renderSafeMarkdown(b2.text) } }, i3) : null)
+              ] }, entry.id);
+            }),
+            /* @__PURE__ */ u3("div", { ref: bottomRef })
+          ] }),
+          (pendingUi.length > 0 || reverseConfirms.length > 0) && /* @__PURE__ */ u3("div", { style: { display: "flex", flexDirection: "column", gap: 6, padding: "6px 10px 0", overflowY: "auto", maxHeight: "40vh" }, children: [
+            reverseConfirms.map((c3) => /* @__PURE__ */ u3("div", { className: "card-box", style: { borderColor: "var(--warn)", background: "rgba(245,158,11,0.1)" }, children: [
+              /* @__PURE__ */ u3("b", { children: [
+                "\u6269\u5C55\u5B89\u5168\u786E\u8BA4 \xB7 ",
+                c3.domain
+              ] }),
+              /* @__PURE__ */ u3("div", { style: { fontSize: 12 }, children: c3.reason }),
+              /* @__PURE__ */ u3("pre", { className: "code-block", children: c3.summary }),
+              /* @__PURE__ */ u3("div", { className: "chip-row", style: { justifyContent: "flex-end" }, children: [
+                /* @__PURE__ */ u3("button", { className: "btn-danger", onClick: () => void rpc3.decideConfirm(c3.confirmId, !1), children: "\u62D2\u7EDD" }),
+                /* @__PURE__ */ u3("button", { className: "btn-primary", onClick: () => void rpc3.decideConfirm(c3.confirmId, !0), children: "\u5141\u8BB8\u4E00\u6B21" })
+              ] })
+            ] }, c3.confirmId)),
+            pendingUi.map((req) => /* @__PURE__ */ u3("div", { className: "card-box", style: { borderColor: "var(--accent)" }, children: [
+              /* @__PURE__ */ u3("b", { children: req.title || req.toolName || "\u8BF7\u6C42\u786E\u8BA4" }),
+              req.message && /* @__PURE__ */ u3("div", { style: { fontSize: 12, marginTop: 3, whiteSpace: "pre-wrap" }, children: req.message }),
+              req.directory && /* @__PURE__ */ u3("div", { children: req.directory }),
+              req.command && /* @__PURE__ */ u3("pre", { className: "code-block", children: req.command }),
+              req.arguments && !req.message?.includes(req.arguments) && /* @__PURE__ */ u3("details", { children: [
+                /* @__PURE__ */ u3("summary", { children: req.toolName || "\u5DE5\u5177\u53C2\u6570" }),
+                /* @__PURE__ */ u3("pre", { className: "code-block", children: req.arguments })
+              ] }),
+              req.method === "confirm" && /* @__PURE__ */ u3("div", { className: "chip-row", style: { justifyContent: "flex-end", marginTop: 6 }, children: [
+                /* @__PURE__ */ u3("button", { className: "btn-danger", onClick: () => respond(req.id, "deny", void 0, !0), children: "\u62D2\u7EDD" }),
+                req.allowSession && /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: () => respond(req.id, "approve-session"), children: "\u672C\u4F1A\u8BDD\u5141\u8BB8" }),
+                /* @__PURE__ */ u3("button", { className: "btn-primary", onClick: () => respond(req.id, "approve"), children: "\u5141\u8BB8" })
+              ] }),
+              req.method === "select" && /* @__PURE__ */ u3("div", { className: "chip-row", style: { marginTop: 6 }, children: [
+                (req.options ?? []).map((o3) => /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: () => respond(req.id, void 0, o3), children: o3 }, o3)),
+                /* @__PURE__ */ u3("button", { className: "btn-danger", onClick: () => respond(req.id, void 0, void 0, !0), children: "\u53D6\u6D88" })
+              ] }),
+              !["confirm", "select", "input", "editor"].includes(req.method) && /* @__PURE__ */ u3("div", { className: "banner-warn", children: [
+                "\u8BF7\u5728\u5BBF\u4E3B\u7AEF\u5904\u7406\u6B64\u4EA4\u4E92\u8BF7\u6C42\uFF08",
+                req.method,
+                "\uFF09"
+              ] }),
+              (req.method === "input" || req.method === "editor") && /* @__PURE__ */ u3("div", { style: { display: "flex", flexDirection: "column", gap: 6, marginTop: 6 }, children: [
+                req.method === "input" ? /* @__PURE__ */ u3("input", { className: "input", value: uiTexts[req.id] ?? req.prefill ?? "", onInput: (e3) => setUiTexts((p3) => ({ ...p3, [req.id]: e3.target.value })) }) : /* @__PURE__ */ u3("textarea", { className: "textarea", rows: 3, value: uiTexts[req.id] ?? req.prefill ?? "", onInput: (e3) => setUiTexts((p3) => ({ ...p3, [req.id]: e3.target.value })) }),
+                /* @__PURE__ */ u3("div", { className: "chip-row", style: { justifyContent: "flex-end" }, children: [
+                  /* @__PURE__ */ u3("button", { className: "btn-danger", onClick: () => respond(req.id, void 0, void 0, !0), children: "\u53D6\u6D88" }),
+                  /* @__PURE__ */ u3("button", { className: "btn-primary", onClick: () => respond(req.id, void 0, uiTexts[req.id] ?? req.prefill ?? ""), children: "\u63D0\u4EA4" })
+                ] })
+              ] })
+            ] }, req.id))
+          ] }),
+          /* @__PURE__ */ u3(
+            Composer,
+            {
+              draft,
+              onDraft: setDraft,
+              attachments,
+              onAddImg: (i3) => {
+                drafts.matches(selectedHostId, activeSessionId) && setAttachments((p3) => [...p3, i3]);
+              },
+              onDelImg: (id) => setAttachments((p3) => p3.filter((x2) => x2.id !== id)),
+              busy,
+              queuedTexts: snapshot?.queuedTexts ?? [],
+              model: snapshot?.session.model ?? "",
+              models,
+              thinking: snapshot?.session.thinking ?? "off",
+              thinkingLevels,
+              executionMode: snapshot?.session.executionMode ?? "manual",
+              tabMode,
+              onTabMode: setTabMode,
+              tabs,
+              pinnedTabId,
+              onPinTab: setPinnedTabId,
+              multiTabIds,
+              onToggleMulti: (id) => setMultiTabIds((p3) => p3.includes(id) ? p3.filter((x2) => x2 !== id) : [...p3, id]),
+              targetTab: currentTab,
+              sessionKey: activeSessionId,
+              onTakeOver: (id) => activeSessionId && void sessions.run(() => rpc3.takeOverTab(id, activeSessionId, snapshot?.session.name || "\u534F\u540C"), setTabs),
+              debuggerOn: !!currentTab && debugTabs.includes(currentTab.tabId),
+              shortcuts,
+              onSend: ({ steer, followUp }) => {
+                if (!activeSessionId) return flash("\u8BF7\u5148\u65B0\u5EFA\u6216\u6253\u5F00\u4F1A\u8BDD");
+                if (tabMode === "pin" && !currentTab) return flash("\u8BF7\u9009\u62E9\u53EF\u7528\u7684\u56FA\u5B9A\u6807\u7B7E\u9875");
+                let images = attachments.map((a3) => ({ data: a3.dataUrl.split(",")[1] || a3.dataUrl, mimeType: a3.mimeType })), text2 = withTabContext(draft.trim());
+                sessions.send(
+                  () => rpc3.sendPrompt(activeSessionId, text2, images, !!steer, !!followUp),
+                  clearSentDraft,
+                  !steer && !followUp
+                );
+              },
+              onSaveDraft: () => {
+                if (!activeSessionId) return flash("\u8BF7\u5148\u65B0\u5EFA\u6216\u6253\u5F00\u4F1A\u8BDD");
+                sessions.run(() => rpc3.panelCollect({
+                  title: currentTab?.title || "\u8349\u7A3F",
+                  url: currentTab?.url || "",
+                  kind: "\u76F4\u6295",
+                  content: draft.trim(),
+                  images: attachments.map((a3) => ({ data: a3.dataUrl, mimeType: a3.mimeType, caption: a3.caption }))
+                }), (r3) => {
+                  clearSentDraft(r3), flash(r3.message || "\u5DF2\u6295\u9012\u8349\u7A3F");
+                });
+              },
+              onStop: () => {
+                if (snapshot?.session.canStop === !1) return flash("\u5F53\u524D\u4F1A\u8BDD\u6682\u65F6\u65E0\u6CD5\u505C\u6B62");
+                activeSessionId && sessions.run(() => rpc3.stopSession(activeSessionId), (r3) => {
+                  checkResult(r3);
+                });
+              },
+              onDequeue: () => {
+                activeSessionId && snapshot && sessions.run(() => rpc3.dequeueLast(activeSessionId), (r3) => sessions.dequeued(snapshot.queuedTexts, r3));
+              },
+              onModel: (prov, id) => changeSetting((sid) => rpc3.setModel(sid, prov, id)),
+              onThinking: (level) => changeSetting((sid) => rpc3.setThinking(sid, level)),
+              onMode: (mode2) => changeSetting((sid) => rpc3.setMode(sid, mode2)),
+              onCompact: () => {
+                if (!activeSessionId) return flash("\u8BF7\u5148\u65B0\u5EFA\u6216\u6253\u5F00\u4F1A\u8BDD");
+                sessions.run(() => rpc3.compactSession(activeSessionId), (r3) => {
+                  checkResult(r3), flash("\u5DF2\u538B\u7F29\u4E0A\u4E0B\u6587"), sessions.refresh();
+                });
+              },
+              onInspect: () => void sessions.run(() => rpc3.inspectPro(referenceTabId()), (r3) => {
+                "cancelled" in r3 || (setInspectResult(r3), setRightTab("inspect"), isFullTab || setDrawerTab("inspect"));
+              }),
+              onCapture: () => void sessions.run(() => rpc3.captureRegion(referenceTabId()), (r3) => {
+                if (r3.cancelled || !r3.dataUrl) return;
+                let { dataUrl, note } = r3;
+                setAttachments((p3) => [...p3, { id: `c_${Date.now()}`, dataUrl, mimeType: "image/png", caption: note }]), note && setDraft((d3) => d3 ? `${d3}
+${note}` : note);
+              }),
+              onCollectMd: (selection) => void sessions.run(
+                () => rpc3.collectMarkdown(referenceTabId(), selection ? "selection" : void 0),
+                (c3) => {
+                  let kind = selection ? "\u9009\u533A" : "\u6574\u9875";
+                  setDraft((d3) => `${d3 ? d3 + `
+
+` : ""}\u3010${kind} \xB7 ${c3.title}\u3011
+${c3.url}
+
+${c3.content.slice(0, 8e3)}`), flash(`\u5DF2\u6DFB\u52A0${kind}${c3.content.length > 8e3 ? "\u524D 8000 \u5B57\u7B26" : ""}`);
+                }
+              ),
+              onToggleDbg: () => void sessions.run(() => rpc3.toggleErrorCapture(referenceTabId()), (r3) => {
+                let id = referenceTabId();
+                setDebugTabs((ids) => [...ids.filter((t3) => t3 !== id), ...r3.attached ? [id] : []]), flash(r3.attached ? "\u5DF2\u5F00\u542F\u9875\u9762\u62A5\u9519\u6355\u83B7" : "\u5DF2\u505C\u6B62\u62A5\u9519\u6355\u83B7");
+              }),
+              onSendDbg: () => void sessions.run(() => rpc3.getDiagnostics(referenceTabId()), (d3) => {
+                let txt = [
+                  ...d3.consoleErrors.length ? ["## \u63A7\u5236\u53F0\u62A5\u9519", ...d3.consoleErrors.map((e3) => `- [${e3.level}] ${e3.text}${e3.url ? ` (${e3.url}${e3.line ? `:${e3.line}` : ""})` : ""}`)] : [],
+                  ...d3.networkFailures.length ? ["## \u5F02\u5E38\u8BF7\u6C42", ...d3.networkFailures.map((f4) => `- [${f4.status}${f4.statusText ? ` ${f4.statusText}` : ""}] ${f4.method} \`${f4.url}\`${f4.responseBodySnippet ? `
+  \`\`\`
+  ${f4.responseBodySnippet.slice(0, 500)}
+  \`\`\`` : ""}`)] : []
+                ].join(`
+`);
+                if (!txt) return flash("\u6682\u672A\u6355\u83B7\u5230\u65B0\u7684\u9875\u9762\u62A5\u9519");
+                setDraft((p3) => `${p3 ? p3 + `
+
+` : ""}${txt}`);
+              }),
+              onOpenTeach: () => setTeachOpen(!0),
+              onRunShortcut: (sc) => setDraft(sc.prompt)
+            },
+            JSON.stringify([selectedHostId, activeSessionId])
+          )
+        ] })
+      ] }),
+      isFullTab && /* @__PURE__ */ u3("div", { className: "col-right", children: [
+        /* @__PURE__ */ u3("div", { className: "topbar", style: { gap: 4 }, children: [
+          /* @__PURE__ */ u3("button", { className: `btn-ghost ${rightTab === "diff" ? "active" : ""}`, onClick: () => setRightTab("diff"), children: "Git Diff" }),
+          /* @__PURE__ */ u3("button", { className: `btn-ghost ${rightTab === "inspect" ? "active" : ""}`, onClick: () => setRightTab("inspect"), children: "Inspect Pro" })
+        ] }),
+        rightTab === "diff" ? /* @__PURE__ */ u3(GitDiffPane, { rpc: rpc3, projectPath: activeProjectPath }) : /* @__PURE__ */ u3(InspectPane, { inspect: inspectResult, onInject: injectInspectToDraft, onCopy: (s3) => {
+          navigator.clipboard.writeText(s3), flash("\u5DF2\u590D\u5236");
+        } })
+      ] })
+    ] }),
+    /* @__PURE__ */ u3(TeachModal2, { open: teachOpen, recording: teachState.recording, steps: teachState.steps, activeUrl: currentTab?.url || "", onSave: async (sc) => {
+      setShortcuts(await rpc3.saveShortcut(sc)), flash(`\u5DF2\u4FDD\u5B58 /${sc.slash}`);
+    }, onClose: () => setTeachOpen(!1) }),
+    /* @__PURE__ */ u3(SettingsModal2, { open: settingsOpen, hosts, nativeConnected, nativeError, sensitiveDomains, onReload: boot, onClose: () => setSettingsOpen(!1) })
+  ] });
+}
+
+// src/shared/rpc.ts
+function createRpcProxy() {
+  return new Proxy({}, {
+    get: (_target, method) => (...args) => chrome.runtime.sendMessage({ $rpc: method, args }).then((res) => {
+      if (res && typeof res == "object" && "$err" in res) throw new Error(String(res.$err));
+      return res?.$res;
+    })
+  });
 }
 
 // src/shared/constants.ts
@@ -826,153 +1827,6 @@ function redactHeaders(headers) {
 
 // src/panel/Panels.tsx
 var rpc = createRpcProxy();
-function GitDiffPane({ projectPath }) {
-  let [files, setFiles] = d2([]), [selected, setSelected] = d2(null), [hunks, setHunks] = d2([]), [err, setErr] = d2(null), load = q2(async () => {
-    if (projectPath) {
-      setErr(null);
-      try {
-        let d3 = await rpc.gitChanges(projectPath);
-        setFiles(d3?.files ?? []), d3?.error && setErr(d3.error);
-      } catch (e3) {
-        setErr(e3 instanceof Error ? e3.message : String(e3));
-      }
-    }
-  }, [projectPath]);
-  return h2(() => {
-    setSelected(null), setHunks([]), load();
-  }, [load]), /* @__PURE__ */ u3("div", { style: { display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }, children: [
-    /* @__PURE__ */ u3("div", { className: "topbar", style: { justifyContent: "space-between" }, children: [
-      /* @__PURE__ */ u3("strong", { children: [
-        "Git \u53D8\u66F4 (",
-        files.length,
-        ")"
-      ] }),
-      /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: load, children: "\u27F3" })
-    ] }),
-    err && /* @__PURE__ */ u3("div", { className: "banner-warn", style: { margin: 8 }, children: err }),
-    /* @__PURE__ */ u3("div", { className: "scroll-y", style: { display: "flex", flexDirection: "column", gap: 5 }, children: [
-      projectPath ? files.map((f4) => /* @__PURE__ */ u3(
-        "button",
-        {
-          className: `btn-ghost ${selected === f4.path ? "active" : ""}`,
-          style: { justifyContent: "space-between", width: "100%" },
-          onClick: async () => {
-            setSelected(f4.path);
-            let d3 = await rpc.gitDiff(projectPath, f4.path);
-            setHunks(d3?.hunks ?? []), d3?.error && setErr(d3.error);
-          },
-          children: [
-            /* @__PURE__ */ u3("span", { style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, children: f4.path }),
-            /* @__PURE__ */ u3("span", { style: { fontSize: 11 }, children: [
-              /* @__PURE__ */ u3("span", { style: { color: "#34d399" }, children: [
-                "+",
-                f4.addedLines
-              ] }),
-              " ",
-              /* @__PURE__ */ u3("span", { style: { color: "#ef4444" }, children: [
-                "-",
-                f4.removedLines
-              ] })
-            ] })
-          ]
-        },
-        f4.path
-      )) : /* @__PURE__ */ u3("span", { style: { color: "var(--muted)" }, children: "\u6253\u5F00\u4F1A\u8BDD\u540E\u67E5\u770B\u5DE5\u4F5C\u533A\u53D8\u66F4" }),
-      selected && hunks.length > 0 && /* @__PURE__ */ u3("div", { className: "card-box", style: { padding: 0, overflow: "hidden", marginTop: 4 }, children: [
-        /* @__PURE__ */ u3("div", { style: { padding: "4px 8px", borderBottom: "1px solid var(--border)", fontSize: 11.5, fontWeight: 600 }, children: selected }),
-        /* @__PURE__ */ u3("div", { style: { maxHeight: 340, overflow: "auto", fontFamily: "Consolas,monospace", fontSize: 11.5 }, children: hunks.map((h3, i3) => /* @__PURE__ */ u3("div", { children: [
-          /* @__PURE__ */ u3("div", { style: { padding: "2px 8px", background: "var(--surface)", color: "var(--accent)" }, children: h3.header }),
-          h3.lines.map((l3, j3) => /* @__PURE__ */ u3("div", { className: l3.kind === "Add" ? "diff-add" : l3.kind === "Remove" ? "diff-rem" : "diff-ctx", style: { padding: "1px 8px", whiteSpace: "pre" }, children: [
-            l3.kind === "Add" ? "+" : l3.kind === "Remove" ? "-" : " ",
-            " ",
-            l3.text
-          ] }, j3))
-        ] }, i3)) })
-      ] })
-    ] })
-  ] });
-}
-function InspectPane({ inspect, onInject, onCopy }) {
-  return inspect ? /* @__PURE__ */ u3("div", { className: "scroll-y", style: { display: "flex", flexDirection: "column", gap: 8 }, children: [
-    /* @__PURE__ */ u3("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center" }, children: [
-      /* @__PURE__ */ u3("strong", { children: [
-        "Inspect Pro \xB7 <",
-        inspect.tagName,
-        ">"
-      ] }),
-      /* @__PURE__ */ u3("button", { className: "btn-primary", onClick: () => onInject(inspect), children: "\u9001\u5165\u8349\u7A3F" })
-    ] }),
-    inspect.screenshotDataUrl && /* @__PURE__ */ u3("img", { src: inspect.screenshotDataUrl, alt: "el", style: { maxWidth: "100%", borderRadius: 6, border: "1px solid var(--border)" } }),
-    /* @__PURE__ */ u3("div", { className: "card-box", children: [
-      /* @__PURE__ */ u3("div", { style: { display: "flex", justifyContent: "space-between" }, children: [
-        /* @__PURE__ */ u3("b", { children: "CSS \u9009\u62E9\u5668" }),
-        /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: () => onCopy(inspect.selector), children: "\u590D\u5236" })
-      ] }),
-      /* @__PURE__ */ u3("pre", { className: "code-block", children: inspect.selector }),
-      /* @__PURE__ */ u3("div", { style: { display: "flex", justifyContent: "space-between" }, children: [
-        /* @__PURE__ */ u3("b", { children: "Playwright" }),
-        /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: () => onCopy(inspect.playwrightSelector), children: "\u590D\u5236" })
-      ] }),
-      /* @__PURE__ */ u3("pre", { className: "code-block", children: inspect.playwrightSelector })
-    ] }),
-    inspect.framework.kind !== "unknown" && /* @__PURE__ */ u3("div", { className: "card-box", children: [
-      /* @__PURE__ */ u3("b", { children: [
-        inspect.framework.kind.toUpperCase(),
-        " \xB7 ",
-        inspect.framework.componentName || "\u7EC4\u4EF6"
-      ] }),
-      inspect.framework.sourceFile && /* @__PURE__ */ u3("div", { children: [
-        "\u6E90\u7801\uFF1A",
-        /* @__PURE__ */ u3("code", { children: [
-          inspect.framework.sourceFile,
-          ":",
-          inspect.framework.lineNumber ?? 1
-        ] })
-      ] }),
-      inspect.framework.componentChain.length > 0 && /* @__PURE__ */ u3("div", { style: { color: "var(--muted)", marginTop: 3 }, children: inspect.framework.componentChain.slice(0, 6).join(" \u2190 ") })
-    ] }),
-    /* @__PURE__ */ u3("div", { className: "card-box", style: { fontSize: 12, display: "flex", flexDirection: "column", gap: 3 }, children: [
-      /* @__PURE__ */ u3("div", { children: [
-        "\u5C3A\u5BF8\uFF1A",
-        inspect.rect.width,
-        "\xD7",
-        inspect.rect.height,
-        " (DPR ",
-        inspect.rect.dpr,
-        ") \xB7 \u5185\u5BB9 ",
-        inspect.boxModel.content.width,
-        "\xD7",
-        inspect.boxModel.content.height
-      ] }),
-      /* @__PURE__ */ u3("div", { children: [
-        "\u76D2\u6A21\u578B\uFF1AMargin ",
-        inspect.boxModel.margin.join("/"),
-        " \xB7 Border ",
-        inspect.boxModel.border.join("/"),
-        " \xB7 Padding ",
-        inspect.boxModel.padding.join("/")
-      ] }),
-      inspect.flexGrid && /* @__PURE__ */ u3("div", { children: [
-        "\u5E03\u5C40\uFF1A",
-        inspect.flexGrid.display,
-        inspect.flexGrid.flexDirection ? ` (${inspect.flexGrid.flexDirection})` : "",
-        inspect.flexGrid.gap && inspect.flexGrid.gap !== "normal" ? ` \xB7 gap ${inspect.flexGrid.gap}` : "",
-        inspect.flexGrid.gridTemplateColumns ? ` \xB7 cols ${inspect.flexGrid.gridTemplateColumns}` : ""
-      ] }),
-      /* @__PURE__ */ u3("div", { children: [
-        "\u5B57\u4F53\uFF1A",
-        inspect.computedStyle.fontSize,
-        " \xB7 ",
-        inspect.computedStyle.color,
-        " \xB7 ARIA: ",
-        inspect.aria.role || "-",
-        ' "',
-        inspect.aria.name,
-        '"'
-      ] })
-    ] })
-  ] }) : /* @__PURE__ */ u3("div", { style: { padding: 14, color: "var(--muted)" }, children: "\u70B9\u51FB\u201C\u62FE\u53D6\u201D\u6216\u6309 Ctrl+Shift+X \u67E5\u770B\u76D2\u6A21\u578B\u3001ARIA \u4E0E React/Vue \u6E90\u7801\u7EBF\u7D22\u3002" });
-}
 function TeachModal({ open, recording, steps, activeUrl, onSave, onClose }) {
   let [slash, setSlash] = d2("check-flow"), [title, setTitle] = d2("\u7F51\u9875\u5DE5\u4F5C\u6D41"), [narration, setNarration] = d2(""), [listening, setListening] = d2(!1), [schedEnabled, setSchedEnabled] = d2(!1), [mode2, setMode] = d2("daily"), [time, setTime] = d2("09:00"), [dow, setDow] = d2(1), [dom, setDom] = d2(1), recRef = A2(null), sched = T2(() => {
     if (!schedEnabled) return;
@@ -1216,519 +2070,35 @@ function DevToolsView() {
   ] });
 }
 
-// src/panel/App.tsx
-var rpc2 = createRpcProxy();
-function normalizeUiReq(raw) {
-  let pl = raw?.payload && typeof raw.payload == "object" ? raw.payload : {};
-  return {
-    id: String(raw?.id ?? ""),
-    method: raw?.method ?? "confirm",
-    title: raw?.title ?? pl.title,
-    message: raw?.message ?? pl.message ?? raw?.summary,
-    toolName: raw?.toolName ?? pl.toolName,
-    arguments: raw?.arguments ?? (typeof pl == "string" ? pl : void 0),
-    directory: raw?.directory ?? pl.directory,
-    shell: raw?.shell ?? pl.shell,
-    command: raw?.command ?? pl.command,
-    allowSession: !!(raw?.allowSession ?? pl.allowSession),
-    securityRequired: !!(raw?.securityRequired ?? pl.securityRequired),
-    options: raw?.options ?? pl.options,
-    placeholder: raw?.placeholder ?? pl.placeholder,
-    prefill: raw?.prefill ?? pl.prefill,
-    receivedAtUtc: raw?.receivedAtUtc,
-    timeoutSec: raw?.timeoutSec
-  };
-}
-function normalizeSnapshot(raw) {
-  if (!raw || typeof raw != "object") return raw;
-  let s3 = raw.session ?? {}, entries = (Array.isArray(raw.entries) ? raw.entries : Array.isArray(raw.messages) ? raw.messages : []).map((m3) => ({
-    id: String(m3.id ?? ""),
-    parentId: m3.parentId ?? null,
-    role: m3.role ?? "assistant",
-    timestampUtc: m3.timestampUtc ?? "",
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    blocks: (m3.blocks ?? []).map((b2) => ({
-      kind: b2.kind === "toolCall" ? "ToolCall" : b2.kind === "thinking" ? "Thinking" : b2.kind === "text" ? "Text" : b2.kind ?? "Text",
-      text: b2.text,
-      toolName: b2.toolName,
-      toolCallId: b2.toolCallId,
-      arguments: b2.arguments ?? b2.inputJson,
-      output: b2.output,
-      isError: b2.isError,
-      mimeType: b2.mimeType,
-      data: b2.data
-    }))
-  }));
-  return {
-    session: {
-      id: s3.id ?? "",
-      projectId: s3.projectId ?? "",
-      projectPath: s3.projectPath ?? "",
-      projectName: s3.projectName ?? "",
-      name: s3.name ?? null,
-      backend: s3.backend ?? "fumo",
-      activity: s3.activity ?? "Idle",
-      model: s3.model ?? null,
-      thinking: s3.thinking ?? s3.thinkingLevel ?? "off",
-      executionMode: s3.executionMode ?? "manual"
-    },
-    pendingUi: Array.isArray(raw.pendingUi) ? raw.pendingUi.map(normalizeUiReq) : [],
-    queuedTexts: raw.queuedTexts ?? s3.queuedTexts ?? [],
-    entries,
-    hasMoreEntries: !!(raw.hasMoreEntries ?? raw.hasEarlier)
-  };
-}
-function App() {
-  let isFullTab = T2(() => new URLSearchParams(location.search).get("mode") === "fulltab", []), [drawerTab, setDrawerTab] = d2("chat"), [rightTab, setRightTab] = d2("diff"), [hosts, setHosts] = d2([]), [selectedHostId, setSelectedHostId] = d2(null), [nativeConnected, setNativeConnected] = d2(!1), [nativeError, setNativeError] = d2(null), [reverseConnected, setReverseConnected] = d2(!1), [tree, setTree] = d2(null), [snapshot, setSnapshot] = d2(null), [streamText, setStreamText] = d2(""), [streamThink, setStreamThink] = d2(""), [activeTools, setActiveTools] = d2([]), [models, setModels] = d2([]), [thinkingLevels, setThinkingLevels] = d2(["off", "low", "medium", "high", "xhigh", "max"]), [tabs, setTabs] = d2([]), [activeTabInfo, setActiveTabInfo] = d2(null), [tabMode, setTabMode] = d2("follow"), [pinnedTabId, setPinnedTabId] = d2(null), [multiTabIds, setMultiTabIds] = d2([]), [debuggerOn, setDebuggerOn] = d2(!1), [draft, setDraft] = d2(""), [attachments, setAttachments] = d2([]), [inspectResult, setInspectResult] = d2(null), [pendingUi, setPendingUi] = d2([]), [reverseConfirms, setReverseConfirms] = d2([]), [uiTexts, setUiTexts] = d2({}), [teachOpen, setTeachOpen] = d2(!1), [teachState, setTeachState] = d2({ recording: !1, steps: [] }), [shortcuts, setShortcuts] = d2([]), [settingsOpen, setSettingsOpen] = d2(!1), [sensitiveDomains, setSensitiveDomains] = d2([]), [toast, setToast] = d2(null), bottomRef = A2(null), flash = q2((m3) => {
-    setToast(m3), setTimeout(() => setToast((p3) => p3 === m3 ? null : p3), 3e3);
-  }, []), refreshMeta = q2(async (sid) => {
-    let [t3, m3] = await Promise.all([rpc2.workspaceTree().catch(() => null), rpc2.getModels(sid || "").catch(() => null)]);
-    if (t3 && setTree(t3), m3 && typeof m3 == "object") {
-      let d3 = m3;
-      setModels(d3.models ?? []), Array.isArray(d3.thinkingLevels) && setThinkingLevels(d3.thinkingLevels);
-    }
-  }, []), openSession = q2(async (sid) => {
-    try {
-      let snap = normalizeSnapshot(await rpc2.openSession(sid));
-      setSnapshot(snap), setPendingUi(snap?.pendingUi ?? []), setStreamText(""), setStreamThink(""), setActiveTools([]), isFullTab || setDrawerTab("chat"), refreshMeta(sid);
-    } catch (e3) {
-      flash(e3 instanceof Error ? e3.message : String(e3));
-    }
-  }, [flash, isFullTab, refreshMeta]), boot = q2(async () => {
-    let res = await rpc2.initPanel();
-    if (setHosts(res.hosts ?? []), setSelectedHostId(res.selectedHostId), setNativeConnected(res.nativeConnected), setNativeError(res.nativeError), setTabs(res.tabs ?? []), setActiveTabInfo(res.activeTab), setTeachState(res.teachState), setShortcuts(res.shortcuts ?? []), setSensitiveDomains(res.customSensitiveDomains ?? []), setReverseConfirms(res.pendingConfirmations ?? []), res.pendingDrafts?.attachments?.length) {
-      setAttachments((p3) => [
-        ...p3,
-        ...res.pendingDrafts.attachments.map((a3, idx) => ({ id: `att_${Date.now()}_${idx}`, dataUrl: a3.dataUrl, mimeType: "image/png", caption: a3.note }))
-      ]);
-      let notes = res.pendingDrafts.attachments.map((a3) => a3.note).filter(Boolean).join(`
-`);
-      notes && setDraft((d3) => d3 ? `${d3}
-${notes}` : notes);
-    }
-    if (res.pendingDrafts?.inspect) {
-      let insp = res.pendingDrafts.inspect;
-      setInspectResult(insp), setRightTab("inspect"), isFullTab || setDrawerTab("inspect"), insp.screenshotDataUrl && setAttachments((p3) => [...p3, { id: `insp_${Date.now()}`, dataUrl: insp.screenshotDataUrl, mimeType: "image/png", caption: insp.selector }]);
-    }
-    if (res.selectedHostId) {
-      let t3 = await rpc2.workspaceTree().catch(() => null);
-      if (t3) {
-        setTree(t3);
-        let sid = res.activeSessionId || t3.activeSessionId || t3.projects?.[0]?.sessions?.[0]?.id;
-        sid ? await openSession(sid) : refreshMeta(null);
-      }
-    }
-  }, [isFullTab, openSession, refreshMeta]);
-  h2(() => {
-    boot();
-    let port = chrome.runtime.connect({ name: "fufucode-panel" });
-    return port.onMessage.addListener((m3) => {
-      if (m3?.t) {
-        if (m3.t === "native:state")
-          setNativeConnected(!!m3.connected), setNativeError(m3.error ?? null);
-        else if (m3.t === "host:reverseState") setReverseConnected(!!m3.connected);
-        else if (m3.t === "tab:activeChanged")
-          setActiveTabInfo(m3.tab), rpc2.listTabs().then(setTabs).catch(() => {
-          });
-        else if (m3.t === "teach:state") setTeachState(m3.state);
-        else if (m3.t === "reverse:confirmRequested") setReverseConfirms((p3) => [...p3.filter((x2) => x2.confirmId !== m3.request.confirmId), m3.request]);
-        else if (m3.t === "reverse:confirmClosed") setReverseConfirms((p3) => p3.filter((x2) => x2.confirmId !== m3.confirmId));
-        else if (m3.t === "draft:attachment")
-          setAttachments((p3) => [...p3, { id: `att_${Date.now()}`, dataUrl: m3.dataUrl, mimeType: "image/png", caption: m3.note }]), m3.note && setDraft((d3) => d3 ? `${d3}
-${m3.note}` : m3.note);
-        else if (m3.t === "draft:inspect") {
-          let r3 = m3.inspect;
-          setInspectResult(r3), setRightTab("inspect"), isFullTab || setDrawerTab("inspect"), r3.screenshotDataUrl && setAttachments((p3) => [...p3, { id: `i_${Date.now()}`, dataUrl: r3.screenshotDataUrl, mimeType: "image/png", caption: r3.selector }]);
-        } else if (m3.t === "draft:collect") setDraft((d3) => `${d3 ? d3 + `
-
-` : ""}\u3010${m3.payload.kind || "\u91C7\u96C6"} \xB7 ${m3.payload.title}\u3011
-${m3.payload.url}
-
-${m3.payload.content}`);
-        else if (m3.t === "relay:frame" && m3.frame) {
-          let { t: ft, payload: fp = {} } = m3.frame;
-          if (ft === "snapshot") {
-            let ns = normalizeSnapshot(fp);
-            setSnapshot(ns), setPendingUi(ns.pendingUi ?? []), setStreamText(""), setStreamThink(""), setActiveTools([]);
-          } else if (ft === "text_delta" || ft === "textDelta") setStreamText((s3) => s3 + String(fp.delta ?? ""));
-          else if (ft === "thinking_delta" || ft === "thinkingDelta") setStreamThink((s3) => s3 + String(fp.delta ?? ""));
-          else if (ft === "tool_start" || ft === "blockStarted" && fp.kind === "ToolCall") setActiveTools((a3) => [...a3.filter((x2) => x2.toolCallId !== fp.toolCallId), { toolCallId: fp.toolCallId, toolName: fp.toolName }]);
-          else if (ft === "tool_end" || ft === "blockFinished" && fp.block?.kind === "toolCall") setActiveTools((a3) => a3.filter((x2) => x2.toolCallId !== (fp.toolCallId ?? fp.block?.toolCallId)));
-          else if ((ft === "turn_end" || ft === "turnSettled" || ft === "history_sync") && m3.sessionId) openSession(m3.sessionId);
-          else if (ft === "ui_requested" || ft === "uiRequest") {
-            let req = normalizeUiReq(fp);
-            setPendingUi((p3) => [...p3.filter((x2) => x2.id !== req.id), req]);
-          } else if (ft === "ui_closed" || ft === "uiRequestClosed") {
-            let cid = fp.id ?? fp.approvalId;
-            setPendingUi((p3) => p3.filter((x2) => x2.id !== cid));
-          } else ft === "approval_decided" ? setPendingUi((p3) => p3.filter((x2) => x2.id !== fp.approvalId && x2.id !== fp.requestId)) : ft === "mode_changed" ? setSnapshot((p3) => p3 && { ...p3, session: { ...p3.session, executionMode: fp.mode } }) : ft === "status" && setSnapshot((p3) => p3 && { ...p3, session: { ...p3.session, activity: fp.activity ?? p3.session.activity, model: fp.model ?? p3.session.model, thinking: fp.thinking ?? fp.thinkingLevel ?? p3.session.thinking, executionMode: fp.executionMode ?? p3.session.executionMode }, queuedTexts: fp.queuedTexts ?? p3.queuedTexts });
-        }
-      }
-    }), () => port.disconnect();
-  }, [boot, isFullTab, openSession]), h2(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [snapshot?.entries.length, streamText, activeTools.length]);
-  let activeSessionId = snapshot?.session.id ?? null, activeProjectPath = snapshot?.session.projectPath ?? tree?.activeProjectPath ?? null, busy = snapshot?.session.activity === "Running" || snapshot?.session.activity === "Compacting", currentTab = tabs.find((t3) => t3.active), selectedHost = hosts.find((h3) => h3.id === selectedHostId), online = selectedHost?.hostType === "native" ? nativeConnected : reverseConnected || !!selectedHost, injectInspectToDraft = q2((r3) => {
-    let lines = [
-      `## Inspect Pro <${r3.tagName}>`,
-      `- CSS: \`${r3.selector}\``,
-      `- Playwright: \`${r3.playwrightSelector}\``,
-      ...r3.framework.componentName ? [`- \u7EC4\u4EF6: \`${r3.framework.componentName}\`${r3.framework.sourceFile ? ` (${r3.framework.sourceFile}:${r3.framework.lineNumber ?? 1})` : ""}`] : [],
-      `- \u5C3A\u5BF8: ${r3.rect.width}\xD7${r3.rect.height} (DPR ${r3.rect.dpr}) \xB7 Margin ${r3.boxModel.margin.join("/")} \xB7 Padding ${r3.boxModel.padding.join("/")}`,
-      ...r3.flexGrid ? [`- \u5E03\u5C40: ${r3.flexGrid.display}${r3.flexGrid.flexDirection ? ` (${r3.flexGrid.flexDirection})` : ""}${r3.flexGrid.gap && r3.flexGrid.gap !== "normal" ? ` \xB7 gap ${r3.flexGrid.gap}` : ""}`] : [],
-      `- ARIA: ${r3.aria.role || "-"} "${r3.aria.name}"`,
-      `\`\`\`html
-${r3.outerHtmlSnippet}
-\`\`\``
-    ].join(`
-`);
-    setDraft((d3) => `${d3 ? d3 + `
-
-` : ""}${lines}`), r3.screenshotDataUrl && setAttachments((p3) => p3.some((x2) => x2.dataUrl === r3.screenshotDataUrl) ? p3 : [...p3, { id: `insp_${Date.now()}`, dataUrl: r3.screenshotDataUrl, mimeType: "image/png", caption: r3.selector }]), isFullTab || setDrawerTab("chat");
-  }, [isFullTab]), withTabContext = (raw) => {
-    let picked = tabMode === "follow" ? currentTab ? [currentTab] : [] : tabMode === "pin" ? tabs.filter((t3) => t3.tabId === pinnedTabId) : tabMode === "add" ? tabs.filter((t3) => multiTabIds.includes(t3.tabId)) : [];
-    return picked.length ? `${picked.map((t3) => `<chrome-tab id="${t3.tabId}" title="${t3.title.replace(/"/g, "&quot;")}" url="${t3.url}" />`).join(`
-`)}
-
-${raw}` : raw;
-  }, renderTree = () => /* @__PURE__ */ u3("div", { className: "scroll-y", style: { display: "flex", flexDirection: "column", gap: 8 }, children: [
-    /* @__PURE__ */ u3("div", { style: { display: "flex", justifyContent: "space-between" }, children: [
-      /* @__PURE__ */ u3("b", { children: "\u9879\u76EE\u4E0E\u4F1A\u8BDD" }),
-      /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: async () => {
-        let p3 = prompt("\u9879\u76EE\u672C\u5730\u8DEF\u5F84\uFF08\u7559\u7A7A\u4F7F\u7528\u5F53\u524D\u5DE5\u4F5C\u533A\uFF09\uFF1A", activeProjectPath || "");
-        if (p3 === null) return;
-        let snap = await rpc2.createSession(p3.trim() || activeProjectPath || "", "\u6D4F\u89C8\u5668\u534F\u540C\u4F1A\u8BDD");
-        setSnapshot(snap), setPendingUi(snap.pendingUi ?? []), refreshMeta(snap.session.id), isFullTab || setDrawerTab("chat");
-      }, children: "+ \u65B0\u5EFA" })
-    ] }),
-    (tree?.projects ?? []).map((proj) => /* @__PURE__ */ u3("div", { className: "card-box", style: { padding: 7 }, children: [
-      /* @__PURE__ */ u3("div", { style: { fontWeight: 600, fontSize: 12, marginBottom: 4, display: "flex", justifyContent: "space-between" }, children: [
-        /* @__PURE__ */ u3("span", { title: proj.path, children: proj.name }),
-        /* @__PURE__ */ u3("button", { className: "btn-ghost", style: { padding: "1px 6px" }, onClick: async () => {
-          let s3 = await rpc2.createSession(proj.id);
-          setSnapshot(s3), refreshMeta(s3.session.id), isFullTab || setDrawerTab("chat");
-        }, children: "+" })
-      ] }),
-      proj.sessions.map((s3) => /* @__PURE__ */ u3("div", { onClick: () => void openSession(s3.id), style: { display: "flex", alignItems: "center", gap: 4, padding: "4px 6px", borderRadius: 6, cursor: "pointer", background: s3.id === activeSessionId ? "var(--accent-soft)" : "transparent", border: s3.id === activeSessionId ? "1px solid var(--accent)" : "1px solid transparent" }, children: [
-        /* @__PURE__ */ u3("span", { className: s3.activity === "Running" ? "dot-live" : "dot-off", style: { opacity: s3.activity === "Running" ? 1 : 0.35 } }),
-        /* @__PURE__ */ u3("span", { style: { flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 12 }, children: s3.name }),
-        s3.pendingApprovals > 0 && /* @__PURE__ */ u3("span", { style: { fontSize: 10, padding: "0 4px", borderRadius: 4, background: "var(--warn)", color: "#000", fontWeight: 700 }, children: s3.pendingApprovals }),
-        /* @__PURE__ */ u3("button", { className: "btn-ghost", style: { padding: "1px 4px" }, title: "\u5206\u53C9", onClick: async (e3) => {
-          e3.stopPropagation();
-          let c3 = await rpc2.forkSession(s3.id);
-          setSnapshot(c3), refreshMeta(c3.session.id);
-        }, children: "\u2442" }),
-        /* @__PURE__ */ u3("button", { className: "btn-ghost", style: { padding: "1px 4px" }, title: "\u91CD\u547D\u540D", onClick: async (e3) => {
-          e3.stopPropagation();
-          let n2 = prompt("\u91CD\u547D\u540D\uFF1A", s3.name);
-          n2 && (await rpc2.patchSession(s3.id, n2), refreshMeta(activeSessionId));
-        }, children: "\u270E" }),
-        /* @__PURE__ */ u3("button", { className: "btn-ghost", style: { padding: "1px 4px" }, title: "\u5220\u9664", onClick: async (e3) => {
-          e3.stopPropagation(), confirm(`\u5220\u9664\u201C${s3.name}\u201D\uFF1F`) && (await rpc2.deleteSession(s3.id), refreshMeta(null));
-        }, children: "\u2715" })
-      ] }, s3.id))
-    ] }, proj.id))
-  ] });
-  return /* @__PURE__ */ u3("div", { className: "shell", children: [
-    /* @__PURE__ */ u3("div", { className: "topbar", children: [
-      /* @__PURE__ */ u3("span", { className: online ? "dot-live" : "dot-off" }),
-      /* @__PURE__ */ u3("select", { className: "select", style: { flex: 1, minWidth: 0 }, value: selectedHostId ?? "", onChange: async (e3) => {
-        let id = e3.target.value;
-        await rpc2.selectHost(id), setSelectedHostId(id), await refreshMeta(null);
-      }, children: hosts.length === 0 ? /* @__PURE__ */ u3("option", { value: "", children: "\u672A\u68C0\u6D4B\u5230\u8FD0\u884C\u4E2D\u5BBF\u4E3B" }) : hosts.map((h3) => /* @__PURE__ */ u3("option", { value: h3.id, children: [
-        h3.label,
-        h3.sessionTitle ? ` \xB7 ${h3.sessionTitle}` : ""
-      ] }, h3.id)) }),
-      /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: () => void boot(), title: "\u5237\u65B0", children: "\u27F3" }),
-      activeSessionId && /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: () => {
-        let cmd = `fufucode --project "${activeProjectPath || "."}" --resume ${activeSessionId}`;
-        navigator.clipboard.writeText(cmd), flash("\u5DF2\u590D\u5236\uFF1A" + cmd);
-      }, title: "\u7EC8\u7AEF\u63A5\u529B", children: ">_" }),
-      !isFullTab && /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: () => void rpc2.openFullTab(), title: "\u5168\u5C4F\u63A7\u5236\u53F0", children: "\u229E" }),
-      /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: () => setSettingsOpen(!0), title: "\u914D\u5BF9\u4E0E\u5B89\u5168\u8BBE\u7F6E", children: "\u2699" })
-    ] }),
-    !isFullTab && /* @__PURE__ */ u3("div", { className: "topbar", style: { padding: "4px 10px", gap: 4 }, children: ["chat", "tree", "diff", "inspect"].map((t3) => /* @__PURE__ */ u3("button", { className: `btn-ghost ${drawerTab === t3 ? "active" : ""}`, onClick: () => setDrawerTab(t3), children: { chat: "\u5BF9\u8BDD", tree: "\u4F1A\u8BDD\u6811", diff: "Diff", inspect: "Inspect" }[t3] }, t3)) }),
-    activeTabInfo?.siteContext && /* @__PURE__ */ u3("div", { className: "topbar", style: { background: "var(--accent-soft)", justifyContent: "space-between", padding: "5px 10px" }, children: [
-      /* @__PURE__ */ u3("span", { style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontWeight: 500 }, children: activeTabInfo.siteContext.label }),
-      /* @__PURE__ */ u3("div", { className: "chip-row", children: [
-        /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: async () => {
-          if (!activeTabInfo.tabId) return;
-          let c3 = await rpc2.collectMarkdown(activeTabInfo.tabId);
-          setDraft(`\u8BF7\u6392\u67E5 ${activeTabInfo.siteContext?.label}\uFF1A
-${c3.url}
-
-${c3.content.slice(0, 6e3)}`);
-        }, children: "\u6392\u67E5" }),
-        /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: async () => {
-          if (!activeTabInfo.tabId) return;
-          let c3 = await rpc2.collectMarkdown(activeTabInfo.tabId);
-          setDraft(`\u7ED3\u5408\u672C\u5730 Diff \u5BA1\u67E5 ${activeTabInfo.siteContext?.label}\uFF1A
-${c3.url}
-
-${c3.content.slice(0, 6e3)}`);
-        }, children: "\u5BA1 Diff" })
-      ] })
-    ] }),
-    toast && /* @__PURE__ */ u3("div", { className: "banner-info", style: { margin: "6px 10px 0" }, children: toast }),
-    /* @__PURE__ */ u3("div", { className: "workspace-grid", children: [
-      isFullTab && /* @__PURE__ */ u3("div", { className: "col-left", children: renderTree() }),
-      /* @__PURE__ */ u3("div", { className: "col-center", children: [
-        !isFullTab && drawerTab === "tree" && renderTree(),
-        !isFullTab && drawerTab === "diff" && /* @__PURE__ */ u3(GitDiffPane, { projectPath: activeProjectPath }),
-        !isFullTab && drawerTab === "inspect" && /* @__PURE__ */ u3(InspectPane, { inspect: inspectResult, onInject: injectInspectToDraft, onCopy: (s3) => {
-          navigator.clipboard.writeText(s3), flash("\u5DF2\u590D\u5236");
-        } }),
-        (isFullTab || drawerTab === "chat") && /* @__PURE__ */ u3(S, { children: [
-          /* @__PURE__ */ u3("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", padding: "5px 10px", borderBottom: "1px solid var(--border)", fontSize: 11.5, color: "var(--muted)" }, children: [
-            /* @__PURE__ */ u3("span", { children: [
-              snapshot?.entries.length ?? 0,
-              " \u6761\u8BB0\u5F55"
-            ] }),
-            /* @__PURE__ */ u3("div", { className: "chip-row", children: [
-              snapshot?.hasMoreEntries && /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: async () => {
-                let id = snapshot.entries[0]?.id;
-                if (!activeSessionId || !id) return;
-                let d3 = await rpc2.getEntries(activeSessionId, id, 30);
-                d3?.entries?.length && setSnapshot((p3) => p3 && { ...p3, entries: [...d3.entries, ...p3.entries], hasMoreEntries: !!d3.hasMore });
-              }, children: "\u66F4\u65E9" }),
-              /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: () => {
-                snapshot?.entries.length && (navigator.clipboard.writeText(snapshot.entries.map((e3) => `### ${e3.role}
-${e3.blocks.map((b2) => b2.text || "").join(`
-`)}`).join(`
-
----
-
-`)), flash("\u5DF2\u590D\u5236\u5BF9\u8BDD Markdown"));
-              }, children: "\u5BFC\u51FA MD" }),
-              /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: async () => {
-                try {
-                  let r3 = await rpc2.exportGif(activeSessionId || "default");
-                  Object.assign(document.createElement("a"), { href: r3.dataUrl, download: `fufucode-${Date.now()}.gif` }).click(), flash(`\u5DF2\u5BFC\u51FA ${r3.frameCount} \u5E27 GIF`);
-                } catch (e3) {
-                  flash(e3 instanceof Error ? e3.message : String(e3));
-                }
-              }, children: "\u5BFC\u51FA GIF" })
-            ] })
-          ] }),
-          /* @__PURE__ */ u3("div", { className: "scroll-y", children: [
-            (snapshot?.entries ?? []).map((entry) => {
-              let tools = entry.blocks.filter((b2) => b2.kind === "ToolCall" || b2.kind === "ToolResult"), normal = entry.blocks.filter((b2) => b2.kind !== "ToolCall" && b2.kind !== "ToolResult");
-              return /* @__PURE__ */ u3("div", { className: `msg ${entry.role === "user" ? "user" : ""}`, children: [
-                /* @__PURE__ */ u3("div", { className: "msg-role", children: [
-                  /* @__PURE__ */ u3("span", { children: entry.role === "user" ? "\u4F60" : "FuFuCode" }),
-                  /* @__PURE__ */ u3("span", { children: entry.timestampUtc ? new Date(entry.timestampUtc).toLocaleTimeString() : "" })
-                ] }),
-                tools.length > 0 && /* @__PURE__ */ u3("details", { className: "tool-pill", children: [
-                  /* @__PURE__ */ u3("summary", { children: [
-                    tools.filter((b2) => b2.kind === "ToolCall").length || tools.length,
-                    " \u6B65\u5DE5\u5177\u8C03\u7528"
-                  ] }),
-                  tools.map((b2, i3) => /* @__PURE__ */ u3("pre", { children: [
-                    /* @__PURE__ */ u3("b", { children: b2.toolName || b2.kind }),
-                    b2.arguments ? `
-${b2.arguments.slice(0, 600)}` : "",
-                    b2.output ? `
-\u2192 ${b2.output.slice(0, 600)}` : ""
-                  ] }, i3))
-                ] }),
-                normal.map((b2, i3) => b2.kind === "Thinking" && b2.text ? /* @__PURE__ */ u3("details", { className: "tool-pill", children: [
-                  /* @__PURE__ */ u3("summary", { children: "\u601D\u8003\u8FC7\u7A0B" }),
-                  /* @__PURE__ */ u3("pre", { style: { whiteSpace: "pre-wrap" }, children: b2.text })
-                ] }, i3) : b2.kind === "Image" && b2.data ? /* @__PURE__ */ u3("img", { src: `data:${b2.mimeType || "image/png"};base64,${b2.data}`, style: { maxWidth: "100%", borderRadius: 6, marginTop: 4 } }, i3) : b2.text ? /* @__PURE__ */ u3("div", { className: "msg-body", dangerouslySetInnerHTML: { __html: renderSafeMarkdown(b2.text) } }, i3) : null)
-              ] }, entry.id);
-            }),
-            (streamThink || streamText || activeTools.length > 0) && /* @__PURE__ */ u3("div", { className: "msg", style: { borderColor: "rgba(75,188,224,0.45)" }, children: [
-              /* @__PURE__ */ u3("div", { className: "msg-role", children: [
-                /* @__PURE__ */ u3("span", { children: "FuFuCode \xB7 \u8F93\u51FA\u4E2D" }),
-                /* @__PURE__ */ u3("span", { className: "dot-live" })
-              ] }),
-              streamThink && /* @__PURE__ */ u3("details", { className: "tool-pill", open: !0, children: [
-                /* @__PURE__ */ u3("summary", { children: "\u601D\u8003\u4E2D\u2026" }),
-                /* @__PURE__ */ u3("pre", { style: { whiteSpace: "pre-wrap" }, children: streamThink })
-              ] }),
-              activeTools.map((t3) => /* @__PURE__ */ u3("div", { className: "banner-info", style: { marginBottom: 4 }, children: [
-                "\u8C03\u7528\uFF1A",
-                /* @__PURE__ */ u3("b", { children: t3.toolName })
-              ] }, t3.toolCallId)),
-              streamText && /* @__PURE__ */ u3("div", { className: "msg-body", dangerouslySetInnerHTML: { __html: renderSafeMarkdown(streamText) } })
-            ] }),
-            /* @__PURE__ */ u3("div", { ref: bottomRef })
-          ] }),
-          (pendingUi.length > 0 || reverseConfirms.length > 0) && /* @__PURE__ */ u3("div", { style: { display: "flex", flexDirection: "column", gap: 6, padding: "6px 10px 0" }, children: [
-            reverseConfirms.map((c3) => /* @__PURE__ */ u3("div", { className: "card-box", style: { borderColor: "var(--warn)", background: "rgba(245,158,11,0.1)" }, children: [
-              /* @__PURE__ */ u3("b", { children: [
-                "\u6269\u5C55\u5B89\u5168\u786E\u8BA4 \xB7 ",
-                c3.domain
-              ] }),
-              /* @__PURE__ */ u3("div", { style: { fontSize: 12 }, children: c3.reason }),
-              /* @__PURE__ */ u3("pre", { className: "code-block", children: c3.summary }),
-              /* @__PURE__ */ u3("div", { className: "chip-row", style: { justifyContent: "flex-end" }, children: [
-                /* @__PURE__ */ u3("button", { className: "btn-danger", onClick: () => void rpc2.decideConfirm(c3.confirmId, !1), children: "\u62D2\u7EDD" }),
-                /* @__PURE__ */ u3("button", { className: "btn-primary", onClick: () => void rpc2.decideConfirm(c3.confirmId, !0), children: "\u5141\u8BB8\u4E00\u6B21" })
-              ] })
-            ] }, c3.confirmId)),
-            pendingUi.map((req) => /* @__PURE__ */ u3("div", { className: "card-box", style: { borderColor: "var(--accent)" }, children: [
-              /* @__PURE__ */ u3("b", { children: req.title || "\u8BF7\u6C42\u786E\u8BA4" }),
-              req.message && /* @__PURE__ */ u3("div", { style: { fontSize: 12, marginTop: 3, whiteSpace: "pre-wrap" }, children: req.message }),
-              req.command && /* @__PURE__ */ u3("pre", { className: "code-block", children: req.command }),
-              req.method === "confirm" && /* @__PURE__ */ u3("div", { className: "chip-row", style: { justifyContent: "flex-end", marginTop: 6 }, children: [
-                /* @__PURE__ */ u3("button", { className: "btn-danger", onClick: async () => {
-                  await rpc2.uiResponse(activeSessionId, req.id, "deny", void 0, !0), setPendingUi((p3) => p3.filter((x2) => x2.id !== req.id));
-                }, children: "\u62D2\u7EDD" }),
-                req.allowSession && /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: async () => {
-                  await rpc2.uiResponse(activeSessionId, req.id, "approve-session"), setPendingUi((p3) => p3.filter((x2) => x2.id !== req.id));
-                }, children: "\u672C\u4F1A\u8BDD\u5141\u8BB8" }),
-                /* @__PURE__ */ u3("button", { className: "btn-primary", onClick: async () => {
-                  await rpc2.uiResponse(activeSessionId, req.id, "approve"), setPendingUi((p3) => p3.filter((x2) => x2.id !== req.id));
-                }, children: "\u5141\u8BB8" })
-              ] }),
-              req.method === "select" && /* @__PURE__ */ u3("div", { className: "chip-row", style: { marginTop: 6 }, children: [
-                (req.options ?? []).map((o3) => /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: async () => {
-                  await rpc2.uiResponse(activeSessionId, req.id, void 0, o3), setPendingUi((p3) => p3.filter((x2) => x2.id !== req.id));
-                }, children: o3 }, o3)),
-                /* @__PURE__ */ u3("button", { className: "btn-danger", onClick: async () => {
-                  await rpc2.uiResponse(activeSessionId, req.id, void 0, void 0, !0), setPendingUi((p3) => p3.filter((x2) => x2.id !== req.id));
-                }, children: "\u53D6\u6D88" })
-              ] }),
-              (req.method === "input" || req.method === "editor") && /* @__PURE__ */ u3("div", { style: { display: "flex", flexDirection: "column", gap: 6, marginTop: 6 }, children: [
-                req.method === "input" ? /* @__PURE__ */ u3("input", { className: "input", value: uiTexts[req.id] ?? req.prefill ?? "", onInput: (e3) => setUiTexts((p3) => ({ ...p3, [req.id]: e3.target.value })) }) : /* @__PURE__ */ u3("textarea", { className: "textarea", rows: 3, value: uiTexts[req.id] ?? req.prefill ?? "", onInput: (e3) => setUiTexts((p3) => ({ ...p3, [req.id]: e3.target.value })) }),
-                /* @__PURE__ */ u3("div", { className: "chip-row", style: { justifyContent: "flex-end" }, children: [
-                  /* @__PURE__ */ u3("button", { className: "btn-danger", onClick: async () => {
-                    await rpc2.uiResponse(activeSessionId, req.id, void 0, void 0, !0), setPendingUi((p3) => p3.filter((x2) => x2.id !== req.id));
-                  }, children: "\u53D6\u6D88" }),
-                  /* @__PURE__ */ u3("button", { className: "btn-primary", onClick: async () => {
-                    await rpc2.uiResponse(activeSessionId, req.id, void 0, uiTexts[req.id] ?? req.prefill ?? ""), setPendingUi((p3) => p3.filter((x2) => x2.id !== req.id));
-                  }, children: "\u63D0\u4EA4" })
-                ] })
-              ] })
-            ] }, req.id))
-          ] }),
-          /* @__PURE__ */ u3(
-            Composer,
-            {
-              draft,
-              onDraft: setDraft,
-              attachments,
-              onAddImg: (i3) => setAttachments((p3) => [...p3, i3]),
-              onDelImg: (id) => setAttachments((p3) => p3.filter((x2) => x2.id !== id)),
-              busy,
-              queuedTexts: snapshot?.queuedTexts ?? [],
-              model: snapshot?.session.model ?? "",
-              models,
-              thinking: snapshot?.session.thinking ?? "off",
-              thinkingLevels,
-              executionMode: snapshot?.session.executionMode ?? "manual",
-              tabMode,
-              onTabMode: setTabMode,
-              tabs,
-              pinnedTabId,
-              onPinTab: setPinnedTabId,
-              multiTabIds,
-              onToggleMulti: (id) => setMultiTabIds((p3) => p3.includes(id) ? p3.filter((x2) => x2 !== id) : [...p3, id]),
-              tabOwner: currentTab?.inChatKey ?? null,
-              sessionKey: activeSessionId || "default",
-              onTakeOver: async (id) => setTabs(await rpc2.takeOverTab(id, activeSessionId || "default", snapshot?.session.name || "\u534F\u540C")),
-              debuggerOn,
-              shortcuts,
-              onSend: async ({ steer, followUp }) => {
-                if (!activeSessionId) return flash("\u8BF7\u5148\u65B0\u5EFA\u6216\u6253\u5F00\u4F1A\u8BDD");
-                await rpc2.sendPrompt(activeSessionId, withTabContext(draft.trim()), attachments.map((a3) => ({ data: a3.dataUrl.split(",")[1] || a3.dataUrl, mimeType: a3.mimeType })), !!steer, !!followUp), setDraft(""), setAttachments([]);
-              },
-              onSaveDraft: async () => {
-                let r3 = await rpc2.panelCollect({ title: activeTabInfo?.title || "\u8349\u7A3F", url: activeTabInfo?.url || "", kind: "\u76F4\u6295", content: draft.trim(), images: attachments.map((a3) => ({ data: a3.dataUrl, mimeType: a3.mimeType, caption: a3.caption })) });
-                flash(r3.message || "\u5DF2\u6295\u9012\u8349\u7A3F"), setDraft(""), setAttachments([]);
-              },
-              onStop: () => void (activeSessionId && rpc2.stopSession(activeSessionId)),
-              onDequeue: async () => {
-                let r3 = await rpc2.dequeueLast(activeSessionId);
-                r3?.ok && r3.text && setDraft(r3.text);
-              },
-              onModel: async (prov, id) => setSnapshot(await rpc2.setModel(activeSessionId, prov, id)),
-              onThinking: async (l3) => setSnapshot(await rpc2.setThinking(activeSessionId, l3)),
-              onMode: async (m3) => setSnapshot(await rpc2.setMode(activeSessionId, m3)),
-              onCompact: () => void (activeSessionId && rpc2.compactSession(activeSessionId).then(() => flash("\u5DF2\u538B\u7F29\u4E0A\u4E0B\u6587"))),
-              onInspect: async () => {
-                try {
-                  let r3 = await rpc2.inspectPro();
-                  "cancelled" in r3 || (setInspectResult(r3), setRightTab("inspect"), isFullTab || setDrawerTab("inspect"));
-                } catch (e3) {
-                  flash(e3 instanceof Error ? e3.message : String(e3));
-                }
-              },
-              onCapture: async () => {
-                try {
-                  let r3 = await rpc2.captureRegion();
-                  !r3.cancelled && r3.dataUrl && (setAttachments((p3) => [...p3, { id: `c_${Date.now()}`, dataUrl: r3.dataUrl, mimeType: "image/png", caption: r3.note }]), r3.note && setDraft((d3) => d3 ? `${d3}
-${r3.note}` : r3.note));
-                } catch (e3) {
-                  flash(e3 instanceof Error ? e3.message : String(e3));
-                }
-              },
-              onCollectMd: async () => {
-                try {
-                  let c3 = await rpc2.collectMarkdown();
-                  setDraft((d3) => `${d3 ? d3 + `
-
-` : ""}\u3010\u6574\u9875 \xB7 ${c3.title}\u3011
-${c3.url}
-
-${c3.content.slice(0, 8e3)}`), flash("\u5DF2\u63D0\u7EAF Markdown");
-                } catch (e3) {
-                  flash(e3 instanceof Error ? e3.message : String(e3));
-                }
-              },
-              onToggleDbg: async () => {
-                try {
-                  let r3 = await rpc2.toggleErrorCapture();
-                  setDebuggerOn(r3.attached), flash(r3.attached ? "\u5DF2\u5F00\u542F\u9875\u9762\u62A5\u9519\u6355\u83B7" : "\u5DF2\u505C\u6B62\u62A5\u9519\u6355\u83B7");
-                } catch (e3) {
-                  flash(e3 instanceof Error ? e3.message : String(e3));
-                }
-              },
-              onSendDbg: async () => {
-                let d3 = await rpc2.getDiagnostics(), txt = [
-                  ...d3.consoleErrors.length ? ["## \u63A7\u5236\u53F0\u62A5\u9519", ...d3.consoleErrors.map((e3) => `- [${e3.level}] ${e3.text}${e3.url ? ` (${e3.url}${e3.line ? `:${e3.line}` : ""})` : ""}`)] : [],
-                  ...d3.networkFailures.length ? ["## \u5F02\u5E38\u8BF7\u6C42", ...d3.networkFailures.map((f4) => `- [${f4.status}${f4.statusText ? ` ${f4.statusText}` : ""}] ${f4.method} \`${f4.url}\`${f4.responseBodySnippet ? `
-  \`\`\`
-  ${f4.responseBodySnippet.slice(0, 500)}
-  \`\`\`` : ""}`)] : []
-                ].join(`
-`);
-                if (!txt) return flash("\u6682\u672A\u6355\u83B7\u5230\u65B0\u7684\u9875\u9762\u62A5\u9519");
-                setDraft((p3) => `${p3 ? p3 + `
-
-` : ""}${txt}`);
-              },
-              onOpenTeach: () => setTeachOpen(!0),
-              onRunShortcut: (sc) => setDraft(sc.prompt)
-            }
-          )
-        ] })
-      ] }),
-      isFullTab && /* @__PURE__ */ u3("div", { className: "col-right", children: [
-        /* @__PURE__ */ u3("div", { className: "topbar", style: { gap: 4 }, children: [
-          /* @__PURE__ */ u3("button", { className: `btn-ghost ${rightTab === "diff" ? "active" : ""}`, onClick: () => setRightTab("diff"), children: "Git Diff" }),
-          /* @__PURE__ */ u3("button", { className: `btn-ghost ${rightTab === "inspect" ? "active" : ""}`, onClick: () => setRightTab("inspect"), children: "Inspect Pro" })
-        ] }),
-        rightTab === "diff" ? /* @__PURE__ */ u3(GitDiffPane, { projectPath: activeProjectPath }) : /* @__PURE__ */ u3(InspectPane, { inspect: inspectResult, onInject: injectInspectToDraft, onCopy: (s3) => {
-          navigator.clipboard.writeText(s3), flash("\u5DF2\u590D\u5236");
-        } })
-      ] })
-    ] }),
-    /* @__PURE__ */ u3(TeachModal, { open: teachOpen, recording: teachState.recording, steps: teachState.steps, activeUrl: activeTabInfo?.url || "", onSave: async (sc) => {
-      setShortcuts(await rpc2.saveShortcut(sc)), flash(`\u5DF2\u4FDD\u5B58 /${sc.slash}`);
-    }, onClose: () => setTeachOpen(!1) }),
-    /* @__PURE__ */ u3(SettingsModal, { open: settingsOpen, hosts, nativeConnected, nativeError, sensitiveDomains, onReload: boot, onClose: () => setSettingsOpen(!1) })
-  ] });
-}
-
 // src/panel/main.tsx
-var rpc3 = createRpcProxy();
+var rpc2 = createRpcProxy(), platform = {
+  rpc: rpc2,
+  SettingsModal,
+  TeachModal,
+  async initPanel() {
+    let win = await chrome.windows?.getCurrent().catch(() => {
+    });
+    return rpc2.initPanel(!0, win?.id);
+  },
+  subscribe(listener) {
+    let port = chrome.runtime.connect({ name: "fufucode-panel" });
+    port.onMessage.addListener(listener);
+    let focus = () => {
+      document.hidden || chrome.windows?.getCurrent().then((win) => {
+        document.hidden || port.postMessage({ t: "panel:focus", windowId: win.id });
+      }).catch(() => {
+      });
+    };
+    return focus(), window.addEventListener("focus", focus), document.addEventListener("visibilitychange", focus), () => {
+      window.removeEventListener("focus", focus), document.removeEventListener("visibilitychange", focus), port.disconnect();
+    };
+  }
+};
 function StandaloneOptions() {
-  let [state, setState] = d2({ hosts: [], ok: !1, err: null, dom: [] }), load = () => rpc3.initPanel().then((r3) => setState({ hosts: r3.hosts, ok: r3.nativeConnected, err: r3.nativeError, dom: r3.customSensitiveDomains }));
+  let [state, setState] = d2({ hosts: [], ok: !1, err: null, dom: [] }), load = () => rpc2.initPanel(!1).then((r3) => setState({ hosts: r3.hosts, ok: r3.nativeConnected, err: r3.nativeError, dom: r3.customSensitiveDomains }));
   return h2(() => {
     load();
   }, []), /* @__PURE__ */ u3(SettingsModal, { open: !0, hosts: state.hosts, nativeConnected: state.ok, nativeError: state.err, sensitiveDomains: state.dom, onReload: load, onClose: () => window.close() });
 }
 var mode = document.body.dataset.mode;
-R(mode === "devtools" ? /* @__PURE__ */ u3(DevToolsView, {}) : mode === "options" ? /* @__PURE__ */ u3(StandaloneOptions, {}) : /* @__PURE__ */ u3(App, {}), document.getElementById("root"));
+R(mode === "devtools" ? /* @__PURE__ */ u3(DevToolsView, {}) : mode === "options" ? /* @__PURE__ */ u3(StandaloneOptions, {}) : /* @__PURE__ */ u3(App, { ...platform }), document.getElementById("root"));

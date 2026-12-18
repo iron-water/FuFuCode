@@ -1,6 +1,6 @@
 import type { AnnotationStroke } from "../content/overlay";
 import type { InspectProResult } from "../shared/protocol";
-import { ensureOverlay, ensureScriptInjected, overlayIfPresent } from "./tab-groups";
+import { ensureOverlay, ensureScriptInjected, isRestrictedTabUrl, overlayIfPresent } from "./tab-groups";
 
 const GIF_FRAMES_KEY = "fufucode.gifFrames.v1";
 const gifFrames = new Map<string, string[]>();
@@ -52,7 +52,18 @@ export async function captureVisibleTabPng(tabId: number): Promise<string> {
   const tab = await chrome.tabs.get(tabId);
   if (tab.windowId === undefined) throw new Error("标签页缺少所属窗口");
   await overlayIfPresent(tabId, { t: "overlay:conceal" });
-  try { return await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" }); }
+  // captureVisibleTab only accepts a window. Discard the result if the active page changed.
+  const verify = async () => {
+    const now = await chrome.tabs.get(tabId);
+    if (!now.active || now.windowId !== tab.windowId || now.url !== tab.url || isRestrictedTabUrl(now.url))
+      throw new Error("截图目标已切换，请重新选择");
+  };
+  try {
+    await verify();
+    const image = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" });
+    await verify();
+    return image;
+  }
   finally { await overlayIfPresent(tabId, { t: "overlay:reveal" }); }
 }
 
@@ -169,6 +180,25 @@ async function probeMainWorldFramework(tabId: number, x: number, y: number, sele
     });
     return (r?.[0]?.result as InspectProResult["framework"]) ?? { kind: "unknown", componentChain: [] };
   } catch { return { kind: "unknown", componentChain: [] }; }
+}
+
+// Only a user-initiated picker may bring a page to the foreground.
+export async function pickOnPage<T>(tabId: number, from: chrome.tabs.Tab | undefined, pick: (id: number) => Promise<T>) {
+  const page = await chrome.tabs.get(tabId);
+  if (isRestrictedTabUrl(page.url)) throw new Error("无法在受保护的标签页上拾取");
+  if (!page.active) await chrome.tabs.update(tabId, { active: true });
+  await chrome.windows.update(page.windowId, { focused: true });
+  try {
+    return await pick(tabId);
+  } finally {
+    if (from?.id && from.active && from.url?.startsWith(chrome.runtime.getURL("panel.html"))) {
+      const [current, origin] = await Promise.all([chrome.tabs.get(tabId).catch(() => null), chrome.tabs.get(from.id).catch(() => null)]);
+      if (current?.active && origin?.url === from.url && (await chrome.windows.getLastFocused()).id === page.windowId) {
+        await chrome.tabs.update(from.id, { active: true }).catch(() => {});
+        if (from.windowId !== page.windowId) await chrome.windows.update(from.windowId, { focused: true }).catch(() => {});
+      }
+    }
+  }
 }
 
 export async function runInspectProPick(tabId: number): Promise<InspectProResult | { cancelled: true }> {

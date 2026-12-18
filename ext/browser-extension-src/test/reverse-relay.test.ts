@@ -5,6 +5,7 @@ import {
   isRestrictedTabUrl,
   pickPreferredActiveTab,
   resolveCommandTimeoutMs,
+  resolveTabContext,
   withTimeout
 } from "../src/background/tab-runtime";
 import type { RelayHostEndpoint } from "../src/shared/protocol";
@@ -66,8 +67,37 @@ describe("tab runtime resilience (omp-inspired)", () => {
     expect(pickPreferredActiveTab(restricted, [restricted], [restricted], isRestrictedTabUrl)?.id).toBe(1);
   });
 
+  it("follows the last page in the WEB window and never offers protected tabs as context", () => {
+    const panel = { id: 10, windowId: 1, active: true, url: "chrome-extension://fixture/panel.html" };
+    const first = { id: 11, windowId: 1, active: false, url: "https://first.test/", lastAccessed: 10 };
+    const last = { ...first, id: 12, lastAccessed: 20 };
+    const other = { ...last, windowId: 2, active: true, id: 13, lastAccessed: 30 };
+    const raw = [panel, first, other, last, { ...panel, id: 14, url: "edge://newtab" }];
+    const { target, pages } = resolveTabContext(panel, raw);
+    expect(target?.id).toBe(12);
+    expect(pages.map(t => t.id)).toEqual([11, 13, 12]);
+    expect(resolveTabContext(other, raw).target?.id).toBe(13);
+    expect(resolveTabContext(panel, [panel]).pages).toEqual([]);
+    expect(panel.active).toBe(true);
+    expect(last.active).toBe(false);
+  });
+
+  it("keeps follow mode in the panel window while allowing explicit pins from other windows", () => {
+    const panel = { id: 21, windowId: 3, active: true, url: "chrome-extension://fixture/panel.html" };
+    const local = { ...panel, id: 22, active: false, url: "https://local.test/", lastAccessed: 20 };
+    const focused = { ...local, id: 23, windowId: 4, active: true, lastAccessed: 50 };
+    const all = [panel, local, focused];
+    expect(resolveTabContext(focused, all, 3).target?.id).toBe(22);
+    expect(resolveTabContext(focused, all, 4).target?.id).toBe(23);
+    expect(resolveTabContext(focused, all, 3).pages.map(page => page.id)).toEqual([22, 23]);
+    expect(resolveTabContext(focused, [panel, focused], 3).target?.id).not.toBe(23);
+    expect(resolveTabContext(focused, all, 5).target).toBeNull();
+    expect(resolveTabContext(focused, all).target?.id).toBe(23);
+  });
+
   it("classifies read-only inspection actions without mutating tab groups or overlays", () => {
     expect(isReadOnlyBrowserAction("state")).toBe(true);
+    expect(isReadOnlyBrowserAction("collect", { scope: "selection" })).toBe(true);
     expect(isReadOnlyBrowserAction("aria_snapshot")).toBe(true);
     expect(isReadOnlyBrowserAction("cdp_targets")).toBe(true);
     expect(isReadOnlyBrowserAction("screenshot")).toBe(true);

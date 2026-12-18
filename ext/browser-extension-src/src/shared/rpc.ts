@@ -18,13 +18,14 @@ export function createRpcProxy<T extends RpcContract>(): {
 }
 
 export function attachRpcServer<T extends RpcContract>(
-  handlers: T,
+  resolve: (sender: chrome.runtime.MessageSender) => T,
   fallback?: (msg: Record<string, unknown>, sender: chrome.runtime.MessageSender) => Promise<unknown> | undefined
 ): void {
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (!msg || typeof msg !== "object" || msg.target === "offscreen") return false;
-    if (typeof msg.$rpc === "string" && msg.$rpc in handlers) {
-      Promise.resolve(handlers[msg.$rpc](...(Array.isArray(msg.args) ? msg.args : [])))
+    const handlers = resolve(sender);
+    if (typeof msg.$rpc === "string" && Object.hasOwn(handlers, msg.$rpc)) {
+      Promise.resolve().then(() => handlers[msg.$rpc](...(Array.isArray(msg.args) ? msg.args : [])))
         .then(($res) => sendResponse({ $res }))
         .catch((e) => sendResponse({ $err: e instanceof Error ? e.message : String(e) }));
       return true;

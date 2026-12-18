@@ -34,6 +34,7 @@ const ALWAYS_READONLY_ACTIONS = new Set([
   "snapshot",
   "aria_snapshot",
   "get_dom",
+  "collect",
   "cdp_targets",
   "cdp_detach",
   "tabs",
@@ -77,6 +78,8 @@ export interface TabCandidate {
   active?: boolean;
   frozen?: boolean;
   discarded?: boolean;
+  lastAccessed?: number;
+  windowId?: number;
 }
 
 /**
@@ -108,6 +111,20 @@ export function pickPreferredActiveTab<T extends TabCandidate>(
   const anyUsable = allNormalTabs.find((t) => isUsable(t));
   if (anyUsable) return anyUsable;
   return focused ?? normalActives[0] ?? null;
+}
+
+// WEB follows its own window. Explicit pins may still reference other windows.
+// FUMO calls without a window keep the browser-wide active-tab policy.
+export function resolveTabContext<T extends TabCandidate>(focused: T | null, normal: readonly T[], windowId?: number) {
+  const candidates = windowId === undefined ? normal : normal.filter(t => t.windowId === windowId);
+  const active = candidates.filter(t => t.active);
+  const current = windowId === undefined ? focused : active[0] ?? null;
+  const previous = current?.url?.startsWith("chrome-extension://")
+    ? candidates.filter(t => t.windowId === current.windowId && !isRestrictedTabUrl(t.url))
+        .sort((a, b) => (b.lastAccessed ?? 0) - (a.lastAccessed ?? 0))[0]
+    : undefined;
+  const target = pickPreferredActiveTab(previous ?? current, active, candidates, isRestrictedTabUrl);
+  return { target, pages: normal.filter((t): t is T & { id: number } => typeof t.id === "number" && !isRestrictedTabUrl(t.url)) };
 }
 
 export async function reloadDiscardedTab(tabId: number, timeoutMs = DEFAULT_WAKE_TIMEOUT_MS): Promise<chrome.tabs.Tab | null> {

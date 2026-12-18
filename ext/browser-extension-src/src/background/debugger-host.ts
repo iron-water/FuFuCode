@@ -227,6 +227,12 @@ function scheduleAutomationIdleDetach(tabId: number, st: TabAttachState) {
   }, AUTOMATION_IDLE_MS);
 }
 
+// getTargets().attached includes DevTools and other clients. Only our own debugger can send this probe.
+async function ownsDebugger(tabId: number) {
+  return withTimeout(chrome.debugger.sendCommand({ tabId }, "Target.getTargetInfo"), 2_000, "CDP Target.getTargetInfo")
+    .then(() => true).catch(() => false);
+}
+
 export async function acquireDebuggerHolder(
   tabId: number,
   holderKey: string,
@@ -244,12 +250,7 @@ export async function acquireDebuggerHolder(
         const raw = e instanceof Error ? e.message : String(e);
         if (/Another debugger is already attached/i.test(raw)) {
           // 参照 OMP ownedDebuggerTabs：若实际由本扩展自己残留持有（如 SW 重启后），探活通过即直接接管。
-          const owned = await withTimeout(
-            chrome.debugger.sendCommand(target, "Target.getTargetInfo"),
-            2_000,
-            "CDP Target.getTargetInfo"
-          ).then(() => true).catch(() => false);
-          if (owned) attached = true;
+          if (await ownsDebugger(tabId)) attached = true;
           else throw new Error(ATTACH_ERROR_HINT);
         } else if (/different extension|chrome-extension:\/\//i.test(raw)) {
           if (opts?.clearForeignFrames === true) {
@@ -384,13 +385,16 @@ export async function adoptOrphanDebuggers(): Promise<number[]> {
   const targets = await chrome.debugger.getTargets().catch(() => []);
   const adopted: number[] = [];
   for (const t of targets) {
-    if (t.attached && t.tabId !== undefined && !tabs.has(t.tabId)) {
+    const id = t.tabId;
+    if (!t.attached || id === undefined || tabs.has(id)) continue;
+    await serializeTab(id, async () => {
+      if (tabs.has(id) || !(await ownsDebugger(id))) return;
       const st: TabAttachState = { holders: new Set(["automation"]), domainsEnabled: new Set(), lastLifecycle: new Set() };
-      tabs.set(t.tabId, st);
-      scheduleAutomationIdleDetach(t.tabId, st);
-      void serializeTab(t.tabId, () => enableBaseCdpDomains(t.tabId!, st)).catch(() => {});
-      adopted.push(t.tabId);
-    }
+      tabs.set(id, st);
+      scheduleAutomationIdleDetach(id, st);
+      await enableBaseCdpDomains(id, st);
+      adopted.push(id);
+    });
   }
   return adopted;
 }

@@ -25,7 +25,7 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
     private readonly Stream _output;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private readonly ConcurrentDictionary<string, ChunkBuffer> _inboundChunks = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, IAsyncDisposable> _sessionPumps = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Lazy<HostWebSocketPump>> _sessionPumps = new(StringComparer.Ordinal);
     private readonly bool _autoStartHost;
     private readonly HttpClient _http = new() { Timeout = Timeout.InfiniteTimeSpan };
     private readonly SemaphoreSlim _hostResolveGate = new(1, 1);
@@ -155,7 +155,7 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
             {
                 var sid = RequireSessionId(p);
                 var el = await ForwardHostHttpAsync(ep, HttpMethod.Get, $"/api/sessions/{Uri.EscapeDataString(sid)}/snapshot", null, ct).ConfigureAwait(false);
-                await EnsureHostSubscribedAsync(ep, sid, ct).ConfigureAwait(false);
+                if (action == "openSession") await EnsureHostSubscribedAsync(ep, sid, ct).ConfigureAwait(false);
                 return el;
             }
             case "getEntries":
@@ -184,15 +184,16 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
             case "deleteSession":
             {
                 var sid = RequireSessionId(p);
-                if (_sessionPumps.TryRemove(sid, out var pump))
-                    await pump.DisposeAsync().ConfigureAwait(false);
+                // A busy session can reject deletion. Keep its existing stream until deletion succeeds.
                 await ForwardHostHttpAsync(ep, HttpMethod.Delete, $"/api/sessions/{Uri.EscapeDataString(sid)}", null, ct).ConfigureAwait(false);
+                if (_sessionPumps.TryRemove(sid, out var pump))
+                    await pump.Value.DisposeAsync().ConfigureAwait(false);
                 return ToElement(new { ok = true, sessionId = sid });
             }
             case "prompt" or "steer":
             {
                 var sid = RequireSessionId(p);
-                await EnsureHostSubscribedAsync(ep, sid, ct).ConfigureAwait(false);
+                // 只有显式打开的文档持有订阅。定时任务和已关闭文档的在途发送不能留下常驻订阅。
                 var sub = action == "steer" ? "steer" : "prompt";
                 return await ForwardHostHttpAsync(ep, HttpMethod.Post, $"/api/sessions/{Uri.EscapeDataString(sid)}/{sub}", p.GetRawText(), ct).ConfigureAwait(false);
             }
@@ -258,14 +259,9 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
 
     private async Task EnsureHostSubscribedAsync(BrowserRelayEndpoint ep, string sessionId, CancellationToken ct)
     {
-        if (_sessionPumps.ContainsKey(sessionId)) return;
-        var pump = new HostWebSocketPump(this, ep, sessionId);
-        if (!_sessionPumps.TryAdd(sessionId, pump))
-        {
-            await pump.DisposeAsync().ConfigureAwait(false);
-            return;
-        }
-        await pump.StartAsync(ct).ConfigureAwait(false);
+        // 并发打开同一会话时只启动一条流，所有调用方等待同一次连接尝试。
+        var pump = _sessionPumps.GetOrAdd(sessionId, id => new(() => new HostWebSocketPump(this, ep, id))).Value;
+        await pump.FirstAttempt.WaitAsync(ct).ConfigureAwait(false);
     }
 
     public async Task RunAsync(CancellationToken cancellationToken = default)
@@ -428,7 +424,7 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
             {
                 var sid = RequireSessionId(p);
                 if (_sessionPumps.TryRemove(sid, out var pump))
-                    await pump.DisposeAsync().ConfigureAwait(false);
+                    await pump.Value.DisposeAsync().ConfigureAwait(false);
                 return ToElement(new { ok = true, sessionId = sid });
             }
         }
@@ -582,9 +578,8 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        foreach (var pump in _sessionPumps.Values)
-            await pump.DisposeAsync().ConfigureAwait(false);
-        _sessionPumps.Clear();
+        foreach (var id in _sessionPumps.Keys)
+            if (_sessionPumps.TryRemove(id, out var pump)) await pump.Value.DisposeAsync().ConfigureAwait(false);
         _http.Dispose();
         _hostResolveGate.Dispose();
         _writeLock.Dispose();
@@ -596,87 +591,92 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
         public int TotalChars { get; set; }
     }
 
-    private sealed class HostWebSocketPump(
-        BrowserRelayNativeHost host,
-        BrowserRelayEndpoint endpoint,
-        string sessionId) : IAsyncDisposable
+    private sealed class HostWebSocketPump : IAsyncDisposable
     {
         private readonly CancellationTokenSource _cts = new();
-        private readonly ClientWebSocket _ws = new();
-        private Task? _loop;
+        private readonly TaskCompletionSource _firstAttempt = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly Task _loop;
+        public Task FirstAttempt => _firstAttempt.Task;
 
-        public async Task StartAsync(CancellationToken ct)
+        public HostWebSocketPump(BrowserRelayNativeHost host, BrowserRelayEndpoint endpoint, string sessionId) =>
+            _loop = RunAsync(host, endpoint, sessionId, _cts.Token);
+
+        private async Task RunAsync(BrowserRelayNativeHost host, BrowserRelayEndpoint initial, string sessionId, CancellationToken ct)
         {
-            _ws.Options.SetRequestHeader("Authorization", "Bearer " + endpoint.Token);
-            try
+            var delay = 500;
+            var path = $"/api/sessions/{Uri.EscapeDataString(sessionId)}/events";
+            var buffer = new byte[16 * 1024];
+            using var message = new MemoryStream();
+            while (!ct.IsCancellationRequested)
             {
-                await _ws.ConnectAsync(
-                    new Uri($"ws://127.0.0.1:{endpoint.Port}/api/sessions/{Uri.EscapeDataString(sessionId)}/events"),
-                    ct).ConfigureAwait(false);
+                try
+                {
+                    // 网关重启会更换端口和凭据。重连只查同一数据根，不主动拉起已退出的宿主。
+                    var endpoint = FirstAttempt.IsCompleted ? host.FindHostRelayEndpoint() : initial;
+                    if (endpoint is not null)
+                    {
+                        using var ws = new ClientWebSocket();
+                        ws.Options.SetRequestHeader("Authorization", "Bearer " + endpoint.Token);
+                        // The native client times out its request after 25 seconds. Bound a stalled handshake or first frame.
+                        using var opening = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                        opening.CancelAfter(TimeSpan.FromSeconds(10));
+                        await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{endpoint.Port}{path}"), opening.Token).ConfigureAwait(false);
+                        var receiving = opening.Token;
+                        // 每次重连均由网关发完整快照，允许同一 ID 的新 epoch 从序号 0 开始。
+                        while (ws.State == WebSocketState.Open)
+                        {
+                            message.SetLength(0);
+                            WebSocketReceiveResult result;
+                            do
+                            {
+                                result = await ws.ReceiveAsync(buffer, receiving).ConfigureAwait(false);
+                                if (result.MessageType == WebSocketMessageType.Close) break;
+                                message.Write(buffer, 0, result.Count);
+                            } while (!result.EndOfMessage);
+                            if (result.MessageType == WebSocketMessageType.Close) break;
+                            if (receiving != ct)
+                            {
+                                opening.CancelAfter(Timeout.Infinite);
+                                receiving = ct;
+                                _firstAttempt.TrySetResult();
+                            }
+                            delay = 500;
+                            await ForwardAsync(host, sessionId, message, ct).ConfigureAwait(false);
+                        }
+                    }
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+                catch (Exception ex) when (ex is WebSocketException or IOException or JsonException or OperationCanceledException)
+                {
+                    // 保持原生管道和文档订阅，等待网关重新就绪。
+                }
+                finally { _firstAttempt.TrySetResult(); }
+                await Task.Delay(delay, ct).ConfigureAwait(false);
+                delay = Math.Min(10000, delay * 2);
             }
-            catch (Exception) when (!ct.IsCancellationRequested)
-            {
-                return;
-            }
-            _loop = Task.Run(ReadLoopAsync, CancellationToken.None);
         }
 
-        private async Task ReadLoopAsync()
+        private static Task ForwardAsync(BrowserRelayNativeHost host, string sessionId, MemoryStream message, CancellationToken ct)
         {
-            var buf = new byte[16 * 1024];
-            var ms = new MemoryStream();
-            try
-            {
-                while (_ws.State == WebSocketState.Open && !_cts.IsCancellationRequested)
-                {
-                    ms.SetLength(0);
-                    WebSocketReceiveResult r;
-                    do
-                    {
-                        r = await _ws.ReceiveAsync(buf, _cts.Token).ConfigureAwait(false);
-                        if (r.MessageType == WebSocketMessageType.Close) return;
-                        ms.Write(buf, 0, r.Count);
-                    } while (!r.EndOfMessage);
-
-                    var raw = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
-                    using var doc = JsonDocument.Parse(raw);
-                    var root = doc.RootElement;
-                    if (root.ValueKind != JsonValueKind.Object) continue;
-                    var eventType = root.TryGetProperty("t", out var tEl) ? tEl.GetString() ?? string.Empty : string.Empty;
-                    if (eventType == "snapshot") continue;
-                    var seq = root.TryGetProperty("seq", out var seqEl) && seqEl.TryGetInt64(out var s) ? s : 0L;
-                    var payload = root.TryGetProperty("payload", out var pEl) ? pEl.Clone() : ToElement(new { });
-                    var ts = root.TryGetProperty("ts", out var tsEl) && tsEl.TryGetDateTimeOffset(out var dto) ? dto : DateTimeOffset.UtcNow;
-                    await host.WriteEnvelopeAsync(new
-                    {
-                        t = "relayEvent",
-                        sessionId,
-                        seq,
-                        eventType,
-                        payload,
-                        timestampUtc = ts
-                    }, _cts.Token).ConfigureAwait(false);
-                }
-            }
-            catch { }
+            using var doc = JsonDocument.Parse(message.GetBuffer().AsMemory(0, (int)message.Length));
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return Task.CompletedTask;
+            var eventType = root.TryGetProperty("t", out var tEl) ? tEl.GetString() ?? string.Empty : string.Empty;
+            var payload = root.TryGetProperty("payload", out var pEl) ? pEl : ToElement(new { });
+            // 首帧游标在 payload 内，后续改名等快照使用信封序号。
+            var seq = root.TryGetProperty("seq", out var seqEl) && seqEl.TryGetInt64(out var s) ? s
+                : eventType == "snapshot" && payload.ValueKind == JsonValueKind.Object &&
+                  payload.TryGetProperty("seq", out seqEl) && seqEl.TryGetInt64(out s) ? s : 0L;
+            var ts = root.TryGetProperty("ts", out var tsEl) && tsEl.TryGetDateTimeOffset(out var dto) ? dto : DateTimeOffset.UtcNow;
+            return host.WriteEnvelopeAsync(new { t = "relayEvent", sessionId, seq, eventType, payload, timestampUtc = ts }, ct);
         }
 
         public async ValueTask DisposeAsync()
         {
             await _cts.CancelAsync().ConfigureAwait(false);
-            try
-            {
-                if (_ws.State == WebSocketState.Open)
-                    await _ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "closed", CancellationToken.None).ConfigureAwait(false);
-            }
-            catch { }
-            if (_loop is not null)
-            {
-                try { await _loop.WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false); }
-                catch { }
-            }
-            _ws.Dispose();
-            _cts.Dispose();
+            try { await _loop.ConfigureAwait(false); }
+            catch (OperationCanceledException) when (_cts.IsCancellationRequested) { }
+            finally { _cts.Dispose(); }
         }
     }
 }

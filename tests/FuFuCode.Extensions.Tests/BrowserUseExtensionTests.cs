@@ -117,6 +117,17 @@ internal static class BrowserUseExtensionTests
                          !shotResult.Content.Contains("iVBORw0KGgo", StringComparison.Ordinal),
                 "screenshot 自动抽取多模态 PureToolResult.Images 并清理 JSON 中大段 Base64");
 
+            bridge.NextResult = """{"ok":true,"scope":"selection","content":"selected text"}""";
+            var context = await native.CapabilityBus.DispatchAsync(new PureToolCall(
+                "context", BrowserUseTools.ExternalActionTool,
+                """{"action":"collect","browserId":"edge-1","arguments":{"scope":"selection","tab_id":42}}"""));
+            using (var args = JsonDocument.Parse(bridge.LastArgumentsJson!))
+                checks.Check(context.Success && context.Content.Contains("selected text", StringComparison.Ordinal) &&
+                             bridge.LastAction == ExternalBrowserActions.Collect && bridge.LastObservedAgentId == "test-session" &&
+                             bridge.LastBrowserId == "edge-1" && args.RootElement.GetProperty("tabId").GetInt32() == 42 &&
+                             args.RootElement.GetProperty("scope").GetString() == "selection",
+                    "FUMO 直接通过 browser-use 获取选区，使用同一浏览器、标签与会话，无需 WEB 客户端");
+
             bridge.NextResult = """{"ok":false,"error":"element not found"}""";
             var failResult = await native.CapabilityBus.DispatchAsync(new PureToolCall(
                 "c3",

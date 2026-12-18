@@ -72,26 +72,6 @@ internal sealed partial class HubSession
 
     public string? OnlineTurnOwner { get { lock (_gate) return TargetLocked(); } }
 
-    public void SetExternalTurnOwner()
-    {
-        lock (_gate)
-        {
-            if (_closed) return;
-            _turnOwner = BrowserExtensionClient;
-            RetargetLocked();
-        }
-    }
-
-    public void SetExternalSubscribers(int count)
-    {
-        lock (_gate)
-        {
-            if (_closed) return;
-            _externalSubscribers = Math.Max(0, count);
-            RetargetLocked();
-        }
-    }
-
     public async Task<bool> RequestRelayConfirmAsync(string title, string message, CancellationToken cancellationToken)
     {
         var id = "relay:" + Guid.NewGuid().ToString("N");

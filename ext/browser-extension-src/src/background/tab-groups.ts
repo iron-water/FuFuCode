@@ -306,15 +306,16 @@ export async function listOpenTabs(): Promise<TabBrief[]> {
     .map(tabToBrief);
 }
 
-export async function openOrFocusFullTab() {
+export async function openOrFocusFullTab(windowId?: number) {
   const url = chrome.runtime.getURL("panel.html?mode=fulltab");
-  const hit = (await chrome.tabs.query({ url }))[0];
+  windowId ??= (await chrome.windows.getLastFocused()).id;
+  const hit = (await chrome.tabs.query({ url, windowId }))[0];
   if (hit?.id !== undefined) {
     const tab = await chrome.tabs.update(hit.id, { active: true });
     if (tab?.windowId !== undefined) await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
     return tab;
   }
-  return chrome.tabs.create({ url, active: true });
+  return chrome.tabs.create({ url, windowId, active: true });
 }
 
 chrome.tabs.onRemoved.addListener((id) => {

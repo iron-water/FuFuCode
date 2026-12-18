@@ -1252,6 +1252,8 @@ internal static class DaemonTests
             }
         });
 
+        await Case("h7: browser-created session shares the desktop SessionHub, turn ownership and lifetime", BrowserCreatedSessionAsync);
+
         await Case("h7b: manual mode routes browser relay approvals exclusively to the last-turn owner client", async () =>
         {
             var root = Fixture.NewRoot("h7b-owner");
@@ -2207,6 +2209,263 @@ internal static class DaemonTests
     }
 
 
+    private static async Task BrowserCreatedSessionAsync()
+    {
+        var root = Fixture.NewRoot("h7-hub");
+        var project = Directory.CreateDirectory(Path.Combine(root, "project")).FullName;
+        var layout = new AppDataLayout(Path.Combine(root, "data"));
+        var cred = "FUMOHOST_TEST_H7_" + Guid.NewGuid().ToString("N");
+        await using var model = new FakeModelServer();
+        Environment.SetEnvironmentVariable(cred, "loopback-fixture");
+        try
+        {
+            new AppSettingsStore(layout).Update(s => s with
+            {
+                Endpoint = new CompatibleEndpoint("loopback", model.BaseUrl, "main-chat-model", cred, Api: ModelApi.OpenAiCompletions),
+            });
+            await using var runtime = await HostRuntime.StartAsync(new(layout)
+            {
+                ExtensionRoots = [], SchedulePollInterval = TimeSpan.Zero, BrowserRelayEnabled = true, BrowserRelayPort = 0,
+            });
+            await using var app = await FumoHostClient.ConnectAsync(layout, "app:1:h7-hub");
+            var a = await app.RequestAsync<HostSessionInfo>(HostProtocol.Ops.Create,
+                new HostCreateArgs(project, "Desktop A", Trust: true, ExecutionMode: "manual"));
+            await Subscribe(app, a.Id);
+
+            var relay = runtime.BrowserRelay!;
+            var server = relay.Server;
+            using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{server.Port}/") };
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            var ct = timeout.Token;
+            async Task<JsonElement> RequestAsync(HttpMethod method, string path, object? body = null)
+            {
+                using var request = new HttpRequestMessage(method, path);
+                if (body is not null)
+                    request.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
+                using var response = await http.SendAsync(request, ct);
+                var json = await response.Content.ReadAsStringAsync(ct);
+                Assert(response.IsSuccessStatusCode, $"{method} {path} 返回 {response.StatusCode} {json}");
+                return JsonSerializer.Deserialize<JsonElement>(json);
+            }
+
+            var pair = await RequestAsync(HttpMethod.Post, "/api/pair", new { code = relay.GeneratePairingCode().Code, label = "H7" });
+            var token = pair.GetProperty("token").GetString()!;
+            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            var created = await RequestAsync(HttpMethod.Post, "/api/sessions", new { projectId = a.ProjectId, name = "Browser B" });
+            var b = created.GetProperty("session").GetProperty("id").GetString()!;
+            var path = $"/api/sessions/{Uri.EscapeDataString(b)}";
+            // 桌面订阅会按需装载，必须在此之前验证网关创建的实例已经归宿主持有。
+            var live = runtime.Hub.FindLive(b) ?? throw new InvalidOperationException("网关创建的 B 未进入 SessionHub");
+            Assert(b != a.Id && live.Info.ProjectId == a.ProjectId, "网关应在 A 的项目创建独立会话 B");
+            Assert(runtime.Hub.FocusedSessionId == a.Id, "浏览器创建 B 后桌面的焦点应保留在 A");
+            var mode = await RequestAsync(HttpMethod.Post, path + "/mode", new { mode = "auto" });
+            Assert(mode.GetProperty("session").GetProperty("executionMode").GetString() == "auto" &&
+                   live.State.ExecutionMode == "auto" && server.ExecutionModeForAgentResolver!(b) == "auto" &&
+                   server.ExecutionModeForAgentResolver!(a.Id) == "manual", "焦点在 A 时应分别解析 A 和 B 的执行模式");
+            const string missing = "missing-agent";
+            Assert(server.ExecutionModeForAgentResolver!(missing) is null, "显式指定不存在的 agent 不得继承 A 的 manual 模式");
+            Assert(!await server.ApprovalHandler!(new BrowserRelayApprovalRequest("evaluate", "fixture", "", AgentId: missing), ct),
+                "不存在的 agent 不得借用 A 的浏览器预审批");
+
+            using (var invalid = await http.PostAsync("/api/extension/collect", new StringContent(
+                JsonSerializer.Serialize(new { targetSessionId = missing, title = "missing", content = "do not deliver to A" }),
+                Encoding.UTF8, "application/json"), ct))
+            {
+                Assert(!invalid.IsSuccessStatusCode && (await invalid.Content.ReadAsStringAsync(ct)).Contains("error", StringComparison.Ordinal),
+                    "向不存在的会话投递草稿必须报错，不能提示成功或转投桌面焦点");
+            }
+            var delivered = await RequestAsync(HttpMethod.Post, "/api/extension/collect", new { targetSessionId = b, title = "WEB", content = "B only" });
+            Assert(delivered.GetProperty("ok").GetBoolean() && delivered.GetProperty("message").GetString()!.Contains(b, StringComparison.Ordinal),
+                "桌面焦点在 A 时，WEB 指定的草稿应投递到 B");
+
+            using var events = new ClientWebSocket();
+            events.Options.SetRequestHeader("Authorization", "Bearer " + token);
+            await events.ConnectAsync(new Uri($"ws://127.0.0.1:{server.Port}{path}/events"), ct);
+            var buffer = new byte[HostProtocol.MaxWebSocketFrameBytes];
+            async Task<JsonElement> NextEventAsync()
+            {
+                var (closed, payload) = await HostProtocol.ReceiveMessageAsync(events, buffer, 1024 * 1024, ct);
+                Assert(!closed, "B 的浏览器事件流提前关闭");
+                using var frame = JsonDocument.Parse(payload);
+                return frame.RootElement.Clone();
+            }
+
+            // 快照与 entries 页共用同一份消息视图：ID / 角色 / 正文（只拼 text 块）。
+            (string Id, string Role, string Text)[] ReadMessages(JsonElement page) =>
+                page.GetProperty("messages").EnumerateArray().Select(m => (
+                    m.GetProperty("id").GetString() ?? "",
+                    m.GetProperty("role").GetString() ?? "",
+                    string.Concat(m.GetProperty("blocks").EnumerateArray()
+                        .Where(b => b.TryGetProperty("kind", out var kind) && kind.GetString() == "text")
+                        .Select(b => b.GetProperty("text").GetString() ?? "")))).ToArray();
+            string Describe(IEnumerable<(string Id, string Role, string Text)> messages) =>
+                "[" + string.Join(", ", messages.Select(m => $"{m.Role}:{m.Id}={JsonSerializer.Serialize(m.Text)}")) + "]";
+
+            var initial = await NextEventAsync();
+            Assert(initial.GetProperty("t").GetString() == "snapshot" &&
+                   initial.GetProperty("payload").GetProperty("session").GetProperty("id").GetString() == b, "浏览器首帧应是 B 的快照");
+            Assert(!live.Busy, "浏览器订阅不应让空闲会话显示为忙");
+            await runtime.Hub.UnloadIfIdleAsync(b);
+            Assert(ReferenceEquals(live, runtime.Hub.FindLive(b)), "只有浏览器订阅时 B 也不能被空闲卸载");
+            var desktop = await Subscribe(app, b);
+            Assert(desktop.Epoch == live.Epoch && desktop.Snapshot?.State.ExecutionMode == "auto", "桌面应接入浏览器创建的同一代 B");
+            await RequestAsync(HttpMethod.Patch, path, new { name = "Browser rename" });
+            Assert(live.Session.Session.Name == "Browser rename" && live.Info.Name == "Browser rename", "网关改名应更新宿主内存实例及会话信息");
+            await ReadUntilAsync(app, b, f => f.Type == HostProtocol.Frames.State &&
+                HostProtocol.Read<HostSessionState>(f.Payload).Title == "Browser rename", TimeSpan.FromSeconds(5));
+            await app.RequestAsync(HostProtocol.Ops.SetMode, new HostTextArgs(b, "full"));
+            await app.RequestAsync(HostProtocol.Ops.Rename, new HostRenameArgs(b, "Desktop rename", true));
+            JsonElement desktopState;
+            do { desktopState = await NextEventAsync(); }
+            while (desktopState.GetProperty("t").GetString() != "status" ||
+                   desktopState.GetProperty("payload").GetProperty("name").GetString() != "Desktop rename");
+            Assert(desktopState.GetProperty("payload").GetProperty("executionMode").GetString() == "full",
+                "桌面的改名和执行模式应主动推送给 WEB，无需重新请求快照");
+            var snapshot = (await RequestAsync(HttpMethod.Get, path + "/snapshot")).GetProperty("session");
+            Assert(snapshot.GetProperty("name").GetString() == "Desktop rename" && snapshot.GetProperty("executionMode").GetString() == "full",
+                "浏览器快照应读到桌面对 B 的改名和模式切换");
+
+            await app.RequestAsync(HostProtocol.Ops.Focus, new HostSessionArgs(a.Id));
+            const string prompt = "browser turn in B";
+            var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            model.Hold = hold.Task;
+            try
+            {
+                await RequestAsync(HttpMethod.Post, path + "/prompt", new { text = prompt });
+                await model.FirstChunkSent.Task.WaitAsync(ct);
+                Assert(live.OnlineTurnOwner == HubSession.BrowserExtensionClient &&
+                       server.ApprovalOwnerForAgentResolver!(b) == HubSession.BrowserExtensionClient &&
+                       server.ApprovalOwnerForAgentResolver!(a.Id) == "host-ui", "B 的浏览器回合和审批不得串到 A");
+                // 模型仍被 Hold 住时，浏览器快照就必须已经能看到用户刚发的这一条（不能等回合结束才补齐）。
+                var holdSnapshot = await RequestAsync(HttpMethod.Get, path + "/snapshot");
+                Assert(holdSnapshot.GetProperty("epoch").GetString() == live.Epoch,
+                    $"Hold 期间快照顶层 epoch 应为 B 的当前装载 {live.Epoch}，实际 {holdSnapshot.GetProperty("epoch").GetString()}");
+                var holdMessages = ReadMessages(holdSnapshot);
+                Assert(holdMessages.Count(m => m.Role == "user" && m.Text == prompt) == 1 &&
+                       holdMessages.Count(m => m.Text == prompt) == 1,
+                    $"模型仍被 Hold 时快照就应已出现用户消息 {JsonSerializer.Serialize(prompt)} 且不重复，实际 {Describe(holdMessages)}");
+            }
+            finally { hold.TrySetResult(); }
+            var frames = await ReadUntilSettledAsync(app, b);
+            var sent = frames.Single(f => f.Type == HostProtocol.Frames.Sent);
+            Assert(HostProtocol.Read<HostSent>(sent.Payload) is { Client: HubSession.BrowserExtensionClient, Text: prompt },
+                "桌面应收到宿主标注浏览器来源的发送帧");
+            var requests = model.StreamingRequests;
+            Assert(requests == 1, $"B 的一次发送应产生 1 次流式模型请求，实际 {requests} 次");
+            var assistants = frames.Where(f => Kind(f) == nameof(SessionEvent.MessageFinished))
+                .Select(f => HostProtocol.Read<SessionEvent>(f.Payload)).OfType<SessionEvent.MessageFinished>()
+                .Where(m => m.FinalMessage.Role == MessageRole.Assistant).ToArray();
+            Assert(assistants.Length == 1, $"桌面应收到 1 条完整助手消息，实际 {assistants.Length} 条");
+            var replyId = assistants[0].MessageId;
+            var expected = string.Concat(model.Chunks);
+            var desktopReply = string.Concat(assistants[0].FinalMessage.Blocks.OfType<TextBlock>().Select(t => t.Text));
+            Assert(desktopReply == expected, $"桌面回复 {replyId} 应为 {JsonSerializer.Serialize(expected)}，实际 {JsonSerializer.Serialize(desktopReply)}");
+
+            // 桌面按「用户 → 助手」各收到一条完整消息；下面用它核对快照与 entries 的正文和顺序。
+            var finished = frames.Where(f => Kind(f) == nameof(SessionEvent.MessageFinished))
+                .Select(f => HostProtocol.Read<SessionEvent>(f.Payload)).OfType<SessionEvent.MessageFinished>().ToArray();
+            Assert(finished.Length == 2 && finished[0].FinalMessage.Role == MessageRole.User &&
+                   finished[1].FinalMessage.Role == MessageRole.Assistant && finished[1].MessageId == replyId,
+                $"桌面应依次收到 1 条用户消息和 1 条助手消息，实际 [{string.Join(", ", finished.Select(m => $"{m.FinalMessage.Role}:{m.MessageId}"))}]");
+            var desktopUser = string.Concat(finished[0].FinalMessage.Blocks.OfType<TextBlock>().Select(t => t.Text));
+            Assert(desktopUser == prompt, $"桌面用户消息应为 {JsonSerializer.Serialize(prompt)}，实际 {JsonSerializer.Serialize(desktopUser)}");
+
+            // 网关也会回放用户输入的 textDelta。只拼接桌面收到的同一条助手消息。
+            var deltas = new List<(string? MessageId, string? Text)>();
+            while (true)
+            {
+                var frame = await NextEventAsync();
+                var type = frame.GetProperty("t").GetString();
+                if (type == "turnSettled") break;
+                if (type != "textDelta") continue;
+                var payload = frame.GetProperty("payload");
+                deltas.Add((payload.GetProperty("messageId").GetString(), payload.GetProperty("delta").GetString()));
+            }
+            var browserReply = string.Concat(deltas.Where(d => d.MessageId == replyId).Select(d => d.Text));
+            Assert(browserReply == desktopReply,
+                $"浏览器增量应还原桌面消息 {replyId} 的 {JsonSerializer.Serialize(desktopReply)}，实际 {JsonSerializer.Serialize(browserReply)}，" +
+                $"收到的 textDelta 消息 ID 为 [{string.Join(", ", deltas.Select(d => d.MessageId))}]");
+            await events.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", ct);
+            for (var i = 0; i < 100 && live.OnlineTurnOwner == HubSession.BrowserExtensionClient; i++) await Task.Delay(20, ct);
+            Assert(live.OnlineTurnOwner is null, $"浏览器退订后不得继续持有在线审批归属（当前 {live.OnlineTurnOwner ?? "(null)"}）");
+            Assert(runtime.Hub.FocusedSessionId == a.Id, "浏览器回合不得把桌面焦点从 A 带走");
+            await WaitIdleAsync(app, b);
+
+            // 回合结束后：快照与 entries 分页必须是和桌面同一份转录（同 ID、同序、同正文、无重复）。
+            var settledSnapshot = await RequestAsync(HttpMethod.Get, path + "/snapshot");
+            Assert(settledSnapshot.GetProperty("epoch").GetString() == live.Epoch,
+                $"卸载前快照顶层 epoch 应为 B 的当前装载 {live.Epoch}，实际 {settledSnapshot.GetProperty("epoch").GetString()}");
+            var snapshotMessages = ReadMessages(settledSnapshot);
+            Assert(settledSnapshot.GetProperty("totalMessages").GetInt32() == 2 &&
+                   snapshotMessages.Select(m => m.Id).Distinct().Count() == snapshotMessages.Length,
+                $"快照应恰好 2 条消息且 ID 不重复（totalMessages={settledSnapshot.GetProperty("totalMessages")}），实际 {Describe(snapshotMessages)}");
+            Assert(snapshotMessages.Length == 2 &&
+                   snapshotMessages[0] == (finished[0].MessageId, "user", desktopUser) &&
+                   snapshotMessages[1] == (replyId, "assistant", desktopReply),
+                $"快照应与桌面收到的两条消息同 ID 同序同正文：期望 [user:{finished[0].MessageId}={JsonSerializer.Serialize(desktopUser)}, " +
+                $"assistant:{replyId}={JsonSerializer.Serialize(desktopReply)}]，实际 {Describe(snapshotMessages)}");
+
+            var entriesPage = await RequestAsync(HttpMethod.Get, path + "/entries?limit=30");
+            var entriesMessages = ReadMessages(entriesPage);
+            Assert(entriesPage.GetProperty("total").GetInt32() == 2 && !entriesPage.GetProperty("hasEarlier").GetBoolean(),
+                $"entries?limit=30 应覆盖全部 2 条消息（total={entriesPage.GetProperty("total")}, hasEarlier={entriesPage.GetProperty("hasEarlier")}）");
+            Assert(entriesMessages.SequenceEqual(snapshotMessages),
+                $"entries?limit=30 应与快照逐条同 ID 同序同正文：快照 {Describe(snapshotMessages)}，entries {Describe(entriesMessages)}");
+
+            // before 直接用桌面/事件流里的真实助手消息 ID（不是快照自造的编号）：往回翻 1 条必须正好是用户那条，既不漏也不重复。
+            var beforePage = await RequestAsync(HttpMethod.Get, path + "/entries?limit=1&before=" + Uri.EscapeDataString(replyId));
+            var beforeMessages = ReadMessages(beforePage);
+            Assert(beforeMessages.Length == 1 && beforeMessages[0] == (finished[0].MessageId, "user", desktopUser) &&
+                   beforePage.GetProperty("total").GetInt32() == 2 && !beforePage.GetProperty("hasEarlier").GetBoolean(),
+                $"entries?before={replyId}&limit=1 应只返回用户消息 {JsonSerializer.Serialize(desktopUser)}（ID {finished[0].MessageId}），实际 {Describe(beforeMessages)}");
+
+            var points = await app.RequestAsync<SessionForkPoint[]>(HostProtocol.Ops.ForkPoints, new HostSessionArgs(b));
+            var promptPoint = points.SingleOrDefault(p => p.Text == prompt);
+            Assert(promptPoint is not null,
+                $"桌面分叉点应包含浏览器发送的用户消息（现有：{string.Join(" | ", points.Select(p => p.Text))}）");
+            var entryId = promptPoint!.EntryId;
+            var fork = await RequestAsync(HttpMethod.Post, path + "/fork", new { entryId });
+            var childId = fork.GetProperty("session").GetProperty("id").GetString()!;
+            var child = runtime.Hub.FindLive(childId) ?? throw new InvalidOperationException("网关分叉的子会话未进入 SessionHub");
+            Assert(child.Info.ParentSessionId == b && child.Session.Session.ForkEntryId == entryId &&
+                   ReferenceEquals(live, runtime.Hub.FindLive(b)), "分叉应保留原生父会话实例并记录 B 的分叉点");
+            Assert((await Subscribe(app, childId)).Epoch == child.Epoch, "桌面应接入浏览器分叉的同一子会话");
+
+            // 不带 entryId 的 POST /fork {}：默认必须取宿主最新的可用用户分叉点，而不是历史叶子（助手消息）。
+            Assert(points.Length > 0 && points[0].EntryId == entryId && points[0].Text == prompt,
+                $"宿主最新可用用户分叉点应为「{prompt}」那条（{entryId}），实际 [{string.Join(" | ", points.Select(p => $"{p.EntryId}:{p.Text}"))}]");
+            var defaultFork = await RequestAsync(HttpMethod.Post, path + "/fork", new { });
+            var defaultChildId = defaultFork.GetProperty("session").GetProperty("id").GetString()!;
+            var defaultChild = runtime.Hub.FindLive(defaultChildId) ?? throw new InvalidOperationException("无 entryId 的分叉子会话未进入 SessionHub");
+            Assert(defaultChildId != childId && defaultChild.Info.ParentSessionId == b &&
+                   defaultChild.Session.Session.ForkEntryId == entryId,
+                $"无 entryId 的分叉应落在最新用户分叉点 {entryId} 上（parent={defaultChild.Info.ParentSessionId}, entry={defaultChild.Session.Session.ForkEntryId}）");
+            Assert(defaultFork.GetProperty("epoch").GetString() == defaultChild.Epoch,
+                $"分叉返回的快照顶层 epoch 应为子会话的新装载 {defaultChild.Epoch}，实际 {defaultFork.GetProperty("epoch").GetString()}");
+
+            await app.RequestAsync(HostProtocol.Ops.Unsubscribe, new HostSessionArgs(b));
+            await runtime.Hub.UnloadIfIdleAsync(b);
+            Assert(runtime.Hub.FindLive(b) is null, "两端退订后 B 应可空闲卸载");
+            await RequestAsync(HttpMethod.Patch, path, new { name = "Reopened B" });
+            var reopened = runtime.Hub.FindLive(b);
+            Assert(reopened is not null && reopened.Epoch != live.Epoch && reopened.Info.Name == "Reopened B",
+                $"网关再访问 B 应经宿主重新装载并修改新实例（loaded={reopened is not null}, epoch={reopened?.Epoch}, 旧={live.Epoch}, name={reopened?.Info.Name}）");
+            // 同 ID 卸载重装：快照顶层 epoch 跟着换到新装载，但重装前那一整轮历史必须原样保留。
+            var reopenedHub = reopened!;
+            var reopenedSnapshot = await RequestAsync(HttpMethod.Get, path + "/snapshot");
+            Assert(reopenedSnapshot.GetProperty("epoch").GetString() == reopenedHub.Epoch && reopenedHub.Epoch != live.Epoch,
+                $"重装后快照顶层 epoch 应为新装载 {reopenedHub.Epoch}（旧 {live.Epoch}），实际 {reopenedSnapshot.GetProperty("epoch").GetString()}");
+            var reopenedMessages = ReadMessages(reopenedSnapshot);
+            Assert(reopenedMessages.Select(m => (m.Role, m.Text)).SequenceEqual(snapshotMessages.Select(m => (m.Role, m.Text))),
+                $"重装后 B 的快照应保留重装前的整轮历史：原 {Describe(snapshotMessages)}，重装后 {Describe(reopenedMessages)}");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(cred, null);
+            Fixture.TryDelete(root);
+        }
+    }
+
     private static void Assert(bool condition, string message)
     {
         if (!condition) throw new InvalidOperationException("断言失败：" + message);
@@ -2411,9 +2670,11 @@ internal sealed class Fixture : IAsyncDisposable
     public FakeModelServer Model { get; }
     public HostRuntime Runtime { get; private set; } = null!;
 
-    public static async Task<Fixture> CreateAsync(TimeSpan? idle = null)
+    private bool BrowserRelayEnabled { get; init; }
+
+    public static async Task<Fixture> CreateAsync(TimeSpan? idle = null, bool browserRelay = false)
     {
-        var fixture = new Fixture(NewRoot("host"), idle ?? TimeSpan.FromMinutes(5));
+        var fixture = new Fixture(NewRoot("host"), idle ?? TimeSpan.FromMinutes(5)) { BrowserRelayEnabled = browserRelay };
         await fixture.StartAsync();
         return fixture;
     }
@@ -2427,7 +2688,10 @@ internal sealed class Fixture : IAsyncDisposable
     }
 
     private async Task StartAsync() =>
-        Runtime = await HostRuntime.StartAsync(new(Layout) { IdleGrace = _idle, ExtensionRoots = [] });
+        Runtime = await HostRuntime.StartAsync(new(Layout)
+        {
+            IdleGrace = _idle, ExtensionRoots = [], BrowserRelayEnabled = BrowserRelayEnabled, BrowserRelayPort = 0
+        });
 
     public Task StopAsync() => Runtime.DisposeAsync().AsTask();
 

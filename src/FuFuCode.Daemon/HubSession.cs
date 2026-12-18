@@ -3,6 +3,7 @@ using FuFuCode.App.Abstractions;
 using FuFuCode.App.Streaming;
 using FuFuCode.Core;
 using FuFuCode.Core.Backend;
+using FuFuCode.Core.BrowserRelay;
 using FuFuCode.Core.Hosting;
 
 namespace FuFuCode.Daemon;
@@ -24,7 +25,7 @@ internal interface IFrameSink
 /// 快照所需的状态（时间线、会话状态、待批项、待答交互）都在本锁内维护，与帧序号严格一致。
 /// 会话策略（发送规则、模型切换、工作台操作、审批路由）分在同名分部文件里。
 /// </summary>
-internal sealed partial class HubSession : IAsyncDisposable
+internal sealed partial class HubSession : IAsyncDisposable, IBrowserSessionCommands
 {
     internal const int RingCapacity = 4096;
 
@@ -120,6 +121,46 @@ internal sealed partial class HubSession : IAsyncDisposable
     public string Epoch { get; } = Guid.NewGuid().ToString("N");
 
     public int SubscriberCount { get { lock (_gate) return _subscribers.Count; } }
+    internal bool HasBrowserSubscribers { get { lock (_gate) return _externalSubscribers > 0; } }
+    CancellationToken IBrowserSessionCommands.Lifetime => _lifetime.Token;
+    Task IBrowserSessionCommands.SendBrowserAsync(HostSendArgs args) => SendAsync(BrowserExtensionClient, args);
+
+    public event Action<SessionEvent>? TimelineChanged;
+    public event Action<HostSessionState>? BrowserStateChanged;
+
+    BrowserSessionView IBrowserSessionCommands.ReadBrowserView(Func<long> readSequence)
+    {
+        // 快照和增量在同一位置切分，避免把已包含的 delta 再追加一次，或漏掉快照之后的 delta。
+        lock (_gate)
+            return new(_timeline.Timeline.Select(entry => entry.Message).OfType<ChatMessage>().ToArray(), readSequence(), _state);
+    }
+
+    private void ApplyTimelineLocked(SessionEvent e)
+    {
+        _timeline.Apply(e);
+        TimelineChanged?.Invoke(e);
+    }
+
+    // 浏览器订阅与桌面订阅一样保活。不能长期 Pin，否则空闲会话也会被上报为忙。
+    IDisposable IBrowserSessionCommands.SubscribeBrowser()
+    {
+        lock (_gate)
+        {
+            if (_closed) throw new InvalidOperationException("会话已卸载。");
+            _externalSubscribers++;
+            RetargetLocked();
+        }
+        return new Release(() =>
+        {
+            lock (_gate)
+            {
+                _externalSubscribers--;
+                if (_closed || _externalSubscribers > 0) return;
+                RetargetLocked();
+            }
+            _maybeIdle(this);
+        });
+    }
 
     public HostSessionState State { get { lock (_gate) return _state; } }
 
@@ -244,7 +285,7 @@ internal sealed partial class HubSession : IAsyncDisposable
         lock (_gate)
         {
             if (_closed) return;
-            _timeline.Apply(e);
+            ApplyTimelineLocked(e);
             if (!delta) TrackActivityLocked(e);
             switch (e)
             {
@@ -417,6 +458,7 @@ internal sealed partial class HubSession : IAsyncDisposable
         _state = state;
         _stateBytes = bytes;
         Emit(HostProtocol.Frames.State, HostProtocol.ToElement(state));
+        BrowserStateChanged?.Invoke(state);
     }
 
     private void Publish(string type, JsonElement payload)

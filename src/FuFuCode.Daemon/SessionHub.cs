@@ -1,5 +1,6 @@
 using FuFuCode.Core;
 using FuFuCode.Core.Backend;
+using FuFuCode.Core.BrowserRelay;
 using FuFuCode.Core.Hosting;
 
 namespace FuFuCode.Daemon;
@@ -8,7 +9,7 @@ namespace FuFuCode.Daemon;
 /// 宿主进程里全部活会话的唯一持有者。会话按需从磁盘装载；没有订阅者、没在跑、没被命令钉住，
 /// 且闲置超过宽限期才卸载。装载、订阅、替换（移动 / 分叉交接）与卸载都过同一把门，订阅不会落到正在卸载的会话上。
 /// </summary>
-internal sealed class SessionHub : IAsyncDisposable
+internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
 {
     private readonly HostServices services;
     private readonly TimeSpan idleGrace;
@@ -104,6 +105,13 @@ internal sealed class SessionHub : IAsyncDisposable
     }
 
     /// <summary>取得活会话并钉住；调用方用完释放返回的钉。</summary>
+    async Task<(IBrowserSessionCommands Session, IDisposable Pin)> IBrowserSessionHost.AcquireAsync(
+        string sessionId, CancellationToken cancellationToken)
+    {
+        var (session, pin) = await AcquireAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        return (session, pin);
+    }
+
     public async Task<(HubSession Session, IDisposable Pin)> AcquireAsync(string sessionId, CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -402,7 +410,28 @@ internal sealed class SessionHub : IAsyncDisposable
     }
 
     private Task UnloadIfIdleAsync(HubSession session) =>
-        RemoveAsync(session, () => session.SubscriberCount == 0 && !session.Busy);
+        RemoveAsync(session, () => session.SubscriberCount == 0 && !session.HasBrowserSubscribers && !session.Busy);
+
+    async Task IBrowserSessionHost.DeleteAsync(string sessionId)
+    {
+        await _gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            var metadata = Manager.Metadata;
+            var project = metadata.GetProject(metadata.GetSession(sessionId).ProjectId);
+            if (FindLive(sessionId) is { } live)
+            {
+                if (live.Busy || live.SubscriberCount > 0)
+                    throw new InvalidOperationException("会话正在运行或仍有其他客户端打开，请先关闭后再删除。");
+                lock (_live) _live.Remove(sessionId);
+                await live.DisposeAsync().ConfigureAwait(false);
+            }
+            services.Launches.Forget(sessionId);
+            SessionDeletion.Delete(Manager.Layout, metadata, project.Path, sessionId);
+        }
+        finally { _gate.Release(); }
+    }
 
     private Task RetireAsync(HubSession session) => RemoveAsync(session, () => true);
 
