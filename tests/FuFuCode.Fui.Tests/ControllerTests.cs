@@ -7,9 +7,24 @@ internal static class ControllerTests
     public static void Run()
     {
         var options = TuiOptions.Parse(["--project", "two words", "--session", "abc", "--app-data", "data"]);
-        Expect(options is { Project: "two words", SessionId: "abc", AppData: "data", Continue: false }, "explicit session arguments");
+        Expect(options is { Project: "two words", SessionId: "abc", AppData: "data", Continue: false, ExplicitProject: true },
+            "explicit session arguments");
+        var tagged = TuiOptions.Parse(["排查拓扑界面", "---#c1fbf197cf97"]);
+        Expect(tagged is { SessionId: "c1fbf197cf97", Continue: false, ExplicitProject: false },
+            "shorthand session tag with display name parses");
+        Expect(TuiOptions.Parse(["排查", "拓扑", "--#c1fbf197cf97"]).SessionId == "c1fbf197cf97",
+            "multi-word display name with --# tag parses");
+        Expect(TuiOptions.Parse(["--session", "#c1fbf197cf97"]).SessionId == "c1fbf197cf97",
+            "--session strips optional leading #");
+        var resumeCmd = TuiOptions.FormatResumeCommand("c1fbf197cf97abcdef012345", "排查 拓扑 & UI", @"C:\Projects\FuFuCode");
+        Expect(resumeCmd == "fui 排查-拓扑-UI ---#c1fbf197cf97", "resume command formats sanitized title and 12-char session tag");
+        Expect(TuiOptions.Parse(resumeCmd!.Split(' ')[1..]).SessionId == "c1fbf197cf97",
+            "formatted resume command round-trips cleanly through TuiOptions.Parse");
+        Expect(TuiOptions.FormatResumeCommand("c1fbf197cf97abcdef", null, @"C:\Projects\FuFuCode") == "fui FuFuCode ---#c1fbf197cf97",
+            "untitled session falls back to project label in resume command");
         foreach (string[] args in new string[][] { ["--project"], ["--app-data", "--continue"], ["--json"],
-                     ["--session", "id", "--continue"], ["--project", "a", "--project", "b"] })
+                     ["--session", "id", "--continue"], ["--project", "a", "--project", "b"],
+                     ["bogus-without-tag"], ["---#a", "---#b"], ["---#a", "--continue"], ["--session", "#"] })
         {
             try { TuiOptions.Parse(args); throw new InvalidDataException("accepted: " + string.Join(' ', args)); }
             catch (ArgumentException) { }
@@ -81,14 +96,43 @@ internal static class ControllerTests
         Expect(s.Stops == 2 && !ui.Exiting, "Esc stops an idle session that is blocked waiting on team");
         Emit(new TuiEvent.Status("已停止等待", false, CanStop: false)); ui.Update();
         Key(ConsoleKey.C, true); Expect(ui.Exiting, "Ctrl+C exits after the draft is empty");
+
+        // Exit resume command + clipboard copy + right-click copy of header #sessionId.
+        var clip = new MemoryClipboard();
+        string? oscCopied = null;
+        var richSession = new TestSession("c1fbf197cf97abcdef0123456789abcd", @"C:\Projects\FuFuCode");
+        var richUi = new TuiController(richSession, CancellationToken.None, clipboard: clip, osc52Copy: text => oscCopied = text);
+        var exitInfo = richUi.PrepareExitResume();
+        Expect(exitInfo is { CopiedToClipboard: true, Command: "fui FuFuCode ---#c1fbf197cf97" } &&
+            clip.LastText == "fui FuFuCode ---#c1fbf197cf97" && oscCopied == "fui FuFuCode ---#c1fbf197cf97",
+            "PrepareExitResume builds resume command and copies it to clipboard + OSC 52");
+
+        var layout = new TerminalLayout();
+        var frame = layout.Arrange(richUi.View(), 120, 24);
+        richUi.UpdateLayoutMetrics(120, 0, 0, 0, 0, frame);
+        var sessionZone = frame.Mouse!.HeaderZones!.First(z => z.Action == "session-id");
+        Expect(frame.Rows[0].Text.Contains("#c1fbf197cf97", StringComparison.Ordinal), "Header renders #12-char session tag");
+        // Plain right-click copies full session ID; Ctrl+Right-click copies full resume command.
+        richUi.Mouse(new MouseEvent(2, sessionZone.Start + 1, 0, false, MouseWheel.None, false, false), 20, 0, 0, MouseHit.None);
+        Expect(clip.LastText == richSession.Id && richUi.View().Status.Contains("已复制会话 ID", StringComparison.Ordinal),
+            "Right-clicking header #sessionId copies full session ID");
+        richUi.Mouse(new MouseEvent(2 | 16, sessionZone.Start + 1, 0, false, MouseWheel.None, false, false), 20, 0, 0, MouseHit.None);
+        Expect(clip.LastText == "fui FuFuCode ---#c1fbf197cf97" && richUi.View().Status.Contains("已复制恢复命令", StringComparison.Ordinal),
+            "Ctrl+Right-clicking header #sessionId copies full resume command");
+    }
+
+    private sealed class MemoryClipboard : IFuiClipboard
+    {
+        public string? LastText { get; private set; }
+        public FuiClipboardResult CopyText(string text) { LastText = text; return new(true, text.Length, text.Length, null); }
     }
 
     private static void Expect(bool ok, string what) { if (!ok) throw new InvalidDataException(what); }
 
-    private sealed class TestSession : ITuiSession
+    private sealed class TestSession(string id = "session-id", string project = "project") : ITuiSession
     {
-        public string Project => "project";
-        public string Id => "session-id";
+        public string Project => project;
+        public string Id => id;
         public string Model => "loopback";
         public IReadOnlyList<TuiLine> History => [new("user", "earlier")];
         public Channel<TuiEvent> Channel { get; } = System.Threading.Channels.Channel.CreateUnbounded<TuiEvent>();

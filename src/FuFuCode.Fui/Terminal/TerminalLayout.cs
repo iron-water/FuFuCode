@@ -1309,7 +1309,11 @@ internal sealed class TerminalLayout
         AddSpan(path, Ink.Info);
         if (col > projectStart) zoneList.Add(new(projectStart, col, "resume"));
         if (titleText.Length != 0) AddSpan(titleText, Ink.Header, "rename");
-        if (sessionText.Length != 0) AddSpan(sessionText, Ink.Quiet, "resume");
+        if (sessionText.Length != 0)
+        {
+            AddSpan("  ", Ink.Quiet);
+            AddSpan("#" + session, Ink.Quiet, "session-id");
+        }
         if (elevationWidth > 0 || showPanelToggles)
         {
             AddSpan(new string(' ', fill), Ink.Quiet);
@@ -1699,7 +1703,7 @@ internal sealed class TerminalLayout
         return zones.ToArray();
     }
 
-    private static string SessionLabel(string value)
+    internal static string SessionLabel(string value)
     {
         var session = TerminalText.SingleLine(value);
         if (session.Length <= 12) return session;

@@ -465,10 +465,69 @@ internal static class LabmenTests
                 ui.Key(new('\0', key, mods.HasFlag(ConsoleModifiers.Shift), mods.HasFlag(ConsoleModifiers.Alt), mods.HasFlag(ConsoleModifiers.Control)), 22, 0);
 
             ui.ApplyLabmen(new(session, new("list"), new([team])));
+            // 2D spatial focus: aa (0,0) -> Right -> bb (1,0) -> Right auto-expands bb into cc (2,0)
+            // -> Down -> dd (2,1) -> Down -> ee (1,2) -> Up -> bb (1,0) -> Left -> aa (0,0).
+            Key(ConsoleKey.RightArrow);
+            Check(ui.View().Labmen?.Member?.Id == "bb", "RightArrow moves 2D focus right to direct child bb");
+            Key(ConsoleKey.RightArrow);
+            Check(ui.View().Labmen?.Topology.Nodes.Length == 5 && ui.View().Labmen?.Member?.Id == "cc" &&
+                ui.LabmenConversationId == session.Id,
+                "RightArrow on collapsed subteam expands and enters child without moving window hook");
             Key(ConsoleKey.DownArrow);
-            Key(ConsoleKey.Spacebar);
-            Check(ui.View().Labmen?.Topology.Nodes.Length == 5 && ui.LabmenConversationId == session.Id,
-                "Browsing or expanding a different member does not move the window hook");
+            Check(ui.View().Labmen?.Member?.Id == "dd", "DownArrow moves vertically within column 2 to dd");
+            Key(ConsoleKey.DownArrow);
+            Check(ui.View().Labmen?.Member?.Id == "ee", "DownArrow moves to next lower row ee");
+            Key(ConsoleKey.UpArrow);
+            Check(ui.View().Labmen?.Member?.Id == "bb", "UpArrow moves straight up column 1 from ee to bb");
+            Key(ConsoleKey.LeftArrow);
+            Check(ui.View().Labmen?.Member?.Id == "aa", "LeftArrow moves left to operator aa");
+
+            // Trackpad / mouse 2D horizontal & vertical wheel navigation (SGR 66/67 and Alt+Wheel).
+            var f2d = layout.Arrange(ui.View(), 128, 26);
+            ui.UpdateLayoutMetrics(128, 0, 0, 0, 0, f2d);
+            ui.Mouse(new(67, 40, 10, false, MouseWheel.None, false, false), 22, 0, 0, MouseHit.None);
+            Check(ui.View().Labmen?.Member?.Id == "bb", "Horizontal wheel right (SGR 67) moves 2D focus right");
+            ui.Mouse(new(66, 40, 10, false, MouseWheel.None, false, false), 22, 0, 0, MouseHit.None);
+            Check(ui.View().Labmen?.Member?.Id == "aa", "Horizontal wheel left (SGR 66) moves 2D focus left");
+            ui.Mouse(new(65 | 8, 40, 10, false, MouseWheel.Down, false, false), 22, 0, 0, MouseHit.None);
+            Check(ui.View().Labmen?.Member?.Id == "bb", "Alt+WheelDown moves 2D focus right");
+
+            // Right-clicking #sessionId in header still copies session ID while Labmen topology is open.
+            var clipCheck = new MemoryClipboard();
+            var topoClipUi = new TuiController(new Session("c1fbf197cf97abcdef123456"), CancellationToken.None, clipboard: clipCheck);
+            topoClipUi.ApplyLabmen(new(new Session("ignore"), new("list"), new([team]))); // ignored different owner
+            var ownSess = new Session("c1fbf197cf97abcdef123456");
+            var topoClipUi2 = new TuiController(ownSess, CancellationToken.None, clipboard: clipCheck);
+            topoClipUi2.ApplyLabmen(new(ownSess, new("list"), new([team])));
+            var topoFrame = layout.Arrange(topoClipUi2.View(), 128, 26);
+            topoClipUi2.UpdateLayoutMetrics(128, 0, 0, 0, 0, topoFrame);
+            var topoSessZone = topoFrame.Mouse!.HeaderZones!.First(z => z.Action == "session-id");
+            topoClipUi2.Mouse(new(2, topoSessZone.Start + 1, 0, false, MouseWheel.None, false, false), 22, 0, 0, MouseHit.None);
+            Check(clipCheck.LastText == ownSess.Id, "Right-clicking header #sessionId works inside Labmen topology");
+
+            // 2D free canvas panning via Shift+Arrows and blank-canvas drag on an overflowing graph.
+            var largeTeam = team with
+            {
+                Members = [team.Members[0], .. Enumerable.Range(0, 28).Select(i =>
+                    new TeamMember("m" + i, $"成员{i}", "", "running", "aa", "shared_ro"))],
+                Edges = [], Inbox = []
+            };
+            var panSess = new Session("pan-sess");
+            var panUi = new TuiController(panSess, CancellationToken.None);
+            panUi.ApplyLabmen(new(panSess, new("list"), new([largeTeam])));
+            var panFrame = layout.Arrange(panUi.View(), 96, 20);
+            panUi.UpdateLayoutMetrics(96, 0, 0, 0, 0, panFrame);
+            panUi.Key(new('\0', ConsoleKey.DownArrow, shift: true, alt: false, control: false), 20, 0);
+            Check(panUi.View().Labmen!.PanY > 0, "Shift+DownArrow pans overflowing 2D canvas vertically");
+            // Blank-canvas drag pans without closing; plain click+release closes Inspector.
+            var blankClick = new MouseEvent(0, 4, 5, false, MouseWheel.None, false, true);
+            panUi.Mouse(blankClick, 20, 0, 0, new MouseHit(MouseHitKind.ChatArea));
+            panUi.Mouse(new MouseEvent(32, 4, 3, false, MouseWheel.None, true, false), 20, 0, 0, MouseHit.None);
+            panUi.Mouse(new MouseEvent(0, 4, 3, true, MouseWheel.None, false, false), 20, 0, 0, MouseHit.None);
+            Check(panUi.View().Labmen!.PanY > 2, "Blank-canvas drag pans 2D canvas smoothly");
+            panUi.Key(new('\0', ConsoleKey.RightArrow, false, false, false), 20, 0);
+            Check(panUi.View().Labmen!.PanX == 0 && panUi.View().Labmen!.PanY == 0,
+                "Moving 2D node focus recenters camera and resets pan offset");
 
             var frame = layout.Arrange(ui.View(), 128, 26);
             ui.UpdateLayoutMetrics(128, frame.Mouse!.SidebarWidth, frame.Mouse.SidebarMaxScroll,
@@ -538,9 +597,13 @@ internal static class LabmenTests
                 "Mouse policy selection needs a painted confirmation, never an observer hook");
             var paintedConfirm = layout.Arrange(watch.View(), 120, 24);
             watch.UpdateLayoutMetrics(120, 0, 0, lastFrame: paintedConfirm);
-            Press(ConsoleKey.RightArrow); Press(ConsoleKey.L); Press(ConsoleKey.D2); Press(ConsoleKey.Y);
+            watch.Key(new(']', ConsoleKey.Oem6, false, false, false), 22, 0); Press(ConsoleKey.L); Press(ConsoleKey.D2); Press(ConsoleKey.Y);
             Check(watch.View().Labmen?.Pending == new TeamCommand("lifetime", other.Id, Body: "finish"),
                 "A previous team's displayed Y cannot confirm the new team's command");
+            watch.Key(new('\0', ConsoleKey.LeftArrow, false, true, false), 22, 0);
+            Check(watch.View().Labmen?.Team?.Id == team.Id, "Alt+LeftArrow switches back to previous team");
+            watch.Key(new('\0', ConsoleKey.RightArrow, false, true, false), 22, 0);
+            Check(watch.View().Labmen?.Team?.Id == other.Id, "Alt+RightArrow switches forward to next team");
             watch.ApplyLabmen(new(observer, new("list"), new([other with { KeepAlive = "suspend" }])));
             Press(ConsoleKey.Y);
             Check(watch.View().Labmen is { EditingLifetime: false, Team.KeepAlive: "suspend" } && watch.LabmenConversationId == null,
@@ -629,6 +692,12 @@ internal static class LabmenTests
         }, content => !string.IsNullOrWhiteSpace(content));
         Check(!externalOnly.HasHumanMessage && externalOnly.HasNonHumanInbound && externalOnly.FirstUserText is null,
             "External inbound data must never be misclassified as human conversation");
+    }
+
+    private sealed class MemoryClipboard : IFuiClipboard
+    {
+        public string? LastText { get; private set; }
+        public FuiClipboardResult CopyText(string text) { LastText = text; return new(true, text.Length, text.Length, null); }
     }
 
     private sealed class Session(string id) : ITuiSession

@@ -199,14 +199,32 @@ internal sealed class LabmenCanvas(int columns, int height, int rowOffset = 0, i
         return (width, 4, gap, 7);
     }
 
+    internal static (int WorldW, int WorldH, int BaseLeft, int BaseFirst) MeasureViewport(
+        TeamTopology graph,
+        string? selected,
+        int cols,
+        int rows,
+        int zoomPercent)
+    {
+        if (graph.Nodes.Length == 0 || cols <= 0 || rows <= 0) return (0, 0, 0, 0);
+        var graphColumns = graph.Nodes.Max(n => n.Column) + 1;
+        var (box, cardH, gap, pitchY) = MetricsForZoom(cols, graphColumns, zoomPercent);
+        var pitchX = box + gap;
+        var worldW = (graphColumns - 1) * pitchX + box + 8;
+        var worldH = (graph.Nodes.Max(n => n.Row) + 1) * pitchY + 2;
+        var focus = graph.Nodes.FirstOrDefault(n => n.Member.Id == selected) ?? graph.Nodes[0];
+        var topAnchor = cardH >= 4 ? 2 : 1;
+        var fx = 3 + focus.Column * pitchX;
+        var fy = topAnchor + focus.Row * pitchY;
+        static int Start(int center, int size, int world) => world <= size ? (world - size) / 2 :
+            Math.Clamp(center - size / 2, 0, world - size);
+        return (worldW, worldH, Start(fx + box / 2, cols, worldW), Start(fy + cardH / 2, rows, worldH));
+    }
+
     internal static bool FitsInViewport(TeamTopology graph, int cols, int rows, int zoomPercent)
     {
         if (graph.Nodes.Length == 0 || cols <= 0 || rows <= 0) return true;
-        var graphCols = graph.Nodes.Max(n => n.Column) + 1;
-        var graphRows = graph.Nodes.Max(n => n.Row) + 1;
-        var (box, _, gap, pitchY) = MetricsForZoom(cols, graphCols, zoomPercent);
-        var worldW = (graphCols - 1) * (box + gap) + box + 8;
-        var worldH = graphRows * pitchY + 2;
+        var (worldW, worldH, _, _) = MeasureViewport(graph, null, cols, rows, zoomPercent);
         return worldW <= cols && worldH <= rows;
     }
 
@@ -219,7 +237,9 @@ internal sealed class LabmenCanvas(int columns, int height, int rowOffset = 0, i
         int cols,
         int rows,
         int zoomPercent,
-        bool avoidRightForMinimap)
+        bool avoidRightForMinimap,
+        int panX = 0,
+        int panY = 0)
     {
         cols = Math.Min(cols, columns);
         rows = Math.Min(rows, Math.Max(0, height - top));
@@ -236,8 +256,10 @@ internal sealed class LabmenCanvas(int columns, int height, int rowOffset = 0, i
         static int Start(int center, int size, int world) => world <= size ? (world - size) / 2 :
             Math.Clamp(center - size / 2, 0, world - size);
 
-        var left = Start(World(focus).X + box / 2, cols, worldW);
-        var first = Start(World(focus).Y + cardH / 2, rows, worldH);
+        var baseLeft = Start(World(focus).X + box / 2, cols, worldW);
+        var baseFirst = Start(World(focus).Y + cardH / 2, rows, worldH);
+        var left = worldW <= cols ? baseLeft : Math.Clamp(baseLeft + panX, 0, worldW - cols);
+        var first = worldH <= rows ? baseFirst : Math.Clamp(baseFirst + panY, 0, worldH - rows);
         Point Screen(TeamTopologyNode n) => new(World(n).X - left, World(n).Y - first);
         var positions = graph.Nodes.ToDictionary(n => n.Member.Id, Screen, StringComparer.Ordinal);
         var anchorYOffset = cardH == 1 ? 0 : 1; // vertical center of the node box

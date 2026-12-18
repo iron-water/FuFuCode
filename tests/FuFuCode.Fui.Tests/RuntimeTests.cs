@@ -61,6 +61,8 @@ internal static class RuntimeTests
                 Check(run[^1] is TuiEvent.Status { Text: "失败", Busy: false }, "model failure reported as success");
             }
             await Reject<InvalidOperationException>(() => Open(id, path: other));
+            await using (var crossDir = await FumoTuiSession.OpenAsync(other, layout.Root, "#" + id[..Math.Min(12, id.Length)], false, ct, allowOtherProjects: true))
+                Check(crossDir.Id == id && crossDir.Project == project, "cross-directory #tag resume opens owning project session");
             await Reject<KeyNotFoundException>(() => Open("absent"));
             await using (var latest = await Open(latest: true)) Check(latest.Id == id, "latest selected wrong engine");
 

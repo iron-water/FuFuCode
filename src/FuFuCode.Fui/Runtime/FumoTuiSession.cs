@@ -127,7 +127,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     // ── 打开 ──────────────────────────────────────────────────────
 
     public static async Task<FumoTuiSession> OpenAsync(string project, string? dataRoot, string? sessionId,
-        bool resumeLatest, CancellationToken ct, string? checkpointsMode = null)
+        bool resumeLatest, CancellationToken ct, string? checkpointsMode = null, bool allowOtherProjects = false)
     {
         ct.ThrowIfCancellationRequested();
         if (sessionId is not null && resumeLatest)
@@ -136,7 +136,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         var runtime = new FumoClientRuntime(new AppDataLayout(dataRoot), checkpointsMode);
         try
         {
-            var selected = SelectSession(runtime, project, sessionId, resumeLatest, allowOtherProjects: false);
+            var selected = SelectSession(runtime, project, sessionId, resumeLatest, allowOtherProjects: allowOtherProjects);
             var targetProject = selected is null ? project : runtime.Metadata.GetProject(selected.ProjectId).Path;
             var reusedEmpty = false;
             if (selected is null && sessionId is null && !resumeLatest)
@@ -316,6 +316,36 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         }
     }
 
+    internal static string? TryResolveSessionProject(DesktopMetadataStore metadata, string project, string sessionId)
+    {
+        var normalized = TuiOptions.NormalizeSessionId(sessionId);
+        if (normalized.Length == 0) return null;
+        var record = metadata.TryGetSession(normalized);
+        if (record is null)
+        {
+            var owner = metadata.TryGetProject(AppDataLayout.NormalizeProjectPath(project));
+            if (owner is not null)
+            {
+                var local = metadata.ListSessions(owner.Id)
+                    .Where(c => c.ProjectId == owner.Id && c.Backend == BackendId.NativeCSharp &&
+                                c.Id.StartsWith(normalized, StringComparison.OrdinalIgnoreCase))
+                    .Take(2).ToArray();
+                if (local.Length == 1) record = local[0];
+            }
+        }
+        if (record is null)
+        {
+            var global = metadata.ListAllSessions()
+                .Where(c => c.Backend == BackendId.NativeCSharp &&
+                            c.Id.StartsWith(normalized, StringComparison.OrdinalIgnoreCase))
+                .Take(2).ToArray();
+            if (global.Length == 1) record = global[0];
+        }
+        if (record is null) return null;
+        try { return metadata.GetProject(record.ProjectId).Path; }
+        catch { return null; }
+    }
+
     private static SessionRecord? SelectSession(FumoClientRuntime runtime, string project,
         string? id, bool resumeLatest, bool allowOtherProjects = false)
     {
@@ -324,6 +354,9 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         var owner = metadata.TryGetProject(project);
         if (id is not null)
         {
+            id = TuiOptions.NormalizeSessionId(id);
+            if (id.Length == 0)
+                throw new KeyNotFoundException("会话 ID 不能为空。");
             var record = metadata.TryGetSession(id);
             if (record is null && owner is not null)
             {

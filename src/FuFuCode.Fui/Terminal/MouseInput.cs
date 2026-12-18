@@ -18,6 +18,8 @@ internal readonly record struct MouseEvent(
     internal bool Shift => (Button & 4) != 0;
     internal bool Alt => (Button & 8) != 0;
     internal bool Ctrl => (Button & 16) != 0;
+    internal int HorizontalWheel =>
+        (Button & 64) != 0 && (Button & 2) != 0 ? ((Button & 1) == 0 ? -1 : 1) : 0;
 }
 
 internal enum PickerControlHitKind

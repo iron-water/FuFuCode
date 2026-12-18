@@ -49,6 +49,8 @@ internal sealed partial record LabmenView(
     internal bool BillOpen { get; init; }
     internal int BillOffset { get; init; }
     internal int ZoomPercent { get; init; } = 100;
+    internal int PanX { get; init; }
+    internal int PanY { get; init; }
     internal LabmenCommandBarPlacement BarPlacement { get; init; } = LabmenCommandBarPlacement.Top;
     internal bool BarHidden { get; init; }
     internal string? OpenMenu { get; init; }
@@ -293,9 +295,100 @@ internal sealed partial record LabmenView(
             return nextTeam is null || nextTeam == Team?.Id ? ClearConfirmation() : SwitchTeam(nextTeam);
         }
         if (Team == null) return this;
-        var view = ClearConfirmation() with { InspectorScroll = 0, SuppressFocusExpansion = false };
+        var view = ClearConfirmation() with { InspectorScroll = 0, PanX = 0, PanY = 0, SuppressFocusExpansion = false };
         var topology = view.Topology;
         return view.SelectMember(topology, Next(topology.Nodes.Select(n => n.Member.Id), Member?.Id, delta), openInspector: null);
+    }
+
+    internal LabmenView MoveSpatial(int dx, int dy, bool expandOnRight = false)
+    {
+        if (Team == null || (dx == 0 && dy == 0)) return this;
+        var view = ClearConfirmation() with { InspectorScroll = 0, PanX = 0, PanY = 0, SuppressFocusExpansion = false };
+        var topology = view.Topology;
+        if (topology.Nodes.Length == 0) return view;
+        var current = topology.Nodes.FirstOrDefault(n => n.Member.Id == Member?.Id) ?? topology.Nodes[0];
+
+        if (dx != 0)
+        {
+            if (dx < 0)
+            {
+                if (current.Member.OperatorId is { } opId &&
+                    topology.Nodes.FirstOrDefault(n => n.Member.Id == opId && n.Column < current.Column) is { } parent)
+                    return view.SelectMember(topology, parent.Member.Id, openInspector: null);
+
+                var leftTarget = topology.Nodes
+                    .Where(n => n.Column < current.Column)
+                    .OrderBy(n => current.Column - n.Column)
+                    .ThenBy(n => Math.Abs(n.Row - current.Row))
+                    .ThenBy(n => n.Row)
+                    .FirstOrDefault();
+                return leftTarget is null ? view : view.SelectMember(topology, leftTarget.Member.Id, openInspector: null);
+            }
+
+            var directChild = topology.Nodes
+                .Where(n => n.Member.OperatorId == current.Member.Id && n.Column > current.Column)
+                .OrderBy(n => Math.Abs(n.Row - current.Row))
+                .ThenBy(n => n.Row)
+                .FirstOrDefault();
+            if (directChild is not null)
+                return view.SelectMember(topology, directChild.Member.Id, openInspector: null);
+
+            if (expandOnRight && current is { Column: > 0, Descendants: > 0, Collapsed: true })
+            {
+                var opened = view.SelectMember(topology, current.Member.Id, toggle: true, openInspector: null);
+                var expandedTopology = opened.Topology;
+                var firstChild = expandedTopology.Nodes
+                    .Where(n => n.Member.OperatorId == current.Member.Id && n.Column > current.Column)
+                    .OrderBy(n => Math.Abs(n.Row - current.Row))
+                    .ThenBy(n => n.Row)
+                    .FirstOrDefault();
+                return firstChild is null ? opened : opened.SelectMember(expandedTopology, firstChild.Member.Id, openInspector: null);
+            }
+
+            var rightTarget = topology.Nodes
+                .Where(n => n.Column > current.Column)
+                .OrderBy(n => n.Column - current.Column)
+                .ThenBy(n => Math.Abs(n.Row - current.Row))
+                .ThenBy(n => n.Row)
+                .FirstOrDefault();
+            return rightTarget is null ? view : view.SelectMember(topology, rightTarget.Member.Id, openInspector: null);
+        }
+
+        // Vertical 2D movement: prefer same column first, then nearest row across other columns;
+        // fall back to linear order on single-row graphs so ↑/↓ never feels stuck on flat teams.
+        var maxRow = topology.Nodes.Max(n => n.Row);
+        if (maxRow == 0)
+            return Move(dy);
+
+        var sameCol = topology.Nodes
+            .Where(n => n.Column == current.Column && (dy < 0 ? n.Row < current.Row : n.Row > current.Row))
+            .OrderBy(n => Math.Abs(n.Row - current.Row))
+            .FirstOrDefault();
+        if (sameCol is not null)
+            return view.SelectMember(topology, sameCol.Member.Id, openInspector: null);
+
+        var anyCol = topology.Nodes
+            .Where(n => dy < 0 ? n.Row < current.Row : n.Row > current.Row)
+            .OrderBy(n => Math.Abs(n.Row - current.Row))
+            .ThenBy(n => Math.Abs(n.Column - current.Column))
+            .ThenBy(n => n.Column)
+            .FirstOrDefault();
+        return anyCol is null ? view : view.SelectMember(topology, anyCol.Member.Id, openInspector: null);
+    }
+
+    internal LabmenView Pan(int dx, int dy, int canvasCols, int canvasRows)
+    {
+        if (Team == null || (dx == 0 && dy == 0)) return this;
+        var (worldW, worldH, baseLeft, baseFirst) =
+            LabmenCanvas.MeasureViewport(Topology, Member?.Id, canvasCols, canvasRows, ZoomPercent);
+        var nextX = worldW <= canvasCols
+            ? 0
+            : Math.Clamp(PanX + dx, -baseLeft, Math.Max(0, worldW - canvasCols) - baseLeft);
+        var nextY = worldH <= canvasRows
+            ? 0
+            : Math.Clamp(PanY + dy, -baseFirst, Math.Max(0, worldH - canvasRows) - baseFirst);
+        if (nextX == PanX && nextY == PanY) return this;
+        return this with { PanX = nextX, PanY = nextY, OpenMenu = null };
     }
 
     internal LabmenView SwitchTeam(string teamId)
@@ -340,6 +433,8 @@ internal sealed partial record LabmenView(
             InspectorScroll = 0,
             BillOpen = false,
             BillOffset = 0,
+            PanX = 0,
+            PanY = 0,
             OpenMenu = null,
             SuppressFocusExpansion = false,
             Message = null
@@ -354,7 +449,7 @@ internal sealed partial record LabmenView(
         foreach (var member in team.Members)
             if (member.OperatorId is not null && operators.Contains(member.Id))
                 expanded.Add(member.Id);
-        return (ClearConfirmation() with { Expanded = expanded, SuppressFocusExpansion = false }).WithSavedBranch();
+        return (ClearConfirmation() with { Expanded = expanded, PanX = 0, PanY = 0, SuppressFocusExpansion = false }).WithSavedBranch();
     }
 
     internal LabmenView CollapseAllSubteams()
@@ -372,6 +467,8 @@ internal sealed partial record LabmenView(
             Expanded = new HashSet<string>(StringComparer.Ordinal),
             MemberId = anchor ?? Member?.Id,
             InspectorScroll = anchor == Member?.Id ? InspectorScroll : 0,
+            PanX = 0,
+            PanY = 0,
             SuppressFocusExpansion = true
         }).WithSavedBranch();
     }
@@ -381,20 +478,20 @@ internal sealed partial record LabmenView(
         var idx = Array.IndexOf(ZoomLevels, ZoomPercent);
         if (idx < 0) idx = 2; // 100%
         var next = ZoomLevels[Math.Clamp(idx + step, 0, ZoomLevels.Length - 1)];
-        return this with { ZoomPercent = next, OpenMenu = null };
+        return this with { ZoomPercent = next, PanX = 0, PanY = 0, OpenMenu = null };
     }
 
     internal LabmenView FitZoom(int canvasCols, int canvasRows)
     {
-        if (Team is null) return this with { ZoomPercent = 100, OpenMenu = null };
+        if (Team is null) return this with { ZoomPercent = 100, PanX = 0, PanY = 0, OpenMenu = null };
         var graph = Topology;
         // Try largest zoom <= 100% that fits cleanly inside the canvas; fall back to 50%.
         foreach (var candidate in new[] { 100, 75, 50 })
         {
             if (LabmenCanvas.FitsInViewport(graph, canvasCols, canvasRows, candidate))
-                return this with { ZoomPercent = candidate, OpenMenu = null };
+                return this with { ZoomPercent = candidate, PanX = 0, PanY = 0, OpenMenu = null };
         }
-        return this with { ZoomPercent = 50, OpenMenu = null };
+        return this with { ZoomPercent = 50, PanX = 0, PanY = 0, OpenMenu = null };
     }
 
     // Retain ancestors revealed by focusId when navigation leaves a deep selection. Never mutate a prior frame.
@@ -423,6 +520,8 @@ internal sealed partial record LabmenView(
             Expanded = expanded,
             InspectorOpen = nextInspector,
             InspectorScroll = sameMember ? InspectorScroll : 0,
+            PanX = 0,
+            PanY = 0,
             SuppressFocusExpansion = collapsing
         };
         return next.WithSavedBranch();

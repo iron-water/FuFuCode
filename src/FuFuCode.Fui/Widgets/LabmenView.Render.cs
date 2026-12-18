@@ -139,7 +139,7 @@ internal sealed partial record LabmenView
                 ? Math.Clamp(inspectorRect.Top - canvasTop, 0, canvasRows)
                 : canvasRows;
             screen.Graph(team, topology, Member?.Id, PreviewId, canvasTop, graphCols, graphRows,
-                ZoomPercent, avoidRightForMinimap: wideInspector);
+                ZoomPercent, avoidRightForMinimap: wideInspector, panX: PanX, panY: PanY);
 
             // On-demand bottom-left edge legend: only when wait or conflict edges actually exist.
             if (Pending is null && LifetimeIndex is null && !BillOpen && OpenMenu is null)
@@ -459,7 +459,7 @@ internal sealed partial record LabmenView
             var left = $"槽 {activeTeam.ActiveSlots} · 成员 {activeTeam.Members.Length} · {b.TokenDisplay} tokens · {b.EffectiveParallelism:F2}× 并行";
             var right = InspectorOpen
                 ? "F 跟随 · S 发送 · T 插话 · PgUp/PgDn 滚动 · Esc 关闭详情"
-                : "↑↓ 选节点 · Enter 详情 · Space 折叠 · I 收件箱 · F6 返回";
+                : "↑↓←→ 2D 选节点 · [/] 切团队 · Enter 详情 · I 收件箱 · F6 返回";
             var lw = TerminalText.Width(left);
             var rw = TerminalText.Width(right);
             if (lw + rw + 2 <= cols)

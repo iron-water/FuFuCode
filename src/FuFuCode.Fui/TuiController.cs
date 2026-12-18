@@ -1172,15 +1172,92 @@ internal sealed partial class TuiController
         Dirty = true;
     }
 
+    internal string? BuildResumeCommand(string? appData = null) =>
+        TuiOptions.FormatResumeCommand(_active.Id, CurrentSessionTitle, _active.Project, appData);
+
+    internal FuiExitResumeInfo? PrepareExitResume(string? appData = null)
+    {
+        var command = BuildResumeCommand(appData);
+        if (string.IsNullOrWhiteSpace(command)) return null;
+        var result = _clipboard.CopyText(command);
+        _osc52Copy?.Invoke(command);
+        return new(_active.Id, command, result.Success || _osc52Copy is not null);
+    }
+
+    private bool TryHandleSessionRightClickCopy(MouseEvent mouse)
+    {
+        if (_lastFrame?.Mouse is not { } regions) return false;
+
+        // 1) Top header `#<sessionId>` badge (works in both Chat and Labmen topology).
+        if (regions.HeaderRow >= 0 && mouse.Row == regions.HeaderRow && regions.HeaderZones is { Length: > 0 } hZones)
+        {
+            var chatCol = mouse.Column - regions.ChatOffsetX;
+            foreach (var zone in hZones)
+            {
+                if (chatCol >= zone.Start && chatCol < zone.End && zone.Action == "session-id")
+                {
+                    CopySessionReference(copyCommand: mouse.Ctrl);
+                    return true;
+                }
+            }
+        }
+
+        // 2) Sidebar Info panel "ID：<shortId>" row.
+        if (regions.SidebarWidth > 0 && mouse.Column >= 0 && mouse.Column < regions.SidebarWidth &&
+            string.Equals(_sidePanelId, "info", StringComparison.OrdinalIgnoreCase) &&
+            regions.LeftSidebarBodyActions is not null &&
+            regions.LeftSidebarBodyActions.TryGetValue(mouse.Row, out var leftAct) && leftAct == "resume" &&
+            mouse.Row >= 0 && mouse.Row < _lastFrame.Rows.Length &&
+            _lastFrame.Rows[mouse.Row].Text.Contains("ID：", StringComparison.Ordinal))
+        {
+            CopySessionReference(copyCommand: mouse.Ctrl);
+            return true;
+        }
+        if (regions.RightSidebarWidth > 0 && regions.RightSidebarStart >= 0 &&
+            mouse.Column >= regions.RightSidebarStart &&
+            mouse.Column < regions.RightSidebarStart + regions.RightSidebarWidth &&
+            string.Equals(_rightPanelId, "info", StringComparison.OrdinalIgnoreCase) &&
+            regions.RightSidebarBodyActions is not null &&
+            regions.RightSidebarBodyActions.TryGetValue(mouse.Row, out var rightAct) && rightAct == "resume" &&
+            mouse.Row >= 0 && mouse.Row < _lastFrame.Rows.Length &&
+            _lastFrame.Rows[mouse.Row].Text.Contains("ID：", StringComparison.Ordinal))
+        {
+            CopySessionReference(copyCommand: mouse.Ctrl);
+            return true;
+        }
+        return false;
+    }
+
+    private void CopySessionReference(bool copyCommand)
+    {
+        if (string.IsNullOrWhiteSpace(_active.Id)) return;
+        var text = copyCommand ? BuildResumeCommand() ?? _active.Id : _active.Id;
+        var result = _clipboard.CopyText(text);
+        _osc52Copy?.Invoke(text);
+        var label = copyCommand ? "恢复命令" : "会话 ID";
+        var extraHint = copyCommand ? "" : " · Ctrl+右键复制恢复命令";
+        var msg = result.Success || _osc52Copy is not null
+            ? $"已复制{label}：{TerminalText.Clip(text, 48)}{extraHint}"
+            : $"复制{label}失败：" + (result.Error ?? "未知原因");
+        _status = msg;
+        if (_labmen is not null) _labmen = _labmen with { Message = msg };
+        Dirty = true;
+    }
+
     internal void Mouse(MouseEvent mouse, int viewportRows, int maxScroll, int pickerRows, MouseHit hit)
     {
         Dirty = true;
-        if (mouse.Wheel != MouseWheel.None)
+        if (mouse.Wheel != MouseWheel.None || mouse.HorizontalWheel != 0)
         {
             _transcriptSelection = null;
             _selectingTranscript = false;
             if (_settings.MouseWheel)
             {
+                if (mouse.Wheel == MouseWheel.None && mouse.HorizontalWheel != 0)
+                {
+                    if (VisibleLabmen is not null) LabmenMouse(mouse, hit);
+                    return;
+                }
                 var nowMs = mouse.TimestampMs ?? _clock();
                 var altMultiplier = mouse.Alt ? TranscriptWheel.AltMultiplier : 1;
                 if (_approvals.Count == 0 && _sidePanelOpen && _lastSidebarWidth > 0 &&
@@ -1296,6 +1373,8 @@ internal sealed partial class TuiController
             _draggingTranscriptScrollbar = false;
             _draggingComposerResize = false;
             _draggingDivider = 0;
+            _draggingLabmenCanvas = false;
+            _labmenCanvasDragged = false;
         }
 
         // Handle active dragging: sliders, scrollbars, sidebar dividers, composer resize, and transcript selection.
@@ -1424,9 +1503,11 @@ internal sealed partial class TuiController
             return;
         }
 
-        // Right-click copies active transcript selection (or composer selection) without mutating clipboard on mere highlight.
+        // Right-click copies session ID (#xxx), active transcript/composer selection, or links.
         if (mouse.IsRightClick)
         {
+            if (TryHandleSessionRightClickCopy(mouse))
+                return;
             if (VisibleLabmen is not null)
             {
                 LabmenMouse(mouse, hit);
@@ -1914,8 +1995,9 @@ internal sealed partial class TuiController
             case "team":
                 if (_dialog is null && _job is null) ToggleLabmen();
                 return;
-            case "resume" or "model":
-                if (_dialog is null && _job is null && FuiCommands.Get(action) is { } cmd && CanRun(cmd)) { _labmen = null; Run(cmd, ""); }
+            case "resume" or "session-id" or "model":
+                var cmdName = action == "session-id" ? "resume" : action;
+                if (_dialog is null && _job is null && FuiCommands.Get(cmdName) is { } cmd && CanRun(cmd)) { _labmen = null; Run(cmd, ""); }
                 return;
         }
     }

@@ -9,6 +9,10 @@ internal sealed partial class TuiController
     private LabmenView? _labmen;
     private TeamCommand? _labmenEdit;
     private bool _labmenEditFromInbox;
+    private bool _draggingLabmenCanvas;
+    private bool _labmenCanvasDragged;
+    private int _labmenDragLastCol;
+    private int _labmenDragLastRow;
     private FuiLabmenFeed? _labmenFeed;
     private HashSet<(string Team, string Id)>? _labmenNotices;
     private TeamSnapshot[] _labmenTeams = [];
@@ -180,10 +184,38 @@ internal sealed partial class TuiController
         return (cols, rows, topRow, offsetX);
     }
 
+    private (int GraphCols, int GraphRows) CurrentLabmenGraphSize(LabmenView view, int cols, int rows)
+    {
+        var (_, _, canvasTop, canvasRows, _) = view.ComputeBands(rows);
+        var insp = view.ComputeInspectorRect(cols, rows);
+        var wideInspector = insp.Width > 0 && insp.Left > cols / 3;
+        var graphCols = wideInspector ? Math.Clamp(insp.Left - 1, 0, cols) : cols;
+        var graphRows = !wideInspector && insp.Height > 0
+            ? Math.Clamp(insp.Top - canvasTop, 0, canvasRows)
+            : canvasRows;
+        return (Math.Max(1, graphCols), Math.Max(1, graphRows));
+    }
+
     private void LabmenMouse(MouseEvent mouse, MouseHit hit)
     {
         if (_labmen is not { } view) return;
         var (cols, rows, topRow, offsetX) = CurrentLabmenViewport();
+        var (graphCols, graphRows) = CurrentLabmenGraphSize(view, cols, rows);
+
+        var horiz = mouse.HorizontalWheel != 0
+            ? mouse.HorizontalWheel
+            : (mouse.Wheel != MouseWheel.None && (mouse.Shift || mouse.Alt)
+                ? (mouse.Wheel == MouseWheel.Up ? -1 : 1)
+                : 0);
+        if (horiz != 0)
+        {
+            if (view.Pending != null || view.LifetimeIndex != null || view.BillOpen) return;
+            var movedX = view.MoveSpatial(horiz, 0, expandOnRight: false);
+            _labmen = movedX.Member?.Id == view.Member?.Id
+                ? view.Pan(horiz * 6, 0, graphCols, graphRows)
+                : movedX;
+            return;
+        }
 
         if (mouse.Wheel != MouseWheel.None)
         {
@@ -194,7 +226,16 @@ internal sealed partial class TuiController
                 _labmen = view.Scroll(mouse.Wheel == MouseWheel.Up ? -2 : 2, cols, rows);
                 return;
             }
-            LabmenKey(new('\0', mouse.Wheel == MouseWheel.Up ? ConsoleKey.UpArrow : ConsoleKey.DownArrow, false, false, false));
+            if (view.Pending != null || view.LifetimeIndex != null)
+            {
+                LabmenKey(new('\0', mouse.Wheel == MouseWheel.Up ? ConsoleKey.UpArrow : ConsoleKey.DownArrow, false, false, false));
+                return;
+            }
+            var dirY = mouse.Wheel == MouseWheel.Up ? -1 : 1;
+            var movedY = view.MoveSpatial(0, dirY);
+            _labmen = movedY.Member?.Id == view.Member?.Id
+                ? view.Pan(0, dirY * 2, graphCols, graphRows)
+                : movedY;
             return;
         }
 
@@ -203,7 +244,12 @@ internal sealed partial class TuiController
             if (hit.Kind == MouseHitKind.ChatArea)
             {
                 if (view.Pending is null && view.LifetimeIndex is null)
-                    _labmen = view.Click("canvas-blank");
+                {
+                    _draggingLabmenCanvas = true;
+                    _labmenCanvasDragged = false;
+                    _labmenDragLastCol = mouse.Column;
+                    _labmenDragLastRow = mouse.Row;
+                }
                 return;
             }
             if (hit.Action is { Length: > 0 } action)
@@ -211,6 +257,30 @@ internal sealed partial class TuiController
                 ExecuteLabmenAction(action);
                 return;
             }
+        }
+
+        if (mouse.IsLeftDrag && _draggingLabmenCanvas)
+        {
+            var dx = _labmenDragLastCol - mouse.Column;
+            var dy = _labmenDragLastRow - mouse.Row;
+            if (dx != 0 || dy != 0)
+            {
+                _labmenCanvasDragged = true;
+                _labmenDragLastCol = mouse.Column;
+                _labmenDragLastRow = mouse.Row;
+                _labmen = view.Pan(dx, dy, graphCols, graphRows);
+            }
+            return;
+        }
+
+        if (mouse.IsLeftRelease && _draggingLabmenCanvas)
+        {
+            var dragged = _labmenCanvasDragged;
+            _draggingLabmenCanvas = false;
+            _labmenCanvasDragged = false;
+            if (!dragged && view.Pending is null && view.LifetimeIndex is null)
+                _labmen = view.Click("canvas-blank");
+            return;
         }
 
         // DEC 1002 reports motion while dragging. A preview never changes the target of an action or the hook.
@@ -329,6 +399,7 @@ internal sealed partial class TuiController
         if (_labmen is not { } v) return;
         var ctrl = keyInfo.Modifiers.HasFlag(ConsoleModifiers.Control);
         var alt = keyInfo.Modifiers.HasFlag(ConsoleModifiers.Alt);
+        var shift = keyInfo.Modifiers.HasFlag(ConsoleModifiers.Shift);
         var key = keyInfo.Key;
 
         // Ctrl+F1 toggles command bar visibility (matches App Ctrl+F1).
@@ -337,9 +408,16 @@ internal sealed partial class TuiController
             ExecuteLabmenAction(v.BarHidden ? "bar:show" : "bar:hide");
             return;
         }
+        // Alt+Left/Right switches teams cleanly (matching '[' / ']').
+        if (alt && !ctrl && key is ConsoleKey.LeftArrow or ConsoleKey.RightArrow)
+        {
+            _labmen = v.ClearConfirmation().Move(key == ConsoleKey.LeftArrow ? -1 : 1, teams: true);
+            return;
+        }
         if (ctrl || alt) return;
 
         var (cols, rows, _, _) = CurrentLabmenViewport();
+        var (graphCols, graphRows) = CurrentLabmenGraphSize(v, cols, rows);
         var team = v.Team;
         var member = v.Member;
         var clear = v.ClearConfirmation();
@@ -352,7 +430,7 @@ internal sealed partial class TuiController
         }
 
         // A deliberate refresh or team switch cancels the policy review before handling the key.
-        if (v.EditingLifetime && key is ConsoleKey.R or ConsoleKey.LeftArrow or ConsoleKey.RightArrow) v = clear;
+        if (v.EditingLifetime && (key == ConsoleKey.R || keyInfo.KeyChar is '[' or ']')) v = clear;
         if (v.LifetimeIndex != null)
         {
             _labmen = v.PickLifetime(key);
@@ -415,12 +493,20 @@ internal sealed partial class TuiController
             return;
         }
 
+        if (shift && key is ConsoleKey.UpArrow or ConsoleKey.DownArrow or ConsoleKey.LeftArrow or ConsoleKey.RightArrow)
+        {
+            var dx = key == ConsoleKey.LeftArrow ? -6 : key == ConsoleKey.RightArrow ? 6 : 0;
+            var dy = key == ConsoleKey.UpArrow ? -2 : key == ConsoleKey.DownArrow ? 2 : 0;
+            _labmen = clear.Pan(dx, dy, graphCols, graphRows);
+            return;
+        }
+
         switch (key)
         {
-            case ConsoleKey.UpArrow: _labmen = clear.Move(-1); return;
-            case ConsoleKey.DownArrow: _labmen = clear.Move(1); return;
-            case ConsoleKey.LeftArrow: _labmen = clear.Move(-1, true); return;
-            case ConsoleKey.RightArrow: _labmen = clear.Move(1, true); return;
+            case ConsoleKey.UpArrow: _labmen = clear.MoveSpatial(0, -1); return;
+            case ConsoleKey.DownArrow: _labmen = clear.MoveSpatial(0, 1); return;
+            case ConsoleKey.LeftArrow: _labmen = clear.MoveSpatial(-1, 0); return;
+            case ConsoleKey.RightArrow: _labmen = clear.MoveSpatial(1, 0, expandOnRight: true); return;
             case ConsoleKey.PageUp: _labmen = clear.Scroll(-4, cols, rows); return;
             case ConsoleKey.PageDown: _labmen = clear.Scroll(4, cols, rows); return;
             case ConsoleKey.Home when clear.InspectorOpen: _labmen = clear with { InspectorScroll = 0 }; return;

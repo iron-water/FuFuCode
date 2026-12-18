@@ -813,7 +813,7 @@ internal sealed class TerminalSurface : IDisposable
     private ConsoleKeyInfo? ReadMouse()
     {
         if (!_keys.TryReadMouse(out var mouse)) return null;
-        if (mouse.Wheel != MouseWheel.None)
+        if (mouse.Wheel != MouseWheel.None || mouse.HorizontalWheel != 0)
         {
             if (!_mouseWheel) return null;
             MouseInput.Stage(mouse, MouseInput.HitTest(_previous?.Mouse, mouse));

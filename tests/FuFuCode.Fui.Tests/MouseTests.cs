@@ -42,7 +42,11 @@ internal static class MouseTests
 
         Eq(true, MouseInput.TryParse("\x1b[<66;1;1M", out var horizontal), "horizontal wheel parses");
         Eq(MouseWheel.None, horizontal.Wheel, "horizontal wheel has no vertical action");
+        Eq(-1, horizontal.HorizontalWheel, "horizontal wheel left extracts -1");
         Eq(null, MouseInput.WheelKey(horizontal), "horizontal wheel has no page key");
+        Eq(true, MouseInput.TryParse("\x1b[<67;1;1M", out var horizontalRight), "horizontal wheel right parses");
+        Eq(MouseWheel.None, horizontalRight.Wheel, "horizontal wheel right has no vertical action");
+        Eq(1, horizontalRight.HorizontalWheel, "horizontal wheel right extracts +1");
 
         foreach (var invalid in new[]
         {
