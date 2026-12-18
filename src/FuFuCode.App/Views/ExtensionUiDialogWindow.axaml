@@ -10,11 +10,11 @@
        内容由代码后置按 method（confirm/select/input/editor）装配，不使用数据绑定。
        WinUI ContentDialog 观感：标题 / 正文 / 实色底条按钮区。 -->
   <Grid RowDefinitions="Auto,*,Auto">
-    <TextBlock x:Name="DialogTitle" Classes="subtitle" FontSize="16"
-               TextWrapping="Wrap" Margin="24,18,24,6" />
+    <TextBlock x:Name="DialogTitle" Classes="subtitle"
+               TextWrapping="Wrap" Margin="24,20,24,8" />
 
     <ScrollViewer Grid.Row="1" MaxHeight="440" VerticalScrollBarVisibility="Auto">
-      <StackPanel x:Name="DialogBody" Spacing="10" Margin="24,0,24,14" />
+      <StackPanel x:Name="DialogBody" Spacing="10" Margin="24,0,24,16" />
     </ScrollViewer>
 
     <Border Grid.Row="2" Background="{DynamicResource AppDialogFooterBackground}"

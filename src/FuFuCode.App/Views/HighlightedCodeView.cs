@@ -180,7 +180,7 @@ public sealed class HighlightedCodeView : ContentControl
                 Avalonia.Threading.DispatcherPriority.Background);
             Avalonia.Threading.DispatcherTimer.RunOnce(
                 () => { _animatingHeight = false; if (IsExpanded) MaxHeight = double.PositiveInfinity; },
-                Motion.StandardDuration + TimeSpan.FromMilliseconds(30));
+                Motion.Slow);
             return;
         }
 
@@ -191,7 +191,7 @@ public sealed class HighlightedCodeView : ContentControl
             Avalonia.Threading.DispatcherPriority.Background);
         Avalonia.Threading.DispatcherTimer.RunOnce(
             () => _animatingHeight = false,
-            Motion.StandardDuration + TimeSpan.FromMilliseconds(30));
+            Motion.Slow);
     }
 
     private double MeasureContentHeight()

@@ -116,11 +116,11 @@
             <StaticResource x:Key="AccentButtonForegroundPointerOver" ResourceKey="TextOnAccentFillColorPrimaryBrush"/>
             <StaticResource x:Key="AccentButtonForegroundPressed"    ResourceKey="TextOnAccentFillColorSecondaryBrush"/>
             <StaticResource x:Key="AccentButtonForegroundDisabled"   ResourceKey="TextOnAccentFillColorDisabledBrush"/>
-            <BoxShadows x:Key="FluentFlyoutShadow">0 8 24 0 #29000000</BoxShadows>
-            <BoxShadows x:Key="FluentToastShadow">0 4 16 0 #33000000</BoxShadows>
-            <BoxShadows x:Key="FluentPillShadow">0 4 12 0 #26000000</BoxShadows>
-            <!-- 设置卡/内容卡的极轻浮起阴影：对齐 Win11 设置页"卡比底色高一线"的层次。 -->
-            <BoxShadows x:Key="FluentCardShadow">0 1 2 0 #12000000</BoxShadows>
+            <BoxShadows x:Key="FluentFlyoutShadow">0 0 2 0 #1F000000, 0 8 16 0 #24000000</BoxShadows>
+            <BoxShadows x:Key="FluentToastShadow">0 0 2 0 #1F000000, 0 8 16 0 #24000000</BoxShadows>
+            <BoxShadows x:Key="FluentPillShadow">0 0 2 0 #1F000000, 0 4 8 0 #24000000</BoxShadows>
+            <!-- 设置卡/内容卡的 Fluent 2 shadow2（环境光 + 主光源）。 -->
+            <BoxShadows x:Key="FluentCardShadow">0 0 2 0 #1F000000, 0 1 2 0 #24000000</BoxShadows>
         </ResourceDictionary>
         <ResourceDictionary x:Key="Dark">
             <!-- Accent fills (lighter accents on dark bg) -->
@@ -227,10 +227,10 @@
             <StaticResource x:Key="AccentButtonForegroundPointerOver" ResourceKey="TextOnAccentFillColorPrimaryBrush"/>
             <StaticResource x:Key="AccentButtonForegroundPressed"    ResourceKey="TextOnAccentFillColorSecondaryBrush"/>
             <StaticResource x:Key="AccentButtonForegroundDisabled"   ResourceKey="TextOnAccentFillColorDisabledBrush"/>
-            <BoxShadows x:Key="FluentFlyoutShadow">0 8 24 0 #66000000</BoxShadows>
-            <BoxShadows x:Key="FluentToastShadow">0 4 18 0 #80000000</BoxShadows>
-            <BoxShadows x:Key="FluentPillShadow">0 4 12 0 #55000000</BoxShadows>
-            <BoxShadows x:Key="FluentCardShadow">0 1 3 0 #4D000000</BoxShadows>
+            <BoxShadows x:Key="FluentFlyoutShadow">0 0 2 0 #3D000000, 0 8 16 0 #47000000</BoxShadows>
+            <BoxShadows x:Key="FluentToastShadow">0 0 2 0 #3D000000, 0 8 16 0 #47000000</BoxShadows>
+            <BoxShadows x:Key="FluentPillShadow">0 0 2 0 #3D000000, 0 4 8 0 #47000000</BoxShadows>
+            <BoxShadows x:Key="FluentCardShadow">0 0 2 0 #3D000000, 0 1 2 0 #47000000</BoxShadows>
         </ResourceDictionary>
     </ResourceDictionary.ThemeDictionaries>
 </ResourceDictionary>

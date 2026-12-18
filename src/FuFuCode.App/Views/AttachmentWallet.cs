@@ -159,7 +159,7 @@ public sealed class AttachmentWallet : StackPanel
         Grid.SetRow(caption, 1); content.Children.Add(caption);
         var card = new Border
         {
-            Child = content, CornerRadius = new CornerRadius(6), ClipToBounds = true,
+            Child = content, CornerRadius = new CornerRadius(8), ClipToBounds = true,
             BorderThickness = new Thickness(1), MinWidth = 0,
         };
         card.Bind(Border.BackgroundProperty, new DynamicResourceExtension("AppSurfaceBackground"));

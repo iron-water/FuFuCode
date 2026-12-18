@@ -41,7 +41,7 @@ public sealed class TableLightboxOverlay : Grid
             e.Handled = true;
         };
         Children.Add(scrim);
-        var closeIcon = new PathIcon { Width = 14, Height = 14 };
+        var closeIcon = new PathIcon { Width = 16, Height = 16 };
         Infrastructure.IconResources.Apply(closeIcon, "Icon.Dismiss");
         closeIcon.Bind(PathIcon.ForegroundProperty, new DynamicResourceExtension("MsRed"));
         _close = new Button

@@ -88,7 +88,7 @@ public partial class ChatPage
                 if (generation != _rulerGeneration || !ReferenceEquals(DataContext, vm)) return;
                 slice.Restart();
             }
-            var tick = new StackPanel { Spacing = 1, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            var tick = new StackPanel { Spacing = 2, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
             // 纯图形不靠字号撑大小：收藏圆点改用 6×6 的 Border（圆角取半径 3）。
             if (entry.IsPinned)
             {

@@ -39,7 +39,7 @@ public sealed class ActivityDots : UserControl
         var panel = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 3.5,
+            Spacing = 4,
             VerticalAlignment = VerticalAlignment.Center,
         };
         for (var index = 0; index < _dots.Length; index++)

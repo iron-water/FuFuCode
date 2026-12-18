@@ -122,7 +122,7 @@ internal sealed class StartupScreen(IMainWindowShell shell)
 
     private DispatcherTimer? _startupFadeTimer;
 
-    /// <summary>启动页淡出：180ms 透明度过渡期间不阻塞 UI；结束后从可视化树移除。</summary>
+    /// <summary>启动页淡出：Base(167ms) 透明度过渡期间不阻塞 UI；结束后从可视化树移除。</summary>
     internal void HideStartupOverlay()
     {
         _shell.NavigationProgress.IsVisible = _shell.NavigationPending || _shell.Switching;
@@ -136,7 +136,7 @@ internal sealed class StartupScreen(IMainWindowShell shell)
         if (_shell.StartupOverlay.Transitions is not { Count: > 0 })
             _shell.StartupOverlay.Transitions = new Transitions
             {
-                new DoubleTransition { Property = Avalonia.Visual.OpacityProperty, Duration = TimeSpan.FromMilliseconds(180), Easing = new CubicEaseOut() },
+                new DoubleTransition { Property = Avalonia.Visual.OpacityProperty, Duration = Motion.Base, Easing = Motion.Decelerate },
             };
         _shell.StartupOverlay.Opacity = 0;
         _startupFadeTimer ??= CreateFadeTimer();
@@ -146,7 +146,7 @@ internal sealed class StartupScreen(IMainWindowShell shell)
 
     private DispatcherTimer CreateFadeTimer()
     {
-        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
+        var timer = new DispatcherTimer { Interval = Motion.Slow };
         timer.Tick += (_, _) =>
         {
             timer.Stop();

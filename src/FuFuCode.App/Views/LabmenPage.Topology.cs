@@ -24,11 +24,14 @@ internal sealed partial class LabmenView
     private const double MinScale = 0.35;
     private const double MaxScale = 2.0;
 
-    private static readonly IBrush RunningStateBrush = new SolidColorBrush(Color.FromRgb(0x22, 0xC5, 0x5E));
-    private static readonly IBrush WaitEdgeBrush = new SolidColorBrush(Color.FromRgb(0xF5, 0x9E, 0x0B));
-    private static readonly IBrush ConflictEdgeBrush = new SolidColorBrush(Color.FromRgb(0xEF, 0x44, 0x44));
-    private static readonly IBrush NeutralStateBrush = new SolidColorBrush(Color.FromRgb(0x94, 0xA3, 0xB8));
-    private static readonly IBrush DefaultEdgeBrush = new SolidColorBrush(Color.FromArgb(140, 0x94, 0xA3, 0xB8));
+    private IBrush ResolveThemeBrush(string key, IBrush fallback) =>
+        this.TryFindResource(key, ActualThemeVariant, out var value) && value is IBrush brush ? brush : fallback;
+
+    private IBrush RunningStateBrush => ResolveThemeBrush("AppSuccessForeground", Brushes.MediumSeaGreen);
+    private IBrush WaitEdgeBrush => ResolveThemeBrush("AppCautionForeground", Brushes.Goldenrod);
+    private IBrush ConflictEdgeBrush => ResolveThemeBrush("AppCriticalForeground", Brushes.IndianRed);
+    private IBrush NeutralStateBrush => ResolveThemeBrush("SystemFillColorNeutralBrush", Brushes.Gray);
+    private IBrush DefaultEdgeBrush => ResolveThemeBrush("AppBorderBrush", NeutralStateBrush);
 
     // 展开、选择与信息块显隐是本窗口、本团队的显示状态。快照中的对象与数组顺序每次都可能变化。
     private sealed class BranchState
@@ -239,7 +242,7 @@ internal sealed partial class LabmenView
             var activity = TeamPresentation.Activity(m);
             if (_attention.Contains(m.Id)) node.Classes.Add("attention");
 
-            var tip = new StackPanel { MaxWidth = 350, Spacing = 5 };
+            var tip = new StackPanel { MaxWidth = 350, Spacing = 4 };
             tip.Children.Add(new TextBlock { Text = $"{m.Name} · {StateLabel(m.State)}", FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
             tip.Children.Add(Label("活动：" + activity));
             tip.Children.Add(Label(goal));
@@ -296,18 +299,18 @@ internal sealed partial class LabmenView
         {
             Text = m.Name,
             TextTrimming = TextTrimming.CharacterEllipsis,
-            FontSize = 13,
+            FontSize = 14,
         };
         var activity = new TextBlock
         {
             Text = TeamPresentation.Activity(m),
             TextTrimming = TextTrimming.CharacterEllipsis,
-            FontSize = 11,
+            FontSize = 12,
         };
         activity.Classes.Add("caption");
         var textStack = new StackPanel
         {
-            Spacing = 1,
+            Spacing = 2,
             VerticalAlignment = VerticalAlignment.Center,
             Children = { name, activity },
         };
@@ -336,7 +339,7 @@ internal sealed partial class LabmenView
         return node;
     }
 
-    private static Path CreateEdgePath(Point a, Point b, string kind)
+    private Path CreateEdgePath(Point a, Point b, string kind)
     {
         var midY = NodeHeight / 2;
         Point start, end, c1, c2;

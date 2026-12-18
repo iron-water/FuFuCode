@@ -162,7 +162,7 @@ internal sealed class LabmenToolbar : Border
 
         _options = new Button
         {
-            Content = CreateIcon("More", 14),
+            Content = CreateIcon("More", 16),
             VerticalAlignment = VerticalAlignment.Top,
             HorizontalContentAlignment = HorizontalAlignment.Center,
             Flyout = OptionsMenu(settings),
@@ -193,7 +193,7 @@ internal sealed class LabmenToolbar : Border
         SyncPlacementClass();
     }
 
-    internal static PathIcon CreateIcon(string key, double size = 14)
+    internal static PathIcon CreateIcon(string key, double size = 16)
     {
         var icon = new PathIcon { Width = size, Height = size, VerticalAlignment = VerticalAlignment.Center };
         icon.Bind(PathIcon.DataProperty, new DynamicResourceExtension("Icon." + key));
@@ -294,7 +294,7 @@ internal sealed class LabmenToolbar : Border
             var menuItem = new MenuItem
             {
                 Header = command.Label,
-                Icon = CreateIcon(command.Icon, 14),
+                Icon = CreateIcon(command.Icon, 16),
             };
             AutomationProperties.SetAutomationId(menuItem, command.Id + "Menu");
             menuItem.Click += (_, _) => command.Execute();
@@ -317,7 +317,7 @@ internal sealed class LabmenToolbar : Border
     private static Button Large(LabmenCommand command)
     {
         var stack = new StackPanel { Spacing = 4, HorizontalAlignment = HorizontalAlignment.Center };
-        var icon = CreateIcon(command.Icon, 18);
+        var icon = CreateIcon(command.Icon, 20);
         icon.HorizontalAlignment = HorizontalAlignment.Center;
         stack.Children.Add(icon);
         stack.Children.Add(new TextBlock { Text = command.Label, HorizontalAlignment = HorizontalAlignment.Center });
@@ -336,14 +336,14 @@ internal sealed class LabmenToolbar : Border
         Control content;
         if (label)
         {
-            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, VerticalAlignment = VerticalAlignment.Center };
-            row.Children.Add(CreateIcon(command.Icon, 13));
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+            row.Children.Add(CreateIcon(command.Icon, 16));
             row.Children.Add(new TextBlock { Text = command.Label, VerticalAlignment = VerticalAlignment.Center });
             content = row;
         }
         else
         {
-            content = CreateIcon(command.Icon, 13);
+            content = CreateIcon(command.Icon, 16);
         }
 
         var button = new Button { Content = content };

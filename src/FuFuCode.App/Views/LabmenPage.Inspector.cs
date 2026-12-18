@@ -179,10 +179,10 @@ internal sealed partial class LabmenView
         _emptyState.HorizontalAlignment = HorizontalAlignment.Center;
         _emptyState.VerticalAlignment = VerticalAlignment.Center;
         _emptyState.Classes.Add("labmenFloatingCard");
-        _emptyState.Padding = new Thickness(28, 22);
+        _emptyState.Padding = new Thickness(24);
         _emptySummonButton.Classes.Add("accent");
         _emptySummonButton.HorizontalAlignment = HorizontalAlignment.Center;
-        var emptyIcon = LabmenToolbar.CreateIcon("Branch", 28);
+        var emptyIcon = LabmenToolbar.CreateIcon("Branch", 24);
         emptyIcon.HorizontalAlignment = HorizontalAlignment.Center;
         emptyIcon.Bind(PathIcon.ForegroundProperty, new DynamicResourceExtension("AppTextDim"));
         var emptySub = new TextBlock
@@ -372,7 +372,7 @@ internal sealed partial class LabmenView
         {
             Orientation = Orientation.Horizontal,
             Spacing = 4,
-            Children = { new TextBlock { Text = glyph, Foreground = brush, FontWeight = FontWeight.Bold, VerticalAlignment = VerticalAlignment.Center }, text },
+            Children = { new TextBlock { Text = glyph, Foreground = brush, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center }, text },
         };
     }
 
@@ -380,7 +380,7 @@ internal sealed partial class LabmenView
     {
         var btn = new Button
         {
-            Content = LabmenToolbar.CreateIcon("Dismiss", 11),
+            Content = LabmenToolbar.CreateIcon("Dismiss", 12),
             Width = 24,
             Height = 24,
             MinWidth = 24,
@@ -424,7 +424,7 @@ internal sealed partial class LabmenView
         _ => state,
     };
 
-    private static IBrush StateBrush(string state) => state switch
+    private IBrush StateBrush(string state) => state switch
     {
         "running" => RunningStateBrush,
         "suspended" => WaitEdgeBrush,

@@ -89,7 +89,7 @@ public sealed class SettingsModelsView : UserControl
         // 模型行：刷新 + 模型下拉
         var refresh = new Button { VerticalAlignment = VerticalAlignment.Center };
         refresh.Classes.Add("iconButton");
-        var refreshIcon = new PathIcon { Width = 14, Height = 14 };
+        var refreshIcon = new PathIcon { Width = 16, Height = 16 };
         IconResources.Apply(refreshIcon, "Icon.ArrowClockwise");
         refresh.Content = refreshIcon;
         refresh.Bind(Button.CommandProperty, new Binding("RefreshModelsCommand"));
@@ -172,7 +172,7 @@ public sealed class SettingsModelsView : UserControl
         empty.Classes.Add("meta");
         empty.Bind(IsVisibleProperty, new Binding("!HasModelRows"));
         empty.Bind(IsEnabledProperty, new Binding("!HasModelsError"));
-        var availableBody = new StackPanel { Spacing = 3 };
+        var availableBody = new StackPanel { Spacing = 4 };
         availableBody.Children.Add(modelRows);
         availableBody.Children.Add(empty);
         var availableCard = new Border { Child = availableBody };
@@ -251,7 +251,7 @@ public sealed class SettingsModelsView : UserControl
 
     private Border BuildProviderRow(SettingsPageViewModel vm, EndpointProviderItem item)
     {
-        var icon = new PathIcon { Width = 18, Height = 18, VerticalAlignment = VerticalAlignment.Center };
+        var icon = new PathIcon { Width = 20, Height = 20, VerticalAlignment = VerticalAlignment.Center };
         IconResources.Apply(icon, "Icon.Globe");
 
         var title = new TextBlock { Text = item.DisplayName };
@@ -334,7 +334,7 @@ public sealed class SettingsModelsView : UserControl
         keyMode.Bind(SelectingItemsControl.SelectedIndexProperty, new Binding("EndpointKeyModeIndex") { Mode = BindingMode.TwoWay });
         var targetNote = MetaText("EndpointKeyTargetText");
         targetNote.TextWrapping = TextWrapping.Wrap;
-        var keyPanel = new StackPanel { Spacing = 3 };
+        var keyPanel = new StackPanel { Spacing = 4 };
         keyPanel.Bind(IsVisibleProperty, new Binding("EndpointKeyModeIsKey"));
         keyPanel.Children.Add(_endpointKeyBox);
         keyPanel.Children.Add(targetNote);
@@ -343,7 +343,7 @@ public sealed class SettingsModelsView : UserControl
         env.Bind(TextBox.TextProperty, new Binding("EndpointEnvName") { Mode = BindingMode.TwoWay });
         var envNote = MetaText("EndpointKeyTargetText");
         envNote.TextWrapping = TextWrapping.Wrap;
-        var envPanel = new StackPanel { Spacing = 3 };
+        var envPanel = new StackPanel { Spacing = 4 };
         envPanel.Bind(IsVisibleProperty, new Binding("!EndpointKeyModeIsKey"));
         envPanel.Children.Add(env);
         envPanel.Children.Add(envNote);
@@ -479,7 +479,7 @@ public sealed class SettingsModelsView : UserControl
 
     private static StackPanel Field(string label, Control control)
     {
-        var field = new StackPanel { Spacing = 3 };
+        var field = new StackPanel { Spacing = 4 };
         field.Children.Add(Label(label));
         field.Children.Add(control);
         return field;

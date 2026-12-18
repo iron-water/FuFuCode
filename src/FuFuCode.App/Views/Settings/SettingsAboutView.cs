@@ -30,7 +30,7 @@ public sealed class SettingsAboutView : UserControl
         // ── 中断或回滚提示（非行式提示卡） ──
         var warnIcon = new PathIcon { Width = 16, Height = 16, VerticalAlignment = VerticalAlignment.Center };
         IconResources.Apply(warnIcon, "Icon.Warning");
-        warnIcon.Bind(PathIcon.ForegroundProperty, new DynamicResourceExtension("AppWarningForeground"));
+        warnIcon.Bind(PathIcon.ForegroundProperty, new DynamicResourceExtension("AppCautionForeground"));
         var noticeText = new TextBlock { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
         noticeText.Classes.Add("caption");
         noticeText.Bind(TextBlock.TextProperty, new Binding("UpdateInterruptedNotice"));
@@ -199,7 +199,7 @@ public sealed class SettingsAboutView : UserControl
 
     private static StackPanel IconLabel(string iconKey, string text)
     {
-        var icon = new PathIcon { Width = 13, Height = 13, VerticalAlignment = VerticalAlignment.Center };
+        var icon = new PathIcon { Width = 16, Height = 16, VerticalAlignment = VerticalAlignment.Center };
         IconResources.Apply(icon, iconKey);
         var label = new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center };
         var host = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };

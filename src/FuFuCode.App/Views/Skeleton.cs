@@ -105,7 +105,7 @@ internal sealed class SkeletonSurface : Grid
             var clip = BoneGeometry();
             if (clip.Children.Count == 0) return;
             var band = Math.Clamp(Bounds.Width * .18, 120, 360);
-            var progress = Motion.CubicEase.Ease(elapsed / Sweep.TotalMilliseconds);
+            var progress = Motion.Decelerate.Ease(elapsed / Sweep.TotalMilliseconds);
             var center = -band + (Bounds.Width + band * 2) * progress;
             var color = highlight.Color;
             // 斜向光带：起止点沿 x 错开一个高度比例，形成 Store 那样略微倾斜的扫光。

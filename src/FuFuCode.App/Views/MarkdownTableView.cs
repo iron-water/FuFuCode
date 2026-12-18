@@ -29,7 +29,7 @@ public sealed class MarkdownTableView : ContentControl
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             MaxHeight = InlineMaxHeight,
         };
-        var icon = new PathIcon { Width = 14, Height = 14 };
+        var icon = new PathIcon { Width = 16, Height = 16 };
         Infrastructure.IconResources.Apply(icon, "Icon.FullScreenMaximize");
         _expand = new Button
         {

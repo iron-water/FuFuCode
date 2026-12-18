@@ -1,0 +1,62 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- Non-color Fluent 2 (Windows) design tokens. Single source: docs/design/design-system.md.
+         Color aliases live in FluentTokens.axaml; App semantic colors live in FuFuCodeTheme.axaml. -->
+
+    <!-- Corner radii (0 / 2 / 4 / 8; pills and avatars compute height / 2) -->
+    <CornerRadius x:Key="AppRadiusNone">0</CornerRadius>
+    <CornerRadius x:Key="AppRadiusSmall">2</CornerRadius>
+    <CornerRadius x:Key="ControlCornerRadius">4</CornerRadius>
+    <CornerRadius x:Key="AppCornerCard">8</CornerRadius>
+    <CornerRadius x:Key="OverlayCornerRadius">8</CornerRadius>
+
+    <!-- Strokes -->
+    <x:Double x:Key="AppHairlineThickness">1</x:Double>
+    <x:Double x:Key="AppStrokeThick">2</x:Double>
+
+    <!-- Windows Type Ramp (mono code 13 is the only non-ramp size) -->
+    <x:Double x:Key="AppFontSizeCaption">12</x:Double>
+    <x:Double x:Key="AppFontSizeCode">13</x:Double>
+    <x:Double x:Key="AppFontSizeBody">14</x:Double>
+    <x:Double x:Key="AppFontSizeBodyLarge">18</x:Double>
+    <x:Double x:Key="AppFontSizeSubtitle">20</x:Double>
+    <x:Double x:Key="AppFontSizeTitle">28</x:Double>
+    <x:Double x:Key="AppFontSizeTitleLarge">40</x:Double>
+
+    <!-- Tabular figures for timestamps, counts, logs, and line numbers -->
+    <FontFeatureCollection x:Key="AppTabularNumericFeatures">
+        <FontFeature Tag="tnum"/>
+    </FontFeatureCollection>
+
+    <!-- Icon sizes (12 / 16 / 20 / 24) -->
+    <x:Double x:Key="AppIconSizeSmall">12</x:Double>
+    <x:Double x:Key="AppIconSizeMedium">16</x:Double>
+    <x:Double x:Key="AppIconSizeLarge">20</x:Double>
+    <x:Double x:Key="AppIconSizeXLarge">24</x:Double>
+
+    <!-- Control and layout sizes -->
+    <x:Double x:Key="AppSizeSmall">24</x:Double>
+    <x:Double x:Key="AppSizeMedium">32</x:Double>
+    <x:Double x:Key="AppSizeLarge">40</x:Double>
+    <x:Double x:Key="AppRowHeight">40</x:Double>
+    <x:Double x:Key="AppCardRowMinHeight">68</x:Double>
+    <x:Double x:Key="AppCardRowCompactMinHeight">48</x:Double>
+    <x:Double x:Key="AppTitleBarHeight">48</x:Double>
+    <x:Double x:Key="AppStatusBarHeight">24</x:Double>
+    <x:Double x:Key="AppDockHeaderHeight">40</x:Double>
+
+    <!-- Semantic spacing ladder (0 / 2 / 4 / 6 / 8 / 10 / 12 / 16 / 20 / 24 / 28 / 32 / 40 / 48) -->
+    <x:Double x:Key="AppGapHair">2</x:Double>
+    <x:Double x:Key="AppGapTight">4</x:Double>
+    <x:Double x:Key="AppGapItem">8</x:Double>
+    <x:Double x:Key="AppGapInline">12</x:Double>
+    <x:Double x:Key="AppGapSection">24</x:Double>
+
+    <!-- Semantic insets -->
+    <Thickness x:Key="AppInsetControl">12,6</Thickness>
+    <Thickness x:Key="AppInsetCompact">8,4</Thickness>
+    <Thickness x:Key="AppInsetCard">16</Thickness>
+    <Thickness x:Key="AppInsetPanel">16,12</Thickness>
+    <Thickness x:Key="AppInsetPage">24,20</Thickness>
+    <Thickness x:Key="AppInsetDialog">24</Thickness>
+</ResourceDictionary>

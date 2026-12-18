@@ -266,7 +266,7 @@ internal sealed class DockWorkspace(IMainWindowShell shell)
         _shell.PageHost.Height = _shell.PageHost.Bounds.Height;
         _shell.PageHost.HorizontalAlignment = HorizontalAlignment.Left;
         _shell.PageHost.VerticalAlignment = VerticalAlignment.Top;
-        DispatcherTimer.RunOnce(Release, Views.Motion.StandardDuration + TimeSpan.FromMilliseconds(32));
+        DispatcherTimer.RunOnce(Release, Views.Motion.Slow);
         void Release()
         {
             if (generation != _shell.DockContentFreezeGeneration) return;

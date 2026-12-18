@@ -42,7 +42,7 @@ public sealed class ScrollActivity : AvaloniaObject
             bar.Opacity = 0;
             bar.Transitions = Motion.Reduced || MemoryProfile.DisableVisualEffects ? null : new Transitions
             {
-                new DoubleTransition { Property = Visual.OpacityProperty, Duration = Motion.Base, Easing = Motion.CubicEase }
+                new DoubleTransition { Property = Visual.OpacityProperty, Duration = Motion.Base, Easing = Motion.Decelerate }
             };
             bar.PropertyChanged += OnPropertyChanged;
             bar.PointerEntered += OnPointerEntered;

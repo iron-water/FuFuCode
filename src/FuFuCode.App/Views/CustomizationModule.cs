@@ -198,7 +198,7 @@ internal sealed class CustomizationModule(IMainWindowShell shell)
         ApplyFluentColorOverrides(settings);
         FuFuCode.Core.Diagnostics.StartupProbe.Mark("custom.skin", "window skin applied");
         _shell.CustomStatusBar.IsVisible = settings.ShowStatusBar;
-        _shell.ChromeRoot.RowDefinitions[2].Height = new GridLength(settings.ShowStatusBar ? 26 : 0);
+        _shell.ChromeRoot.RowDefinitions[2].Height = new GridLength(settings.ShowStatusBar ? DesignTokens.StatusBarHeight : 0);
         _shell.ChatPage.ApplyAppearance(settings);
         foreach (var dock in _shell.Docks()) dock.ApplyAppearance(settings);
         _shell.FloatingDock.RenderFloatingWindows();

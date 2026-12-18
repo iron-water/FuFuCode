@@ -31,6 +31,7 @@ internal sealed class WorkbenchCommands(IMainWindowShell shell)
     private int _navigationIndex = -1;
     private bool _historyMoving;
     private double _zoom = 1;
+    private double? _zoomBaseFontSize;
 
     internal void RegisterWorkbenchActions()
     {
@@ -108,7 +109,13 @@ internal sealed class WorkbenchCommands(IMainWindowShell shell)
     private TextBox? FocusedText() => _shell.Window.FocusManager?.GetFocusedElement() as TextBox ?? LastTextFocus;
     internal TextBox? LastTextFocus { get; set; }
     private void SetZoom(double zoom)
-    { _zoom = Math.Clamp(zoom, .75, 1.5); _shell.Customization.Change(s => s with { FontSize = 13 * _zoom }); }
+    {
+        var baseSize = _zoomBaseFontSize ??= _shell.Customization.Current.FontSize;
+        _zoom = Math.Clamp(zoom, .75, 1.5);
+        var target = Math.Clamp(Math.Round(baseSize * _zoom), 12, 24);
+        _shell.Customization.Change(s => s with { FontSize = target });
+        if (Math.Abs(_zoom - 1) < 1e-6) _zoomBaseFontSize = null;
+    }
     internal async Task NewChatAsync()
     {
         if (_shell.Host is null)
@@ -329,12 +336,20 @@ internal sealed class WorkbenchCommands(IMainWindowShell shell)
     /// <summary>关于 FuFuCode：版本与数据目录，并把反馈入口收进这里。</summary>
     private Task ShowAboutAsync()
     {
-        var panel = new StackPanel { Spacing = 10, MinWidth = 380 };
+        var panel = new StackPanel { Spacing = 8, MinWidth = 380 };
         var version = typeof(MainWindow).Assembly.GetName().Version;
-        panel.Children.Add(new TextBlock { Text = "FuFuCode", FontWeight = Avalonia.Media.FontWeight.SemiBold, FontSize = 16 });
+        var title = new TextBlock { Text = "FuFuCode" };
+        title.Classes.Add("subtitle");
+        panel.Children.Add(title);
         panel.Children.Add(new TextBlock { Text = "基于 FUMO 内核与 Labmen 协作的 Avalonia 桌面客户端", TextWrapping = Avalonia.Media.TextWrapping.Wrap });
-        panel.Children.Add(new TextBlock { Text = "版本 " + version, TextWrapping = Avalonia.Media.TextWrapping.Wrap, Opacity = .75, FontSize = 12 });
-        panel.Children.Add(new TextBlock { Text = "数据目录：" + _shell.Options.CreateAppDataLayout().Root, TextWrapping = Avalonia.Media.TextWrapping.Wrap, Opacity = .75, FontSize = 12 });
+        var verText = new TextBlock { Text = "版本 " + version, TextWrapping = Avalonia.Media.TextWrapping.Wrap };
+        verText.Classes.Add("caption");
+        verText.Classes.Add("secondary");
+        panel.Children.Add(verText);
+        var dataText = new TextBlock { Text = "数据目录：" + _shell.Options.CreateAppDataLayout().Root, TextWrapping = Avalonia.Media.TextWrapping.Wrap };
+        dataText.Classes.Add("caption");
+        dataText.Classes.Add("secondary");
+        panel.Children.Add(dataText);
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         var feedback = new Button { Content = "反馈问题" };
         feedback.Click += async (_, _) => await ExportDiagnosticsAsync();

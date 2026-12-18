@@ -25,7 +25,7 @@ internal sealed partial class LabmenView
             _view = view;
             Width = 152;
             Height = 88;
-            Margin = new Thickness(0, 0, 14, 14);
+            Margin = new Thickness(0, 0, 16, 16);
             HorizontalAlignment = HorizontalAlignment.Right;
             VerticalAlignment = VerticalAlignment.Bottom;
             IsVisible = false;
@@ -75,7 +75,7 @@ internal sealed partial class LabmenView
             foreach (var (id, point) in _view._points)
             {
                 var center = Center(point);
-                var brush = id == _view._member?.Id ? accent : _view._attention.Contains(id) ? WaitEdgeBrush : nodeBrush;
+                var brush = id == _view._member?.Id ? accent : _view._attention.Contains(id) ? _view.WaitEdgeBrush : nodeBrush;
                 context.DrawRectangle(brush, null, new Rect(center.X - 3, center.Y - 2, 6, 4), 1, 1);
             }
             context.DrawRectangle(null, frame, new Rect(

@@ -65,7 +65,7 @@ public partial class ChatPage
                         Spacing = 10,
                         Children =
                         {
-                            BindIcon(new PathIcon { Width = 20, Height = 20 }, "Icon.Warning", "AppWarningForeground"),
+                            BindIcon(new PathIcon { Width = 20, Height = 20 }, "Icon.Warning", "AppCautionForeground"),
                             // 统一字阶：权限对话框标题 18 归入 20。
                             new TextBlock { Text = "要开启完整访问权限吗？", FontSize = 20, FontWeight = Avalonia.Media.FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center },
                         },

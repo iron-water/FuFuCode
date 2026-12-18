@@ -72,7 +72,7 @@ internal sealed class ChatInfoBubble
         var maxWidth = Math.Max(40, Math.Min(_turnPreview ? 240 : 280, _layer.Bounds.Width - 16));
         _drawing.Update(detail, new Typeface(TextElement.GetFontFamily(_target)),
             Brush("AppTextPrimary") ?? Brushes.White,
-            Brush(_turnPreview ? "AppDialogBackground" : "AppContentBackground") ?? new SolidColorBrush(Color.Parse("#202020")), maxWidth, _turnPreview);
+            Brush(_turnPreview ? "AppDialogBackground" : "AppContentBackground") ?? Brush("AppBaseBar") ?? Brushes.Black, maxWidth, _turnPreview);
         _drawing.Measure(new Size(maxWidth, 70));
         var size = _drawing.DesiredSize;
         var point = _target.TranslatePoint(default, _layer) ?? default;

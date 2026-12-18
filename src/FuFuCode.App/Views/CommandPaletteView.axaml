@@ -27,11 +27,11 @@
                 CornerRadius="{DynamicResource ControlCornerRadius}"
                 HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
                 Command="{Binding CloseCommand}" AutomationProperties.Name="关闭命令面板">
-          <PathIcon Data="{StaticResource Icon.Dismiss}" Width="14" Height="14"/>
+          <PathIcon Data="{StaticResource Icon.Dismiss}" Width="16" Height="16"/>
         </Button>
       </Grid>
       <TextBox x:Name="SearchBox" Classes="searchInput" Grid.Row="1" Text="{Binding SearchText}" PlaceholderText="搜索动作、会话与设置"
-               Margin="16,0,16,8" MinHeight="36" AutomationProperties.Name="搜索动作、会话与设置"/>
+               Margin="16,0,16,8" MinHeight="32" AutomationProperties.Name="搜索动作、会话与设置"/>
       <Grid Grid.Row="2" MinHeight="80">
         <ListBox x:Name="ActionsList" Classes="paletteList" ItemsSource="{Binding Items}"
                  SelectedItem="{Binding SelectedItem}" BorderThickness="0" Background="Transparent"

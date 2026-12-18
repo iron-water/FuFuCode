@@ -134,8 +134,8 @@ public sealed class ShortcutsPage : UserControl
                 new Avalonia.Animation.DoubleTransition
                 {
                     Property = OpacityProperty,
-                    Duration = TimeSpan.FromMilliseconds(150),
-                    Easing = new Avalonia.Animation.Easings.CubicEaseOut(),
+                    Duration = Views.Motion.Base,
+                    Easing = Views.Motion.Decelerate,
                 },
             },
         };

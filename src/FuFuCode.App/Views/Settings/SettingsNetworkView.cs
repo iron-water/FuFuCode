@@ -47,7 +47,7 @@ public sealed class SettingsNetworkView : UserControl
         _restartButton.Classes.Add("accent");
         AutomationProperties.SetAutomationId(_restartButton, "network-restart-now");
         _restartButton.Click += (_, _) => { if (!_syncing) _model?.RestartNowCommand.Execute(null); };
-        var infoIcon = new PathIcon { Width = 15, Height = 15, VerticalAlignment = VerticalAlignment.Center };
+        var infoIcon = new PathIcon { Width = 16, Height = 16, VerticalAlignment = VerticalAlignment.Center };
         IconResources.Apply(infoIcon, "Icon.Info");
         var bannerGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 8 };
         bannerGrid.Children.Add(infoIcon);

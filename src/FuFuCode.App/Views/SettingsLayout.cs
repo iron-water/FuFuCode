@@ -171,10 +171,10 @@ internal static class SettingsLayout
             text.Children.Add(desc);
         }
 
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 14 };
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 12 };
         if (iconKey is not null)
         {
-            var icon = new PathIcon { Width = 18, Height = 18, VerticalAlignment = VerticalAlignment.Center };
+            var icon = new PathIcon { Width = 20, Height = 20, VerticalAlignment = VerticalAlignment.Center };
             TryGeometry("Icon." + iconKey, icon);
             icon.Classes.Add("meta");
             grid.Children.Add(icon);
