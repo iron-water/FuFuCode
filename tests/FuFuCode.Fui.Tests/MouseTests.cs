@@ -585,15 +585,22 @@ internal static class MouseTests
         Eq(null, modelUi.View().Overlay, "double-click closes model picker after confirming");
 
         // Keyboard RightArrow previews effort and Enter submits directly without secondary picker.
-        modelSession.LastModelEffort = null;
-        Type(modelUi, "/model");
-        modelUi.Key(new('\r', ConsoleKey.Enter, false, false, true), 20, 0);
-        for (var i = 0; i < 200 && !(modelUi.View().Overlay is { Items: var items, Selected: var sel } && sel >= 0 && sel < items.Count && items[sel].Efforts is { Count: > 0 }); i++) { Thread.Sleep(10); modelUi.Update(); }
-        modelUi.Key(new('\0', ConsoleKey.RightArrow, false, false, false), 20, 0);
-        Eq("max", modelUi.View().Overlay?.DetailSelectedOption, "RightArrow cycles previewed effort in right pane");
-        modelUi.Key(new('\r', ConsoleKey.Enter, false, false, false), 20, 0);
-        for (var i = 0; i < 40 && modelSession.LastModelEffort is null; i++) { Thread.Sleep(5); modelUi.Update(); }
-        Eq("vendor/alpha\nmax", modelSession.LastModelEffort, "Enter after effort preview confirms model + previewed effort directly");
+        // Use a fresh controller so no background completion from the prior double-click interferes on slower CI CPUs.
+        var kbSession = new EffortWorkbenchSession();
+        var kbUi = new TuiController(kbSession, CancellationToken.None);
+        Type(kbUi, "/model");
+        kbUi.Key(new('\r', ConsoleKey.Enter, false, false, true), 20, 0);
+        for (var i = 0; i < 200 && !(kbUi.View().Overlay is { Items: var items, Selected: var sel } && sel >= 0 && sel < items.Count && items[sel].Efforts is { Count: > 0 }); i++) { Thread.Sleep(10); kbUi.Update(); }
+        var kbOverlayBefore = kbUi.View().Overlay;
+        Require(kbOverlayBefore is { Title: "切换模型", Query: "", Items.Count: > 0 },
+            $"expected clean /model overlay before RightArrow (title={kbOverlayBefore?.Title}, query='{kbOverlayBefore?.Query}', items={kbOverlayBefore?.Items.Count})");
+        kbUi.Key(new('\0', ConsoleKey.RightArrow, false, false, false), 20, 0);
+        var kbOverlayAfter = kbUi.View().Overlay;
+        Eq("max", kbOverlayAfter?.DetailSelectedOption,
+            $"RightArrow cycles previewed effort in right pane (title={kbOverlayAfter?.Title}, query='{kbOverlayAfter?.Query}', sel={kbOverlayAfter?.Selected}, effort='{kbOverlayAfter?.DetailSelectedOption}', status='{kbUi.View().Status}')");
+        kbUi.Key(new('\r', ConsoleKey.Enter, false, false, false), 20, 0);
+        for (var i = 0; i < 200 && kbSession.LastModelEffort is null; i++) { Thread.Sleep(10); kbUi.Update(); }
+        Eq("vendor/alpha\nmax", kbSession.LastModelEffort, "Enter after effort preview confirms model + previewed effort directly");
         // Bottom toolbar toggle for async `⬢ 模型` and `▣ 权限` pickers: click opens, second click collapses.
         var modelIdleFrame = layout.Arrange(modelUi.View(), 110, 26);
         var modelBtn = modelIdleFrame.Mouse!.ComposerToolbarZones!.First(z => z.Action == "model");
