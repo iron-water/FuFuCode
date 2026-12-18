@@ -341,6 +341,8 @@ internal sealed partial class TuiController
         _sidePanelScroll = 0;
         _rightPanelScroll = 0;
         _sidebarChangesReport = null;
+        _sessionsSidebarError = null;
+        _lastSessionsSidebarSnapshot = null;
         ResetSidebarContextState();
         AttachExtensionInteraction(_active);
         EnsureInboxSidebarPanelRegistered();
@@ -561,6 +563,8 @@ internal sealed partial class TuiController
         _sidePanelScroll = 0;
         _rightPanelScroll = 0;
         _sidebarChangesReport = null;
+        _sessionsSidebarError = null;
+        _lastSessionsSidebarSnapshot = null;
         ResetSidebarContextState();
         AttachExtensionInteraction(_active);
         EnsureInboxSidebarPanelRegistered();

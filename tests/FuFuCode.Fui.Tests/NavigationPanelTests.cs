@@ -22,6 +22,7 @@ internal static class NavigationPanelTests
         LeftSidebarMouseAndWheelIsolation();
         TimelinePreviewKeyboardAndToolsHubGroupSkip();
         SidePanelSettingsPersistence();
+        SessionsSidebarTests.Run();
     }
 
     private static void PinnedPromptAndJumpLatest()

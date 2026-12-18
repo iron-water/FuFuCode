@@ -2098,6 +2098,7 @@ internal sealed partial class TuiController
     private void ActivateSidebarBodyAction(string action)
     {
         if (ActivateInboxSidebarAction(action)) return;
+        if (HandleSessionsSidebarAction(action)) return;
         if (HandleDynamicSurfaceSidebarAction(action)) return;
         if (action.StartsWith(ExtensionPanelActionPrefix, StringComparison.Ordinal))
         {

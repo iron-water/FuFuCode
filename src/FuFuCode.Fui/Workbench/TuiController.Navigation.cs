@@ -774,6 +774,8 @@ internal sealed partial class TuiController
         var activeTabId = isLeft ? _sidePanelId : _rightPanelId;
         if (!inPreview && HandleInboxSidebarKey(key, side))
             return true;
+        if (!inPreview && HandleSessionsSidebarKey(key, side))
+            return true;
         var maxPanelScroll = isLeft ? _lastSidebarMaxScroll : _lastRightSidebarMaxScroll;
         ref var panelScroll = ref (inPreview
             ? ref (isLeft ? ref _sidePanelPreviewScroll : ref _rightPanelPreviewScroll)
@@ -1060,6 +1062,12 @@ internal sealed partial class TuiController
             ActivateInboxSidebarAction(InboxActionPrefix + "refresh");
             return;
         }
+        if (string.Equals(panelId, SessionsSidebarPanelId, StringComparison.OrdinalIgnoreCase) &&
+            IsSessionsSidebarEnabled())
+        {
+            HandleSessionsSidebarAction(SessionsActionPrefix + "refresh");
+            return;
+        }
         if (string.Equals(panelId, "context", StringComparison.OrdinalIgnoreCase))
         {
             RefreshSidebarContext(force: true);
@@ -1206,17 +1214,38 @@ internal sealed partial class TuiController
         _picker.ReplaceChoices(BuildToolsHubChoices());
     }
 
+    private int EstimateSidePanelInnerWidth(FuiSidePanelSide side)
+    {
+        var totalCols = Math.Max(1, (_lastTerminalWidth > 0 ? _lastTerminalWidth : 120) - 1);
+        FuiSidePanelView? leftStub = _sidePanelOpen
+            ? new(_sidePanelId, false, _sidePanelZoomed, _sidePanelRatio, 0, [], [], "")
+            : null;
+        FuiSidePanelView? rightStub = _rightPanelOpen
+            ? new(_rightPanelId, false, _rightPanelZoomed, _rightPanelRatio, 0, [], [], "", FuiSidePanelSide.Right)
+            : null;
+        FuiSidePanelCatalog.ComputeWidths(totalCols, leftStub, rightStub, out var leftW, out var rightW);
+        var isLeft = side == FuiSidePanelSide.Left;
+        var panelWidth = isLeft ? leftW : rightW;
+        if (panelWidth <= 0) panelWidth = FuiSidePanelCatalog.MinPanelColumns;
+        var timelineExpanded = isLeft ? _sidePanelTimeline : _rightPanelTimeline;
+        var timelineCols = timelineExpanded && panelWidth >= 18 ? FuiSidePanelCatalog.TimelineColumns : 0;
+        return Math.Max(8, panelWidth - timelineCols - 2);
+    }
+
     private FuiSidePanelView? BuildSidePanelView()
     {
         if (!_sidePanelOpen) return null;
         EnsureInboxSidebarPanelRegistered();
         var tabs = BuildSidePanelTabs(_sidePanelId);
+        var innerWidth = EstimateSidePanelInnerWidth(FuiSidePanelSide.Left);
         var (lines, actions, zones) = _sidePanelTimelinePreview
             ? ((IReadOnlyList<ScreenRow>)[], (IReadOnlyList<string?>?)null, (IReadOnlyList<MouseZone[]?>?)null)
-            : BuildSidePanelLines(_sidePanelId);
+            : BuildSidePanelLines(_sidePanelId, innerWidth);
         var leftKey = FuiKeyBindingCatalog.Format(_settings, FuiKeyBindingCatalog.ToggleLeftPanel);
         var hint = _sidePanelFocused
-            ? "←→切页 · Esc返回 · t刻度 · +/-宽"
+            ? (string.Equals(_sidePanelId, SessionsSidebarPanelId, StringComparison.OrdinalIgnoreCase) && !_sidePanelTimelinePreview && IsSessionsSidebarEnabled()
+                ? "↑↓选 · Enter开 · /筛 · n新建 · Esc收/退"
+                : "←→切页 · Esc返回 · t刻度 · +/-宽")
             : $"{leftKey} 开关 · 拖边调宽";
         var scroll = _sidePanelTimelinePreview ? _sidePanelPreviewScroll : _sidePanelScroll;
         return new(_sidePanelId, _sidePanelFocused, _sidePanelZoomed, _sidePanelRatio, scroll, tabs, lines, hint,
@@ -1234,12 +1263,15 @@ internal sealed partial class TuiController
         if (!_rightPanelOpen) return null;
         EnsureInboxSidebarPanelRegistered();
         var tabs = BuildSidePanelTabs(_rightPanelId);
+        var innerWidth = EstimateSidePanelInnerWidth(FuiSidePanelSide.Right);
         var (lines, actions, zones) = _rightPanelTimelinePreview
             ? ((IReadOnlyList<ScreenRow>)[], (IReadOnlyList<string?>?)null, (IReadOnlyList<MouseZone[]?>?)null)
-            : BuildSidePanelLines(_rightPanelId);
+            : BuildSidePanelLines(_rightPanelId, innerWidth);
         var rightKey = FuiKeyBindingCatalog.Format(_settings, FuiKeyBindingCatalog.ToggleRightPanel);
         var hint = _rightPanelFocused
-            ? "←→切页 · Esc返回 · t刻度 · +/-宽"
+            ? (string.Equals(_rightPanelId, SessionsSidebarPanelId, StringComparison.OrdinalIgnoreCase) && !_rightPanelTimelinePreview && IsSessionsSidebarEnabled()
+                ? "↑↓选 · Enter开 · /筛 · n新建 · Esc收/退"
+                : "←→切页 · Esc返回 · t刻度 · +/-宽")
             : $"{rightKey} 开关 · 拖边调宽";
         var scroll = _rightPanelTimelinePreview ? _rightPanelPreviewScroll : _rightPanelScroll;
         return new(_rightPanelId, _rightPanelFocused, _rightPanelZoomed, _rightPanelRatio, scroll, tabs, lines, hint,

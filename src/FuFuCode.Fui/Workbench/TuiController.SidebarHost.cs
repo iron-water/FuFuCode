@@ -70,6 +70,10 @@ internal sealed partial class TuiController
             {
                 return host.RenameSessionAsync(sessionId, trimmed, userSet: true, cancellationToken);
             }
+            else
+            {
+                throw new InvalidOperationException("当前会话不支持重命名其他历史会话。");
+            }
             return Task.CompletedTask;
         }
 
@@ -127,7 +131,7 @@ internal sealed partial class TuiController
     }
 
     private (IReadOnlyList<ScreenRow> Lines, IReadOnlyList<string?> Actions, IReadOnlyList<MouseZone[]?>? Zones)
-        BuildSidePanelLines(string id)
+        BuildSidePanelLines(string id, int innerWidth = 28)
     {
         if (string.Equals(id, InboxSidebarPanelId, StringComparison.OrdinalIgnoreCase))
         {
@@ -138,6 +142,12 @@ internal sealed partial class TuiController
         if (desc is null)
             return ([new("该侧栏面板当前未启用。", Ink.Quiet), new("可在 /extensions 中启用对应侧栏扩展。", Ink.Quiet)],
                 [null, "extensions"], null);
+
+        if (string.Equals(desc.Id, SessionsSidebarPanelId, StringComparison.OrdinalIgnoreCase) &&
+            _active is IFuiExtensionSession)
+        {
+            return BuildSessionsSidebarLines(innerWidth);
+        }
 
         var (lines, actions) = BuildExtensionSidePanelLines(desc);
         return (lines, actions, null);

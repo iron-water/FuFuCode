@@ -458,6 +458,9 @@ internal sealed partial class TuiController
             case "labmen-inbox":
                 ApplyNarrowInboxPickerChoice(choice.Value);
                 return;
+            case "sess-fork":
+                ApplySessionsSidebarForkChoice(choice.Value);
+                return;
             case "tools-hub":
                 AcceptToolsHubChoice(choice.Value);
                 return;

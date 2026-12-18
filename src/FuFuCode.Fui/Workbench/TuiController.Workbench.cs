@@ -115,6 +115,10 @@ internal sealed partial class TuiController
             "settings-render-ext" => "更新图表渲染扩展",
             "host-status" => "读取宿主权限状态",
             "host-restart" => "重启 FumoHost",
+            "sess-rename" => "重命名会话",
+            "sess-delete" => "删除会话",
+            "sess-fork" => "读取分叉点",
+            "sess-fork-exec" => "分叉会话",
             _ => "读取上下文"
         };
 
@@ -181,6 +185,12 @@ internal sealed partial class TuiController
         try
         {
             var result = done.Task.GetAwaiter().GetResult();
+            if (done.Id.StartsWith(SessionsActionPrefix, StringComparison.Ordinal) ||
+                done.Id.StartsWith("sess-", StringComparison.Ordinal))
+            {
+                if (!done.PreemptedByApproval && !done.Lifetime.IsCancellationRequested)
+                    OnSessionsSidebarJobCompleted(done.Id);
+            }
             if (result.NewTab is { } openedTab)
             {
                 if (done.PreemptedByApproval || done.Lifetime.IsCancellationRequested)
@@ -460,6 +470,8 @@ internal sealed partial class TuiController
             ClosePicker();
             if (done.Id == "team") _labmen = null;
             else if (done.Id == "team-bg") _inboxStatusError = ex.GetBaseException().Message;
+            else if (done.Id.StartsWith("sess-", StringComparison.Ordinal))
+                OnSessionsSidebarJobFailed(done.Id, ex.GetBaseException().Message);
             if (done.PreemptedByApproval) AppendLine("error", ex.GetBaseException().Message);
             else Error(ex.GetBaseException().Message);
         }
@@ -508,6 +520,7 @@ internal sealed partial class TuiController
         ResetSidebarContextState();
         MarkUserScrollChanged();
         _sidePanelScroll = 0; _rightPanelScroll = 0; _sidebarChangesReport = null;
+        _sessionsSidebarError = null; _lastSessionsSidebarSnapshot = null;
         _queuedEntries.Clear(); _backgroundCommands.Clear(); _transcriptSelection = null;
         _selectingTranscript = false; _liveThinkingLine = null; _liveWorkingLabel = null;
         _release = Invoke(() => prior.DisposeAsync().AsTask());

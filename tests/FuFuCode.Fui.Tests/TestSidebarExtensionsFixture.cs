@@ -31,19 +31,22 @@ internal sealed class TestSidebarExtensionsFixture : IAsyncDisposable
 
     public IDisposable AttachStateProvider(ISidebarSessionStateProvider provider) => _stateProvider.Attach(provider);
 
-    public static TestSidebarExtensionsFixture Create()
+    public static TestSidebarExtensionsFixture Create() => Create(sessionHost: null, enableSessions: true);
+
+    public static TestSidebarExtensionsFixture Create(ISessionHostService? sessionHost, bool enableSessions = true)
     {
         var root = Path.Combine(Path.GetTempPath(), "fui-sidebar-fixture-" + Guid.NewGuid().ToString("N"));
         var extRoot = Directory.CreateDirectory(Path.Combine(root, "ext")).FullName;
         var dataRoot = Directory.CreateDirectory(Path.Combine(root, "data")).FullName;
 
-        var entries = new (string Id, Func<IExtension> Factory)[]
+        var entries = new List<(string Id, Func<IExtension> Factory)>
         {
-            ("sidebar.sessions", () => new SidebarSessionsExtension()),
             ("sidebar.info", () => new SidebarInfoExtension()),
             ("sidebar.context", () => new SidebarContextExtension()),
             ("sidebar.plan", () => new SidebarPlanExtension()),
         };
+        if (enableSessions)
+            entries.Insert(0, ("sidebar.sessions", () => new SidebarSessionsExtension()));
 
         var factories = new Dictionary<string, Func<IReadOnlyList<IExtension>>>(StringComparer.OrdinalIgnoreCase);
         foreach (var (id, factory) in entries)
@@ -72,7 +75,7 @@ internal sealed class TestSidebarExtensionsFixture : IAsyncDisposable
         });
 
         var fixture = new TestSidebarExtensionsFixture(root, runtime);
-        fixture._sessionReg = runtime.ProvideAsync<ISessionHostService>(new StubSessionHost()).GetAwaiter().GetResult();
+        fixture._sessionReg = runtime.ProvideAsync<ISessionHostService>(sessionHost ?? new StubSessionHost()).GetAwaiter().GetResult();
         fixture._stateReg = runtime.ProvideAsync<ISidebarSessionStateProvider>(fixture._stateProvider).GetAwaiter().GetResult();
         runtime.StartAsync(Environment.CurrentDirectory).GetAwaiter().GetResult();
         return fixture;
