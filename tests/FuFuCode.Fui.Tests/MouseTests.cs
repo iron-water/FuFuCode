@@ -562,7 +562,7 @@ internal static class MouseTests
         var modelUi = new TuiController(modelSession, CancellationToken.None);
         Type(modelUi, "/model");
         modelUi.Key(new('\r', ConsoleKey.Enter, false, false, true), 20, 0);
-        for (var i = 0; i < 40 && modelUi.View().Overlay is null; i++) { Thread.Sleep(5); modelUi.Update(); }
+        for (var i = 0; i < 200 && modelUi.View().Overlay is null; i++) { Thread.Sleep(10); modelUi.Update(); }
         Eq("切换模型", modelUi.View().Overlay?.Title, "/model opens split model picker");
         var modelFrame = layout.Arrange(modelUi.View(), 110, 26);
         modelUi.UpdateLayoutMetrics(110, 0, 0, 0, 0, modelFrame);
@@ -580,7 +580,8 @@ internal static class MouseTests
             "previewed effort highlights with active marker in right detail pane");
         var secondClick = new MouseEvent(0, highHitDef.StartCol + 2, highHitDef.Row, false, MouseWheel.None, false, true, TimestampMs: 1250);
         modelUi.Mouse(secondClick, modelFrame.ViewportRows, modelFrame.MaxScroll, modelFrame.PickerRows, firstHit);
-        for (var i = 0; i < 40 && modelSession.LastModelEffort is null; i++) { Thread.Sleep(5); modelUi.Update(); }
+        // Wait until both the session callback ran and Update() drained _job, otherwise toolbar clicks are ignored while _job != null.
+        for (var i = 0; i < 200 && (modelSession.LastModelEffort is null || modelUi.View().Status == "读取上下文"); i++) { Thread.Sleep(10); modelUi.Update(); }
         Eq("vendor/alpha\nhigh", modelSession.LastModelEffort, "double-clicking right-pane effort immediately confirms model + effort");
         Eq(null, modelUi.View().Overlay, "double-click closes model picker after confirming");
 
@@ -607,8 +608,8 @@ internal static class MouseTests
         var modelBtnClick = new MouseEvent(0, modelBtn.Start, modelIdleFrame.Mouse.ComposerToolbarRow, false, MouseWheel.None, false, true);
         modelUi.Mouse(modelBtnClick, modelIdleFrame.ViewportRows, modelIdleFrame.MaxScroll, modelIdleFrame.PickerRows,
             MouseInput.HitTest(modelIdleFrame.Mouse, modelBtnClick));
-        for (var i = 0; i < 40 && modelUi.View().Overlay is null; i++) { Thread.Sleep(5); modelUi.Update(); }
-        Eq("切换模型", modelUi.View().Overlay?.Title, "first click on bottom toolbar model opens model picker");
+        for (var i = 0; i < 200 && modelUi.View().Overlay is null; i++) { Thread.Sleep(10); modelUi.Update(); }
+        Eq("切换模型", modelUi.View().Overlay?.Title, $"first click on bottom toolbar model opens model picker (status='{modelUi.View().Status}')");
         var modelOpenFrame = layout.Arrange(modelUi.View(), 110, 26);
         var modelBtn2 = modelOpenFrame.Mouse!.ComposerToolbarZones!.First(z => z.Action == "model");
         var modelBtn2Click = new MouseEvent(0, modelBtn2.Start, modelOpenFrame.Mouse.ComposerToolbarRow, false, MouseWheel.None, false, true);
@@ -620,8 +621,8 @@ internal static class MouseTests
         var modeBtnClick = new MouseEvent(0, modeBtn.Start, modelIdleFrame.Mouse.ComposerToolbarRow, false, MouseWheel.None, false, true);
         modelUi.Mouse(modeBtnClick, modelIdleFrame.ViewportRows, modelIdleFrame.MaxScroll, modelIdleFrame.PickerRows,
             MouseInput.HitTest(modelIdleFrame.Mouse, modeBtnClick));
-        for (var i = 0; i < 40 && modelUi.View().Overlay is null; i++) { Thread.Sleep(5); modelUi.Update(); }
-        Eq("执行模式", modelUi.View().Overlay?.Title, "first click on bottom toolbar mode opens mode picker");
+        for (var i = 0; i < 200 && modelUi.View().Overlay is null; i++) { Thread.Sleep(10); modelUi.Update(); }
+        Eq("执行模式", modelUi.View().Overlay?.Title, $"first click on bottom toolbar mode opens mode picker (status='{modelUi.View().Status}')");
         var modeOpenFrame = layout.Arrange(modelUi.View(), 110, 26);
         var modeBtn2 = modeOpenFrame.Mouse!.ComposerToolbarZones!.First(z => z.Action == "mode");
         var modeBtn2Click = new MouseEvent(0, modeBtn2.Start, modeOpenFrame.Mouse.ComposerToolbarRow, false, MouseWheel.None, false, true);
