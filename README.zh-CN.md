@@ -251,4 +251,4 @@ node --test ext/fufu-magpie/tests/fufucode.agent.test.js
 
 ## 开源许可
 
-本项目以 [MIT License](LICENSE) 开源；随包第三方组件声明详见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
+本项目以 [APACHE2.0NC-1.0](LICENSE) 开源（Apache 2.0 条款 + 排除 Anthropic 使用，见 https://github.com/tacticodotai/apache2.0nc）；随包第三方组件声明详见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。

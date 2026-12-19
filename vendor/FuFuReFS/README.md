@@ -412,4 +412,4 @@ Portable tests explicitly report skipped hardware checks. On Windows, pass an ex
 dotnet run --project tests/FuFuReFS.Tests -c Release -- --refs R:\ --quota
 ```
 
-The tests create their own random child directories; they do not provision a disk. Licensed under [MIT](LICENSE).
+The tests create their own random child directories; they do not provision a disk. Licensed under [APACHE2.0NC-1.0](LICENSE).

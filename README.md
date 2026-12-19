@@ -197,4 +197,4 @@ node --test ext/fufu-magpie/tests/fufucode.agent.test.js
 - Tool commands execute with your user account's permissions by default; only trust repositories you control.
 - Local `.jsonl` logs and `host.log` may contain sensitive conversation or workspace data.
 - Public repository excludes private local docs, deployment scripts, local commercial extensions, and credentials.
-- Licensed under the [MIT License](LICENSE). See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+- Licensed under [APACHE2.0NC-1.0](LICENSE) — Apache 2.0 terms with an Anthropic exclusion (https://github.com/tacticodotai/apache2.0nc). See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
