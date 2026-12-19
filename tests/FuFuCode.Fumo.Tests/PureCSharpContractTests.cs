@@ -307,6 +307,11 @@ internal static class PureCSharpContractTests
                         await switchSession.SendAsync(prompt);
                         var settled = await done.Task.WaitAsync(TimeSpan.FromSeconds(10));
                         checks.Equal(SessionOutcome.Completed, settled.Outcome, $"mid-switch 回合完成：{prompt}");
+                        // TurnSettled fires before NativeCSharpChatSession releases _activeCts and sets _activity = Idle.
+                        var idleDeadline = Environment.TickCount64 + 5_000;
+                        while (switchSession.Activity != SessionActivity.Idle && Environment.TickCount64 < idleDeadline)
+                            await Task.Delay(5);
+                        checks.Equal(SessionActivity.Idle, switchSession.Activity, $"mid-switch 回合收敛回 Idle：{prompt}");
                     }
                     finally { switchSession.Event -= OnEvent; }
                 }

@@ -46,6 +46,10 @@ internal sealed class FormulaRaster
     internal const int DefaultLightForeground = 0x0F172A;
     internal const int DefaultDarkBackground = 0x12151C;
     internal const int DefaultLightBackground = 0xF8FAFC;
+    // CSharpMath.SkiaSharp 0.5.1 shares global typeface/glyph caches across MathPainter/TextPainter instances.
+    private static readonly Lock PainterGate = new();
+    [ThreadStatic]
+    internal static string? LastError;
 
     internal static int GetSsaaFactor(int targetWidth, int targetHeight)
     {
@@ -126,6 +130,7 @@ internal sealed class FormulaRaster
         }
         catch (Exception error) when (error is not (OutOfMemoryException or OperationCanceledException))
         {
+            LastError = $"{error.GetType().Name}: {error.Message}";
             return null;
         }
     }
@@ -199,16 +204,24 @@ internal sealed class FormulaRaster
                 : MaxHeightPx;
             var textCanvasW = Math.Max(48f, maxWidth - margin * 2);
 
-            var painter = new TextPainter
+            TextPainter painter;
+            RectangleF bounds;
+            lock (PainterGate)
             {
-                FontSize = fontSize,
-                TextColor = ResolveForeground(cell, opt.IsDark),
-                DisplayErrorInline = false,
-                LaTeX = prepared
-            };
-            if (painter.ErrorMessage is not null) return null;
-
-            var bounds = painter.Measure(textCanvasW);
+                painter = new TextPainter
+                {
+                    FontSize = fontSize,
+                    TextColor = ResolveForeground(cell, opt.IsDark),
+                    DisplayErrorInline = false,
+                    LaTeX = prepared
+                };
+                if (painter.ErrorMessage is not null)
+                {
+                    LastError = $"TextPainter: {painter.ErrorMessage}";
+                    return null;
+                }
+                bounds = painter.Measure(textCanvasW);
+            }
             if (!(bounds.Width > 0 && bounds.Height > 0 && float.IsFinite(bounds.Width) && float.IsFinite(bounds.Height)))
                 return null;
 
@@ -233,7 +246,8 @@ internal sealed class FormulaRaster
                 canvas.Scale(ssaaFactor);
                 canvas.Translate(margin, margin);
                 canvas.Scale(scale);
-                painter.Draw(canvas, new PointF(-bounds.Left, -bounds.Top), textCanvasW);
+                lock (PainterGate)
+                    painter.Draw(canvas, new PointF(-bounds.Left, -bounds.Top), textCanvasW);
                 canvas.Flush();
             }
 
@@ -585,9 +599,15 @@ internal sealed class FormulaRaster
     private static FormulaRaster? RasterizeMathCore(string processedLatex, bool display, float fontSize, int maxWidth,
         int maxHeight, int availableColumns, ImageCells? cell, FormulaRenderOptions opt, SKColor fg, int? halfBlockBg, int maxHalfBlockRows)
     {
-        var box = BuildMathBox(processedLatex, fontSize, display, fg, opt.IsDark);
+        LastError = null;
+        MathBox? box;
+        lock (PainterGate)
+            box = BuildMathBox(processedLatex, fontSize, display, fg, opt.IsDark);
         if (box is null || !(box.Width > 0 && box.Height > 0 && float.IsFinite(box.Width) && float.IsFinite(box.Height)))
+        {
+            LastError ??= $"BuildMathBox returned invalid bounds ({box?.Width}x{box?.Height})";
             return null;
+        }
 
         const int marginX = 2;
         var marginY = display ? 2 : 1;
@@ -616,7 +636,8 @@ internal sealed class FormulaRaster
             canvas.Scale(ssaaFactor);
             canvas.Translate(marginX, marginY);
             canvas.Scale(scale);
-            box.Draw(canvas, 0f, baselineY);
+            lock (PainterGate)
+                box.Draw(canvas, 0f, baselineY);
             canvas.Flush();
         }
 

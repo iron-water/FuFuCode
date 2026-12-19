@@ -25,7 +25,7 @@ internal static class FormulaTypstTikzTests
         // 1. Backward-compatible 4-arg Create produces crisp full-color SIXEL
         var basic = FormulaRaster.Create(@"E = mc^2 + \frac{1}{2}mv^2", true, 80, DarkCell);
         Check(basic is not null && basic.Strips.Count >= 1 && basic.Columns >= 4 && !basic.IsHalfBlock,
-            "backward-compatible FormulaRaster.Create renders HD display formula");
+            $"backward-compatible FormulaRaster.Create renders HD display formula (err={FormulaRaster.LastError}, strips={basic?.Strips.Count}, cols={basic?.Columns}, half={basic?.IsHalfBlock})");
         Check(basic!.Strips.Any(s => s.StartsWith("\x1bP0;1;0q", StringComparison.Ordinal) && s.EndsWith("\x1b\\", StringComparison.Ordinal)),
             "formula uses transparent P2=1 full-color SIXEL");
 
